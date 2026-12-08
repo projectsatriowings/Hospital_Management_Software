@@ -606,6 +606,12 @@ router.post('/admissions/:id/allocate-bed', requirePermission('ipd.admissions.ed
       include: { ward: true },
     });
     if (!bed) throw AppError.notFound('Bed not found');
+    if (admission.branchId && bed.ward?.branchId && bed.ward.branchId !== admission.branchId) {
+      throw AppError.forbidden(
+        'Bed belongs to a different hospital branch than this admission.',
+        'CROSS_BRANCH_REFERENCE'
+      );
+    }
     if (bed.status !== 'AVAILABLE') {
       throw AppError.badRequest(`Bed ${bed.bedNumber} is currently ${bed.status}`);
     }

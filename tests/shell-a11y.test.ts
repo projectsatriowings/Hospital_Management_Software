@@ -139,6 +139,6 @@ describe('Workstream C: Shell, Navigation & Accessibility (a11y) Checks', () => 
     expect(content).toContain('type={showPassword ? \'text\' : \'password\'}');
     expect(content).toContain('role="alert"');
     expect(content).toContain('Protected Health Information (PHI)');
-    expect(content).toContain('/api/v1/auth/login');
+    expect(content).toContain('authApi.login');
   });
 });

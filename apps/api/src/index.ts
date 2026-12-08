@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
 import { getEnv } from '@enterprise-hms/config';
 import { requestIdMiddleware } from './middleware/requestId';
+import { getTrustedOrigins } from './utils/sessionCookies';
 import { errorHandler } from './middleware/errorHandler';
 import authRoutes from './routes/auth';
 import tenantRoutes from './routes/tenants';
@@ -62,13 +63,9 @@ const env = getEnv();
 export const app = express();
 
 app.use(helmet());
-const allowedCorsOrigins = env.CORS_ORIGIN === '*'
-  ? ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:5024']
-  : env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
-
 app.use(
   cors({
-    origin: allowedCorsOrigins,
+    origin: Array.from(getTrustedOrigins()),
     credentials: true,
   })
 );

@@ -8,19 +8,14 @@ export class TenantViolationError extends Error {
 }
 
 /**
- * Truly global reference tables or platform-level tables without single-tenant ownership.
+ * Truly global reference catalogs or platform-managed registries.
+ * Every other model in the schema is strictly isolated per tenant (directly or via parent chain).
  */
 export const GLOBAL_OR_PLATFORM_MODELS = new Set([
   'Tenant',
-  'Session',
   'Permission',
-  'RolePermission',
-  'UserRole',
   'DiagnosisTerminology',
   'MedicationReference',
-  'SalaryStructure',
-  'SecurityIncident',
-  'IncidentNotification',
   'Subprocessor',
 ]);
 
@@ -30,6 +25,10 @@ type ScopeBuilder = (tenantId: string) => Record<string, any>;
  * Parent-ownership paths for models that do not carry a direct `tenantId` column.
  */
 export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
+  Session: (t) => ({ user: { tenantId: t } }),
+  UserRole: (t) => ({ AND: [{ user: { tenantId: t } }, { role: { tenantId: t } }] }),
+  RolePermission: (t) => ({ role: { tenantId: t } }),
+  SalaryStructure: (t) => ({ employee: { tenantId: t } }),
   Branch: (t) => ({ hospital: { tenantId: t } }),
   Department: (t) => ({ branch: { hospital: { tenantId: t } } }),
   HospitalSetting: (t) => ({ hospital: { tenantId: t } }),
@@ -110,7 +109,6 @@ export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
   FeatureEntitlement: (t) => ({ subscription: { enterprise: { hospitals: { some: { tenantId: t } } } } }),
 };
 
-// Keep backwards-compatible export name if anything imports it
 export const GLOBAL_OR_UNSCOPED_MODELS = GLOBAL_OR_PLATFORM_MODELS;
 
 const RELATION_FIELD_TO_MODEL: Record<string, string> = {
@@ -143,21 +141,83 @@ const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   payment: 'Payment',
   payments: 'Payment',
   user: 'User',
+  role: 'Role',
   nurse: 'User',
   study: 'RadiologyStudy',
+  sample: 'LabSample',
+  criticalResult: 'CriticalResult',
+  receipt: 'GoodsReceipt',
+  dispensing: 'PharmacyDispensing',
+  tariff: 'Tariff',
+  claim: 'Claim',
+  careTeam: 'CareTeam',
+  carePlan: 'CarePlan',
+  schedule: 'SurgerySchedule',
   request: 'SurgeryRequest',
   po: 'PurchaseOrder',
   donor: 'Donor',
   employee: 'Employee',
   journal: 'Journal',
+  account: 'ChartOfAccount',
+  product: 'Product',
+  service: 'DiagnosticService',
+  parameter: 'DiagnosticParameter',
+  chargeMaster: 'ChargeMaster',
+};
+
+const FK_FIELD_TO_MODEL: Record<string, string> = {
+  hospitalId: 'Hospital',
+  branchId: 'Branch',
+  departmentId: 'Department',
+  patientId: 'Patient',
+  doctorId: 'Doctor',
+  encounterId: 'Encounter',
+  appointmentId: 'Appointment',
+  admissionId: 'Admission',
+  wardId: 'Ward',
+  bedId: 'Bed',
+  prescriptionId: 'Prescription',
+  billId: 'Bill',
+  paymentId: 'Payment',
+  userId: 'User',
+  roleId: 'Role',
+  employeeId: 'Employee',
+  journalId: 'Journal',
+  accountId: 'ChartOfAccount',
+  productId: 'Product',
+  sampleId: 'LabSample',
+  studyId: 'RadiologyStudy',
+  donorId: 'Donor',
+  tariffId: 'Tariff',
+  claimId: 'Claim',
+  chargeMasterId: 'ChargeMaster',
+  careTeamId: 'CareTeam',
+  carePlanId: 'CarePlan',
+  serviceId: 'DiagnosticService',
+  parameterId: 'DiagnosticParameter',
+  criticalResultId: 'CriticalResult',
+  receiptId: 'GoodsReceipt',
+  dispensingId: 'PharmacyDispensing',
+  poId: 'PurchaseOrder',
 };
 
 function toDelegateName(model: string): string {
   return model.charAt(0).toLowerCase() + model.slice(1);
 }
 
-function getScopeWhere(model: string, tenantId: string): Record<string, any> | null {
+async function getScopeWhere(
+  model: string,
+  tenantId: string,
+  basePrisma: PrismaClient
+): Promise<Record<string, any> | null> {
   if (GLOBAL_OR_PLATFORM_MODELS.has(model)) return null;
+  if (model === 'SalaryStructure') {
+    const employees = await basePrisma.employee.findMany({
+      where: { tenantId },
+      select: { id: true },
+    });
+    return { employeeId: { in: employees.map((e) => e.id) } };
+  }
   const builder = PARENT_OWNERSHIP_PATH[model];
   return builder ? builder(tenantId) : { tenantId };
 }
@@ -182,9 +242,13 @@ async function assertRecordOwnedByTenant(
   model: string,
   where: any,
   tenantId: string,
-  op: string
+  op: string,
+  ownedCache?: Set<string>
 ) {
-  const scope = getScopeWhere(model, tenantId);
+  if (ownedCache && typeof where?.id === 'string' && ownedCache.has(`${model}:${where.id}`)) {
+    return;
+  }
+  const scope = await getScopeWhere(model, tenantId, basePrisma);
   if (!scope) return;
   const delegate = (basePrisma as any)[toDelegateName(model)];
   if (!delegate) return;
@@ -200,6 +264,25 @@ async function assertRecordOwnedByTenant(
     }
     return;
   }
+
+  // Parent-owned model: handle compound unique keys by resolving id first if needed
+  const hasCompoundKey = where && Object.keys(where).some((k) => k.includes('_'));
+  if (hasCompoundKey) {
+    const rec = await delegate.findUnique({ where, select: { id: true } });
+    if (!rec) {
+      throw new TenantViolationError(
+        `Cross-tenant ${op} blocked: ${model} not found in context "${tenantId}"`
+      );
+    }
+    const count = await delegate.count({ where: mergeWhere({ id: rec.id }, scope) });
+    if (count === 0) {
+      throw new TenantViolationError(
+        `Cross-tenant ${op} blocked: ${model} does not belong to context "${tenantId}"`
+      );
+    }
+    return;
+  }
+
   const count = await delegate.count({ where: mergeWhere(where, scope) });
   if (count === 0) {
     throw new TenantViolationError(
@@ -208,16 +291,45 @@ async function assertRecordOwnedByTenant(
   }
 }
 
+async function validateScalarForeignKeys(
+  obj: any,
+  tenantId: string,
+  basePrisma: PrismaClient,
+  model: string,
+  ownedCache?: Set<string>
+) {
+  if (!obj || typeof obj !== 'object') return;
+  for (const [fk, targetModel] of Object.entries(FK_FIELD_TO_MODEL)) {
+    const val = obj[fk];
+    if (typeof val !== 'string' || !val) continue;
+    if (model === 'InvestigationOrderItem' && fk === 'orderId') {
+      await assertRecordOwnedByTenant(basePrisma, 'InvestigationOrder', { id: val }, tenantId, 'foreign key', ownedCache);
+      continue;
+    }
+    await assertRecordOwnedByTenant(basePrisma, targetModel, { id: val }, tenantId, `foreign key (${fk})`, ownedCache);
+  }
+  if (model === 'InvestigationOrderItem' && typeof obj.orderId === 'string') {
+    await assertRecordOwnedByTenant(basePrisma, 'InvestigationOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
+  }
+  if (model === 'InpatientOrderItem' && typeof obj.orderId === 'string') {
+    await assertRecordOwnedByTenant(basePrisma, 'InpatientOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
+  }
+  if (model === 'MedicationAdministration' && typeof obj.orderId === 'string') {
+    await assertRecordOwnedByTenant(basePrisma, 'MedicationOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
+  }
+}
+
 async function validateNestedRelations(
   obj: any,
   tenantId: string,
   basePrisma: PrismaClient,
-  currentModel: string
+  currentModel: string,
+  ownedCache?: Set<string>
 ) {
   if (!obj || typeof obj !== 'object') return;
   if (Array.isArray(obj)) {
     for (const item of obj) {
-      await validateNestedRelations(item, tenantId, basePrisma, currentModel);
+      await validateNestedRelations(item, tenantId, basePrisma, currentModel, ownedCache);
     }
     return;
   }
@@ -227,6 +339,8 @@ async function validateNestedRelations(
       `Cross-tenant write blocked: attempted to write ${currentModel} for foreign tenant "${obj.tenantId}"`
     );
   }
+
+  await validateScalarForeignKeys(obj, tenantId, basePrisma, currentModel, ownedCache);
 
   for (const [key, val] of Object.entries(obj)) {
     if (!val || typeof val !== 'object') continue;
@@ -244,17 +358,18 @@ async function validateNestedRelations(
         const items = Array.isArray(rel.connectOrCreate) ? rel.connectOrCreate : [rel.connectOrCreate];
         for (const item of items) {
           if (item.where) {
-            const scope = getScopeWhere(targetModel, tenantId);
+            const scope = await getScopeWhere(targetModel, tenantId, basePrisma);
             const delegate = (basePrisma as any)[toDelegateName(targetModel)];
             if (scope && delegate) {
-              const total = await delegate.count({ where: item.where });
-              if (total > 0) {
-                const owned = await delegate.count({ where: mergeWhere(item.where, scope) });
-                if (owned === 0) {
-                  throw new TenantViolationError(
-                    `Cross-tenant nested connectOrCreate blocked on ${targetModel}`
-                  );
-                }
+              const found = await delegate.findUnique({ where: item.where, select: { id: true } });
+              if (found) {
+                await assertRecordOwnedByTenant(
+                  basePrisma,
+                  targetModel,
+                  { id: found.id },
+                  tenantId,
+                  'nested connectOrCreate'
+                );
               }
             }
           }
@@ -287,8 +402,23 @@ async function validateNestedRelations(
       if (rel.updateMany) {
         const items = Array.isArray(rel.updateMany) ? rel.updateMany : [rel.updateMany];
         for (const item of items) {
-          if (item?.where) {
-            await assertRecordOwnedByTenant(basePrisma, targetModel, item.where, tenantId, 'nested updateMany');
+          if (item?.where && Object.keys(item.where).length > 0) {
+            const scope = await getScopeWhere(targetModel, tenantId, basePrisma);
+            const delegate = (basePrisma as any)[toDelegateName(targetModel)];
+            if (scope && delegate) {
+              const total = await delegate.count({ where: item.where });
+              if (total > 0) {
+                const owned = await delegate.count({ where: mergeWhere(item.where, scope) });
+                if (owned !== total) {
+                  throw new TenantViolationError(
+                    `Cross-tenant nested updateMany blocked on ${targetModel}`
+                  );
+                }
+              }
+            }
+          }
+          if (item?.data) {
+            await validateNestedRelations(item.data, tenantId, basePrisma, targetModel);
           }
         }
       }
@@ -334,12 +464,14 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
     throw new TenantViolationError('Tenant context required: tenantId must be provided.');
   }
 
+  const ownedCache = new Set<string>();
+
   return basePrisma.$extends({
     name: 'tenant-isolation-extension',
     query: {
       $allModels: {
         async findMany({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findMany');
           args.where = mergeWhere(args.where, scope);
@@ -347,7 +479,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findFirst({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findFirst');
           args.where = mergeWhere(args.where, scope);
@@ -355,7 +487,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findFirstOrThrow({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findFirstOrThrow');
           args.where = mergeWhere(args.where, scope);
@@ -363,19 +495,19 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findUnique({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findUnique');
 
-          // Parent-owned model without direct tenantId: verify ownership at DB level
           if (PARENT_OWNERSHIP_PATH[model]) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
-            const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
+            const rec = await delegate.findUnique({ where: args.where, select: { id: true } });
+            if (!rec) return null;
+            const ownedCount = await delegate.count({ where: mergeWhere({ id: rec.id }, scope) });
             if (ownedCount === 0) return null;
             return query(args);
           }
 
-          // Direct tenant-owned model: ensure select cannot omit tenantId
           const callerHadSelect = Boolean(args.select);
           const callerSelectedTenantId = Boolean(args.select?.tenantId);
           if (callerHadSelect && !callerSelectedTenantId) {
@@ -391,7 +523,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findUniqueOrThrow({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findUniqueOrThrow');
 
@@ -418,7 +550,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async count({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'count');
           args.where = mergeWhere(args.where, scope);
@@ -426,7 +558,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async aggregate({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'aggregate');
           args.where = mergeWhere(args.where, scope);
@@ -434,7 +566,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async groupBy({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'groupBy');
           args.where = mergeWhere(args.where, scope);
@@ -442,18 +574,22 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async create({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           const data = args.data as any;
-          await validateNestedRelations(data, tenantId, basePrisma, model);
+          await validateNestedRelations(data, tenantId, basePrisma, model, ownedCache);
           if (!PARENT_OWNERSHIP_PATH[model]) {
             data.tenantId = tenantId;
           }
-          return query(args);
+          const created = await query(args);
+          if (created && typeof created.id === 'string' && ownedCache.size < 500) {
+            ownedCache.add(`${model}:${created.id}`);
+          }
+          return created;
         },
 
         async createMany({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           const items = Array.isArray(args.data) ? args.data : [args.data];
           for (const item of items) {
@@ -462,6 +598,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
                 `Cross-tenant createMany blocked: attempted to create ${model} for foreign tenant "${item.tenantId}"`
               );
             }
+            await validateScalarForeignKeys(item, tenantId, basePrisma, model, ownedCache);
             if (!PARENT_OWNERSHIP_PATH[model]) {
               item.tenantId = tenantId;
             }
@@ -470,7 +607,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async update({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'update');
           if (args.data?.tenantId && args.data.tenantId !== tenantId) {
@@ -487,7 +624,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async updateMany({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'updateMany');
           if (args.data?.tenantId && args.data.tenantId !== tenantId) {
@@ -498,12 +635,13 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           if (args.data && 'tenantId' in args.data) {
             delete args.data.tenantId;
           }
+          await validateScalarForeignKeys(args.data, tenantId, basePrisma, model);
           args.where = mergeWhere(args.where, scope);
           return query(args);
         },
 
         async delete({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'delete');
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete');
@@ -511,7 +649,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async deleteMany({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'deleteMany');
           args.where = mergeWhere(args.where, scope);
@@ -519,7 +657,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async upsert({ model, args, query }: any) {
-          const scope = getScopeWhere(model, tenantId);
+          const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'upsert');
           await validateNestedRelations(args.create, tenantId, basePrisma, model);

@@ -182,13 +182,24 @@ router.post('/items', requirePermission('inventory.adjust'), async (req, res, ne
     }
 
     // Upsert Unit
+    const tenantUnitSuffix = `${body.unitName}-${tenantId.slice(0, 6)}`;
     let unit = await req.prismaTenant.unit.findFirst({
-      where: { tenantId, name: body.unitName },
+      where: { tenantId, name: { in: [body.unitName, tenantUnitSuffix] } },
     });
     if (!unit) {
-      unit = await req.prismaTenant.unit.create({
-        data: { tenantId, name: body.unitName },
-      });
+      try {
+        unit = await req.prismaTenant.unit.create({
+          data: { tenantId, name: body.unitName },
+        });
+      } catch (e: any) {
+        if (e?.code === 'P2002') {
+          unit = await req.prismaTenant.unit.create({
+            data: { tenantId, name: `${tenantUnitSuffix}-${Date.now()}` },
+          });
+        } else {
+          throw e;
+        }
+      }
     }
 
     // Optional Generic

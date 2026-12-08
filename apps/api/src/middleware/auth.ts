@@ -41,14 +41,17 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
   if (authenticatedViaCookie && isStateChanging) {
     const requestedWith = req.headers['x-requested-with'];
     const origin = req.headers.origin as string | undefined;
-    const host = req.headers.host as string | undefined;
-    const originValid = origin ? isTrustedOrigin(origin, host) : false;
-    // If an Origin header is present, it MUST strictly match a trusted origin
-    if (origin && !originValid) {
+    const referer = req.headers.referer as string | undefined;
+    const sourceOrigin = origin || referer;
+
+    if (requestedWith !== 'XMLHttpRequest') {
+      return next(AppError.forbidden('Missing required CSRF header for cookie-authenticated request.', 'CSRF_FAILED'));
+    }
+    if (sourceOrigin && !isTrustedOrigin(sourceOrigin)) {
       return next(AppError.forbidden('Untrusted origin for cookie-authenticated request.', 'CSRF_FAILED'));
     }
-    if (requestedWith !== 'XMLHttpRequest' && !originValid) {
-      return next(AppError.forbidden('CSRF validation failed for cookie-authenticated request.', 'CSRF_FAILED'));
+    if (!sourceOrigin && process.env.NODE_ENV === 'production') {
+      return next(AppError.forbidden('Origin header required for cookie-authenticated request.', 'CSRF_FAILED'));
     }
   }
 

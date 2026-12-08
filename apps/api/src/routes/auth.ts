@@ -20,6 +20,8 @@ import {
   setSessionCookies,
   clearSessionCookies,
   getCookieValue,
+  isBrowserSessionRequest,
+  isTrustedOrigin,
 } from '../utils/sessionCookies';
 
 const router = Router();
@@ -175,12 +177,12 @@ router.post('/login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
-    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
+    const isBrowser = isBrowserSessionRequest(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken }),
+        ...(isBrowser ? {} : { accessToken, refreshToken }),
         expiresIn: 900, // 15 minutes in seconds
         user: {
           id: user.id,
@@ -209,12 +211,17 @@ router.post('/login', async (req, res, next) => {
 router.post('/refresh', async (req, res, next) => {
   try {
     const cookieRefresh = getCookieValue(req.headers.cookie, 'hms_refresh_token');
+    if (cookieRefresh && req.headers.origin && !isTrustedOrigin(req.headers.origin)) {
+      clearSessionCookies(res);
+      throw AppError.forbidden('Untrusted origin for session refresh.', 'CSRF_FAILED');
+    }
     const rawRefresh = req.body?.refreshToken || cookieRefresh;
     const { refreshToken } = RefreshTokenInputSchema.parse({ refreshToken: rawRefresh });
 
     const { user, newRefreshToken } = await authService.verifyAndRotateSession(refreshToken);
 
     if (!user.isActive) {
+      clearSessionCookies(res);
       throw AppError.unauthorized('User account is inactive');
     }
     assertTenantCanAccess(user.tenant);
@@ -240,16 +247,17 @@ router.post('/refresh', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, newRefreshToken);
-    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
+    const isBrowser = isBrowserSessionRequest(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken: newRefreshToken }),
+        ...(isBrowser ? {} : { accessToken, refreshToken: newRefreshToken }),
         expiresIn: 900,
       },
     });
   } catch (err) {
+    clearSessionCookies(res);
     next(err);
   }
 });
@@ -596,12 +604,12 @@ router.post('/demo-login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
-    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
+    const isBrowser = isBrowserSessionRequest(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken }),
+        ...(isBrowser ? {} : { accessToken, refreshToken }),
         expiresIn: 900,
         user: {
           id: user.id,

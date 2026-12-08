@@ -1,4 +1,4 @@
-import { Response } from 'express';
+import { Request, Response } from 'express';
 
 const isProduction = () => process.env.NODE_ENV === 'production';
 
@@ -26,42 +26,60 @@ export function clearSessionCookies(res: Response) {
   res.clearCookie('hms_refresh_token', { httpOnly: true, sameSite: 'lax', secure, path: '/api/v1/auth' });
 }
 
-export function getTrustedOrigins(hostHeader?: string): Set<string> {
+/**
+ * Explicit trusted origins from configuration (never trusts arbitrary request Host headers).
+ */
+export function getTrustedOrigins(): Set<string> {
   const allowed = new Set<string>();
-  const corsRaw = process.env.CORS_ORIGIN || '';
-  for (const entry of corsRaw.split(',')) {
+  const rawList = [process.env.CORS_ORIGIN || '', process.env.TRUSTED_ORIGINS || ''].join(',');
+  for (const entry of rawList.split(',')) {
     const trimmed = entry.trim();
     if (!trimmed || trimmed === '*') continue;
     try {
-      allowed.add(new URL(trimmed).origin);
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        allowed.add(parsed.origin);
+      }
     } catch {
       // ignore invalid URL
     }
   }
-  if (hostHeader) {
-    allowed.add(`http://${hostHeader}`);
-    allowed.add(`https://${hostHeader}`);
-  }
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isProduction()) {
     allowed.add('http://localhost:3000');
     allowed.add('http://127.0.0.1:3000');
     allowed.add('http://localhost:5024');
+    allowed.add('http://127.0.0.1:5024');
   }
   return allowed;
 }
 
-export function isTrustedOrigin(
-  originHeader: string | undefined,
-  hostHeader: string | undefined
-): boolean {
-  if (!originHeader) return false;
+export function isTrustedOrigin(originOrRefererHeader: string | undefined): boolean {
+  if (!originOrRefererHeader) return false;
   try {
-    const parsedOrigin = new URL(originHeader).origin;
-    const trusted = getTrustedOrigins(hostHeader);
-    return trusted.has(parsedOrigin);
+    const parsed = new URL(originOrRefererHeader);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return getTrustedOrigins().has(parsed.origin);
   } catch {
     return false;
   }
+}
+
+/**
+ * Determines whether a request originates from a browser context (which must use
+ * HttpOnly cookies exclusively and never receive tokens in JSON responses).
+ */
+export function isBrowserSessionRequest(req: Request): boolean {
+  if (
+    req.headers.origin ||
+    req.headers.referer ||
+    req.headers['sec-fetch-site'] ||
+    req.headers['sec-fetch-mode'] ||
+    req.headers['x-requested-with'] === 'XMLHttpRequest' ||
+    req.headers.cookie
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function getCookieValue(cookieHeader: string | undefined, name: string): string | null {

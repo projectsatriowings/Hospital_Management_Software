@@ -599,4 +599,156 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
     expect(lookalikeCsrf.status).toBe(403);
     expect(lookalikeCsrf.body.error.code).toBe('CSRF_FAILED');
   });
+
+  it('H. Isolates Session, UserRole, RolePermission, SalaryStructure, SecurityIncident & parent-owned createMany', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+
+    // 1. Session isolation
+    const sessB = await prisma.session.create({
+      data: {
+        userId: userBId,
+        token: `tok-b-${Date.now()}`,
+        expiresAt: new Date(Date.now() + 60000),
+      },
+    });
+    expect(await clientA.session.findUnique({ where: { id: sessB.id } })).toBeNull();
+    await expect(clientA.session.delete({ where: { id: sessB.id } })).rejects.toThrow(TenantViolationError);
+
+    // 2. UserRole & RolePermission isolation
+    const roleB = await prisma.role.create({ data: { tenantId: tenantBId, name: `RoleB-${Date.now()}` } });
+    await expect(
+      clientA.userRole.create({ data: { userId: userAId, roleId: roleB.id } })
+    ).rejects.toThrow(TenantViolationError);
+
+    const perm = await prisma.permission.upsert({
+      where: { category_action: { category: 'patients', action: 'read' } },
+      update: {},
+      create: { category: 'patients', action: 'read' },
+    });
+    await expect(
+      clientA.rolePermission.create({ data: { roleId: roleB.id, permissionId: perm.id } })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 3. SalaryStructure isolation
+    const empUserB = await prisma.user.create({
+      data: {
+        tenantId: tenantBId,
+        email: `emp.b.${Date.now()}@hospitalb.org`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Bob',
+        lastName: 'Emp',
+      },
+    });
+    const empB = await prisma.employee.create({
+      data: {
+        tenantId: tenantBId,
+        userId: empUserB.id,
+        employeeCode: `EMP-B-${Date.now()}`,
+        designation: 'Nurse',
+        employmentType: 'FULL_TIME',
+        joiningDate: new Date(),
+      },
+    });
+    const salB = await prisma.salaryStructure.create({
+      data: { employeeId: empB.id, basicSalary: 50000, effectiveFrom: new Date() },
+    });
+    expect(await clientA.salaryStructure.findUnique({ where: { id: salB.id } })).toBeNull();
+
+    // 4. SecurityIncident: Tenant A cannot see platform-level (tenantId: null) or Tenant B incidents
+    const platInc = await prisma.securityIncident.create({
+      data: {
+        tenantId: null,
+        incidentNumber: `INC-PLAT-${Date.now()}`,
+        title: 'Platform Infra Incident',
+        description: 'Platform-only security event',
+        affectedDataCategories: ['Metadata'],
+        dpbNotificationDueAt: new Date(Date.now() + 72 * 3600 * 1000),
+      },
+    });
+    expect(await clientA.securityIncident.findUnique({ where: { id: platInc.id } })).toBeNull();
+
+    // 5. Parent-owned createMany rejects mixed-tenant bulk payload atomically (0 inserted)
+    const beforeCount = await prisma.patientAllergy.count({ where: { patientId: patientAId } });
+    await expect(
+      clientA.patientAllergy.createMany({
+        data: [
+          { patientId: patientAId, allergen: 'Dust', severity: 'MILD', recordedById: userAId },
+          { patientId: patientBId, allergen: 'Latex', severity: 'SEVERE', recordedById: userBId },
+        ],
+      })
+    ).rejects.toThrow(TenantViolationError);
+    const afterCount = await prisma.patientAllergy.count({ where: { patientId: patientAId } });
+    expect(afterCount).toBe(beforeCount);
+
+    // 6. Same-tenant, different-hospital & different-branch hierarchy checks
+    const hospA2 = await prisma.hospital.create({ data: { tenantId: tenantAId, name: 'Sec Hospital A2' } });
+    const brA2 = await prisma.branch.create({
+      data: { hospitalId: hospA2.id, name: 'Branch A2', code: `BR-A2-${Date.now()}` },
+    });
+    await expect(assertTenantOwnership(tenantAId, { hospitalId: hospitalAId, branchId: brA2.id })).rejects.toThrow();
+    const patientA2 = await prisma.patient.create({
+      data: {
+        tenantId: tenantAId,
+        hospitalId: hospA2.id,
+        mrn: `MRN-A2-${Date.now()}`,
+        firstName: 'Hosp2',
+        lastName: 'Patient',
+        dateOfBirth: new Date('1992-01-01'),
+        gender: 'FEMALE',
+        mobile: '9876547777',
+      },
+    });
+    await expect(assertTenantOwnership(tenantAId, { hospitalId: hospitalAId, patientId: patientA2.id })).rejects.toThrow();
+  });
+
+  it('I. Enforces server-side browser token suppression and rejects spoofed Host / untrusted Origins', async () => {
+    // Even WITHOUT X-Requested-With, sending Origin (browser request) MUST omit tokens from JSON
+    const browserWithOriginOnly = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(browserWithOriginOnly.status).toBe(200);
+    expect(browserWithOriginOnly.body.data.accessToken).toBeUndefined();
+    expect(browserWithOriginOnly.body.data.refreshToken).toBeUndefined();
+
+    const setCookies = browserWithOriginOnly.headers['set-cookie'] as unknown as string[];
+    const accessCookie = setCookies.find((c) => c.startsWith('hms_access_token='))!.split(';')[0];
+
+    // Spoofed Host + matching Origin must STILL be rejected (Host header is not trusted)
+    const spoofedHost = await request(app)
+      .post('/api/v1/patients')
+      .set('Cookie', accessCookie)
+      .set('Host', 'evil.com')
+      .set('Origin', 'https://evil.com')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ firstName: 'Spoof', lastName: 'Host' });
+    expect(spoofedHost.status).toBe(403);
+    expect(spoofedHost.body.error.code).toBe('CSRF_FAILED');
+
+    // Unexpected port rejected
+    const badPort = await request(app)
+      .post('/api/v1/patients')
+      .set('Cookie', accessCookie)
+      .set('Origin', 'http://localhost:9999')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ firstName: 'Bad', lastName: 'Port' });
+    expect(badPort.status).toBe(403);
+
+    // HTTP vs HTTPS mismatch rejected
+    const protoMismatch = await request(app)
+      .post('/api/v1/patients')
+      .set('Cookie', accessCookie)
+      .set('Origin', 'https://localhost:3000')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ firstName: 'Proto', lastName: 'Mismatch' });
+    expect(protoMismatch.status).toBe(403);
+
+    // Missing X-Requested-With even with trusted Origin rejected
+    const missingHeader = await request(app)
+      .post('/api/v1/patients')
+      .set('Cookie', accessCookie)
+      .set('Origin', 'http://localhost:3000')
+      .send({ firstName: 'Missing', lastName: 'Header' });
+    expect(missingHeader.status).toBe(403);
+  });
 });
