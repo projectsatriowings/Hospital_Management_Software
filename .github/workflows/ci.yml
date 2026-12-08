@@ -11,6 +11,28 @@ jobs:
     name: Build, Typecheck, Lint, Test
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: enterprise_hms_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/enterprise_hms_ci?schema=public
+      JWT_SECRET: ci-test-jwt-secret-key-for-enterprise-hms
+      CORS_ORIGIN: http://localhost:3000
+      TELEMEDICINE_VIDEO_BASE_URL: https://meet.jit.si
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,6 +49,10 @@ jobs:
       - name: Generate Prisma client
         run: npm run db:generate --workspace=@enterprise-hms/database
 
+      - name: Push Prisma schema to CI Postgres
+        run: npx prisma db push --skip-generate --accept-data-loss
+        working-directory: packages/database
+
       - name: Build shared packages
         run: npm run build --workspace=@enterprise-hms/types --workspace=@enterprise-hms/modules
 
@@ -35,6 +61,9 @@ jobs:
 
       - name: Run Lint
         run: npm run lint
+
+      - name: Run Integrity Checks
+        run: npm run check:integrity
 
       - name: Run Tests
         run: npm run test
