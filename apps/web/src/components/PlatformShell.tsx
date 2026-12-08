@@ -56,8 +56,8 @@ export function PlatformShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const token = localStorage.getItem('hms_access_token');
-    if (!token) {
+    const rawSessionUser = localStorage.getItem('hms_user');
+    if (!rawSessionUser) {
       window.location.href = '/login?redirect=' + encodeURIComponent(pathname);
       return;
     }
@@ -77,11 +77,8 @@ export function PlatformShell({ children }: { children: ReactNode }) {
       });
   }, [pathname]);
 
-  const handleLogout = () => {
-    localStorage.removeItem('hms_access_token');
-    localStorage.removeItem('hms_refresh_token');
-    localStorage.removeItem('hms_tenant_id');
-    localStorage.removeItem('hms_user');
+  const handleLogout = async () => {
+    await authApi.logout().catch(() => {});
     window.location.href = '/login';
   };
 

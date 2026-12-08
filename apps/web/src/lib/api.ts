@@ -28,9 +28,27 @@ export class ApiClientError extends Error {
   }
 }
 
+let inMemoryAccessToken: string | null = null;
+let refreshSessionPromise: Promise<boolean> | null = null;
+
+export function setSessionAccessToken(token: string | null) {
+  inMemoryAccessToken = token;
+}
+
+export function clearClientSessionState() {
+  inMemoryAccessToken = null;
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem('hms_access_token');
+    localStorage.removeItem('hms_refresh_token');
+    localStorage.removeItem('hms_tenant_id');
+    localStorage.removeItem('hms_user');
+    localStorage.removeItem('hms_selected_branch_id');
+    localStorage.removeItem('hms_selected_branch');
+  }
+}
+
 function getStoredToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem('hms_access_token');
+  return inMemoryAccessToken;
 }
 
 function getStoredTenantId(): string | null {
@@ -43,6 +61,34 @@ function getStoredBranchId(): string | null {
   return localStorage.getItem('hms_selected_branch_id');
 }
 
+async function refreshSession(): Promise<boolean> {
+  if (refreshSessionPromise) return refreshSessionPromise;
+  refreshSessionPromise = (async () => {
+    try {
+      const refreshRes = await fetch(API_BASE + '/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({}),
+      });
+      const refreshJson = await refreshRes.json().catch(() => ({}));
+      if (refreshRes.ok && refreshJson.data?.accessToken) {
+        inMemoryAccessToken = refreshJson.data.accessToken;
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      refreshSessionPromise = null;
+    }
+  })();
+  return refreshSessionPromise;
+}
+
 async function request<T = any>(
   endpoint: string,
   options: RequestInit = {}
@@ -53,6 +99,7 @@ async function request<T = any>(
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
     ...(options.headers as Record<string, string>),
   };
 
@@ -72,50 +119,33 @@ async function request<T = any>(
   try {
     const res = await fetch(url, {
       ...options,
+      credentials: 'include',
       headers,
     });
 
     const json = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-      // Attempt silent session refresh on 401 or 403 (except for login or refresh itself)
+      // Attempt silent session refresh via HttpOnly refresh cookie on 401
       const isRetried = (options as any)._retried;
       const isAuthEndpoint =
         cleanEndpoint.includes('/auth/login') ||
         cleanEndpoint.includes('/auth/refresh') ||
-        cleanEndpoint.includes('/auth/demo-login');
-      if ((res.status === 401 || res.status === 403) && typeof window !== 'undefined' && !isRetried && !isAuthEndpoint) {
-        const storedRefresh = localStorage.getItem('hms_refresh_token');
-        if (storedRefresh) {
-          try {
-            const refreshRes = await fetch(API_BASE + '/auth/refresh', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ refreshToken: storedRefresh }),
-            });
-            const refreshJson = await refreshRes.json().catch(() => ({}));
-            if (refreshRes.ok && refreshJson.data?.accessToken) {
-              localStorage.setItem('hms_access_token', refreshJson.data.accessToken);
-              if (refreshJson.data.refreshToken) {
-                localStorage.setItem('hms_refresh_token', refreshJson.data.refreshToken);
-              }
-              // Retry request with fresh token
-              return request<T>(endpoint, {
-                ...options,
-                _retried: true,
-              } as any);
-            }
-          } catch {
-            // Proceed to standard fallback if refresh fails
-          }
+        cleanEndpoint.includes('/auth/demo-login') ||
+        cleanEndpoint.includes('/auth/logout');
+      if (res.status === 401 && typeof window !== 'undefined' && !isRetried && !isAuthEndpoint) {
+        const refreshed = await refreshSession();
+        if (refreshed) {
+          return request<T>(endpoint, {
+            ...options,
+            _retried: true,
+          } as any);
         }
 
-        if (res.status === 401) {
-          localStorage.removeItem('hms_access_token');
-          if (window.location.pathname !== '/login') {
-            const redirect = encodeURIComponent(window.location.pathname + window.location.search);
-            window.location.href = `/login?redirect=${redirect}`;
-          }
+        clearClientSessionState();
+        if (window.location.pathname !== '/login') {
+          const redirect = encodeURIComponent(window.location.pathname + window.location.search);
+          window.location.href = `/login?redirect=${redirect}`;
         }
       }
 
@@ -160,11 +190,18 @@ export const authApi = {
       body: JSON.stringify(data),
     });
   },
-  refresh: async (refreshToken: string) => {
+  refresh: async () => {
     return request('/auth/refresh', {
       method: 'POST',
-      body: JSON.stringify({ refreshToken }),
+      body: JSON.stringify({}),
     });
+  },
+  logout: async () => {
+    try {
+      await request('/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+    } finally {
+      clearClientSessionState();
+    }
   },
   getCapabilities: async () => request('/auth/capabilities'),
   getMe: async () => request('/auth/me'),
@@ -262,17 +299,18 @@ export const patientsApi = {
   uploadDocumentMultipart: async (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
-    const tenantId = typeof window !== 'undefined' ? localStorage.getItem('hms_tenant_id') : null;
-    const branchId = typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
+    const token = getStoredToken();
+    const tenantId = getStoredTenantId();
+    const branchId = getStoredBranchId();
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
     if (tenantId) headers['X-Tenant-Id'] = tenantId;
     if (branchId) headers['X-Branch-Id'] = branchId;
 
     const res = await fetch((process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') + '/platform/files/upload-multipart', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: formData,
     });
@@ -291,8 +329,8 @@ export const patientsApi = {
       return;
     }
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
-    const tenantId = typeof window !== 'undefined' ? localStorage.getItem('hms_tenant_id') : null;
+    const token = getStoredToken();
+    const tenantId = getStoredTenantId();
 
     const fullUrl = fileUrl.startsWith('http')
       ? fileUrl
@@ -300,6 +338,7 @@ export const patientsApi = {
 
     const res = await fetch(fullUrl, {
       method: 'GET',
+      credentials: 'include',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
@@ -561,10 +600,14 @@ export const enterpriseApi = {
   uploadLegalDoc: async (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
+    const token = getStoredToken();
     const res = await fetch(`${API_BASE}/enterprise/client-hospitals/upload-doc`, {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: formData,
     });
     const json = await res.json().catch(() => ({}));
@@ -580,8 +623,9 @@ export const enterpriseApi = {
       body: JSON.stringify(data),
     }),
   fetchLegalDocObjectUrl: async (fileKey: string): Promise<string> => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
+    const token = getStoredToken();
     const res = await fetch(`${API_BASE}/platform/files/download/${encodeURIComponent(fileKey)}`, {
+      credentials: 'include',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('Failed to download document');
@@ -963,8 +1007,7 @@ export const laboratoryApi = {
   },
   getReportPdfUrl: (sampleId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    const token = getStoredToken();
-    return `${base}/laboratory/samples/${sampleId}/report-pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    return `${base}/laboratory/samples/${sampleId}/report-pdf`;
   },
   downloadReportPdf: async (sampleId: string, filename?: string) => {
     return patientsApi.downloadDocument(
@@ -1016,22 +1059,30 @@ export const radiologyApi = {
   uploadStudyImage: async (studyId: string, file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
+    const token = getStoredToken();
     const res = await fetch(
       (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') + '/radiology/studies/' + studyId + '/images',
-      { method: 'POST', headers: token ? { Authorization: 'Bearer ' + token } : {}, body: formData }
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        },
+        body: formData,
+      }
     );
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json?.error?.message || 'Image upload failed');
     return json;
   },
   fetchImageObjectUrl: async (fileKey: string) => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
+    const token = getStoredToken();
     const res = await fetch(
       (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') +
         '/platform/files/download/' +
         encodeURIComponent(fileKey),
-      { headers: token ? { Authorization: 'Bearer ' + token } : {} }
+      { credentials: 'include', headers: token ? { Authorization: 'Bearer ' + token } : {} }
     );
     if (!res.ok) throw new Error('Failed to load image');
     const blob = await res.blob();
@@ -1518,15 +1569,16 @@ export const hospitalsApi = {
   uploadLegalDoc: async (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
-    const tenantId = typeof window !== 'undefined' ? localStorage.getItem('hms_tenant_id') : null;
-    const branchId = typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
-    const headers: Record<string, string> = {};
+    const token = getStoredToken();
+    const tenantId = getStoredTenantId();
+    const branchId = getStoredBranchId();
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
     if (token) headers['Authorization'] = 'Bearer ' + token;
     if (tenantId) headers['X-Tenant-Id'] = tenantId;
     if (branchId) headers['X-Branch-Id'] = branchId;
     const res = await fetch(`${API_BASE}/hospitals/current/upload-doc`, {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: formData,
     });

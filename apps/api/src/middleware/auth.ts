@@ -6,6 +6,7 @@ import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
+import { getCookieValue } from '../utils/sessionCookies';
 
 declare global {
   namespace Express {
@@ -22,14 +23,30 @@ declare global {
 export async function authenticateToken(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers['authorization'];
   let token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  let authenticatedViaCookie = false;
 
-  // Also support ?token=... query parameter for direct browser anchor/downloads
-  if (!token && typeof req.query?.token === 'string') {
-    token = req.query.token;
+  if (!token) {
+    token = getCookieValue(req.headers.cookie, 'hms_access_token');
+    if (token) {
+      authenticatedViaCookie = true;
+    }
   }
 
   if (!token) {
     return next(AppError.unauthorized('Authentication token missing.'));
+  }
+
+  // CSRF guard for cookie-authenticated state-changing requests
+  const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  if (authenticatedViaCookie && isStateChanging) {
+    const requestedWith = req.headers['x-requested-with'];
+    const origin = req.headers.origin;
+    const host = req.headers.host;
+    const originMatchesHost =
+      typeof origin === 'string' && typeof host === 'string' && origin.includes(host);
+    if (requestedWith !== 'XMLHttpRequest' && !originMatchesHost) {
+      return next(AppError.forbidden('CSRF validation failed for cookie-authenticated request.', 'CSRF_FAILED'));
+    }
   }
 
   try {
@@ -186,6 +203,16 @@ export function requirePermission(permissionCode: string) {
       });
 
     if (!hasPermission) {
+      authService
+        .logSecurityEvent(
+          req.tenantId || 'SYSTEM',
+          'auth.permission_denied',
+          req.user.userId,
+          req.ip,
+          req.headers['user-agent'] as string,
+          { requiredPermission: permissionCode, path: req.originalUrl, requestId: (req as any).id }
+        )
+        .catch(() => {});
       return next(
         AppError.forbidden(`Missing required permission: "${permissionCode}"`)
       );
@@ -219,6 +246,16 @@ export function requireAnyPermission(permissionCodes: string[]) {
     );
 
     if (!hasAny) {
+      authService
+        .logSecurityEvent(
+          req.tenantId || 'SYSTEM',
+          'auth.permission_denied',
+          req.user.userId,
+          req.ip,
+          req.headers['user-agent'] as string,
+          { requiredAnyPermission: permissionCodes, path: req.originalUrl, requestId: (req as any).id }
+        )
+        .catch(() => {});
       return next(
         AppError.forbidden(`Missing required permission: one of "${permissionCodes.join(', ')}"`)
       );

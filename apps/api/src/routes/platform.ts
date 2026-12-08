@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { authService } from '../services/authService';
 import { storageService } from '../services/storage';
 import { notificationService, NotificationPayload } from '../services/notifications';
 import { csvImportService, ImportDomain } from '../services/csv-import';
@@ -22,7 +24,10 @@ const UploadUrlSchema = z.object({
   sizeBytes: z.number().int().positive(),
 });
 
-router.post('/files/upload-url', async (req, res, next) => {
+router.post(
+  '/files/upload-url',
+  requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
+  async (req, res, next) => {
   try {
     const { filename, mimeType, sizeBytes } = UploadUrlSchema.parse(req.body);
     const tenantId = req.tenantId!;
@@ -34,7 +39,10 @@ router.post('/files/upload-url', async (req, res, next) => {
   }
 });
 
-router.post('/files/upload', async (req, res, next) => {
+router.post(
+  '/files/upload',
+  requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
+  async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const filename = (req.body.filename as string) || 'upload.bin';
@@ -47,6 +55,15 @@ router.post('/files/upload', async (req, res, next) => {
 
     const buffer = Buffer.from(base64Content, 'base64');
     const meta = await storageService.uploadFile(tenantId, filename, mimeType, buffer);
+
+    await authService.logSecurityEvent(
+      tenantId,
+      'file.uploaded',
+      req.user?.userId,
+      req.ip,
+      req.headers['user-agent'] as string,
+      { key: meta.key, mimeType }
+    );
 
     res.status(201).json({ success: true, data: meta });
   } catch (err: any) {
@@ -77,7 +94,11 @@ const upload = multer({
   },
 });
 
-router.post('/files/upload-multipart', upload.single('file'), async (req: any, res, next) => {
+router.post(
+  '/files/upload-multipart',
+  requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
+  upload.single('file'),
+  async (req: any, res, next) => {
   try {
     const tenantId = req.tenantId!;
     if (!req.file) {
@@ -113,43 +134,71 @@ router.post('/files/upload-multipart', upload.single('file'), async (req: any, r
   }
 });
 
-router.get('/files/download-url', async (req, res, next) => {
-  try {
-    const key = req.query.key as string;
-    if (!key) throw AppError.badRequest('Key query parameter is required');
+router.get(
+  '/files/download-url',
+  requireAnyPermission(['patients.read', 'laboratory.results.read', 'radiology.worklist.read', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const key = req.query.key as string;
+      if (!key) throw AppError.badRequest('Key query parameter is required');
 
-    const tenantId = req.tenantId!;
-    const result = await storageService.generateDownloadUrl(key, tenantId);
-    res.json({ success: true, data: result });
-  } catch (err) {
-    next(err);
+      const tenantId = req.tenantId!;
+      if (!key.startsWith(`tenants/${tenantId}/`)) {
+        throw AppError.forbidden('Access denied: File does not belong to your organization');
+      }
+      const result = await storageService.generateDownloadUrl(key, tenantId);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 // GET /api/v1/platform/files/download/:key(*) - Secure view/download endpoint
-router.get('/files/download/:key(*)', async (req, res, next) => {
-  try {
-    const key = decodeURIComponent(req.params.key);
-    const tenantId = req.tenantId!;
+router.get(
+  '/files/download/:key(*)',
+  requireAnyPermission(['patients.read', 'laboratory.results.read', 'radiology.worklist.read', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const key = decodeURIComponent(req.params.key);
+      const tenantId = req.tenantId!;
 
-    // Security check: Must belong to tenant
-    if (key.startsWith('tenants/') && !key.startsWith(`tenants/${tenantId}/`)) {
-      throw AppError.forbidden('Access denied: File does not belong to your organization');
+      // Strict tenant prefix check: reject any key outside tenants/<tenantId>/
+      if (!key.startsWith(`tenants/${tenantId}/`)) {
+        await authService.logSecurityEvent(
+          tenantId,
+          'file.cross_tenant_denied',
+          req.user?.userId,
+          req.ip,
+          req.headers['user-agent'] as string,
+          { key }
+        );
+        throw AppError.forbidden('Access denied: File does not belong to your organization');
+      }
+
+      const file = storageService.getFile(key);
+      if (!file) {
+        throw AppError.notFound('File not found or has been removed');
+      }
+
+      await authService.logSecurityEvent(
+        tenantId,
+        'file.downloaded',
+        req.user?.userId,
+        req.ip,
+        req.headers['user-agent'] as string,
+        { key }
+      );
+
+      res.setHeader('Content-Type', file.meta.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Length', file.buffer.length);
+      res.setHeader('Content-Disposition', `inline; filename="${file.meta.originalName}"`);
+      res.send(file.buffer);
+    } catch (err) {
+      next(err);
     }
-
-    const file = storageService.getFile(key);
-    if (!file) {
-      throw AppError.notFound('File not found or has been removed');
-    }
-
-    res.setHeader('Content-Type', file.meta.mimeType || 'application/octet-stream');
-    res.setHeader('Content-Length', file.buffer.length);
-    res.setHeader('Content-Disposition', `inline; filename="${file.meta.originalName}"`);
-    res.send(file.buffer);
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 // ==========================================
 // 2. NOTIFICATIONS ENDPOINTS
@@ -165,27 +214,48 @@ const SendNotificationSchema = z.object({
   metadata: z.record(z.any()).optional(),
 });
 
-router.post('/notifications/send', async (req, res, next) => {
-  try {
-    const input = SendNotificationSchema.parse(req.body);
-    const tenantId = req.tenantId!;
+router.post(
+  '/notifications/send',
+  requireAnyPermission(['notifications.send', 'settings.update', 'scheduling.appointments.update']),
+  async (req, res, next) => {
+    try {
+      const input = SendNotificationSchema.parse(req.body);
+      const tenantId = req.tenantId!;
 
-    const payload: NotificationPayload = {
-      tenantId,
-      ...input,
-    } as any;
+      // Validate recipient belongs to the same tenant
+      const recipient = await prisma.user.findFirst({
+        where: { id: input.recipientId, tenantId },
+        select: { id: true },
+      });
+      if (!recipient) {
+        throw AppError.forbidden('Recipient user does not belong to your organization.');
+      }
 
-    const result = await notificationService.dispatch(payload);
-    res.status(201).json({ success: true, data: result });
-  } catch (err) {
-    next(err);
+      const payload: NotificationPayload = {
+        tenantId,
+        ...input,
+      } as any;
+
+      const result = await notificationService.dispatch(payload);
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 router.get('/notifications', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const recipientId = (req.query.recipientId as string) || req.user!.userId;
+    const requestedRecipient = req.query.recipientId as string | undefined;
+    const canManageAll =
+      req.user!.permissions?.includes('*') ||
+      req.user!.permissions?.includes('settings.update') ||
+      req.user!.permissions?.includes('notifications.manage');
+    if (requestedRecipient && requestedRecipient !== req.user!.userId && !canManageAll) {
+      throw AppError.forbidden('Cannot view another user’s private notifications.');
+    }
+    const recipientId = requestedRecipient || req.user!.userId;
     const unreadOnly = req.query.unreadOnly === 'true';
 
     const list = await notificationService.getInAppNotifications(tenantId, recipientId, unreadOnly);
@@ -198,7 +268,15 @@ router.get('/notifications', async (req, res, next) => {
 router.get('/notifications/unread-count', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const recipientId = (req.query.recipientId as string) || req.user!.userId;
+    const requestedRecipient = req.query.recipientId as string | undefined;
+    const canManageAll =
+      req.user!.permissions?.includes('*') ||
+      req.user!.permissions?.includes('settings.update') ||
+      req.user!.permissions?.includes('notifications.manage');
+    if (requestedRecipient && requestedRecipient !== req.user!.userId && !canManageAll) {
+      throw AppError.forbidden('Cannot view another user’s notification count.');
+    }
+    const recipientId = requestedRecipient || req.user!.userId;
 
     const count = await notificationService.getUnreadCount(tenantId, recipientId);
     res.json({ success: true, data: { unreadCount: count } });
@@ -223,15 +301,19 @@ router.put('/notifications/:id/read', async (req, res, next) => {
   }
 });
 
-router.get('/notifications/simulator-outbox', async (req, res, next) => {
-  try {
-    const tenantId = req.tenantId!;
-    const logs = await notificationService.getSimulatorOutbox(tenantId);
-    res.json({ success: true, data: logs });
-  } catch (err) {
-    next(err);
+router.get(
+  '/notifications/simulator-outbox',
+  requireAnyPermission(['notifications.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const logs = await notificationService.getSimulatorOutbox(tenantId);
+      res.json({ success: true, data: logs });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 // ==========================================
 // 3. CSV IMPORT ENDPOINTS
@@ -335,7 +417,17 @@ const PrintGenerateSchema = z.object({
   returnFormat: z.enum(['buffer', 'base64']).optional().default('base64'),
 });
 
-router.post('/print/generate', async (req, res, next) => {
+router.post(
+  '/print/generate',
+  requireAnyPermission([
+    'billing.bills.read',
+    'opd.consultation.read',
+    'laboratory.results.read',
+    'radiology.worklist.read',
+    'ipd.admissions.read',
+    'settings.update',
+  ]),
+  async (req, res, next) => {
   try {
     const input = PrintGenerateSchema.parse(req.body);
 
@@ -374,37 +466,52 @@ const EnqueueJobSchema = z.object({
   payload: z.record(z.any()),
 });
 
-router.post('/jobs/enqueue', async (req, res, next) => {
-  try {
-    const { jobType, payload } = EnqueueJobSchema.parse(req.body);
-    const tenantId = req.tenantId!;
+router.post(
+  '/jobs/enqueue',
+  requireAnyPermission(['settings.update', 'analytics.view']),
+  async (req, res, next) => {
+    try {
+      const { jobType, payload } = EnqueueJobSchema.parse(req.body);
+      const tenantId = req.tenantId!;
 
-    const job = await workerQueue.enqueue(jobType as JobType, tenantId, payload);
-    res.status(202).json({ success: true, data: job });
-  } catch (err) {
-    next(err);
+      const job = await workerQueue.enqueue(jobType as JobType, tenantId, payload);
+      res.status(202).json({ success: true, data: job });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-router.get('/jobs/:id', async (req, res, next) => {
-  try {
-    const job = await workerQueue.getJobStatus(req.params.id);
-    if (!job) throw AppError.notFound('Job not found');
+router.get(
+  '/jobs/:id',
+  requireAnyPermission(['settings.update', 'analytics.view']),
+  async (req, res, next) => {
+    try {
+      const job = await workerQueue.getJobStatus(req.params.id);
+      const jobTenantId = (job as any)?.tenantId || (job as any)?.data?.tenantId;
+      if (!job || (jobTenantId && jobTenantId !== req.tenantId)) {
+        throw AppError.notFound('Job not found');
+      }
 
-    res.json({ success: true, data: job });
-  } catch (err) {
-    next(err);
+      res.json({ success: true, data: job });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-router.get('/jobs', async (req, res, next) => {
-  try {
-    const jobs = await workerQueue.listJobs(req.tenantId);
-    res.json({ success: true, data: jobs, isSimulator: workerQueue.isSimulator() });
-  } catch (err) {
-    next(err);
+router.get(
+  '/jobs',
+  requireAnyPermission(['settings.update', 'analytics.view']),
+  async (req, res, next) => {
+    try {
+      const jobs = await workerQueue.listJobs(req.tenantId);
+      res.json({ success: true, data: jobs, isSimulator: workerQueue.isSimulator() });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 // ==========================================
 // 6. SIDEBAR LIVE BADGES (REAL API DATA)

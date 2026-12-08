@@ -16,7 +16,7 @@ import {
   Crown,
 } from 'lucide-react';
 import { Button } from '@enterprise-hms/ui';
-import { authApi } from '@/lib/api';
+import { authApi, setSessionAccessToken } from '@/lib/api';
 
 interface DemoOption {
   type: 'platform_admin' | 'hospital_admin';
@@ -59,10 +59,11 @@ export default function LoginPage() {
   }, []);
   const persistAuthSession = (data: any) => {
     if (!data?.accessToken) return;
-    localStorage.setItem('hms_access_token', data.accessToken);
-    if (data.refreshToken) localStorage.setItem('hms_refresh_token', data.refreshToken);
+    setSessionAccessToken(data.accessToken);
     if (data.user?.tenantId) localStorage.setItem('hms_tenant_id', data.user.tenantId);
     if (data.user) localStorage.setItem('hms_user', JSON.stringify(data.user));
+    localStorage.removeItem('hms_access_token');
+    localStorage.removeItem('hms_refresh_token');
     localStorage.removeItem('hms_selected_branch_id');
     localStorage.removeItem('hms_selected_branch');
   };

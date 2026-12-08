@@ -353,8 +353,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const token = localStorage.getItem('hms_access_token');
-    if (!token) {
+    const rawSessionUser = localStorage.getItem('hms_user');
+    if (!rawSessionUser) {
       window.location.href = '/login?redirect=' + encodeURIComponent(pathname);
       return;
     }
@@ -666,14 +666,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [theme, setTheme]);
 
   // Sign out
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
     if (typeof window !== 'undefined') {
-      localStorage.removeItem('hms_access_token');
-      localStorage.removeItem('hms_refresh_token');
-      localStorage.removeItem('hms_tenant_id');
-      localStorage.removeItem('hms_user');
-      localStorage.removeItem('hms_selected_branch_id');
-      localStorage.removeItem('hms_selected_branch');
+      await authApi.logout().catch(() => {});
       window.location.href = '/login';
     }
   };

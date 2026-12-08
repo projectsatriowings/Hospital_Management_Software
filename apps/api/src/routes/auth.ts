@@ -16,6 +16,11 @@ import {
   isPlatformAdminRole,
   PLATFORM_TENANT_CODE,
 } from '../utils/platformTenant';
+import {
+  setSessionCookies,
+  clearSessionCookies,
+  getCookieValue,
+} from '../utils/sessionCookies';
 
 const router = Router();
 
@@ -169,6 +174,8 @@ router.post('/login', async (req, res, next) => {
       req.headers['user-agent'] as string
     );
 
+    setSessionCookies(res, accessToken, refreshToken);
+
     res.json({
       success: true,
       data: {
@@ -201,7 +208,9 @@ router.post('/login', async (req, res, next) => {
 // POST /api/v1/auth/refresh
 router.post('/refresh', async (req, res, next) => {
   try {
-    const { refreshToken } = RefreshTokenInputSchema.parse(req.body);
+    const cookieRefresh = getCookieValue(req.headers.cookie, 'hms_refresh_token');
+    const rawRefresh = req.body?.refreshToken || cookieRefresh;
+    const { refreshToken } = RefreshTokenInputSchema.parse({ refreshToken: rawRefresh });
 
     const { user, newRefreshToken } = await authService.verifyAndRotateSession(refreshToken);
 
@@ -222,6 +231,16 @@ router.post('/refresh', async (req, res, next) => {
       branchId: user.staffRecord?.branchId,
     });
 
+    await authService.logSecurityEvent(
+      user.tenantId,
+      'auth.refresh.success',
+      user.id,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    setSessionCookies(res, accessToken, newRefreshToken);
+
     res.json({
       success: true,
       data: {
@@ -238,12 +257,32 @@ router.post('/refresh', async (req, res, next) => {
 // POST /api/v1/auth/logout
 router.post('/logout', async (req, res, next) => {
   try {
-    const authHeader = req.headers['authorization'];
-    const refreshToken = req.body?.refreshToken;
+    const refreshToken = req.body?.refreshToken || getCookieValue(req.headers.cookie, 'hms_refresh_token');
 
     if (refreshToken) {
       await authService.revokeSession(refreshToken);
     }
+
+    const accessToken =
+      (req.headers['authorization']?.startsWith('Bearer ')
+        ? req.headers['authorization'].slice(7)
+        : null) || getCookieValue(req.headers.cookie, 'hms_access_token');
+    if (accessToken) {
+      try {
+        const payload = authService.verifyAccessToken(accessToken);
+        await authService.logSecurityEvent(
+          payload.tenantId,
+          'auth.logout',
+          payload.userId,
+          req.ip,
+          req.headers['user-agent'] as string
+        );
+      } catch {
+        // expired/invalid token on logout is fine
+      }
+    }
+
+    clearSessionCookies(res);
 
     res.json({
       success: true,
@@ -555,6 +594,8 @@ router.post('/demo-login', async (req, res, next) => {
       req.headers['user-agent'] as string,
       { demoType: type }
     );
+
+    setSessionCookies(res, accessToken, refreshToken);
 
     res.json({
       success: true,
