@@ -18,6 +18,68 @@ export interface PostChargeInput {
   createdById: string;
 }
 
+const MAX_BILL_CREATE_ATTEMPTS = 8;
+
+function isBillNumberUniqueCollision(err: any): boolean {
+  if (err?.code !== 'P2002') return false;
+  const target = err?.meta?.target;
+  if (!target) return true;
+  if (Array.isArray(target)) return target.includes('billNumber') || target.includes('bill_number');
+  return String(target).includes('billNumber') || String(target).includes('bill_number');
+}
+
+export async function createBillWithUniqueNumber(client: any, input: PostChargeInput) {
+  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const prefix = `INV-${dateStr}-`;
+
+  for (let attempt = 0; attempt < MAX_BILL_CREATE_ATTEMPTS; attempt++) {
+    const latest = await client.bill.findFirst({
+      where: { billNumber: { startsWith: prefix } },
+      orderBy: { billNumber: 'desc' },
+      select: { billNumber: true },
+    });
+
+    let nextSeq = 1 + attempt;
+    if (latest?.billNumber) {
+      const seqPart = latest.billNumber.slice(prefix.length).split('-')[0];
+      const parsed = Number.parseInt(seqPart, 10);
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        nextSeq = parsed + 1 + attempt;
+      }
+    }
+
+    const baseNumber = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    const billNumber =
+      attempt >= 3
+        ? `${baseNumber}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+        : baseNumber;
+
+    try {
+      return await client.bill.create({
+        data: {
+          tenantId: input.tenantId,
+          hospitalId: input.hospitalId,
+          branchId: input.branchId,
+          patientId: input.patientId,
+          encounterId: input.encounterId || null,
+          billNumber,
+          billType: input.sourceModule === 'PHARMACY' ? 'PHARMACY' : 'OPD',
+          status: 'DRAFT',
+          subTotal: 0,
+          grossTotal: 0,
+          patientPayable: 0,
+          outstandingAmount: 0,
+          createdById: input.createdById,
+        },
+      });
+    } catch (err: any) {
+      if (!isBillNumberUniqueCollision(err) || attempt === MAX_BILL_CREATE_ATTEMPTS - 1) {
+        throw err;
+      }
+    }
+  }
+}
+
 export interface ChargeCaptureResult {
   success: boolean;
   receiptMode: 'INVOICE' | 'POS';
@@ -91,29 +153,7 @@ export class ChargeCaptureService {
     }
 
     if (!bill) {
-      const now = new Date();
-      const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
-      const billCount = await client.bill.count({ where: { tenantId: input.tenantId } });
-      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-      const billNumber = `INV-${dateStr}-${String(billCount + 1).padStart(4, '0')}-${suffix}`;
-
-      bill = await client.bill.create({
-        data: {
-          tenantId: input.tenantId,
-          hospitalId: input.hospitalId,
-          branchId: input.branchId,
-          patientId: input.patientId,
-          encounterId: input.encounterId || null,
-          billNumber,
-          billType: input.sourceModule === 'PHARMACY' ? 'PHARMACY' : 'OPD',
-          status: 'DRAFT',
-          subTotal: 0,
-          grossTotal: 0,
-          patientPayable: 0,
-          outstandingAmount: 0,
-          createdById: input.createdById,
-        },
-      });
+      bill = await createBillWithUniqueNumber(client, input);
     }
 
     // Find or create ChargeMaster item

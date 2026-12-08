@@ -69,6 +69,7 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
   it('1. Platform Super Admin logs in via real auth and gets isPlatformTenant=true', async () => {
     const res = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ email: platformAdminEmail, password: testPassword });
 
     expect(res.status).toBe(200);
@@ -186,6 +187,7 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
   it('6. Hospital A Admin & Clinic B Admin log in with isPlatformTenant=false and cannot access platform endpoints', async () => {
     const resA = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ email: hospAEmail, password: testPassword });
     expect(resA.status).toBe(200);
     expect(resA.body.data.user.isPlatformTenant).toBe(false);
@@ -193,6 +195,7 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
 
     const resB = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ email: hospBEmail, password: testPassword });
     expect(resB.status).toBe(200);
     expect(resB.body.data.user.isPlatformTenant).toBe(false);

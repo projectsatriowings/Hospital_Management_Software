@@ -291,9 +291,10 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
       .set('Authorization', `Bearer ${expiredToken}`);
     expect(expiredRes.status).toBe(401);
 
-    // Login sets HttpOnly cookies
+    // Explicit machine-client login issues tokens + HttpOnly cookies
     const loginRes = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ email: userAEmail, password: userAPassword });
     expect(loginRes.status).toBe(200);
     const cookies = loginRes.headers['set-cookie'] as unknown as string[];
@@ -302,8 +303,11 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
     expect(cookies.some((c) => c.includes('hms_refresh_token=') && c.includes('HttpOnly'))).toBe(true);
 
     const firstRefresh = loginRes.body.data.refreshToken;
-    // Refresh rotates token
-    const refreshRes = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: firstRefresh });
+    // Refresh rotates token in machine mode
+    const refreshRes = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ refreshToken: firstRefresh });
     expect(refreshRes.status).toBe(200);
     const secondRefresh = refreshRes.body.data.refreshToken;
     expect(secondRefresh).not.toBe(firstRefresh);
@@ -1052,5 +1056,281 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
     expect(validRefresh.body.data.accessToken).toBeUndefined();
     expect(validRefresh.body.data.refreshToken).toBeUndefined();
     expect(validRefresh.body.data.expiresIn).toBe(900);
+  });
+
+  it('M. Validates nested create payloads across User, Patient, Product, and Department FKs', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+    const ts = Date.now();
+
+    // 1. Nested child referencing another tenant's User
+    await expect(
+      clientA.patient.create({
+        data: {
+          tenantId: tenantAId,
+          hospitalId: hospitalAId,
+          mrn: `MRN-NC-USR-${ts}`,
+          firstName: 'Nested',
+          lastName: 'UserAttack',
+          dateOfBirth: new Date('1990-01-01'),
+          gender: 'MALE',
+          mobile: `98765${String(ts).slice(-5)}`,
+          allergies: {
+            create: {
+              allergen: 'Latex',
+              severity: 'SEVERE',
+              recordedById: userBId,
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 2. Nested child referencing another tenant's Patient
+    const deptA = await prisma.department.create({
+      data: { branchId: branchAId, name: `Dept-NC-${ts}`, code: `DNC-${ts}` },
+    });
+    const docUserA = await prisma.user.create({
+      data: {
+        tenantId: tenantAId,
+        email: `doc.nc.${ts}@hospitala.org`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Doc',
+        lastName: 'NC',
+      },
+    });
+    const docA = await prisma.doctor.create({
+      data: {
+        userId: docUserA.id,
+        branchId: branchAId,
+        departmentId: deptA.id,
+        licenseNumber: `LIC-NC-${ts}`,
+        specialization: 'General',
+      },
+    });
+
+    await expect(
+      clientA.encounter.create({
+        data: {
+          tenantId: tenantAId,
+          hospitalId: hospitalAId,
+          branchId: branchAId,
+          departmentId: deptA.id,
+          doctorId: docA.id,
+          patientId: patientAId,
+          type: 'OPD',
+          prescriptions: {
+            create: {
+              tenantId: tenantAId,
+              patientId: patientBId,
+              doctorId: docA.id,
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 3. Nested child referencing another tenant's Product
+    const supA = await prisma.supplier.create({
+      data: { tenantId: tenantAId, name: `SupA-NC-${ts}`, code: `SUPA-NC-${ts}` },
+    });
+    const catB = await prisma.productCategory.create({
+      data: { tenantId: tenantBId, name: `CatB-NC-${ts}` },
+    });
+    const unitB = await prisma.unit.create({
+      data: { tenantId: tenantBId, name: `UnitB-NC-${ts}` },
+    });
+    const prodB = await prisma.product.create({
+      data: {
+        tenantId: tenantBId,
+        name: `ProdB-NC-${ts}`,
+        code: `PRDB-NC-${ts}`,
+        categoryId: catB.id,
+        unitId: unitB.id,
+      },
+    });
+
+    await expect(
+      clientA.goodsReceipt.create({
+        data: {
+          tenantId: tenantAId,
+          grnNumber: `GRN-NC-${ts}`,
+          supplierId: supA.id,
+          receivedById: userAId,
+          items: {
+            create: {
+              productId: prodB.id,
+              batchNumber: `B-${ts}`,
+              expiryDate: new Date(Date.now() + 86400000),
+              quantity: 5,
+              purchaseRate: 10,
+              mrp: 15,
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 4. Nested child referencing another tenant's Department
+    const deptB = await prisma.department.create({
+      data: { branchId: branchBId, name: `DeptB-NC-${ts}`, code: `DB-NC-${ts}` },
+    });
+    await expect(
+      clientA.patient.create({
+        data: {
+          tenantId: tenantAId,
+          hospitalId: hospitalAId,
+          mrn: `MRN-NC-DEP-${ts}`,
+          firstName: 'Nested',
+          lastName: 'DeptAttack',
+          dateOfBirth: new Date('1991-01-01'),
+          gender: 'FEMALE',
+          mobile: `98764${String(ts).slice(-5)}`,
+          appointments: {
+            create: {
+              tenantId: tenantAId,
+              branchId: branchAId,
+              departmentId: deptB.id,
+              doctorId: docA.id,
+              appointmentDate: new Date(Date.now() + 86400000),
+              startTime: new Date(Date.now() + 86400000),
+              endTime: new Date(Date.now() + 88200000),
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 5. Valid same-tenant nested create succeeds
+    const validPatient = await clientA.patient.create({
+      data: {
+        tenantId: tenantAId,
+        hospitalId: hospitalAId,
+        mrn: `MRN-NC-OK-${ts}`,
+        firstName: 'Nested',
+        lastName: 'Valid',
+        dateOfBirth: new Date('1992-02-02'),
+        gender: 'MALE',
+        mobile: `98763${String(ts).slice(-5)}`,
+        allergies: {
+          create: {
+            allergen: 'Pollen',
+            severity: 'MILD',
+            recordedById: userAId,
+          },
+        },
+      },
+      include: { allergies: true },
+    });
+    expect(validPatient.allergies).toHaveLength(1);
+    expect(validPatient.allergies[0].recordedById).toBe(userAId);
+  });
+
+  it('N. Validates nested createMany atomically for mixed-tenant vs valid same-tenant payloads', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+    const ts = Date.now();
+    const beforeCount = await prisma.patientAllergy.count({ where: { patientId: patientAId } });
+
+    // Mixed-tenant nested createMany must reject and insert zero rows
+    await expect(
+      clientA.patient.update({
+        where: { id: patientAId },
+        data: {
+          allergies: {
+            createMany: {
+              data: [
+                { allergen: `ValidAllergen-${ts}`, severity: 'MILD', recordedById: userAId },
+                { allergen: `BadAllergen-${ts}`, severity: 'SEVERE', recordedById: userBId },
+              ],
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    const afterRejectCount = await prisma.patientAllergy.count({ where: { patientId: patientAId } });
+    expect(afterRejectCount).toBe(beforeCount);
+
+    // Valid same-tenant nested createMany succeeds
+    await clientA.patient.update({
+      where: { id: patientAId },
+      data: {
+        allergies: {
+          createMany: {
+            data: [
+              { allergen: `Safe1-${ts}`, severity: 'MILD', recordedById: userAId },
+              { allergen: `Safe2-${ts}`, severity: 'MODERATE', recordedById: userAId },
+            ],
+          },
+        },
+      },
+    });
+
+    const afterValidCount = await prisma.patientAllergy.count({ where: { patientId: patientAId } });
+    expect(afterValidCount).toBe(beforeCount + 2);
+  });
+
+  it('O. Enforces explicit browser vs machine auth transport modes and suppresses tokens for unclassified requests', async () => {
+    // 1. Browser login with Origin -> cookies set, no JSON tokens
+    const byOrigin = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(byOrigin.status).toBe(200);
+    expect(byOrigin.body.data.accessToken).toBeUndefined();
+    expect(byOrigin.body.data.refreshToken).toBeUndefined();
+
+    // 2. Browser login with Referer -> cookies set, no JSON tokens
+    const byReferer = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Referer', 'http://localhost:3000/login')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(byReferer.status).toBe(200);
+    expect(byReferer.body.data.accessToken).toBeUndefined();
+    expect(byReferer.body.data.refreshToken).toBeUndefined();
+
+    // 3. Browser login with Sec-Fetch-Site -> cookies set, no JSON tokens
+    const bySecFetch = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Sec-Fetch-Site', 'same-origin')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(bySecFetch.status).toBe(200);
+    expect(bySecFetch.body.data.accessToken).toBeUndefined();
+    expect(bySecFetch.body.data.refreshToken).toBeUndefined();
+
+    // 4. Browser login with Cookie -> cookies set, no JSON tokens
+    const byCookie = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Cookie', 'hms_session_hint=1')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(byCookie.status).toBe(200);
+    expect(byCookie.body.data.accessToken).toBeUndefined();
+    expect(byCookie.body.data.refreshToken).toBeUndefined();
+
+    // 5. Unclassified request (no browser headers AND no X-HMS-Client-Type: machine) -> no JSON tokens
+    const unclassified = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(unclassified.status).toBe(200);
+    expect(unclassified.body.data.accessToken).toBeUndefined();
+    expect(unclassified.body.data.refreshToken).toBeUndefined();
+
+    // 6. Browser headers CANNOT be downgraded to machine mode via X-HMS-Client-Type: machine
+    const spoofedMachine = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(spoofedMachine.status).toBe(200);
+    expect(spoofedMachine.body.data.accessToken).toBeUndefined();
+    expect(spoofedMachine.body.data.refreshToken).toBeUndefined();
+
+    // 7. Explicit machine-client mode (no browser headers + X-HMS-Client-Type: machine) -> JSON tokens returned
+    const explicitMachine = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(explicitMachine.status).toBe(200);
+    expect(explicitMachine.body.data.accessToken).toBeDefined();
+    expect(explicitMachine.body.data.refreshToken).toBeDefined();
   });
 });

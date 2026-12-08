@@ -8,7 +8,7 @@ const router = Router();
 router.use(authenticateToken);
 router.use(requireModule('icu'));
 
-const CreateICUFlowsheetSchema = z.object({
+export const CreateICUFlowsheetSchema = z.object({
   encounterId: z.string().min(1),
   vitalSigns: z
     .object({
@@ -44,71 +44,131 @@ const CreateICUFlowsheetSchema = z.object({
   notes: z.string().optional(),
 });
 
-function computeSofaAndAlarms(
-  vitals: z.infer<typeof CreateICUFlowsheetSchema>['vitalSigns'],
-  vent: z.infer<typeof CreateICUFlowsheetSchema>['ventilatorParams']
-) {
+export interface PreliminaryAcuityIndicator {
+  score: number;
+  riskCategory: 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
+  isValidatedSofa: false;
+  assessedDomains: string[];
+  missingDomains: string[];
+  disclaimer: string;
+}
+
+/**
+ * Computes a preliminary physiological acuity indicator and bedside threshold alarms.
+ * NOTE: This is NOT a clinically validated SOFA score (lacks PaO2/FiO2, vasopressor
+ * dosing, and 24-hour urine output) and must not be used for automated treatment decisions.
+ */
+export function computePreliminaryAcuityIndicator(
+  vitals?: z.infer<typeof CreateICUFlowsheetSchema>['vitalSigns'],
+  vent?: z.infer<typeof CreateICUFlowsheetSchema>['ventilatorParams']
+): {
+  preliminaryAcuityIndicator: PreliminaryAcuityIndicator;
+  criticalAlarms: string[];
+} {
   const alarms: string[] = [];
-  let sofa = 0;
+  let score = 0;
+  const assessedDomains: string[] = [];
+  const missingDomains: string[] = [];
 
-  if (vitals) {
-    if (vitals.spo2 !== undefined && vitals.spo2 < 90) {
+  // 1. Respiration proxy (SpO2 / FiO2)
+  if (vitals?.spo2 !== undefined || vent?.fio2 !== undefined) {
+    assessedDomains.push('respirationProxy');
+    if (vitals?.spo2 !== undefined && vitals.spo2 < 90) {
       alarms.push(`CRITICAL HYPOXEMIA (SpO2 ${vitals.spo2}% < 90%)`);
-      sofa += 2;
+      score += 2;
     }
-    if (vitals.bpSystolic !== undefined && vitals.bpDiastolic !== undefined) {
-      const map = (vitals.bpSystolic + 2 * vitals.bpDiastolic) / 3;
-      if (map < 65) {
-        alarms.push(`CRITICAL HYPOTENSION (MAP ${Math.round(map)} mmHg < 65)`);
-        sofa += 2;
-      } else if (map < 70) {
-        sofa += 1;
-      }
-    }
-    if (vitals.heartRate !== undefined && vitals.heartRate > 130) {
-      alarms.push(`SEVERE TACHYCARDIA (HR ${vitals.heartRate} bpm > 130)`);
-    }
-    if (vitals.respRate !== undefined && vitals.respRate > 35) {
-      alarms.push(`SEVERE TACHYPNEA (RR ${vitals.respRate}/min > 35)`);
-    }
-    if (vitals.gcs !== undefined) {
-      if (vitals.gcs < 6) sofa += 4;
-      else if (vitals.gcs <= 9) sofa += 3;
-      else if (vitals.gcs <= 12) sofa += 2;
-      else if (vitals.gcs <= 14) sofa += 1;
-    }
-    if (vitals.platelets !== undefined) {
-      if (vitals.platelets < 20) sofa += 4;
-      else if (vitals.platelets < 50) sofa += 3;
-      else if (vitals.platelets < 100) sofa += 2;
-      else if (vitals.platelets < 150) sofa += 1;
-    }
-    if (vitals.creatinine !== undefined) {
-      if (vitals.creatinine >= 5.0) sofa += 4;
-      else if (vitals.creatinine >= 3.5) sofa += 3;
-      else if (vitals.creatinine >= 2.0) sofa += 2;
-      else if (vitals.creatinine >= 1.2) sofa += 1;
-    }
-    if (vitals.bilirubin !== undefined) {
-      if (vitals.bilirubin >= 12.0) sofa += 4;
-      else if (vitals.bilirubin >= 6.0) sofa += 3;
-      else if (vitals.bilirubin >= 2.0) sofa += 2;
-      else if (vitals.bilirubin >= 1.2) sofa += 1;
-    }
-  }
-
-  if (vent) {
-    if (vent.peakPressure !== undefined && vent.peakPressure > 35) {
-      alarms.push(`HIGH AIRWAY PRESSURE (${vent.peakPressure} cmH2O > 35)`);
-    }
-    if (vent.fio2 !== undefined && vent.fio2 > 0.8) {
+    if (vent?.fio2 !== undefined && vent.fio2 > 0.8) {
       alarms.push(`HIGH FIO2 REQUIREMENT (${Math.round(vent.fio2 * 100)}% > 80%)`);
-      sofa += 1;
+      score += 1;
     }
+  } else {
+    missingDomains.push('respirationProxy');
   }
 
-  const riskCategory = sofa >= 12 ? 'CRITICAL' : sofa >= 8 ? 'HIGH' : sofa >= 4 ? 'MODERATE' : 'LOW';
-  return { sofaScore: { score: sofa, riskCategory }, criticalAlarms: alarms };
+  // 2. Cardiovascular proxy (MAP)
+  if (vitals?.bpSystolic !== undefined && vitals?.bpDiastolic !== undefined) {
+    assessedDomains.push('cardiovascularProxy');
+    const map = (vitals.bpSystolic + 2 * vitals.bpDiastolic) / 3;
+    if (map < 65) {
+      alarms.push(`CRITICAL HYPOTENSION (MAP ${Math.round(map)} mmHg < 65)`);
+      score += 2;
+    } else if (map < 70) {
+      score += 1;
+    }
+  } else {
+    missingDomains.push('cardiovascularProxy');
+  }
+
+  // Bedside rate/pressure alarms (do not add to organ-dysfunction score)
+  if (vitals?.heartRate !== undefined && vitals.heartRate > 130) {
+    alarms.push(`SEVERE TACHYCARDIA (HR ${vitals.heartRate} bpm > 130)`);
+  }
+  if (vitals?.respRate !== undefined && vitals.respRate > 35) {
+    alarms.push(`SEVERE TACHYPNEA (RR ${vitals.respRate}/min > 35)`);
+  }
+  if (vent?.peakPressure !== undefined && vent.peakPressure > 35) {
+    alarms.push(`HIGH AIRWAY PRESSURE (${vent.peakPressure} cmH2O > 35)`);
+  }
+
+  // 3. Neurological (GCS)
+  if (vitals?.gcs !== undefined) {
+    assessedDomains.push('neurological');
+    if (vitals.gcs < 6) score += 4;
+    else if (vitals.gcs <= 9) score += 3;
+    else if (vitals.gcs <= 12) score += 2;
+    else if (vitals.gcs <= 14) score += 1;
+  } else {
+    missingDomains.push('neurological');
+  }
+
+  // 4. Coagulation (Platelets)
+  if (vitals?.platelets !== undefined) {
+    assessedDomains.push('coagulation');
+    if (vitals.platelets < 20) score += 4;
+    else if (vitals.platelets < 50) score += 3;
+    else if (vitals.platelets < 100) score += 2;
+    else if (vitals.platelets < 150) score += 1;
+  } else {
+    missingDomains.push('coagulation');
+  }
+
+  // 5. Renal (Creatinine)
+  if (vitals?.creatinine !== undefined) {
+    assessedDomains.push('renal');
+    if (vitals.creatinine >= 5.0) score += 4;
+    else if (vitals.creatinine >= 3.5) score += 3;
+    else if (vitals.creatinine >= 2.0) score += 2;
+    else if (vitals.creatinine >= 1.2) score += 1;
+  } else {
+    missingDomains.push('renal');
+  }
+
+  // 6. Hepatic (Bilirubin)
+  if (vitals?.bilirubin !== undefined) {
+    assessedDomains.push('hepatic');
+    if (vitals.bilirubin >= 12.0) score += 4;
+    else if (vitals.bilirubin >= 6.0) score += 3;
+    else if (vitals.bilirubin >= 2.0) score += 2;
+    else if (vitals.bilirubin >= 1.2) score += 1;
+  } else {
+    missingDomains.push('hepatic');
+  }
+
+  const riskCategory: PreliminaryAcuityIndicator['riskCategory'] =
+    score >= 12 ? 'CRITICAL' : score >= 8 ? 'HIGH' : score >= 4 ? 'MODERATE' : 'LOW';
+
+  return {
+    preliminaryAcuityIndicator: {
+      score,
+      riskCategory,
+      isValidatedSofa: false,
+      assessedDomains,
+      missingDomains,
+      disclaimer:
+        'Preliminary acuity indicator only — NOT a validated SOFA score (lacks PaO2/FiO2, vasopressor dosing, and urine output). Do not use for standalone clinical treatment decisions.',
+    },
+    criticalAlarms: alarms,
+  };
 }
 
 // GET /api/v1/icu/flowsheets
@@ -144,7 +204,7 @@ router.post(
       const data = CreateICUFlowsheetSchema.parse(req.body);
       await assertTenantOwnership(req.tenantId!, { encounterId: data.encounterId });
 
-      const { sofaScore, criticalAlarms } = computeSofaAndAlarms(
+      const { preliminaryAcuityIndicator, criticalAlarms } = computePreliminaryAcuityIndicator(
         data.vitalSigns,
         data.ventilatorParams
       );
@@ -179,7 +239,7 @@ router.post(
         success: true,
         data: {
           ...flowsheet,
-          sofaScore,
+          preliminaryAcuityIndicator,
           criticalAlarms,
           fluidBalance: computedFluidBalance,
         },

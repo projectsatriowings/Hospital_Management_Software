@@ -20,7 +20,7 @@ import {
   setSessionCookies,
   clearSessionCookies,
   getCookieValue,
-  isBrowserSessionRequest,
+  resolveAuthTransportMode,
   isTrustedOrigin,
 } from '../utils/sessionCookies';
 
@@ -177,12 +177,12 @@ router.post('/login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
-    const isBrowser = isBrowserSessionRequest(req);
+    const transportMode = resolveAuthTransportMode(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowser ? {} : { accessToken, refreshToken }),
+        ...(transportMode === 'machine' ? { accessToken, refreshToken } : {}),
         expiresIn: 900, // 15 minutes in seconds
         user: {
           id: user.id,
@@ -262,12 +262,12 @@ router.post('/refresh', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, newRefreshToken);
-    const isBrowser = isBrowserSessionRequest(req);
+    const transportMode = resolveAuthTransportMode(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowser ? {} : { accessToken, refreshToken: newRefreshToken }),
+        ...(transportMode === 'machine' ? { accessToken, refreshToken: newRefreshToken } : {}),
         expiresIn: 900,
       },
     });
@@ -619,12 +619,12 @@ router.post('/demo-login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
-    const isBrowser = isBrowserSessionRequest(req);
+    const transportMode = resolveAuthTransportMode(req);
 
     res.json({
       success: true,
       data: {
-        ...(isBrowser ? {} : { accessToken, refreshToken }),
+        ...(transportMode === 'machine' ? { accessToken, refreshToken } : {}),
         expiresIn: 900,
         user: {
           id: user.id,

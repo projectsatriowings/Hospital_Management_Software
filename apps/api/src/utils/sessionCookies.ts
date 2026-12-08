@@ -64,22 +64,49 @@ export function isTrustedOrigin(originOrRefererHeader: string | undefined): bool
   }
 }
 
+export type AuthTransportMode = 'browser' | 'machine';
+
 /**
- * Determines whether a request originates from a browser context (which must use
- * HttpOnly cookies exclusively and never receive tokens in JSON responses).
+ * Returns true if any browser-identifying header is present on the request.
+ */
+export function hasBrowserHeaders(req: Request): boolean {
+  return Boolean(
+    req.headers.origin ||
+      req.headers.referer ||
+      req.headers['sec-fetch-site'] ||
+      req.headers['sec-fetch-mode'] ||
+      req.headers['sec-fetch-dest'] ||
+      req.headers['x-requested-with'] ||
+      req.headers.cookie
+  );
+}
+
+/**
+ * Explicit authentication transport mode resolver:
+ * - 'browser' (fail-safe default): Uses HttpOnly cookies exclusively; never returns
+ *   access or refresh tokens in JSON responses. Any request carrying browser headers
+ *   is unconditionally forced into 'browser' mode even if a machine header is sent.
+ * - 'machine': Explicit non-browser bearer mode. Requires NO browser-identifying
+ *   headers AND explicit `X-HMS-Client-Type: machine` header. Unclassified requests
+ *   without this explicit opt-in default to 'browser' and never receive JSON tokens.
+ */
+export function resolveAuthTransportMode(req: Request): AuthTransportMode {
+  if (hasBrowserHeaders(req)) {
+    return 'browser';
+  }
+  const clientType = req.headers['x-hms-client-type'];
+  if (typeof clientType === 'string' && clientType.toLowerCase() === 'machine') {
+    return 'machine';
+  }
+  return 'browser';
+}
+
+/**
+ * Determines whether a request should be treated as a browser session
+ * (uses HttpOnly cookies exclusively and never receives tokens in JSON responses).
  */
 export function isBrowserSessionRequest(req: Request): boolean {
-  if (
-    req.headers.origin ||
-    req.headers.referer ||
-    req.headers['sec-fetch-site'] ||
-    req.headers['sec-fetch-mode'] ||
-    req.headers['x-requested-with'] === 'XMLHttpRequest' ||
-    req.headers.cookie
-  ) {
-    return true;
-  }
-  return false;
+  return resolveAuthTransportMode(req) === 'browser';
 }
 
 export function getCookieValue(cookieHeader: string | undefined, name: string): string | null {

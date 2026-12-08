@@ -69,6 +69,7 @@ describe('Workstream B: API Authentication & Security Hardening', () => {
   it('POST /api/v1/auth/login should successfully authenticate and issue access/refresh tokens', async () => {
     const res = await request(app)
       .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ email: testEmail, password: testPassword });
 
     expect(res.status).toBe(200);
@@ -114,6 +115,7 @@ describe('Workstream B: API Authentication & Security Hardening', () => {
   it('POST /api/v1/auth/refresh should rotate refresh token and issue new access token', async () => {
     const res = await request(app)
       .post('/api/v1/auth/refresh')
+      .set('X-HMS-Client-Type', 'machine')
       .send({ refreshToken: validRefreshToken });
 
     expect(res.status).toBe(200);

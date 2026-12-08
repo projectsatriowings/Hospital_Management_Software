@@ -459,10 +459,11 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
 
-      // Verify SOFA score calculated
-      expect(res.body.data.sofaScore).toBeDefined();
-      expect(res.body.data.sofaScore.score).toBeGreaterThanOrEqual(8);
-      expect(res.body.data.sofaScore.riskCategory).toBeDefined();
+      // Verify preliminary acuity indicator calculated (non-SOFA)
+      expect(res.body.data.preliminaryAcuityIndicator).toBeDefined();
+      expect(res.body.data.preliminaryAcuityIndicator.isValidatedSofa).toBe(false);
+      expect(res.body.data.preliminaryAcuityIndicator.score).toBeGreaterThanOrEqual(8);
+      expect(res.body.data.preliminaryAcuityIndicator.riskCategory).toBeDefined();
 
       // Verify Critical Alarms triggered
       expect(res.body.data.criticalAlarms.length).toBeGreaterThanOrEqual(4);

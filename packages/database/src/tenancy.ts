@@ -84,7 +84,6 @@ export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
   PatientInsurance: (t) => ({ patient: { tenantId: t } }),
   ClaimSettlement: (t) => ({ claim: { tenantId: t } }),
   BillItem: (t) => ({ bill: { tenantId: t } }),
-  PaymentAllocation: (t) => ({ payment: { tenantId: t } }),
   SampleResult: (t) => ({ sample: { tenantId: t } }),
   LabResult: (t) => ({ sample: { tenantId: t } }),
   InsuranceClaimItem: (t) => ({ claim: { tenantId: t } }),
@@ -197,7 +196,6 @@ export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
   Bill: { patientId: 'Patient', encounterId: 'Encounter', hospitalId: 'Hospital', branchId: 'Branch', tariffId: 'Tariff', createdById: 'User' },
   BillItem: { billId: 'Bill', chargeMasterId: 'ChargeMaster' },
   Payment: { billId: 'Bill', patientId: 'Patient', receivedById: 'User' },
-  PaymentAllocation: { paymentId: 'Payment' },
   Refund: { paymentId: 'Payment', refundedById: 'User' },
   PatientInsurance: { patientId: 'Patient', providerId: 'InsuranceProvider', tpaId: 'Tpa' },
   Claim: { billId: 'Bill', providerId: 'InsuranceProvider', tpaId: 'Tpa' },
@@ -229,7 +227,6 @@ export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
   Attendance: { employeeId: 'Employee' },
   LeaveRequest: { employeeId: 'Employee', approvedById: 'User' },
   Payslip: { employeeId: 'Employee', payrollPeriodId: 'PayrollPeriod' },
-  SalaryStructure: { employeeId: 'Employee' },
   ChartOfAccount: { parentAccountId: 'ChartOfAccount' },
   Journal: { createdById: 'User' },
   JournalLine: { journalId: 'Journal', accountId: 'ChartOfAccount' },
@@ -239,6 +236,151 @@ export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
   SecurityEvent: { userId: 'User' },
   TelemedicineSession: { tenantId: 'Tenant', appointmentId: 'Appointment', encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
   IncidentNotification: { incidentId: 'SecurityIncident' },
+};
+
+export const MODEL_RELATION_TARGETS: Record<string, Record<string, string>> = {
+  Tenant: { hospitals: 'Hospital', users: 'User', roles: 'Role', auditLogs: 'AuditLog', systemSettings: 'SystemSetting', entitlements: 'TenantEntitlement', telemedicineSessions: 'TelemedicineSession' },
+  Hospital: { tenant: 'Tenant', branches: 'Branch', settings: 'HospitalSetting', tariffs: 'Tariff', bills: 'Bill', enterprise: 'Enterprise' },
+  Branch: { hospital: 'Hospital', departments: 'Department', staff: 'Staff', doctors: 'Doctor', Appointment: 'Appointment', Queue: 'Queue', Encounter: 'Encounter', wards: 'Ward', bills: 'Bill', operatingTheatres: 'OperatingTheatre', purchaseRequests: 'PurchaseRequest', housekeepingTasks: 'HousekeepingTask', schedules: 'DoctorSchedule' },
+  Department: { branch: 'Branch', staff: 'Staff', doctors: 'Doctor', Appointment: 'Appointment', Queue: 'Queue', Encounter: 'Encounter', admissions: 'Admission', wards: 'Ward', purchaseRequests: 'PurchaseRequest', Employee: 'Employee', referrals: 'EncounterReferral' },
+  User: { tenant: 'Tenant', roles: 'UserRole', staffRecord: 'Staff', doctorRecord: 'Doctor', sessions: 'Session', PatientAllergy: 'PatientAllergy', PatientAlert: 'PatientAlert', EncounterNote: 'EncounterNote', VitalRecord: 'VitalRecord', bedAllocations: 'BedAllocation', bedReleases: 'BedAllocation', bedReservations: 'BedReservation', careTeamMembers: 'CareTeamMember', nurseAssignments: 'NurseAssignment', nursingAssessments: 'NursingAssessment', nursingNotes: 'NursingNote', intakeOutputRecords: 'IntakeOutputRecord', carePlans: 'CarePlan', medicationAdministrations: 'MedicationAdministration', transfersRequested: 'Transfer', transfersApproved: 'Transfer', dischargePlans: 'DischargePlan', dischargeSummaries: 'DischargeSummary', samplesCollected: 'LabSample', resultsEntered: 'LabResult', resultsVerified: 'LabResult', criticalAcks: 'CriticalResultAcknowledgment', studiesPerformed: 'RadiologyStudy', radiologyReports: 'RadiologyReport', radiologyVerifs: 'RadiologyReport', radiologyImagesUploaded: 'RadiologyImage', dispensingsDone: 'PharmacyDispensing', ledgerEntries: 'InventoryLedger', goodsReceived: 'GoodsReceipt', billsCreated: 'Bill', paymentsReceived: 'Payment', refundsProcessed: 'Refund', claimSettlements: 'ClaimSettlement', triageAssessments: 'TriageAssessment', emergencyResuscitations: 'EmergencyResuscitationEvent', surgicalTeams: 'SurgicalTeam', icuFlowsheets: 'ICUFlowsheet', prRequested: 'PurchaseRequest', poCreated: 'PurchaseOrder', bloodCollections: 'BloodDonation', bloodIssues: 'BloodIssue', sterilizationCycles: 'SterilizationCycle', housekeepingTasks: 'HousekeepingTask', ambulanceTripsDriven: 'AmbulanceTrip', employeeProfile: 'Employee', approvedLeaves: 'LeaveRequest', createdJournals: 'Journal', assignedMaintenance: 'MaintenanceTask', securityEvents: 'SecurityEvent', uploadedPatientDocs: 'PatientDocument', deletedPatientDocs: 'PatientDocument' },
+  Session: { user: 'User' },
+  Role: { tenant: 'Tenant', permissions: 'RolePermission', users: 'UserRole' },
+  Permission: { roles: 'RolePermission' },
+  RolePermission: { role: 'Role', permission: 'Permission' },
+  UserRole: { user: 'User', role: 'Role' },
+  Staff: { user: 'User', branch: 'Branch', department: 'Department', doctor: 'Doctor' },
+  Doctor: { user: 'User', staff: 'Staff', branch: 'Branch', department: 'Department', Appointment: 'Appointment', Queue: 'Queue', Encounter: 'Encounter', Prescription: 'Prescription', InvestigationOrder: 'InvestigationOrder', FollowUp: 'FollowUp', admissionsAdmitting: 'Admission', admissionsAttending: 'Admission', doctorRounds: 'DoctorRound', clinicalProcedures: 'ClinicalProcedure', inpatientOrders: 'InpatientOrder', medicationOrders: 'MedicationOrder', surgeryRequests: 'SurgeryRequest', otProcedureNotes: 'OTProcedureNote', dietOrders: 'DietOrder', schedules: 'DoctorSchedule', issuedCertificates: 'MedicalCertificate', incomingReferrals: 'EncounterReferral', telemedicineSessions: 'TelemedicineSession' },
+  SystemSetting: { tenant: 'Tenant' },
+  HospitalSetting: { hospital: 'Hospital' },
+  AuditLog: { tenant: 'Tenant' },
+  TenantEntitlement: { tenant: 'Tenant' },
+  Patient: { identifiers: 'PatientIdentifier', emergencyContacts: 'EmergencyContact', allergies: 'PatientAllergy', alerts: 'PatientAlert', appointments: 'Appointment', encounters: 'Encounter', prescriptions: 'Prescription', investigationOrders: 'InvestigationOrder', queues: 'Queue', telemedicineSessions: 'TelemedicineSession', FollowUp: 'FollowUp', consents: 'PatientConsent', documents: 'PatientDocument', certificates: 'MedicalCertificate', admissions: 'Admission', bedReservations: 'BedReservation', labSamples: 'LabSample', criticalResults: 'CriticalResult', radiologyStudies: 'RadiologyStudy', dispensings: 'PharmacyDispensing', bills: 'Bill', payments: 'Payment', patientInsurances: 'PatientInsurance', surgeryRequests: 'SurgeryRequest', implantRecords: 'ImplantRecord', bloodIssues: 'BloodIssue', dietOrders: 'DietOrder', ambulanceTrips: 'AmbulanceTrip', feedbacks: 'PatientFeedback' },
+  PatientIdentifier: { patient: 'Patient' },
+  EmergencyContact: { patient: 'Patient' },
+  PatientAllergy: { patient: 'Patient', recordedBy: 'User' },
+  PatientAlert: { patient: 'Patient', recordedBy: 'User' },
+  Appointment: { patient: 'Patient', doctor: 'Doctor', department: 'Department', branch: 'Branch', encounters: 'Encounter', queues: 'Queue', telemedicineSession: 'TelemedicineSession' },
+  Queue: { patient: 'Patient', appointment: 'Appointment', doctor: 'Doctor', department: 'Department', branch: 'Branch' },
+  Encounter: { patient: 'Patient', doctor: 'Doctor', department: 'Department', branch: 'Branch', appointment: 'Appointment', vitals: 'VitalRecord', notes: 'EncounterNote', clinicalHistory: 'ClinicalHistory', examinations: 'ClinicalExamination', diagnoses: 'EncounterDiagnosis', prescriptions: 'Prescription', investigations: 'InvestigationOrder', followUps: 'FollowUp', admission: 'Admission', careTeam: 'CareTeam', bills: 'Bill', triageAssessment: 'TriageAssessment', emergencyResuscitations: 'EmergencyResuscitationEvent', surgeryRequests: 'SurgeryRequest', icuFlowsheets: 'ICUFlowsheet', bloodIssues: 'BloodIssue', dietOrders: 'DietOrder', ambulanceTrips: 'AmbulanceTrip', feedbacks: 'PatientFeedback', referrals: 'EncounterReferral', certificates: 'MedicalCertificate', telemedicineSession: 'TelemedicineSession' },
+  EncounterNote: { encounter: 'Encounter', author: 'User' },
+  ClinicalHistory: { encounter: 'Encounter' },
+  VitalRecord: { encounter: 'Encounter', recordedBy: 'User' },
+  ClinicalExamination: { encounter: 'Encounter' },
+  EncounterDiagnosis: { encounter: 'Encounter' },
+  Prescription: { patient: 'Patient', encounter: 'Encounter', doctor: 'Doctor', items: 'PrescriptionItem', dispensings: 'PharmacyDispensing' },
+  MedicationReference: { items: 'PrescriptionItem' },
+  PrescriptionItem: { prescription: 'Prescription', medication: 'MedicationReference' },
+  InvestigationOrder: { patient: 'Patient', encounter: 'Encounter', doctor: 'Doctor', items: 'InvestigationOrderItem' },
+  InvestigationOrderItem: { order: 'InvestigationOrder', service: 'DiagnosticService', labSample: 'LabSample', radiologyStudy: 'RadiologyStudy', criticalResults: 'CriticalResult' },
+  FollowUp: { encounter: 'Encounter', patient: 'Patient', doctor: 'Doctor' },
+  DoctorSchedule: { doctor: 'Doctor', branch: 'Branch' },
+  PatientConsent: { patient: 'Patient' },
+  PatientDocument: { patient: 'Patient', uploadedBy: 'User', deletedBy: 'User' },
+  EncounterReferral: { encounter: 'Encounter', toDepartment: 'Department', toDoctor: 'Doctor' },
+  MedicalCertificate: { encounter: 'Encounter', patient: 'Patient', doctor: 'Doctor' },
+  Admission: { patient: 'Patient', encounter: 'Encounter', department: 'Department', admittingDoctor: 'Doctor', attendingDoctor: 'Doctor', bedAllocations: 'BedAllocation', transfers: 'Transfer', nursingAssessments: 'NursingAssessment', nursingNotes: 'NursingNote', doctorRounds: 'DoctorRound', carePlans: 'CarePlan', inpatientOrders: 'InpatientOrder', medicationOrders: 'MedicationOrder', intakeOutputs: 'IntakeOutputRecord', procedures: 'ClinicalProcedure', dischargePlan: 'DischargePlan', dischargeSummary: 'DischargeSummary' },
+  Ward: { branch: 'Branch', department: 'Department', rooms: 'Room', beds: 'Bed' },
+  Room: { ward: 'Ward', beds: 'Bed' },
+  Bed: { ward: 'Ward', room: 'Room', allocations: 'BedAllocation', reservations: 'BedReservation', transfersFrom: 'Transfer', transfersTo: 'Transfer' },
+  BedAllocation: { admission: 'Admission', bed: 'Bed', allocatedBy: 'User', releasedBy: 'User' },
+  BedReservation: { bed: 'Bed', patient: 'Patient', reservedBy: 'User' },
+  CareTeam: { encounter: 'Encounter', members: 'CareTeamMember' },
+  CareTeamMember: { careTeam: 'CareTeam', user: 'User' },
+  NurseAssignment: { nurse: 'User' },
+  NursingAssessment: { admission: 'Admission', nurse: 'User' },
+  NursingNote: { admission: 'Admission', nurse: 'User' },
+  IntakeOutputRecord: { admission: 'Admission', recordedBy: 'User' },
+  CarePlan: { admission: 'Admission', assignedTo: 'User', items: 'CarePlanItem' },
+  CarePlanItem: { carePlan: 'CarePlan' },
+  DoctorRound: { admission: 'Admission', doctor: 'Doctor' },
+  ClinicalProcedure: { admission: 'Admission', doctor: 'Doctor' },
+  InpatientOrder: { admission: 'Admission', doctor: 'Doctor', items: 'InpatientOrderItem' },
+  InpatientOrderItem: { order: 'InpatientOrder' },
+  MedicationOrder: { admission: 'Admission', doctor: 'Doctor', administrations: 'MedicationAdministration' },
+  MedicationAdministration: { order: 'MedicationOrder', nurse: 'User' },
+  Transfer: { admission: 'Admission', fromBed: 'Bed', toBed: 'Bed', requestedBy: 'User', approvedBy: 'User' },
+  DischargePlan: { admission: 'Admission', plannedBy: 'User' },
+  DischargeSummary: { admission: 'Admission', completedBy: 'User' },
+  DiagnosticCategory: { services: 'DiagnosticService' },
+  DiagnosticService: { category: 'DiagnosticCategory', specimenType: 'SpecimenType', panels: 'DiagnosticPanel', orderItems: 'InvestigationOrderItem' },
+  DiagnosticPanel: { service: 'DiagnosticService', parameter: 'DiagnosticParameter' },
+  DiagnosticParameter: { panels: 'DiagnosticPanel', ranges: 'DiagnosticParameterRange', results: 'LabResult' },
+  DiagnosticParameterRange: { parameter: 'DiagnosticParameter' },
+  SpecimenType: { services: 'DiagnosticService', samples: 'LabSample' },
+  LabSample: { orderItem: 'InvestigationOrderItem', patient: 'Patient', specimenType: 'SpecimenType', collectedBy: 'User', results: 'LabResult' },
+  LabResult: { sample: 'LabSample', parameter: 'DiagnosticParameter', enteredBy: 'User', verifiedBy: 'User' },
+  CriticalResult: { patient: 'Patient', orderItem: 'InvestigationOrderItem', acknowledgments: 'CriticalResultAcknowledgment' },
+  CriticalResultAcknowledgment: { criticalResult: 'CriticalResult', acknowledgedBy: 'User' },
+  RadiologyStudy: { orderItem: 'InvestigationOrderItem', patient: 'Patient', technician: 'User', report: 'RadiologyReport', images: 'RadiologyImage' },
+  RadiologyReport: { study: 'RadiologyStudy', reportedBy: 'User', verifiedBy: 'User' },
+  RadiologyImage: { study: 'RadiologyStudy', uploadedBy: 'User' },
+  ProductCategory: { products: 'Product' },
+  GenericMedicine: { products: 'Product' },
+  Unit: { products: 'Product' },
+  Supplier: { receipts: 'GoodsReceipt', batches: 'InventoryBatch', PurchaseOrder: 'PurchaseOrder' },
+  Product: { category: 'ProductCategory', generic: 'GenericMedicine', unit: 'Unit', batches: 'InventoryBatch', receiptItems: 'GoodsReceiptItem', dispensingItems: 'PharmacyDispensingItem', ledgerEntries: 'InventoryLedger', prItems: 'PurchaseRequestItem', poItems: 'PurchaseOrderItem' },
+  InventoryLocation: { batches: 'InventoryBatch', ledgerEntries: 'InventoryLedger', dispensings: 'PharmacyDispensing' },
+  InventoryBatch: { product: 'Product', location: 'InventoryLocation', supplier: 'Supplier', ledgerEntries: 'InventoryLedger', dispensingItems: 'PharmacyDispensingItem' },
+  InventoryLedger: { product: 'Product', batch: 'InventoryBatch', location: 'InventoryLocation', user: 'User' },
+  GoodsReceipt: { supplier: 'Supplier', receivedBy: 'User', items: 'GoodsReceiptItem' },
+  GoodsReceiptItem: { receipt: 'GoodsReceipt', product: 'Product' },
+  PharmacyDispensing: { location: 'InventoryLocation', prescription: 'Prescription', patient: 'Patient', dispensedBy: 'User', items: 'PharmacyDispensingItem' },
+  PharmacyDispensingItem: { dispensing: 'PharmacyDispensing', product: 'Product', batch: 'InventoryBatch' },
+  ChargeMaster: { tariffItems: 'TariffItem', billItems: 'BillItem' },
+  Tariff: { hospital: 'Hospital', items: 'TariffItem', bills: 'Bill' },
+  TariffItem: { tariff: 'Tariff', chargeMaster: 'ChargeMaster' },
+  Bill: { patient: 'Patient', encounter: 'Encounter', hospital: 'Hospital', branch: 'Branch', tariff: 'Tariff', createdBy: 'User', items: 'BillItem', payments: 'Payment', claims: 'Claim' },
+  BillItem: { bill: 'Bill', chargeMaster: 'ChargeMaster' },
+  Payment: { bill: 'Bill', patient: 'Patient', receivedBy: 'User', refunds: 'Refund' },
+  Refund: { payment: 'Payment', refundedBy: 'User' },
+  InsuranceProvider: { patientInsurances: 'PatientInsurance', claims: 'Claim' },
+  Tpa: { patientInsurances: 'PatientInsurance', claims: 'Claim' },
+  PatientInsurance: { patient: 'Patient', provider: 'InsuranceProvider', tpa: 'Tpa' },
+  Claim: { bill: 'Bill', provider: 'InsuranceProvider', tpa: 'Tpa', settlements: 'ClaimSettlement' },
+  ClaimSettlement: { claim: 'Claim', recordedBy: 'User' },
+  TriageAssessment: { encounter: 'Encounter', triageNurse: 'User' },
+  EmergencyResuscitationEvent: { encounter: 'Encounter', recordedBy: 'User' },
+  OperatingTheatre: { branch: 'Branch', schedules: 'SurgerySchedule' },
+  SurgeryRequest: { patient: 'Patient', encounter: 'Encounter', requestedBy: 'Doctor', schedules: 'SurgerySchedule' },
+  SurgerySchedule: { request: 'SurgeryRequest', ot: 'OperatingTheatre', team: 'SurgicalTeam', notes: 'OTProcedureNote', implants: 'ImplantRecord' },
+  SurgicalTeam: { schedule: 'SurgerySchedule', user: 'User' },
+  OTProcedureNote: { schedule: 'SurgerySchedule', author: 'Doctor' },
+  ImplantRecord: { schedule: 'SurgerySchedule', patient: 'Patient' },
+  ICUFlowsheet: { encounter: 'Encounter', recordedBy: 'User' },
+  PurchaseRequest: { branch: 'Branch', department: 'Department', requestedBy: 'User', items: 'PurchaseRequestItem', purchaseOrders: 'PurchaseOrder' },
+  PurchaseRequestItem: { request: 'PurchaseRequest', product: 'Product' },
+  PurchaseOrder: { supplier: 'Supplier', request: 'PurchaseRequest', createdBy: 'User', items: 'PurchaseOrderItem' },
+  PurchaseOrderItem: { po: 'PurchaseOrder', product: 'Product' },
+  Donor: { donations: 'BloodDonation' },
+  BloodDonation: { donor: 'Donor', collectedBy: 'User', components: 'BloodComponent' },
+  BloodComponent: { donation: 'BloodDonation', issues: 'BloodIssue' },
+  BloodIssue: { component: 'BloodComponent', patient: 'Patient', encounter: 'Encounter', issuedBy: 'User' },
+  SterilizationCycle: { operator: 'User' },
+  DietType: { orders: 'DietOrder' },
+  DietOrder: { patient: 'Patient', encounter: 'Encounter', dietType: 'DietType', doctor: 'Doctor' },
+  HousekeepingTask: { branch: 'Branch', assignedTo: 'User' },
+  Ambulance: { trips: 'AmbulanceTrip' },
+  AmbulanceTrip: { ambulance: 'Ambulance', patient: 'Patient', encounter: 'Encounter', driver: 'User' },
+  Enterprise: { subscriptions: 'Subscription', hospitals: 'Hospital' },
+  Subscription: { enterprise: 'Enterprise', entitlements: 'FeatureEntitlement' },
+  FeatureEntitlement: { subscription: 'Subscription' },
+  Employee: { user: 'User', department: 'Department', manager: 'Employee', directReports: 'Employee', credentials: 'EmployeeCredential', attendances: 'Attendance', leaveRequests: 'LeaveRequest', payslips: 'Payslip', assignedAssets: 'Asset' },
+  EmployeeCredential: { employee: 'Employee' },
+  Attendance: { employee: 'Employee' },
+  LeaveRequest: { employee: 'Employee', approvedBy: 'User' },
+  Payslip: { employee: 'Employee', payrollPeriod: 'PayrollPeriod' },
+  PayrollPeriod: { payslips: 'Payslip' },
+  ChartOfAccount: { parent: 'ChartOfAccount', children: 'ChartOfAccount', journalLines: 'JournalLine' },
+  Journal: { createdBy: 'User', lines: 'JournalLine' },
+  JournalLine: { journal: 'Journal', account: 'ChartOfAccount' },
+  Asset: { assignedTo: 'Employee', maintenanceTasks: 'MaintenanceTask' },
+  MaintenanceTask: { asset: 'Asset', assignedTo: 'User' },
+  PatientFeedback: { patient: 'Patient', encounter: 'Encounter' },
+  SecurityEvent: { user: 'User' },
+  TelemedicineSession: { tenant: 'Tenant', appointment: 'Appointment', encounter: 'Encounter', patient: 'Patient', doctor: 'Doctor' },
+  SecurityIncident: { notifications: 'IncidentNotification' },
+  IncidentNotification: { incident: 'SecurityIncident' },
 };
 
 const RELATION_FIELD_TO_MODEL: Record<string, string> = {
@@ -443,8 +585,14 @@ async function validateScalarForeignKeys(
   ownedCache?: Set<string>
 ) {
   if (!obj || typeof obj !== 'object') return;
-  const modelPolicies = MODEL_FK_POLICIES[model];
-  if (!modelPolicies) return;
+  const SCALAR_ONLY_FK_POLICIES: Record<string, Record<string, string>> = {
+    SalaryStructure: { employeeId: 'Employee' },
+  };
+  const modelPolicies = {
+    ...(MODEL_FK_POLICIES[model] || {}),
+    ...(SCALAR_ONLY_FK_POLICIES[model] || {}),
+  };
+  if (Object.keys(modelPolicies).length === 0) return;
 
   for (const [fk, targetModel] of Object.entries(modelPolicies)) {
     const val = obj[fk];
@@ -465,16 +613,8 @@ async function validateScalarForeignKeys(
 }
 
 function resolveRelationTargetModel(parentModel: string, relKey: string): string | undefined {
-  if (parentModel === 'InpatientOrderItem' && relKey === 'order') return 'InpatientOrder';
-  if (parentModel === 'MedicationAdministration' && relKey === 'order') return 'MedicationOrder';
-  if ((parentModel === 'PurchaseRequestItem' || parentModel === 'PurchaseOrder') && relKey === 'request') {
-    return 'PurchaseRequest';
-  }
-  if (parentModel === 'DiagnosticService' && relKey === 'category') return 'DiagnosticCategory';
-  if ((parentModel === 'CarePlan' || parentModel === 'HousekeepingTask' || parentModel === 'MaintenanceTask') && relKey === 'assignedTo') {
-    return 'User';
-  }
-  if (parentModel === 'Asset' && relKey === 'assignedTo') return 'Employee';
+  const perModelTarget = MODEL_RELATION_TARGETS[parentModel]?.[relKey];
+  if (perModelTarget) return perModelTarget;
   return RELATION_FIELD_TO_MODEL[relKey];
 }
 
@@ -504,9 +644,27 @@ async function validateNestedRelations(
   for (const [key, val] of Object.entries(obj)) {
     if (!val || typeof val !== 'object') continue;
     const targetModel = resolveRelationTargetModel(currentModel, key);
+    const rel = val as any;
+    const isNestedRelationOp =
+      'connect' in rel ||
+      'connectOrCreate' in rel ||
+      'create' in rel ||
+      'createMany' in rel ||
+      'update' in rel ||
+      'updateMany' in rel ||
+      'upsert' in rel ||
+      'delete' in rel ||
+      'deleteMany' in rel ||
+      'set' in rel ||
+      'disconnect' in rel;
+
+    if (isNestedRelationOp && !targetModel) {
+      throw new TenantViolationError(
+        `Unmapped nested relation "${currentModel}.${key}" blocked by tenant isolation policy.`
+      );
+    }
 
     if (targetModel && !GLOBAL_OR_PLATFORM_MODELS.has(targetModel)) {
-      const rel = val as any;
       if (rel.connect) {
         const targets = Array.isArray(rel.connect) ? rel.connect : [rel.connect];
         for (const t of targets) {
@@ -534,6 +692,14 @@ async function validateNestedRelations(
             }
           }
           if (item.create) {
+            if (typeof item.create.tenantId === 'string' && item.create.tenantId !== tenantId) {
+              throw new TenantViolationError(
+                `Cross-tenant nested connectOrCreate blocked: attempted to create ${targetModel} for foreign tenant "${item.create.tenantId}"`
+              );
+            }
+            if (MODEL_FK_POLICIES[targetModel]?.tenantId === 'Tenant') {
+              item.create.tenantId = tenantId;
+            }
             await validateNestedRelations(item.create, tenantId, basePrisma, targetModel, ownedCache);
           }
         }
@@ -643,15 +809,36 @@ async function validateNestedRelations(
         }
       }
       if (rel.create) {
-        await validateNestedRelations(rel.create, tenantId, basePrisma, targetModel, ownedCache);
+        const items = Array.isArray(rel.create) ? rel.create : [rel.create];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          if (typeof item.tenantId === 'string' && item.tenantId !== tenantId) {
+            throw new TenantViolationError(
+              `Cross-tenant nested create blocked: attempted to create ${targetModel} for foreign tenant "${item.tenantId}"`
+            );
+          }
+          if (MODEL_FK_POLICIES[targetModel]?.tenantId === 'Tenant') {
+            item.tenantId = tenantId;
+          }
+          await validateNestedRelations(item, tenantId, basePrisma, targetModel, ownedCache);
+        }
       }
       if (rel.createMany?.data) {
-        await validateNestedRelations(rel.createMany.data, tenantId, basePrisma, targetModel, ownedCache);
-      }
-    } else if ((val as any).create || (val as any).createMany) {
-      if ((val as any).create) await validateNestedRelations((val as any).create, tenantId, basePrisma, currentModel, ownedCache);
-      if ((val as any).createMany?.data) {
-        await validateNestedRelations((val as any).createMany.data, tenantId, basePrisma, currentModel, ownedCache);
+        const items = Array.isArray(rel.createMany.data)
+          ? rel.createMany.data
+          : [rel.createMany.data];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          if (typeof item.tenantId === 'string' && item.tenantId !== tenantId) {
+            throw new TenantViolationError(
+              `Cross-tenant nested createMany blocked: attempted to create ${targetModel} for foreign tenant "${item.tenantId}"`
+            );
+          }
+          if (MODEL_FK_POLICIES[targetModel]?.tenantId === 'Tenant') {
+            item.tenantId = tenantId;
+          }
+          await validateNestedRelations(item, tenantId, basePrisma, targetModel, ownedCache);
+        }
       }
     }
   }
