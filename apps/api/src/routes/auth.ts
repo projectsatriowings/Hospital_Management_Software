@@ -211,9 +211,24 @@ router.post('/login', async (req, res, next) => {
 router.post('/refresh', async (req, res, next) => {
   try {
     const cookieRefresh = getCookieValue(req.headers.cookie, 'hms_refresh_token');
-    if (cookieRefresh && req.headers.origin && !isTrustedOrigin(req.headers.origin)) {
-      clearSessionCookies(res);
-      throw AppError.forbidden('Untrusted origin for session refresh.', 'CSRF_FAILED');
+    if (cookieRefresh) {
+      const requestedWith = req.headers['x-requested-with'];
+      const origin = req.headers.origin as string | undefined;
+      const referer = req.headers.referer as string | undefined;
+      const sourceOrigin = origin || referer;
+
+      if (requestedWith !== 'XMLHttpRequest') {
+        clearSessionCookies(res);
+        throw AppError.forbidden('Missing required CSRF header for session refresh.', 'CSRF_FAILED');
+      }
+      if (sourceOrigin && !isTrustedOrigin(sourceOrigin)) {
+        clearSessionCookies(res);
+        throw AppError.forbidden('Untrusted origin for session refresh.', 'CSRF_FAILED');
+      }
+      if (!sourceOrigin && process.env.NODE_ENV === 'production') {
+        clearSessionCookies(res);
+        throw AppError.forbidden('Origin header required for session refresh.', 'CSRF_FAILED');
+      }
     }
     const rawRefresh = req.body?.refreshToken || cookieRefresh;
     const { refreshToken } = RefreshTokenInputSchema.parse({ refreshToken: rawRefresh });

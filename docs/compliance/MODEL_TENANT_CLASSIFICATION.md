@@ -48,4 +48,12 @@ All child models without a direct `tenantId` column are scoped at the database q
 
 ## 4. Direct Tenant-Owned Models
 
-All remaining models in `schema.prisma` (`Patient`, `Hospital`, `User`, `Role`, `Appointment`, `Queue`, `Encounter`, `Prescription`, `InvestigationOrder`, `LabSample`, `CriticalResult`, `RadiologyStudy`, `Admission`, `Ward`, `Product`, `InventoryBatch`, `PharmacyDispensing`, `Bill`, `Payment`, `Tariff`, `Claim`, `Employee`, `Journal`, `ChartOfAccount`, `AuditLog`, `SecurityEvent`, `PrivacyNotice`, `DataProcessingPurpose`, `DataPrincipalRequest`, `DataExportJob`, `DataRetentionPolicy`, `RetentionExecutionLog`, `DataProcessingAgreement`, etc.) carry a direct `tenantId` column and are strictly scoped to `{ tenantId }` on every Prisma operation.
+All remaining models in `schema.prisma` carry a direct `tenantId` column and are strictly scoped to `{ tenantId }` on every Prisma operation:
+
+- **Core Org, Auth, Entitlements & Config:** `Hospital`, `User`, `Role`, `SystemSetting`, `TenantEntitlement`, `SystemConfiguration`, `Integration`.
+- **Patients, Consent, Documents & Scheduling:** `Patient`, `DoctorSchedule`, `Appointment`, `Queue`, `PatientConsent`, `PatientDocument`, `MedicalCertificate`, `PatientFeedback`, `TelemedicineSession`.
+- **Clinical & Diagnostics:** `Encounter`, `Prescription`, `DiagnosticCategory`, `DiagnosticService`, `DiagnosticParameter`, `SpecimenType`, `InvestigationOrder`, `LabSample`, `CriticalResult`, `RadiologyStudy`, `RadiologyImage`.
+- **IPD, Wards, OT, Blood Bank & Support Services:** `Ward`, `Admission`, `OperatingTheatre`, `SurgeryRequest`, `Donor`, `SterilizationCycle`, `DietType`, `HousekeepingTask`, `Ambulance`, `AmbulanceTrip`.
+- **Pharmacy, Inventory & Procurement:** `ProductCategory`, `GenericMedicine`, `Unit`, `Supplier`, `Product`, `InventoryLocation`, `InventoryBatch`, `InventoryLedger`, `GoodsReceipt`, `PharmacyDispensing`, `PurchaseRequest`, `PurchaseOrder`.
+- **Billing, Insurance, Finance, HR & Assets:** `ChargeMaster`, `Bill`, `Payment`, `Refund`, `Tariff`, `InsuranceProvider`, `Tpa`, `Claim`, `Employee`, `PayrollPeriod`, `ChartOfAccount`, `Journal`, `Asset`, `MaintenanceTask`.
+- **Audit, Security & DPDP Privacy Compliance:** `AuditLog`, `SecurityEvent`, `SecurityIncident`, `IncidentNotification`, `PrivacyNotice`, `DataProcessingPurpose`, `DataPrincipalRequest`, `DataExportJob`, `DataRetentionPolicy`, `RetentionExecutionLog`, `DataProcessingAgreement`.

@@ -55,6 +55,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
       'opd',
       'emergency',
       'ipd',
+      'icu',
       'ot',
       'laboratory',
       'radiology',

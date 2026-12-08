@@ -28,7 +28,7 @@ export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
   Session: (t) => ({ user: { tenantId: t } }),
   UserRole: (t) => ({ AND: [{ user: { tenantId: t } }, { role: { tenantId: t } }] }),
   RolePermission: (t) => ({ role: { tenantId: t } }),
-  SalaryStructure: (t) => ({ employee: { tenantId: t } }),
+  SalaryStructure: (t) => ({ employeeId: { in: [] } }), // resolved dynamically in getScopeWhere
   Branch: (t) => ({ hospital: { tenantId: t } }),
   Department: (t) => ({ branch: { hospital: { tenantId: t } } }),
   HospitalSetting: (t) => ({ hospital: { tenantId: t } }),
@@ -111,8 +111,139 @@ export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
 
 export const GLOBAL_OR_UNSCOPED_MODELS = GLOBAL_OR_PLATFORM_MODELS;
 
+/**
+ * Complete schema-derived foreign-key policies per model for every `@relation(fields: [...])`
+ * in `packages/database/prisma/schema.prisma`.
+ */
+export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
+  Hospital: { tenantId: 'Tenant', enterpriseId: 'Enterprise' },
+  Branch: { hospitalId: 'Hospital' },
+  Department: { branchId: 'Branch' },
+  User: { tenantId: 'Tenant' },
+  Session: { userId: 'User' },
+  Role: { tenantId: 'Tenant' },
+  RolePermission: { roleId: 'Role', permissionId: 'Permission' },
+  UserRole: { userId: 'User', roleId: 'Role' },
+  Staff: { userId: 'User', branchId: 'Branch', departmentId: 'Department' },
+  Doctor: { userId: 'User', staffId: 'Staff', branchId: 'Branch', departmentId: 'Department' },
+  SystemSetting: { tenantId: 'Tenant' },
+  HospitalSetting: { hospitalId: 'Hospital' },
+  AuditLog: { tenantId: 'Tenant' },
+  TenantEntitlement: { tenantId: 'Tenant' },
+  PatientIdentifier: { patientId: 'Patient' },
+  EmergencyContact: { patientId: 'Patient' },
+  PatientAllergy: { patientId: 'Patient', recordedById: 'User' },
+  PatientAlert: { patientId: 'Patient', recordedById: 'User' },
+  Appointment: { patientId: 'Patient', doctorId: 'Doctor', departmentId: 'Department', branchId: 'Branch' },
+  Queue: { patientId: 'Patient', appointmentId: 'Appointment', doctorId: 'Doctor', departmentId: 'Department', branchId: 'Branch' },
+  Encounter: { patientId: 'Patient', doctorId: 'Doctor', departmentId: 'Department', branchId: 'Branch', appointmentId: 'Appointment' },
+  EncounterNote: { encounterId: 'Encounter', authorId: 'User' },
+  ClinicalHistory: { encounterId: 'Encounter' },
+  VitalRecord: { encounterId: 'Encounter', recordedById: 'User' },
+  ClinicalExamination: { encounterId: 'Encounter' },
+  EncounterDiagnosis: { encounterId: 'Encounter' },
+  Prescription: { patientId: 'Patient', encounterId: 'Encounter', doctorId: 'Doctor' },
+  PrescriptionItem: { prescriptionId: 'Prescription', medicationId: 'MedicationReference' },
+  InvestigationOrder: { patientId: 'Patient', encounterId: 'Encounter', doctorId: 'Doctor' },
+  InvestigationOrderItem: { orderId: 'InvestigationOrder', serviceId: 'DiagnosticService' },
+  FollowUp: { encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
+  DoctorSchedule: { doctorId: 'Doctor', branchId: 'Branch' },
+  PatientConsent: { patientId: 'Patient' },
+  PatientDocument: { patientId: 'Patient', uploadedById: 'User', deletedById: 'User' },
+  EncounterReferral: { encounterId: 'Encounter', toDepartmentId: 'Department', toDoctorId: 'Doctor' },
+  MedicalCertificate: { encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
+  Admission: { patientId: 'Patient', encounterId: 'Encounter', departmentId: 'Department', admittingDocId: 'Doctor', attendingDocId: 'Doctor' },
+  Ward: { branchId: 'Branch', departmentId: 'Department' },
+  Room: { wardId: 'Ward' },
+  Bed: { wardId: 'Ward', roomId: 'Room' },
+  BedAllocation: { admissionId: 'Admission', bedId: 'Bed', allocatedById: 'User', releasedById: 'User' },
+  BedReservation: { bedId: 'Bed', patientId: 'Patient', reservedById: 'User' },
+  CareTeam: { encounterId: 'Encounter' },
+  CareTeamMember: { careTeamId: 'CareTeam', userId: 'User' },
+  NurseAssignment: { nurseId: 'User' },
+  NursingAssessment: { admissionId: 'Admission', nurseId: 'User' },
+  NursingNote: { admissionId: 'Admission', nurseId: 'User' },
+  IntakeOutputRecord: { admissionId: 'Admission', recordedById: 'User' },
+  CarePlan: { admissionId: 'Admission', assignedToId: 'User' },
+  CarePlanItem: { carePlanId: 'CarePlan' },
+  DoctorRound: { admissionId: 'Admission', doctorId: 'Doctor' },
+  ClinicalProcedure: { admissionId: 'Admission', doctorId: 'Doctor' },
+  InpatientOrder: { admissionId: 'Admission', doctorId: 'Doctor' },
+  InpatientOrderItem: { orderId: 'InpatientOrder' },
+  MedicationOrder: { admissionId: 'Admission', doctorId: 'Doctor' },
+  MedicationAdministration: { orderId: 'MedicationOrder', nurseId: 'User' },
+  Transfer: { admissionId: 'Admission', fromBedId: 'Bed', toBedId: 'Bed', requestedById: 'User', approvedById: 'User' },
+  DischargePlan: { admissionId: 'Admission', plannedById: 'User' },
+  DischargeSummary: { admissionId: 'Admission', completedById: 'User' },
+  DiagnosticService: { categoryId: 'DiagnosticCategory', specimenTypeId: 'SpecimenType' },
+  DiagnosticPanel: { serviceId: 'DiagnosticService', parameterId: 'DiagnosticParameter' },
+  DiagnosticParameterRange: { parameterId: 'DiagnosticParameter' },
+  LabSample: { orderItemId: 'InvestigationOrderItem', patientId: 'Patient', specimenTypeId: 'SpecimenType', collectedById: 'User' },
+  LabResult: { sampleId: 'LabSample', parameterId: 'DiagnosticParameter', enteredById: 'User', verifiedById: 'User' },
+  CriticalResult: { patientId: 'Patient', orderItemId: 'InvestigationOrderItem' },
+  CriticalResultAcknowledgment: { criticalResultId: 'CriticalResult', acknowledgedById: 'User' },
+  RadiologyStudy: { orderItemId: 'InvestigationOrderItem', patientId: 'Patient', technicianId: 'User' },
+  RadiologyReport: { studyId: 'RadiologyStudy', reportedById: 'User', verifiedById: 'User' },
+  RadiologyImage: { studyId: 'RadiologyStudy', uploadedById: 'User' },
+  Product: { categoryId: 'ProductCategory', genericId: 'GenericMedicine', unitId: 'Unit' },
+  InventoryBatch: { productId: 'Product', locationId: 'InventoryLocation', supplierId: 'Supplier' },
+  InventoryLedger: { productId: 'Product', batchId: 'InventoryBatch', locationId: 'InventoryLocation', userId: 'User' },
+  GoodsReceipt: { supplierId: 'Supplier', receivedById: 'User' },
+  GoodsReceiptItem: { receiptId: 'GoodsReceipt', productId: 'Product' },
+  PharmacyDispensing: { locationId: 'InventoryLocation', prescriptionId: 'Prescription', patientId: 'Patient', dispensedById: 'User' },
+  PharmacyDispensingItem: { dispensingId: 'PharmacyDispensing', productId: 'Product', batchId: 'InventoryBatch' },
+  Tariff: { hospitalId: 'Hospital' },
+  TariffItem: { tariffId: 'Tariff', chargeMasterId: 'ChargeMaster' },
+  Bill: { patientId: 'Patient', encounterId: 'Encounter', hospitalId: 'Hospital', branchId: 'Branch', tariffId: 'Tariff', createdById: 'User' },
+  BillItem: { billId: 'Bill', chargeMasterId: 'ChargeMaster' },
+  Payment: { billId: 'Bill', patientId: 'Patient', receivedById: 'User' },
+  PaymentAllocation: { paymentId: 'Payment' },
+  Refund: { paymentId: 'Payment', refundedById: 'User' },
+  PatientInsurance: { patientId: 'Patient', providerId: 'InsuranceProvider', tpaId: 'Tpa' },
+  Claim: { billId: 'Bill', providerId: 'InsuranceProvider', tpaId: 'Tpa' },
+  ClaimSettlement: { claimId: 'Claim', recordedById: 'User' },
+  TriageAssessment: { encounterId: 'Encounter', triageNurseId: 'User' },
+  EmergencyResuscitationEvent: { encounterId: 'Encounter', recordedById: 'User' },
+  OperatingTheatre: { branchId: 'Branch' },
+  SurgeryRequest: { patientId: 'Patient', encounterId: 'Encounter', requestedById: 'Doctor' },
+  SurgerySchedule: { requestId: 'SurgeryRequest', otId: 'OperatingTheatre' },
+  SurgicalTeam: { scheduleId: 'SurgerySchedule', userId: 'User' },
+  OTProcedureNote: { scheduleId: 'SurgerySchedule', authorId: 'Doctor' },
+  ImplantRecord: { scheduleId: 'SurgerySchedule', patientId: 'Patient' },
+  ICUFlowsheet: { encounterId: 'Encounter', recordedById: 'User' },
+  PurchaseRequest: { branchId: 'Branch', departmentId: 'Department', requestedById: 'User' },
+  PurchaseRequestItem: { requestId: 'PurchaseRequest', productId: 'Product' },
+  PurchaseOrder: { supplierId: 'Supplier', requestId: 'PurchaseRequest', createdById: 'User' },
+  PurchaseOrderItem: { poId: 'PurchaseOrder', productId: 'Product' },
+  BloodDonation: { donorId: 'Donor', collectedById: 'User' },
+  BloodComponent: { donationId: 'BloodDonation' },
+  BloodIssue: { componentId: 'BloodComponent', patientId: 'Patient', encounterId: 'Encounter', issuedById: 'User' },
+  SterilizationCycle: { operatorId: 'User' },
+  DietOrder: { patientId: 'Patient', encounterId: 'Encounter', dietTypeId: 'DietType', doctorId: 'Doctor' },
+  HousekeepingTask: { branchId: 'Branch', assignedToId: 'User' },
+  AmbulanceTrip: { ambulanceId: 'Ambulance', patientId: 'Patient', encounterId: 'Encounter', driverId: 'User' },
+  Subscription: { enterpriseId: 'Enterprise' },
+  FeatureEntitlement: { subscriptionId: 'Subscription' },
+  Employee: { userId: 'User', departmentId: 'Department', reportingManagerId: 'Employee' },
+  EmployeeCredential: { employeeId: 'Employee' },
+  Attendance: { employeeId: 'Employee' },
+  LeaveRequest: { employeeId: 'Employee', approvedById: 'User' },
+  Payslip: { employeeId: 'Employee', payrollPeriodId: 'PayrollPeriod' },
+  SalaryStructure: { employeeId: 'Employee' },
+  ChartOfAccount: { parentAccountId: 'ChartOfAccount' },
+  Journal: { createdById: 'User' },
+  JournalLine: { journalId: 'Journal', accountId: 'ChartOfAccount' },
+  Asset: { assignedToId: 'Employee' },
+  MaintenanceTask: { assetId: 'Asset', assignedToId: 'User' },
+  PatientFeedback: { patientId: 'Patient', encounterId: 'Encounter' },
+  SecurityEvent: { userId: 'User' },
+  TelemedicineSession: { tenantId: 'Tenant', appointmentId: 'Appointment', encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
+  IncidentNotification: { incidentId: 'SecurityIncident' },
+};
+
 const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   hospital: 'Hospital',
+  enterprise: 'Enterprise',
   branch: 'Branch',
   department: 'Department',
   toDepartment: 'Department',
@@ -125,6 +256,32 @@ const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   toDoctor: 'Doctor',
   admittingDoctor: 'Doctor',
   attendingDoctor: 'Doctor',
+  requestedBy: 'Doctor',
+  author: 'User',
+  recordedBy: 'User',
+  uploadedBy: 'User',
+  deletedBy: 'User',
+  allocatedBy: 'User',
+  releasedBy: 'User',
+  reservedBy: 'User',
+  collectedBy: 'User',
+  enteredBy: 'User',
+  verifiedBy: 'User',
+  acknowledgedBy: 'User',
+  reportedBy: 'User',
+  receivedBy: 'User',
+  dispensedBy: 'User',
+  createdBy: 'User',
+  refundedBy: 'User',
+  approvedBy: 'User',
+  plannedBy: 'User',
+  completedBy: 'User',
+  issuedBy: 'User',
+  triageNurse: 'User',
+  assignedTo: 'User',
+  driver: 'User',
+  operator: 'User',
+  technician: 'User',
   encounter: 'Encounter',
   encounters: 'Encounter',
   appointment: 'Appointment',
@@ -132,10 +289,14 @@ const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   admission: 'Admission',
   admissions: 'Admission',
   bed: 'Bed',
+  fromBed: 'Bed',
+  toBed: 'Bed',
+  room: 'Room',
   ward: 'Ward',
   prescription: 'Prescription',
   prescriptions: 'Prescription',
   order: 'InvestigationOrder',
+  orderItem: 'InvestigationOrderItem',
   bill: 'Bill',
   bills: 'Bill',
   payment: 'Payment',
@@ -143,6 +304,7 @@ const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   user: 'User',
   role: 'Role',
   nurse: 'User',
+  staff: 'Staff',
   study: 'RadiologyStudy',
   sample: 'LabSample',
   criticalResult: 'CriticalResult',
@@ -150,55 +312,38 @@ const RELATION_FIELD_TO_MODEL: Record<string, string> = {
   dispensing: 'PharmacyDispensing',
   tariff: 'Tariff',
   claim: 'Claim',
+  provider: 'InsuranceProvider',
+  tpa: 'Tpa',
   careTeam: 'CareTeam',
   carePlan: 'CarePlan',
   schedule: 'SurgerySchedule',
+  ot: 'OperatingTheatre',
   request: 'SurgeryRequest',
   po: 'PurchaseOrder',
+  supplier: 'Supplier',
+  location: 'InventoryLocation',
+  batch: 'InventoryBatch',
   donor: 'Donor',
+  donation: 'BloodDonation',
+  component: 'BloodComponent',
+  dietType: 'DietType',
+  ambulance: 'Ambulance',
   employee: 'Employee',
+  manager: 'Employee',
+  payrollPeriod: 'PayrollPeriod',
   journal: 'Journal',
   account: 'ChartOfAccount',
+  parent: 'ChartOfAccount',
+  asset: 'Asset',
   product: 'Product',
+  category: 'ProductCategory',
+  generic: 'GenericMedicine',
+  unit: 'Unit',
   service: 'DiagnosticService',
   parameter: 'DiagnosticParameter',
+  specimenType: 'SpecimenType',
   chargeMaster: 'ChargeMaster',
-};
-
-const FK_FIELD_TO_MODEL: Record<string, string> = {
-  hospitalId: 'Hospital',
-  branchId: 'Branch',
-  departmentId: 'Department',
-  patientId: 'Patient',
-  doctorId: 'Doctor',
-  encounterId: 'Encounter',
-  appointmentId: 'Appointment',
-  admissionId: 'Admission',
-  wardId: 'Ward',
-  bedId: 'Bed',
-  prescriptionId: 'Prescription',
-  billId: 'Bill',
-  paymentId: 'Payment',
-  userId: 'User',
-  roleId: 'Role',
-  employeeId: 'Employee',
-  journalId: 'Journal',
-  accountId: 'ChartOfAccount',
-  productId: 'Product',
-  sampleId: 'LabSample',
-  studyId: 'RadiologyStudy',
-  donorId: 'Donor',
-  tariffId: 'Tariff',
-  claimId: 'Claim',
-  chargeMasterId: 'ChargeMaster',
-  careTeamId: 'CareTeam',
-  carePlanId: 'CarePlan',
-  serviceId: 'DiagnosticService',
-  parameterId: 'DiagnosticParameter',
-  criticalResultId: 'CriticalResult',
-  receiptId: 'GoodsReceipt',
-  dispensingId: 'PharmacyDispensing',
-  poId: 'PurchaseOrder',
+  subscription: 'Subscription',
 };
 
 function toDelegateName(model: string): string {
@@ -265,7 +410,6 @@ async function assertRecordOwnedByTenant(
     return;
   }
 
-  // Parent-owned model: handle compound unique keys by resolving id first if needed
   const hasCompoundKey = where && Object.keys(where).some((k) => k.includes('_'));
   if (hasCompoundKey) {
     const rec = await delegate.findUnique({ where, select: { id: true } });
@@ -299,24 +443,39 @@ async function validateScalarForeignKeys(
   ownedCache?: Set<string>
 ) {
   if (!obj || typeof obj !== 'object') return;
-  for (const [fk, targetModel] of Object.entries(FK_FIELD_TO_MODEL)) {
+  const modelPolicies = MODEL_FK_POLICIES[model];
+  if (!modelPolicies) return;
+
+  for (const [fk, targetModel] of Object.entries(modelPolicies)) {
     const val = obj[fk];
     if (typeof val !== 'string' || !val) continue;
-    if (model === 'InvestigationOrderItem' && fk === 'orderId') {
-      await assertRecordOwnedByTenant(basePrisma, 'InvestigationOrder', { id: val }, tenantId, 'foreign key', ownedCache);
+    if (targetModel === 'Tenant') {
+      if (val !== tenantId) {
+        throw new TenantViolationError(
+          `Cross-tenant write blocked: ${model}.${fk} references foreign tenant "${val}"`
+        );
+      }
       continue;
     }
-    await assertRecordOwnedByTenant(basePrisma, targetModel, { id: val }, tenantId, `foreign key (${fk})`, ownedCache);
+    if (GLOBAL_OR_PLATFORM_MODELS.has(targetModel)) {
+      continue;
+    }
+    await assertRecordOwnedByTenant(basePrisma, targetModel, { id: val }, tenantId, `foreign key (${model}.${fk})`, ownedCache);
   }
-  if (model === 'InvestigationOrderItem' && typeof obj.orderId === 'string') {
-    await assertRecordOwnedByTenant(basePrisma, 'InvestigationOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
+}
+
+function resolveRelationTargetModel(parentModel: string, relKey: string): string | undefined {
+  if (parentModel === 'InpatientOrderItem' && relKey === 'order') return 'InpatientOrder';
+  if (parentModel === 'MedicationAdministration' && relKey === 'order') return 'MedicationOrder';
+  if ((parentModel === 'PurchaseRequestItem' || parentModel === 'PurchaseOrder') && relKey === 'request') {
+    return 'PurchaseRequest';
   }
-  if (model === 'InpatientOrderItem' && typeof obj.orderId === 'string') {
-    await assertRecordOwnedByTenant(basePrisma, 'InpatientOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
+  if (parentModel === 'DiagnosticService' && relKey === 'category') return 'DiagnosticCategory';
+  if ((parentModel === 'CarePlan' || parentModel === 'HousekeepingTask' || parentModel === 'MaintenanceTask') && relKey === 'assignedTo') {
+    return 'User';
   }
-  if (model === 'MedicationAdministration' && typeof obj.orderId === 'string') {
-    await assertRecordOwnedByTenant(basePrisma, 'MedicationOrder', { id: obj.orderId }, tenantId, 'foreign key (orderId)', ownedCache);
-  }
+  if (parentModel === 'Asset' && relKey === 'assignedTo') return 'Employee';
+  return RELATION_FIELD_TO_MODEL[relKey];
 }
 
 async function validateNestedRelations(
@@ -344,14 +503,14 @@ async function validateNestedRelations(
 
   for (const [key, val] of Object.entries(obj)) {
     if (!val || typeof val !== 'object') continue;
-    const targetModel = RELATION_FIELD_TO_MODEL[key];
+    const targetModel = resolveRelationTargetModel(currentModel, key);
 
     if (targetModel && !GLOBAL_OR_PLATFORM_MODELS.has(targetModel)) {
       const rel = val as any;
       if (rel.connect) {
         const targets = Array.isArray(rel.connect) ? rel.connect : [rel.connect];
         for (const t of targets) {
-          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested connect');
+          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested connect', ownedCache);
         }
       }
       if (rel.connectOrCreate) {
@@ -368,35 +527,40 @@ async function validateNestedRelations(
                   targetModel,
                   { id: found.id },
                   tenantId,
-                  'nested connectOrCreate'
+                  'nested connectOrCreate',
+                  ownedCache
                 );
               }
             }
           }
           if (item.create) {
-            await validateNestedRelations(item.create, tenantId, basePrisma, targetModel);
+            await validateNestedRelations(item.create, tenantId, basePrisma, targetModel, ownedCache);
           }
         }
       }
       if (rel.set) {
         const targets = Array.isArray(rel.set) ? rel.set : [rel.set];
         for (const t of targets) {
-          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested set');
+          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested set', ownedCache);
         }
       }
       if (rel.disconnect && typeof rel.disconnect === 'object') {
         const targets = Array.isArray(rel.disconnect) ? rel.disconnect : [rel.disconnect];
         for (const t of targets) {
-          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested disconnect');
+          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested disconnect', ownedCache);
         }
       }
       if (rel.update) {
         const items = Array.isArray(rel.update) ? rel.update : [rel.update];
         for (const item of items) {
           if (item?.where) {
-            await assertRecordOwnedByTenant(basePrisma, targetModel, item.where, tenantId, 'nested update');
+            await assertRecordOwnedByTenant(basePrisma, targetModel, item.where, tenantId, 'nested update', ownedCache);
           }
-          await validateNestedRelations(item?.data ?? item, tenantId, basePrisma, targetModel);
+          const payload = item?.data ?? item;
+          if (payload && typeof payload.tenantId === 'string' && payload.tenantId !== tenantId) {
+            throw new TenantViolationError(`Cross-tenant nested update blocked: cannot reassign tenantId on ${targetModel}`);
+          }
+          await validateNestedRelations(payload, tenantId, basePrisma, targetModel, ownedCache);
         }
       }
       if (rel.updateMany) {
@@ -418,21 +582,24 @@ async function validateNestedRelations(
             }
           }
           if (item?.data) {
-            await validateNestedRelations(item.data, tenantId, basePrisma, targetModel);
+            if (typeof item.data.tenantId === 'string' && item.data.tenantId !== tenantId) {
+              throw new TenantViolationError(`Cross-tenant nested updateMany blocked: cannot reassign tenantId on ${targetModel}`);
+            }
+            await validateNestedRelations(item.data, tenantId, basePrisma, targetModel, ownedCache);
           }
         }
       }
       if (rel.delete && typeof rel.delete === 'object') {
         const targets = Array.isArray(rel.delete) ? rel.delete : [rel.delete];
         for (const t of targets) {
-          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested delete');
+          await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested delete', ownedCache);
         }
       }
       if (rel.deleteMany && typeof rel.deleteMany === 'object') {
         const targets = Array.isArray(rel.deleteMany) ? rel.deleteMany : [rel.deleteMany];
         for (const t of targets) {
           if (Object.keys(t).length > 0) {
-            await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested deleteMany');
+            await assertRecordOwnedByTenant(basePrisma, targetModel, t, tenantId, 'nested deleteMany', ownedCache);
           }
         }
       }
@@ -440,20 +607,51 @@ async function validateNestedRelations(
         const items = Array.isArray(rel.upsert) ? rel.upsert : [rel.upsert];
         for (const item of items) {
           if (item?.where) {
-            await assertRecordOwnedByTenant(basePrisma, targetModel, item.where, tenantId, 'nested upsert');
+            const scope = await getScopeWhere(targetModel, tenantId, basePrisma);
+            const delegate = (basePrisma as any)[toDelegateName(targetModel)];
+            if (scope && delegate) {
+              const found = await delegate.findUnique({ where: item.where, select: { id: true } });
+              if (found) {
+                await assertRecordOwnedByTenant(
+                  basePrisma,
+                  targetModel,
+                  { id: found.id },
+                  tenantId,
+                  'nested upsert',
+                  ownedCache
+                );
+              }
+            }
+          }
+          if (item?.create) {
+            await validateNestedRelations(item.create, tenantId, basePrisma, targetModel, ownedCache);
+            if (!PARENT_OWNERSHIP_PATH[targetModel]) {
+              item.create.tenantId = tenantId;
+            }
+          }
+          if (item?.update) {
+            if (typeof item.update.tenantId === 'string' && item.update.tenantId !== tenantId) {
+              throw new TenantViolationError(
+                `Cross-tenant nested upsert blocked: cannot reassign tenantId on ${targetModel}`
+              );
+            }
+            if ('tenantId' in item.update) {
+              delete item.update.tenantId;
+            }
+            await validateNestedRelations(item.update, tenantId, basePrisma, targetModel, ownedCache);
           }
         }
       }
       if (rel.create) {
-        await validateNestedRelations(rel.create, tenantId, basePrisma, targetModel);
+        await validateNestedRelations(rel.create, tenantId, basePrisma, targetModel, ownedCache);
       }
       if (rel.createMany?.data) {
-        await validateNestedRelations(rel.createMany.data, tenantId, basePrisma, targetModel);
+        await validateNestedRelations(rel.createMany.data, tenantId, basePrisma, targetModel, ownedCache);
       }
     } else if ((val as any).create || (val as any).createMany) {
-      if ((val as any).create) await validateNestedRelations((val as any).create, tenantId, basePrisma, currentModel);
+      if ((val as any).create) await validateNestedRelations((val as any).create, tenantId, basePrisma, currentModel, ownedCache);
       if ((val as any).createMany?.data) {
-        await validateNestedRelations((val as any).createMany.data, tenantId, basePrisma, currentModel);
+        await validateNestedRelations((val as any).createMany.data, tenantId, basePrisma, currentModel, ownedCache);
       }
     }
   }
@@ -528,7 +726,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           assertWhereTenantMatches(args.where, tenantId, 'findUniqueOrThrow');
 
           if (PARENT_OWNERSHIP_PATH[model]) {
-            await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'findUniqueOrThrow');
+            await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'findUniqueOrThrow', ownedCache);
             return query(args);
           }
 
@@ -618,8 +816,8 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           if (args.data && 'tenantId' in args.data) {
             delete args.data.tenantId;
           }
-          await validateNestedRelations(args.data, tenantId, basePrisma, model);
-          await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'update');
+          await validateNestedRelations(args.data, tenantId, basePrisma, model, ownedCache);
+          await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'update', ownedCache);
           return query(args);
         },
 
@@ -635,7 +833,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           if (args.data && 'tenantId' in args.data) {
             delete args.data.tenantId;
           }
-          await validateScalarForeignKeys(args.data, tenantId, basePrisma, model);
+          await validateScalarForeignKeys(args.data, tenantId, basePrisma, model, ownedCache);
           args.where = mergeWhere(args.where, scope);
           return query(args);
         },
@@ -644,7 +842,10 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'delete');
-          await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete');
+          await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete', ownedCache);
+          if (typeof args.where?.id === 'string') {
+            ownedCache.delete(`${model}:${args.where.id}`);
+          }
           return query(args);
         },
 
@@ -652,6 +853,9 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'deleteMany');
+          for (const key of ownedCache) {
+            if (key.startsWith(`${model}:`)) ownedCache.delete(key);
+          }
           args.where = mergeWhere(args.where, scope);
           return query(args);
         },
@@ -660,7 +864,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           const scope = await getScopeWhere(model, tenantId, basePrisma);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'upsert');
-          await validateNestedRelations(args.create, tenantId, basePrisma, model);
+          await validateNestedRelations(args.create, tenantId, basePrisma, model, ownedCache);
           if (args.update?.tenantId && args.update.tenantId !== tenantId) {
             throw new TenantViolationError(
               `Cross-tenant upsert blocked: cannot reassign tenantId on ${model}`
@@ -669,7 +873,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           if (args.update && 'tenantId' in args.update) {
             delete args.update.tenantId;
           }
-          await validateNestedRelations(args.update, tenantId, basePrisma, model);
+          await validateNestedRelations(args.update, tenantId, basePrisma, model, ownedCache);
           if (!PARENT_OWNERSHIP_PATH[model]) {
             args.create.tenantId = tenantId;
           }
@@ -691,7 +895,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
               select: { id: true },
             });
             if (existing) {
-              await assertRecordOwnedByTenant(basePrisma, model, { id: existing.id }, tenantId, 'upsert');
+              await assertRecordOwnedByTenant(basePrisma, model, { id: existing.id }, tenantId, 'upsert', ownedCache);
             }
           }
           return query(args);

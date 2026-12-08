@@ -119,6 +119,22 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     events: { emits: ['admission.created', 'bed.allocated', 'discharge.completed'] },
   },
 
+  icu: {
+    id: 'icu',
+    name: 'Intensive Care Unit (ICU)',
+    description: 'Critical care flowsheets, SOFA scoring, ventilator monitoring, and critical alarms',
+    kind: 'clinical',
+    requires: ['ipd'],
+    integratesWith: ['ipd', 'emergency', 'laboratory'],
+    permissions: [
+      { code: 'icu.read', name: 'View ICU Flowsheets', category: 'icu' },
+      { code: 'icu.create', name: 'Record ICU Flowsheets', category: 'icu' },
+    ],
+    nav: [],
+    web: { routes: ['/ipd/icu'] },
+    events: { emits: ['icu.flowsheet.recorded', 'icu.alarm.triggered'] },
+  },
+
   ot: {
     id: 'ot',
     name: 'Operating Theatre (OT)',

@@ -64,8 +64,8 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
       directDeptCount,
       billAgg,
     ] = await Promise.all([
-      prisma.bed.count(),
-      prisma.bed.count({ where: { status: 'OCCUPIED' } }),
+      prisma.bed.count({ where: { ward: { tenantId } } }),
+      prisma.bed.count({ where: { ward: { tenantId }, status: 'OCCUPIED' } }),
       prisma.admission.count({ where: { tenantId, status: 'ADMITTED' } }),
       prisma.branch.count({ where: { hospital: { tenantId }, isActive: true } }),
       prisma.department.count({ where: { branch: { hospital: { tenantId } }, isActive: true } }),
@@ -115,8 +115,8 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
     ] = await Promise.all([
       prisma.encounter.count({ where: { tenantId, type: 'OPD', createdAt: { gte: today } } }),
       prisma.pharmacyDispensing.count({ where: { tenantId, createdAt: { gte: today } } }),
-      prisma.bed.count(),
-      prisma.bed.count({ where: { status: 'OCCUPIED' } }),
+      prisma.bed.count({ where: { ward: { tenantId } } }),
+      prisma.bed.count({ where: { ward: { tenantId }, status: 'OCCUPIED' } }),
       prisma.admission.count({ where: { tenantId, status: 'ADMITTED' } }),
     ]);
 

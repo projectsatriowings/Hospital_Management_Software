@@ -1176,7 +1176,17 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
           lastName: 'Morrow',
           gender: 'MALE',
           dateOfBirth: '1968-09-30',
-          mobile: '+15554329988',
+          mobile: '9876549988',
+          address: '45 Emergency Lane, Indiranagar',
+          city: 'Bengaluru',
+          postalCode: '560038',
+          hasKnownAllergies: false,
+          confirmDuplicate: true,
+          emergencyContact: {
+            name: 'Clara Morrow',
+            phone: '9876549989',
+            relationship: 'SPOUSE',
+          },
         });
       expect(ptRes.status).toBe(201);
       erPatientId = ptRes.body.data.id;

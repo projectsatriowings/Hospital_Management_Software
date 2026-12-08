@@ -15,7 +15,7 @@
     "check:params": "node scripts/check-params.mjs",
     "test": "vitest run",
     "verify": "npm run check:params && npm run typecheck && npm run test && tsx scripts/verify-integrity.ts && npm run check:no-hardcoded-colors",
-    "check:integrity": "tsx scripts/verify-integrity.ts",
+    "check:integrity": "tsx scripts/verify-integrity.ts && tsx scripts/check-prisma-fk-coverage.ts",
     "check:no-phase": "tsx scripts/verify-integrity.ts",
     "check:no-hardcoded-data": "tsx scripts/verify-integrity.ts",
     "check:no-hardcoded-colors": "tsx scripts/check-no-hardcoded-colors.ts",

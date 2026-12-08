@@ -160,7 +160,7 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   });
 
   it('3. Book Appointment: books patient into a scheduled OPD visit', async () => {
-    const aptDate = '2026-10-12';
+    const aptDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const res = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${token}`)
@@ -185,7 +185,7 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   });
 
   it('4. Reschedule Appointment: updates appointment timestamp for clinical follow-up', async () => {
-    const newDate = '2026-10-12';
+    const newDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
     const res = await request(app)
       .post(`/api/v1/scheduling/appointments/${appointmentId}/reschedule`)
       .set('Authorization', `Bearer ${token}`)

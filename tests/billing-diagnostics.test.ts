@@ -760,7 +760,17 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           lastName: 'Wright',
           dateOfBirth: '1984-11-09',
           gender: 'MALE',
-          mobile: '+15554321987',
+          mobile: '9876541987',
+          address: '123 Hospital Road, Koramangala',
+          city: 'Bengaluru',
+          postalCode: '560034',
+          hasKnownAllergies: false,
+          confirmDuplicate: true,
+          emergencyContact: {
+            name: 'Sarah Wright',
+            phone: '9876541988',
+            relationship: 'SPOUSE',
+          },
         });
       expect(regRes.status).toBe(201);
       const journeyPatientId = regRes.body.data.id;
@@ -774,7 +784,7 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           doctorId,
           branchId,
           departmentId,
-          scheduledDate: new Date().toISOString(),
+          scheduledDate: new Date(Date.now() + 86400000).toISOString(),
           startTime: '10:00',
           endTime: '10:30',
           type: 'CONSULTATION',

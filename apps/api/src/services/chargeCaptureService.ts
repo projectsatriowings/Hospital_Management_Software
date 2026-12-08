@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 import { entitlementService } from './entitlementService';
 import { StandaloneChargeCapturePort } from '@enterprise-hms/modules';
@@ -93,7 +94,8 @@ export class ChargeCaptureService {
       const now = new Date();
       const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
       const billCount = await client.bill.count({ where: { tenantId: input.tenantId } });
-      const billNumber = `INV-${dateStr}-${String(billCount + 1).padStart(4, '0')}`;
+      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const billNumber = `INV-${dateStr}-${String(billCount + 1).padStart(4, '0')}-${suffix}`;
 
       bill = await client.bill.create({
         data: {

@@ -13,25 +13,28 @@ describe('Workstream B: API Authentication & Security Hardening', () => {
     // Ensure demo user exists in database for auth testing
     const tenant = await prisma.tenant.upsert({
       where: { code: 'DEMO-TENANT' },
-      update: {},
-      create: { name: 'Demo Organization', code: 'DEMO-TENANT' },
+      update: { isActive: true, status: 'ACTIVE' },
+      create: { name: 'Demo Organization', code: 'DEMO-TENANT', isActive: true, status: 'ACTIVE' },
     });
 
-    const user = await prisma.user.findUnique({ where: { email: testEmail } });
-    if (!user) {
-      // In case seed hasn't run yet, ensure test user exists
-      const { authService } = await import('./apps/api/src/services/authService');
-      const hash = await authService.hashPassword(testPassword);
-      await prisma.user.create({
-        data: {
-          tenantId: tenant.id,
-          email: testEmail,
-          passwordHash: hash,
-          firstName: 'Sarah',
-          lastName: 'Connor',
-        },
-      });
-    }
+    const { authService } = await import('../apps/api/src/services/authService');
+    const hash = await authService.hashPassword(testPassword);
+    await prisma.user.upsert({
+      where: { email: testEmail },
+      update: {
+        tenantId: tenant.id,
+        passwordHash: hash,
+        isActive: true,
+      },
+      create: {
+        tenantId: tenant.id,
+        email: testEmail,
+        passwordHash: hash,
+        firstName: 'Sarah',
+        lastName: 'Connor',
+        isActive: true,
+      },
+    });
   });
 
   it('GET /health should return 200 with service info and X-Request-Id header', async () => {

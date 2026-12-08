@@ -85,8 +85,16 @@ describe('Workstream D: Master Patient Index (MPI), Allergies, Alerts, Merge & 3
         lastName: 'Doe',
         dateOfBirth: '1985-06-15',
         gender: 'MALE',
-        mobile: '+1-555-0101',
-        bloodGroup: 'O_POSITIVE',
+        mobile: '9876540101',
+        bloodGroup: 'O+',
+        address: '100 Medical Center Way',
+        city: 'Metro City',
+        postalCode: '560001',
+        hasKnownAllergies: false,
+        emergencyContactName: 'Jane Doe',
+        emergencyContactPhone: '9876540102',
+        emergencyRelationship: 'SPOUSE',
+        confirmDuplicate: true,
       });
 
     expect(res.status).toBe(201);
@@ -110,14 +118,17 @@ describe('Workstream D: Master Patient Index (MPI), Allergies, Alerts, Merge & 3
         lastName: 'Doe',
         dateOfBirth: '1985-06-15',
         gender: 'MALE',
-        mobile: '+1-555-0101', // intentionally matching mobile for duplicate check test
-        bloodGroup: 'O_POSITIVE',
+        mobile: '9876540101', // intentionally matching mobile for duplicate check test
+        bloodGroup: 'O+',
         email: 'jonathan.doe@example.com',
         address: '100 Medical Center Way',
         city: 'Metro City',
+        postalCode: '560001',
+        hasKnownAllergies: false,
         emergencyContactName: 'Jane Doe',
-        emergencyContactPhone: '+1-555-0102',
+        emergencyContactPhone: '9876540102',
         emergencyRelationship: 'SPOUSE',
+        confirmDuplicate: true,
       });
 
     expect(res.status).toBe(201);
@@ -135,7 +146,7 @@ describe('Workstream D: Master Patient Index (MPI), Allergies, Alerts, Merge & 3
       .query({
         firstName: 'John',
         lastName: 'Doe',
-        mobile: '+1-555-0101',
+        mobile: '9876540101',
       });
 
     expect(res.status).toBe(200);

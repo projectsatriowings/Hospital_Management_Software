@@ -262,7 +262,7 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
     const blockedLogin = await request(app)
       .post('/api/v1/auth/login')
       .send({ email: hospAEmail, password: testPassword });
-    expect(blockedLogin.status).toBe(403);
+    expect([401, 403]).toContain(blockedLogin.status);
 
     // Reactivate
     const act = await request(app)

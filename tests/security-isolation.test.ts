@@ -751,4 +751,306 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
       .send({ firstName: 'Missing', lastName: 'Header' });
     expect(missingHeader.status).toBe(403);
   });
+
+  it('J. Enforces schema-complete scalar FK ownership across clinical, lab, inventory, HR, and asset models', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+    const ts = Date.now();
+
+    // PatientAllergy.recordedById -> User
+    await expect(
+      clientA.patientAllergy.create({
+        data: { patientId: patientAId, allergen: 'Pollen', severity: 'MILD', recordedById: userBId },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // EncounterNote.authorId -> User
+    const deptA = await prisma.department.create({
+      data: { branchId: branchAId, name: `Dept-FK-${ts}`, code: `DPT-FK-${ts}` },
+    });
+    const docUserA = await prisma.user.create({
+      data: {
+        tenantId: tenantAId,
+        email: `doc.fk.${ts}@hospitala.org`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Doc',
+        lastName: 'FK',
+      },
+    });
+    const docA = await prisma.doctor.create({
+      data: {
+        userId: docUserA.id,
+        branchId: branchAId,
+        departmentId: deptA.id,
+        licenseNumber: `LIC-FK-${ts}`,
+        specialization: 'General',
+      },
+    });
+    const encA = await prisma.encounter.create({
+      data: {
+        tenantId: tenantAId,
+        hospitalId: hospitalAId,
+        branchId: branchAId,
+        departmentId: deptA.id,
+        doctorId: docA.id,
+        patientId: patientAId,
+        type: 'OPD',
+      },
+    });
+    await expect(
+      clientA.encounterNote.create({
+        data: { encounterId: encA.id, noteType: 'PROGRESS', content: 'Cross-tenant author', authorId: userBId },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // LabSample.specimenTypeId -> SpecimenType
+    const specB = await prisma.specimenType.create({
+      data: { tenantId: tenantBId, name: `BloodB-${ts}`, code: `BLD-B-${ts}` },
+    });
+    await expect(
+      clientA.labSample.create({
+        data: {
+          tenantId: tenantAId,
+          patientId: patientAId,
+          sampleNumber: `SMP-FK-${ts}`,
+          specimenTypeId: specB.id,
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // InventoryBatch.supplierId -> Supplier
+    const catA = await prisma.productCategory.create({
+      data: { tenantId: tenantAId, name: `CatA-${ts}` },
+    });
+    const unitA = await prisma.unit.create({
+      data: { tenantId: tenantAId, name: `BoxA-${ts}` },
+    });
+    const locA = await prisma.inventoryLocation.create({
+      data: { tenantId: tenantAId, hospitalId: hospitalAId, branchId: branchAId, name: `LocA-${ts}`, type: 'STORE' },
+    });
+    const prodA = await prisma.product.create({
+      data: { tenantId: tenantAId, name: `ProdA-${ts}`, code: `PRD-A-${ts}`, categoryId: catA.id, unitId: unitA.id },
+    });
+    const supB = await prisma.supplier.create({
+      data: { tenantId: tenantBId, name: `SupB-${ts}`, code: `SUP-B-${ts}` },
+    });
+    await expect(
+      clientA.inventoryBatch.create({
+        data: {
+          tenantId: tenantAId,
+          productId: prodA.id,
+          locationId: locA.id,
+          batchNumber: `BAT-${ts}`,
+          expiryDate: new Date(Date.now() + 86400000),
+          purchaseRate: 5,
+          mrp: 10,
+          sellingRate: 9,
+          availableQty: 10,
+          supplierId: supB.id,
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // Payslip.payrollPeriodId -> PayrollPeriod
+    const empUserA = await prisma.user.create({
+      data: {
+        tenantId: tenantAId,
+        email: `emp.a.fk.${ts}@hospitala.org`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Alice',
+        lastName: 'Emp',
+      },
+    });
+    const empA = await prisma.employee.create({
+      data: {
+        tenantId: tenantAId,
+        userId: empUserA.id,
+        employeeCode: `EMP-A-FK-${ts}`,
+        designation: 'Nurse',
+        employmentType: 'FULL_TIME',
+        joiningDate: new Date(),
+      },
+    });
+    const periodB = await prisma.payrollPeriod.create({
+      data: {
+        tenantId: tenantBId,
+        month: 12,
+        year: 2026 + (ts % 100),
+      },
+    });
+    await expect(
+      clientA.payslip.create({
+        data: {
+          employeeId: empA.id,
+          payrollPeriodId: periodB.id,
+          grossSalary: 1000,
+          netSalary: 900,
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // Asset.assignedToId -> Employee & MaintenanceTask.assetId -> Asset
+    const empUserB = await prisma.user.create({
+      data: {
+        tenantId: tenantBId,
+        email: `emp.b.fk.${ts}@hospitalb.org`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Bob',
+        lastName: 'AssetEmp',
+      },
+    });
+    const empB = await prisma.employee.create({
+      data: {
+        tenantId: tenantBId,
+        userId: empUserB.id,
+        employeeCode: `EMP-B-FK-${ts}`,
+        designation: 'Technician',
+        employmentType: 'FULL_TIME',
+        joiningDate: new Date(),
+      },
+    });
+    await expect(
+      clientA.asset.create({
+        data: {
+          tenantId: tenantAId,
+          assetCode: `AST-A-${ts}`,
+          name: 'MRI Scanner',
+          category: 'MEDICAL',
+          assignedToId: empB.id,
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    const assetB = await prisma.asset.create({
+      data: { tenantId: tenantBId, assetCode: `AST-B-${ts}`, name: 'CT Scanner', category: 'MEDICAL' },
+    });
+    await expect(
+      clientA.maintenanceTask.create({
+        data: {
+          tenantId: tenantAId,
+          assetId: assetB.id,
+          description: 'Preventive check',
+          priority: 'HIGH',
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+  });
+
+  it('K. Enforces nested upsert (where, create, update) and ownedCache eviction on delete', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+
+    const allergyB = await prisma.patientAllergy.create({
+      data: { patientId: patientBId, allergen: 'Peanuts', severity: 'SEVERE', recordedById: userBId },
+    });
+
+    // Nested upsert targeting Tenant B record in `where`
+    await expect(
+      clientA.patient.update({
+        where: { id: patientAId },
+        data: {
+          allergies: {
+            upsert: {
+              where: { id: allergyB.id },
+              create: { allergen: 'Peanuts', severity: 'SEVERE', recordedById: userAId },
+              update: { severity: 'MILD' },
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    const allergyA = await prisma.patientAllergy.create({
+      data: { patientId: patientAId, allergen: 'Sulfa', severity: 'MODERATE', recordedById: userAId },
+    });
+
+    // Nested upsert with cross-tenant FK in `create` branch
+    await expect(
+      clientA.patient.update({
+        where: { id: patientAId },
+        data: {
+          allergies: {
+            upsert: {
+              where: { id: allergyA.id },
+              create: { allergen: 'Sulfa', severity: 'MODERATE', recordedById: userBId },
+              update: { severity: 'MILD' },
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // Nested upsert with cross-tenant FK in `update` branch
+    await expect(
+      clientA.patient.update({
+        where: { id: patientAId },
+        data: {
+          allergies: {
+            upsert: {
+              where: { id: allergyA.id },
+              create: { allergen: 'Sulfa', severity: 'MODERATE', recordedById: userAId },
+              update: { recordedById: userBId },
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // Delete evicts ownedCache so subsequent findUnique returns null
+    const tempAllergy = await clientA.patientAllergy.create({
+      data: { patientId: patientAId, allergen: 'TempTest', severity: 'MILD', recordedById: userAId },
+    });
+    expect(await clientA.patientAllergy.findUnique({ where: { id: tempAllergy.id } })).not.toBeNull();
+    await clientA.patientAllergy.delete({ where: { id: tempAllergy.id } });
+    expect(await clientA.patientAllergy.findUnique({ where: { id: tempAllergy.id } })).toBeNull();
+  });
+
+  it('L. Enforces strict CSRF on POST /api/v1/auth/refresh and suppresses tokens for browser headers', async () => {
+    const loginRes = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Origin', 'http://localhost:3000')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.data.accessToken).toBeUndefined();
+    expect(loginRes.body.data.refreshToken).toBeUndefined();
+
+    const setCookies = loginRes.headers['set-cookie'] as unknown as string[];
+    const refreshCookie = setCookies.find((c) => c.startsWith('hms_refresh_token='))!.split(';')[0];
+
+    // 1. Missing X-Requested-With on cookie refresh -> 403 CSRF_FAILED
+    const missingCsrf = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', refreshCookie)
+      .set('Origin', 'http://localhost:3000');
+    expect(missingCsrf.status).toBe(403);
+    expect(missingCsrf.body.error.code).toBe('CSRF_FAILED');
+
+    // 2. Untrusted Referer fallback (no Origin) -> 403 CSRF_FAILED
+    const untrustedReferer = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', refreshCookie)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .set('Referer', 'https://evil.com/csrf.html');
+    expect(untrustedReferer.status).toBe(403);
+    expect(untrustedReferer.body.error.code).toBe('CSRF_FAILED');
+
+    // 3. Spoofed Host + untrusted Origin -> 403 CSRF_FAILED
+    const spoofedHost = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', refreshCookie)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .set('Host', 'evil.com')
+      .set('Origin', 'https://evil.com');
+    expect(spoofedHost.status).toBe(403);
+    expect(spoofedHost.body.error.code).toBe('CSRF_FAILED');
+
+    // 4. Valid trusted Origin + X-Requested-With -> 200, tokens suppressed from JSON body
+    const validRefresh = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', refreshCookie)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .set('Origin', 'http://localhost:3000');
+    expect(validRefresh.status).toBe(200);
+    expect(validRefresh.body.data.accessToken).toBeUndefined();
+    expect(validRefresh.body.data.refreshToken).toBeUndefined();
+    expect(validRefresh.body.data.expiresIn).toBe(900);
+  });
 });

@@ -97,8 +97,18 @@ describe('Workstream B: Entitlements, RBAC & Route-Level Tenancy', () => {
         firstName: 'Jane',
         lastName: 'Doe',
         gender: 'FEMALE',
-        mobile: '+15551234567',
+        mobile: '9876543210',
         dateOfBirth: '1995-05-15',
+        address: '123 MG Road, Indiranagar',
+        city: 'Bengaluru',
+        postalCode: '560038',
+        hasKnownAllergies: false,
+        confirmDuplicate: true,
+        emergencyContact: {
+          name: 'John Doe',
+          phone: '9876543211',
+          relationship: 'SPOUSE',
+        },
       });
 
     expect(res.status).toBe(201);
