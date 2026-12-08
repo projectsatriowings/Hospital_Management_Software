@@ -886,25 +886,35 @@ model DoctorSchedule {
 }
 
 model PatientConsent {
-  id               String    @id @default(uuid())
-  tenantId         String
-  patientId        String
-  consentType      String // GENERAL_TREATMENT, DATA_SHARING_ABHA, SURGERY, ANESTHESIA, PRIVACY_NOTICE
-  status           String    @default("GRANTED") // GRANTED, REVOKED, EXPIRED
-  noticeVersion    String?
-  purposeCode      String?
-  legalBasis       String    @default("CONSENT") // CONSENT, MEDICAL_EMERGENCY, LEGAL_OBLIGATION, LEGITIMATE_USE
-  collectionMethod String?   // PORTAL, RECEPTION, GUARDIAN_VERIFIED
-  grantedAt        DateTime  @default(now())
-  expiresAt        DateTime?
-  withdrawnAt      DateTime?
-  withdrawalReason String?
-  guardianVerified Boolean   @default(false)
-  guardianName     String?
-  guardianRelation String?
-  notes            String?
-  witnessName      String?
-  createdAt        DateTime  @default(now())
+  id                         String    @id @default(uuid())
+  tenantId                   String
+  patientId                  String
+  consentType                String // GENERAL_TREATMENT, DATA_SHARING_ABHA, SURGERY, ANESTHESIA, PRIVACY_NOTICE
+  status                     String    @default("GRANTED") // GRANTED, REVOKED, EXPIRED
+  noticeVersion              String?
+  purposeCode                String?
+  legalBasis                 String    @default("CONSENT") // CONSENT, MEDICAL_EMERGENCY, LEGAL_OBLIGATION, LEGITIMATE_USE
+  collectionMethod           String?   // PORTAL, RECEPTION, GUARDIAN_VERIFIED
+  collectedById              String?
+  collectedByName            String?
+  grantedAt                  DateTime  @default(now())
+  expiresAt                  DateTime?
+  withdrawnAt                DateTime?
+  withdrawalReason           String?
+  guardianVerified           Boolean   @default(false)
+  guardianName               String?
+  guardianRelation           String?
+  guardianIdType             String?
+  guardianIdLast4            String?
+  guardianVerificationMethod String?
+  guardianVerificationStatus String    @default("NOT_REQUIRED") // NOT_REQUIRED, PENDING, VERIFIED, REJECTED
+  guardianVerifiedAt         DateTime?
+  guardianVerifiedById       String?
+  guardianEvidenceRef        String?
+  reverifiedAt               DateTime?
+  notes                      String?
+  witnessName                String?
+  createdAt                  DateTime  @default(now())
 
   patient Patient @relation(fields: [patientId], references: [id])
 
@@ -2902,12 +2912,12 @@ model TelemedicineSession {
 // ==========================================
 
 model PrivacyNotice {
-  id                    String   @id @default(uuid())
+  id                    String    @id @default(uuid())
   tenantId              String
   hospitalId            String?
   version               String
   title                 String
-  summary               String   @db.Text
+  summary               String    @db.Text
   dataCategories        Json
   purposes              Json
   sharingRecipients     Json
@@ -2916,10 +2926,13 @@ model PrivacyNotice {
   grievanceOfficerName  String
   grievanceOfficerEmail String
   grievanceOfficerPhone String?
-  isActive              Boolean  @default(true)
-  publishedAt           DateTime @default(now())
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  isActive              Boolean   @default(true)
+  publishedAt           DateTime  @default(now())
+  archivedAt            DateTime?
+  archivedById          String?
+  createdById           String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
   @@unique([tenantId, version])
   @@index([tenantId, isActive])
@@ -2944,35 +2957,65 @@ model DataProcessingPurpose {
 }
 
 model DataPrincipalRequest {
-  id                  String    @id @default(uuid())
-  tenantId            String
-  hospitalId          String?
-  patientId           String?
-  requestNumber       String    @unique
-  requestType         String // ACCESS, CORRECTION, ERASURE, GRIEVANCE, WITHDRAWAL, NOMINATION
-  requesterName       String
-  requesterContact    String?
-  requesterRelation   String    @default("SELF") // SELF, GUARDIAN, AUTHORIZED_REP, NOMINEE
-  identityVerified    Boolean   @default(false)
-  description         String    @db.Text
-  status              String    @default("SUBMITTED") // SUBMITTED, IN_REVIEW, COMPLETED, PARTIALLY_COMPLETED, REJECTED_RETENTION, ESCALATED
-  retentionHoldReason String?
-  resolutionNotes     String?   @db.Text
-  dueAt               DateTime  // Rule 14 max 90 days SLA
-  resolvedAt          DateTime?
-  handledById         String?
-  createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  id                         String    @id @default(uuid())
+  tenantId                   String
+  hospitalId                 String?
+  patientId                  String?
+  requestNumber              String    @unique
+  requestType                String // ACCESS, CORRECTION, ERASURE, GRIEVANCE, WITHDRAWAL, NOMINATION
+  requesterName              String
+  requesterContact           String?
+  requesterRelation          String    @default("SELF") // SELF, GUARDIAN, AUTHORIZED_REP, NOMINEE
+  identityVerified           Boolean   @default(false)
+  identityVerificationMethod String?
+  identityVerifiedById       String?
+  identityVerifiedAt         DateTime?
+  identityEvidenceRef        String?
+  assignedToId               String?
+  description                String    @db.Text
+  status                     String    @default("SUBMITTED") // SUBMITTED, IN_REVIEW, COMPLETED, PARTIALLY_COMPLETED, REJECTED_RETENTION, REJECTED, ESCALATED
+  slaDays                    Int       @default(90)
+  retentionHoldReason        String?
+  resolutionNotes            String?   @db.Text
+  statusHistory              Json?
+  resultSummary              Json?
+  dueAt                      DateTime
+  resolvedAt                 DateTime?
+  handledById                String?
+  createdAt                  DateTime  @default(now())
+  updatedAt                  DateTime  @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, patientId])
   @@map("data_principal_requests")
 }
 
+model DataExportJob {
+  id                 String    @id @default(uuid())
+  tenantId           String
+  hospitalId         String?
+  patientId          String
+  requestId          String?
+  requestedById      String?
+  tokenHash          String    @unique
+  format             String    @default("JSON")
+  status             String    @default("GENERATED") // GENERATED, DELIVERED, EXPIRED
+  categoriesIncluded Json
+  exportPayload      Json
+  expiresAt          DateTime
+  accessedAt         DateTime?
+  deliveredAt        DateTime?
+  accessCount        Int       @default(0)
+  createdAt          DateTime  @default(now())
+
+  @@index([tenantId, patientId])
+  @@map("data_export_jobs")
+}
+
 model DataRetentionPolicy {
   id                 String   @id @default(uuid())
   tenantId           String
-  category           String // CLINICAL_RECORDS, PRESCRIPTIONS, LAB_RADIOLOGY, BILLING_ACCOUNTING, INSURANCE_CLAIMS, VOICE_TRANSCRIPTS, AUDIT_LOGS
+  category           String
   purpose            String
   retentionDays      Int
   legalBasis         String
@@ -2988,18 +3031,42 @@ model DataRetentionPolicy {
   @@map("data_retention_policies")
 }
 
+model RetentionExecutionLog {
+  id             String   @id @default(uuid())
+  tenantId       String
+  policyId       String?
+  category       String
+  mode           String   @default("DRY_RUN") // DRY_RUN, EXECUTE
+  status         String   @default("COMPLETED") // PENDING, COMPLETED, FAILED, SKIPPED_LEGAL_HOLD
+  eligibleCount  Int      @default(0)
+  processedCount Int      @default(0)
+  failedCount    Int      @default(0)
+  errorMessage   String?
+  retryCount     Int      @default(0)
+  executedById   String?
+  executedAt     DateTime @default(now())
+
+  @@index([tenantId, category])
+  @@map("retention_execution_logs")
+}
+
 model SecurityIncident {
   id                       String    @id @default(uuid())
   tenantId                 String?
+  hospitalId               String?
   incidentNumber           String    @unique
+  category                 String    @default("UNAUTHORIZED_ACCESS")
   title                    String
   description              String    @db.Text
   severity                 String    @default("HIGH") // LOW, MEDIUM, HIGH, CRITICAL
   status                   String    @default("DETECTED") // DETECTED, INVESTIGATING, CONTAINED, NOTIFIED, REMEDIATED, CLOSED
   affectedIndividualsCount Int       @default(0)
   affectedDataCategories   Json
+  riskAssessment           String?   @db.Text
+  investigationNotes       String?   @db.Text
   detectedAt               DateTime  @default(now())
-  dpbNotificationDueAt     DateTime  // Rule 7: +72 hours
+  notificationSlaHours     Int       @default(72)
+  dpbNotificationDueAt     DateTime
   dpbNotifiedAt            DateTime?
   principalsNotifiedAt     DateTime?
   hospitalNotifiedAt       DateTime?
@@ -3009,17 +3076,46 @@ model SecurityIncident {
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 
+  notifications            IncidentNotification[]
+
   @@index([tenantId, status])
   @@map("security_incidents")
+}
+
+model IncidentNotification {
+  id                String    @id @default(uuid())
+  incidentId        String
+  tenantId          String?
+  recipientCategory String // HOSPITAL, DPB, DATA_PRINCIPALS
+  recipientTarget   String
+  deliveryChannel   String    @default("WEBHOOK") // EMAIL, WEBHOOK, SMS
+  deliveryProvider  String    @default("UNCONFIGURED")
+  deliveryStatus    String    @default("PENDING") // PENDING, NOT_CONFIGURED, SENT, FAILED
+  attemptCount      Int       @default(0)
+  deliveredAt       DateTime?
+  providerReference String?
+  failureReason     String?
+  retryHistory      Json?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  incident SecurityIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  @@index([incidentId, deliveryStatus])
+  @@map("incident_notifications")
 }
 
 model DataProcessingAgreement {
   id                     String    @id @default(uuid())
   tenantId               String
   dpaVersion             String    @default("1.0")
-  status                 String    @default("DRAFT") // DRAFT, ACTIVE, TERMINATED
+  status                 String    @default("DRAFT") // DRAFT, IN_REVIEW, APPROVED, EXECUTED, ACTIVE, EXPIRED, TERMINATED
+  agreementReference     String?
+  evidenceReference      String?
   signedByHospitalName   String?
   signedByAtriowingsName String?
+  approvedById           String?
+  approvedAt             DateTime?
   signedAt               DateTime?
   permittedPurposes      String    @db.Text
   subprocessorsApproved  Boolean   @default(true)
@@ -3034,18 +3130,25 @@ model DataProcessingAgreement {
 }
 
 model Subprocessor {
-  id                 String   @id @default(uuid())
-  name               String   @unique
-  category           String // CLOUD_HOSTING, DATABASE, SPEECH, OCR, MESSAGING, PAYMENTS, VIDEO
-  purpose            String
-  dataShared         String
-  processingLocation String
-  dpaStatus          String   @default("ACTIVE") // ACTIVE, PENDING, NOT_APPLICABLE
-  retentionPractice  String
-  transferSafeguards String
-  isActive           Boolean  @default(true)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                       String    @id @default(uuid())
+  name                     String    @unique
+  category                 String // CLOUD_HOSTING, DATABASE, SPEECH, OCR, MESSAGING, PAYMENTS, VIDEO
+  purpose                  String
+  dataShared               String
+  processingLocation       String
+  contactDetails           String?
+  contractStatus           String    @default("ACTIVE")
+  agreementReference       String?
+  approvalStatus           String    @default("APPROVED") // PENDING, APPROVED, REJECTED
+  securityAssessmentStatus String    @default("REVIEWED") // PENDING, REVIEWED, FAILED
+  dpaStatus                String    @default("ACTIVE") // ACTIVE, PENDING, NOT_APPLICABLE
+  retentionPractice        String
+  transferSafeguards       String
+  reviewDate               DateTime?
+  expiryDate               DateTime?
+  isActive                 Boolean   @default(true)
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
   @@map("subprocessors")
 }

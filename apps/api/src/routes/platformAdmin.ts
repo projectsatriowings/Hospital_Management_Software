@@ -3,6 +3,10 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import {
+  dispatchIncidentNotification,
+  retryIncidentNotification,
+} from '../services/notificationDeliveryService';
+import {
   ModuleResolver,
   MODULE_CATALOG,
   EDITION_PRESETS,
@@ -1540,6 +1544,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
 router.get('/privacy/incidents', async (_req, res, next) => {
   try {
     const incidents = await prisma.securityIncident.findMany({
+      include: { notifications: { orderBy: { createdAt: 'desc' } } },
       orderBy: { detectedAt: 'desc' },
     });
     res.json({ success: true, data: incidents });
@@ -1550,36 +1555,56 @@ router.get('/privacy/incidents', async (_req, res, next) => {
 
 const CreateIncidentSchema = z.object({
   tenantId: z.string().optional().nullable(),
+  hospitalId: z.string().optional().nullable(),
+  category: z.string().trim().min(2).default('UNAUTHORIZED_ACCESS'),
   title: z.string().trim().min(5),
   description: z.string().trim().min(10),
   severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).default('HIGH'),
   affectedIndividualsCount: z.coerce.number().int().min(0).default(0),
   affectedDataCategories: z.array(z.string().trim().min(1)).default(['Personal Data']),
+  riskAssessment: z.string().optional(),
+  investigationNotes: z.string().optional(),
   containmentActions: z.string().optional(),
+  notificationSlaHours: z.coerce.number().int().min(1).max(720).optional(),
 });
 
 router.post('/privacy/incidents', async (req, res, next) => {
   try {
     const input = CreateIncidentSchema.parse(req.body);
+    let slaHours = input.notificationSlaHours;
+    if (!slaHours) {
+      const setting = await prisma.systemSetting.findUnique({
+        where: { tenantId_key: { tenantId: req.tenantId!, key: 'dpdp.breach_notification_hours' } },
+      });
+      const parsed = Number(setting?.value);
+      slaHours = Number.isFinite(parsed) && parsed >= 1 && parsed <= 720 ? parsed : 72;
+    }
+
     const incidentNumber = `INC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
     const detectedAt = new Date();
-    const dpbNotificationDueAt = new Date(detectedAt.getTime() + 72 * 60 * 60 * 1000); // DPDP Rule 7: 72 hours
+    const dpbNotificationDueAt = new Date(detectedAt.getTime() + slaHours * 60 * 60 * 1000);
 
     const incident = await prisma.securityIncident.create({
       data: {
         tenantId: input.tenantId || null,
+        hospitalId: input.hospitalId || null,
         incidentNumber,
+        category: sanitizeText(input.category),
         title: sanitizeText(input.title),
         description: sanitizeText(input.description),
         severity: input.severity,
         status: 'DETECTED',
         affectedIndividualsCount: input.affectedIndividualsCount,
         affectedDataCategories: input.affectedDataCategories,
+        riskAssessment: input.riskAssessment ? sanitizeText(input.riskAssessment) : null,
+        investigationNotes: input.investigationNotes ? sanitizeText(input.investigationNotes) : null,
         detectedAt,
+        notificationSlaHours: slaHours,
         dpbNotificationDueAt,
         containmentActions: input.containmentActions ? sanitizeText(input.containmentActions) : null,
         reportedById: req.user?.userId || null,
       },
+      include: { notifications: true },
     });
 
     await recordPlatformAudit(
@@ -1588,7 +1613,7 @@ router.post('/privacy/incidents', async (req, res, next) => {
       'DPDP_SECURITY_INCIDENT_CREATED',
       'SecurityIncident',
       incident.id,
-      { incidentNumber, severity: input.severity, affectedTenantId: input.tenantId || 'PLATFORM' },
+      { incidentNumber, severity: input.severity, slaHours, affectedTenantId: input.tenantId || 'PLATFORM' },
       undefined,
       req.ip,
       req.headers['user-agent'] as string
@@ -1602,9 +1627,8 @@ router.post('/privacy/incidents', async (req, res, next) => {
 
 const UpdateIncidentSchema = z.object({
   status: z.enum(['DETECTED', 'INVESTIGATING', 'CONTAINED', 'NOTIFIED', 'REMEDIATED', 'CLOSED']).optional(),
-  notifyHospital: z.boolean().optional(),
-  notifyDpb: z.boolean().optional(),
-  notifyPrincipals: z.boolean().optional(),
+  riskAssessment: z.string().optional(),
+  investigationNotes: z.string().optional(),
   containmentActions: z.string().optional(),
   remediationNotes: z.string().optional(),
 });
@@ -1615,17 +1639,16 @@ router.put('/privacy/incidents/:id', async (req, res, next) => {
     const existing = await prisma.securityIncident.findUnique({ where: { id: req.params.id } });
     if (!existing) throw AppError.notFound('Security incident not found');
 
-    const now = new Date();
     const updated = await prisma.securityIncident.update({
       where: { id: existing.id },
       data: {
         ...(input.status ? { status: input.status } : {}),
-        ...(input.notifyHospital ? { hospitalNotifiedAt: existing.hospitalNotifiedAt || now } : {}),
-        ...(input.notifyDpb ? { dpbNotifiedAt: existing.dpbNotifiedAt || now } : {}),
-        ...(input.notifyPrincipals ? { principalsNotifiedAt: existing.principalsNotifiedAt || now } : {}),
+        ...(input.riskAssessment !== undefined ? { riskAssessment: sanitizeText(input.riskAssessment) } : {}),
+        ...(input.investigationNotes !== undefined ? { investigationNotes: sanitizeText(input.investigationNotes) } : {}),
         ...(input.containmentActions !== undefined ? { containmentActions: sanitizeText(input.containmentActions) } : {}),
         ...(input.remediationNotes !== undefined ? { remediationNotes: sanitizeText(input.remediationNotes) } : {}),
       },
+      include: { notifications: { orderBy: { createdAt: 'desc' } } },
     });
 
     await recordPlatformAudit(
@@ -1646,6 +1669,56 @@ router.put('/privacy/incidents/:id', async (req, res, next) => {
   }
 });
 
+const DispatchIncidentNotificationSchema = z.object({
+  recipientCategory: z.enum(['HOSPITAL', 'DPB', 'DATA_PRINCIPALS']),
+  recipientTarget: z.string().trim().min(3),
+  deliveryChannel: z.enum(['EMAIL', 'WEBHOOK', 'SMS']).default('WEBHOOK'),
+});
+
+router.post('/privacy/incidents/:id/notify', async (req, res, next) => {
+  try {
+    const input = DispatchIncidentNotificationSchema.parse(req.body);
+    const existing = await prisma.securityIncident.findUnique({ where: { id: req.params.id } });
+    if (!existing) throw AppError.notFound('Security incident not found');
+
+    const delivery = await dispatchIncidentNotification({
+      incidentId: existing.id,
+      recipientCategory: input.recipientCategory,
+      recipientTarget: sanitizeText(input.recipientTarget),
+      deliveryChannel: input.deliveryChannel,
+    });
+
+    await recordPlatformAudit(
+      req.tenantId!,
+      req.user?.userId,
+      'DPDP_INCIDENT_NOTIFICATION_ATTEMPTED',
+      'IncidentNotification',
+      delivery.id,
+      {
+        incidentId: existing.id,
+        recipientCategory: input.recipientCategory,
+        deliveryStatus: delivery.deliveryStatus,
+      },
+      undefined,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    res.status(201).json({ success: true, data: delivery });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/privacy/incidents/notifications/:notifId/retry', async (req, res, next) => {
+  try {
+    const delivery = await retryIncidentNotification(req.params.notifId);
+    res.json({ success: true, data: delivery });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/privacy/subprocessors', async (_req, res, next) => {
   try {
     const list = await prisma.subprocessor.findMany({ orderBy: { name: 'asc' } });
@@ -1661,18 +1734,42 @@ const UpsertSubprocessorSchema = z.object({
   purpose: z.string().trim().min(3),
   dataShared: z.string().trim().min(3),
   processingLocation: z.string().trim().min(2),
+  contactDetails: z.string().optional(),
+  contractStatus: z.string().default('ACTIVE'),
+  agreementReference: z.string().optional(),
+  approvalStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('APPROVED'),
+  securityAssessmentStatus: z.enum(['PENDING', 'REVIEWED', 'FAILED']).default('REVIEWED'),
   dpaStatus: z.enum(['ACTIVE', 'PENDING', 'NOT_APPLICABLE']).default('ACTIVE'),
   retentionPractice: z.string().trim().min(3),
   transferSafeguards: z.string().trim().min(3),
+  reviewDate: z.string().optional(),
+  expiryDate: z.string().optional(),
 });
 
 router.post('/privacy/subprocessors', async (req, res, next) => {
   try {
     const input = UpsertSubprocessorSchema.parse(req.body);
+    const data = {
+      name: input.name,
+      category: input.category,
+      purpose: input.purpose,
+      dataShared: input.dataShared,
+      processingLocation: input.processingLocation,
+      contactDetails: input.contactDetails ? sanitizeText(input.contactDetails) : null,
+      contractStatus: input.contractStatus,
+      agreementReference: input.agreementReference ? sanitizeText(input.agreementReference) : null,
+      approvalStatus: input.approvalStatus,
+      securityAssessmentStatus: input.securityAssessmentStatus,
+      dpaStatus: input.dpaStatus,
+      retentionPractice: input.retentionPractice,
+      transferSafeguards: input.transferSafeguards,
+      reviewDate: input.reviewDate ? new Date(input.reviewDate) : null,
+      expiryDate: input.expiryDate ? new Date(input.expiryDate) : null,
+    };
     const sp = await prisma.subprocessor.upsert({
       where: { name: input.name },
-      update: input,
-      create: input,
+      update: data,
+      create: data,
     });
     res.status(201).json({ success: true, data: sp });
   } catch (err) {
@@ -1705,7 +1802,9 @@ router.get('/privacy/dpa', async (_req, res, next) => {
 
 const UpsertDpaSchema = z.object({
   dpaVersion: z.string().trim().default('1.0'),
-  status: z.enum(['DRAFT', 'ACTIVE', 'TERMINATED']),
+  status: z.enum(['DRAFT', 'IN_REVIEW', 'APPROVED', 'EXECUTED', 'ACTIVE', 'EXPIRED', 'TERMINATED']),
+  agreementReference: z.string().optional(),
+  evidenceReference: z.string().optional(),
   signedByHospitalName: z.string().optional(),
   signedByAtriowingsName: z.string().optional(),
   permittedPurposes: z.string().trim().min(10),
@@ -1717,20 +1816,55 @@ router.put('/privacy/dpa/:tenantId', async (req, res, next) => {
   try {
     const { tenantId } = req.params;
     const input = UpsertDpaSchema.parse(req.body);
+
+    if (input.status === 'EXECUTED' || input.status === 'ACTIVE') {
+      const hasEvidence = Boolean(
+        input.signedByHospitalName?.trim() &&
+          input.signedByAtriowingsName?.trim() &&
+          input.agreementReference?.trim() &&
+          input.evidenceReference?.trim()
+      );
+      if (!hasEvidence) {
+        throw AppError.badRequest(
+          'Execution evidence (signedByHospitalName, signedByAtriowingsName, agreementReference, evidenceReference) is required before marking a DPA as EXECUTED or ACTIVE.',
+          'DPA_EVIDENCE_REQUIRED'
+        );
+      }
+    }
+
+    const now = new Date();
     const existing = await prisma.dataProcessingAgreement.findFirst({ where: { tenantId } });
+    const payload = {
+      dpaVersion: input.dpaVersion,
+      status: input.status,
+      agreementReference: input.agreementReference ? sanitizeText(input.agreementReference) : null,
+      evidenceReference: input.evidenceReference ? sanitizeText(input.evidenceReference) : null,
+      signedByHospitalName: input.signedByHospitalName ? sanitizeText(input.signedByHospitalName) : null,
+      signedByAtriowingsName: input.signedByAtriowingsName ? sanitizeText(input.signedByAtriowingsName) : null,
+      permittedPurposes: sanitizeText(input.permittedPurposes),
+      subprocessorsApproved: input.subprocessorsApproved,
+      notes: input.notes ? sanitizeText(input.notes) : null,
+      approvedById:
+        input.status === 'APPROVED' || input.status === 'EXECUTED' || input.status === 'ACTIVE'
+          ? existing?.approvedById || req.user?.userId || null
+          : existing?.approvedById || null,
+      approvedAt:
+        input.status === 'APPROVED' || input.status === 'EXECUTED' || input.status === 'ACTIVE'
+          ? existing?.approvedAt || now
+          : existing?.approvedAt || null,
+      signedAt:
+        input.status === 'EXECUTED' || input.status === 'ACTIVE' ? existing?.signedAt || now : null,
+    };
+
     const dpa = existing
       ? await prisma.dataProcessingAgreement.update({
           where: { id: existing.id },
-          data: {
-            ...input,
-            signedAt: input.status === 'ACTIVE' ? existing.signedAt || new Date() : null,
-          },
+          data: payload,
         })
       : await prisma.dataProcessingAgreement.create({
           data: {
             tenantId,
-            ...input,
-            signedAt: input.status === 'ACTIVE' ? new Date() : null,
+            ...payload,
           },
         });
 
@@ -1740,7 +1874,7 @@ router.put('/privacy/dpa/:tenantId', async (req, res, next) => {
       'DPDP_DPA_UPDATED',
       'DataProcessingAgreement',
       dpa.id,
-      { tenantId, status: input.status, dpaVersion: input.dpaVersion },
+      { tenantId, status: input.status, dpaVersion: input.dpaVersion, agreementReference: input.agreementReference },
       undefined,
       req.ip,
       req.headers['user-agent'] as string

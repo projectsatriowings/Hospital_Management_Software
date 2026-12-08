@@ -3,6 +3,7 @@ import fs from 'fs';
 import dotenv from 'dotenv';
 import { Worker, Job } from 'bullmq';
 import IORedis from 'ioredis';
+import { prisma } from '@enterprise-hms/database';
 
 const rootEnv = path.resolve(__dirname, '../../../.env');
 if (fs.existsSync(rootEnv)) {
@@ -53,6 +54,69 @@ export async function processJobPayload(jobName: string, data: any): Promise<any
         exportType: data.exportType || 'CENSUS_CSV',
         recordsExported: data.recordCount || 50,
       };
+
+    case 'dpdp_retention_sweep': {
+      const tenantId = data?.tenantId as string | undefined;
+      if (!tenantId) {
+        return { skipped: true, reason: 'tenantId required for dpdp_retention_sweep' };
+      }
+      const dryRun = data?.dryRun !== false;
+      const policies = await prisma.dataRetentionPolicy.findMany({
+        where: { tenantId, isActive: true, ...(data?.category ? { category: data.category } : {}) },
+      });
+      const results = [];
+      for (const policy of policies) {
+        if (policy.legalHold) {
+          const log = await prisma.retentionExecutionLog.create({
+            data: {
+              tenantId,
+              policyId: policy.id,
+              category: policy.category,
+              mode: dryRun ? 'DRY_RUN' : 'EXECUTE',
+              status: 'SKIPPED_LEGAL_HOLD',
+              eligibleCount: 0,
+              processedCount: 0,
+              failedCount: 0,
+              errorMessage: 'Active legal hold prevents retention action.',
+            },
+          });
+          results.push(log);
+          continue;
+        }
+        const cutoff = new Date(Date.now() - policy.retentionDays * 24 * 60 * 60 * 1000);
+        let eligibleCount = 0;
+        let processedCount = 0;
+        if (policy.category === 'PATIENT_DOCUMENTS') {
+          const docs = await prisma.patientDocument.findMany({
+            where: { tenantId, uploadedAt: { lt: cutoff }, NOT: { fileUrl: 'RETENTION_PURGED' } },
+            select: { id: true },
+            take: 500,
+          });
+          eligibleCount = docs.length;
+          if (!dryRun && policy.autoAnonymize && docs.length > 0) {
+            const updated = await prisma.patientDocument.updateMany({
+              where: { id: { in: docs.map((d) => d.id) }, tenantId },
+              data: { fileUrl: 'RETENTION_PURGED', deletedAt: new Date() },
+            });
+            processedCount = updated.count;
+          }
+        }
+        const log = await prisma.retentionExecutionLog.create({
+          data: {
+            tenantId,
+            policyId: policy.id,
+            category: policy.category,
+            mode: dryRun ? 'DRY_RUN' : 'EXECUTE',
+            status: 'COMPLETED',
+            eligibleCount,
+            processedCount,
+            failedCount: 0,
+          },
+        });
+        results.push(log);
+      }
+      return { tenantId, dryRun, executedPolicies: results.length };
+    }
 
     default:
       return { processed: true, name: jobName };

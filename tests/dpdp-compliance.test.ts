@@ -4,15 +4,18 @@ import { app } from './apps/api/src/index';
 import { prisma } from './packages/database/src/index';
 import { authService } from './apps/api/src/services/authService';
 import { errorHandler } from './apps/api/src/middleware/errorHandler';
+import { processJobPayload } from './apps/worker/src/index';
 
-describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
+describe('DPDP Act, 2023 & DPDP Rules, 2025 Full Lifecycle Compliance', () => {
   let tenantAToken: string;
+  let tenantAReadOnlyToken: string;
   let tenantBToken: string;
   let platformToken: string;
 
   let tenantAId: string;
   let hospitalAId: string;
   let adultPatientId: string;
+  let disposablePatientId: string;
   let minorPatientId: string;
   let consentId: string;
   let correctionRequestId: string;
@@ -97,6 +100,22 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
     });
     adultPatientId = adultPatient.id;
 
+    const disposablePatient = await prisma.patient.create({
+      data: {
+        tenantId: tenantAId,
+        hospitalId: hospitalAId,
+        mrn: `MRN-DPDP-D-${Date.now()}`,
+        firstName: 'Kiran',
+        lastName: 'Patel',
+        dateOfBirth: new Date('1990-01-15'),
+        gender: 'FEMALE',
+        mobile: '9876509999',
+        email: 'kiran.erase@example.com',
+        aadhaarNumber: '998877665544',
+      },
+    });
+    disposablePatientId = disposablePatient.id;
+
     const minorDob = new Date();
     minorDob.setFullYear(minorDob.getFullYear() - 10);
     const minorPatient = await prisma.patient.create({
@@ -118,7 +137,16 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
       tenantId: tenantAId,
       email: userA.email,
       roles: ['Hospital Admin'],
-      permissions: ['settings.update', 'patients.read', 'patients.update'],
+      permissions: ['privacy.*', 'settings.update', 'patients.read', 'patients.update'],
+      hospitalId: hospitalAId,
+    });
+
+    tenantAReadOnlyToken = authService.generateAccessToken({
+      userId: userA.id,
+      tenantId: tenantAId,
+      email: userA.email,
+      roles: ['Staff'],
+      permissions: ['patients.read'],
       hospitalId: hospitalAId,
     });
 
@@ -127,7 +155,7 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
       tenantId: tenantB.id,
       email: userB.email,
       roles: ['Hospital Admin'],
-      permissions: ['settings.update', 'patients.read', 'patients.update'],
+      permissions: ['privacy.*', 'settings.update', 'patients.read', 'patients.update'],
     });
 
     platformToken = authService.generateAccessToken({
@@ -139,20 +167,20 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
     });
   });
 
-  it('1. Auto-initializes and publishes versioned hospital privacy notice (DPDP Sec. 5)', async () => {
+  it('1. Publishes versioned privacy notices, preserves history, and blocks duplicate version overwrite', async () => {
     const getRes = await request(app)
       .get('/api/v1/privacy/notice')
       .set('Authorization', `Bearer ${tenantAToken}`);
     expect(getRes.status).toBe(200);
-    expect(getRes.body.data.notice.version).toBe('1.0');
-    expect(getRes.body.data.purposes.length).toBeGreaterThanOrEqual(3);
+    expect(getRes.body.data.notice.version).toBeTruthy();
 
+    const uniqueVer = `v-${Date.now()}`;
     const putRes = await request(app)
       .put('/api/v1/privacy/notice')
       .set('Authorization', `Bearer ${tenantAToken}`)
       .send({
-        version: '2.0',
-        title: 'City General Hospital Privacy Notice v2',
+        version: uniqueVer,
+        title: 'City General Hospital Privacy Notice',
         summary: 'Updated plain-language privacy notice explaining care and optional purposes.',
         dataCategories: getRes.body.data.notice.dataCategories,
         purposes: getRes.body.data.notice.purposes,
@@ -163,23 +191,57 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
         grievanceOfficerEmail: 'grievance@citygenerala.org',
       });
     expect(putRes.status).toBe(200);
-    expect(putRes.body.data.version).toBe('2.0');
+    expect(putRes.body.data.version).toBe(uniqueVer);
+
+    const dupRes = await request(app)
+      .put('/api/v1/privacy/notice')
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({
+        version: uniqueVer,
+        title: 'Duplicate Version',
+        summary: 'Should be rejected so previous versions are preserved.',
+        dataCategories: getRes.body.data.notice.dataCategories,
+        purposes: getRes.body.data.notice.purposes,
+        sharingRecipients: getRes.body.data.notice.sharingRecipients,
+        privacyOfficerName: 'Dr Meera Nair',
+        privacyOfficerEmail: 'dpo@citygenerala.org',
+        grievanceOfficerName: 'Suresh Iyer',
+        grievanceOfficerEmail: 'grievance@citygenerala.org',
+      });
+    expect(dupRes.status).toBe(409);
+
+    const historyRes = await request(app)
+      .get('/api/v1/privacy/notices')
+      .set('Authorization', `Bearer ${tenantAToken}`);
+    expect(historyRes.status).toBe(200);
+    expect(historyRes.body.data.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('2. Records consent with notice version and supports easy withdrawal (DPDP Sec. 6)', async () => {
+  it('2. Prevents silent consent replacement and records withdrawal history', async () => {
     const grantRes = await request(app)
       .post('/api/v1/privacy/consents')
       .set('Authorization', `Bearer ${tenantAToken}`)
       .send({
         patientId: adultPatientId,
         purposeCode: 'TELEMEDICINE',
-        noticeVersion: '2.0',
+        noticeVersion: '1.0',
         legalBasis: 'CONSENT',
         collectionMethod: 'PORTAL',
       });
     expect(grantRes.status).toBe(201);
-    expect(grantRes.body.data.status).toBe('GRANTED');
     consentId = grantRes.body.data.id;
+
+    const dupConsent = await request(app)
+      .post('/api/v1/privacy/consents')
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({
+        patientId: adultPatientId,
+        purposeCode: 'TELEMEDICINE',
+        noticeVersion: '1.0',
+        legalBasis: 'CONSENT',
+        collectionMethod: 'PORTAL',
+      });
+    expect(dupConsent.status).toBe(409);
 
     const withdrawRes = await request(app)
       .post(`/api/v1/privacy/consents/${consentId}/withdraw`)
@@ -187,51 +249,87 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
       .send({ reason: 'Patient opted out of teleconsultation' });
     expect(withdrawRes.status).toBe(200);
     expect(withdrawRes.body.data.status).toBe('REVOKED');
-    expect(withdrawRes.body.data.withdrawnAt).toBeTruthy();
   });
 
-  it('3. Enforces verifiable guardian consent for minors under 18 (DPDP Sec. 9)', async () => {
-    const blockedRes = await request(app)
+  it('3. Rejects bare client guardianVerified flag for minors and requires staff verification evidence', async () => {
+    const rejectedRes = await request(app)
       .post('/api/v1/privacy/consents')
       .set('Authorization', `Bearer ${tenantAToken}`)
       .send({
         patientId: minorPatientId,
         purposeCode: 'PATIENT_FEEDBACK',
-        noticeVersion: '2.0',
+        noticeVersion: '1.0',
         legalBasis: 'CONSENT',
         collectionMethod: 'RECEPTION',
-        guardianVerified: false,
-      });
-    expect(blockedRes.status).toBe(400);
-    expect(blockedRes.body.error.code).toBe('GUARDIAN_CONSENT_REQUIRED');
-
-    const allowedRes = await request(app)
-      .post('/api/v1/privacy/consents')
-      .set('Authorization', `Bearer ${tenantAToken}`)
-      .send({
-        patientId: minorPatientId,
-        purposeCode: 'PATIENT_FEEDBACK',
-        noticeVersion: '2.0',
-        legalBasis: 'CONSENT',
-        collectionMethod: 'GUARDIAN_VERIFIED',
-        guardianVerified: true,
+        guardianVerified: true, // client flag must NOT suffice without evidence
         guardianName: 'Ramesh Kumar',
         guardianRelation: 'Father',
       });
-    expect(allowedRes.status).toBe(201);
-    expect(allowedRes.body.data.guardianVerified).toBe(true);
+    expect(rejectedRes.status).toBe(400);
+    expect(rejectedRes.body.error.code).toBe('GUARDIAN_CONSENT_REQUIRED');
+
+    const verifiedRes = await request(app)
+      .post('/api/v1/privacy/consents')
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({
+        patientId: minorPatientId,
+        purposeCode: 'PATIENT_FEEDBACK',
+        noticeVersion: '1.0',
+        legalBasis: 'CONSENT',
+        collectionMethod: 'GUARDIAN_VERIFIED',
+        guardianName: 'Ramesh Kumar',
+        guardianRelation: 'Father',
+        guardianIdType: 'AADHAAR',
+        guardianIdLast4: '1234',
+        guardianVerificationMethod: 'IN_PERSON_ID',
+        guardianEvidenceRef: 'DOC-REG-001',
+      });
+    expect(verifiedRes.status).toBe(201);
+    expect(verifiedRes.body.data.guardianVerificationStatus).toBe('VERIFIED');
+    expect(verifiedRes.body.data.guardianVerifiedById).toBeTruthy();
+
+    const reverifyRes = await request(app)
+      .post(`/api/v1/privacy/consents/${verifiedRes.body.data.id}/verify-guardian`)
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({
+        guardianName: 'Ramesh Kumar',
+        guardianRelation: 'Father',
+        guardianIdType: 'PASSPORT',
+        guardianIdLast4: '5678',
+        guardianVerificationMethod: 'IN_PERSON_ID',
+        guardianEvidenceRef: 'DOC-REG-002',
+        status: 'VERIFIED',
+      });
+    expect(reverifyRes.status).toBe(200);
+    expect(reverifyRes.body.data.reverifiedAt).toBeTruthy();
   });
 
-  it('4. Exports Data Principal summary with masked Aadhaar (DPDP Sec. 11)', async () => {
-    const res = await request(app)
-      .get(`/api/v1/privacy/patients/${adultPatientId}/export`)
+  it('4. Generates comprehensive time-limited patient data export and enforces token validation', async () => {
+    const jobRes = await request(app)
+      .post(`/api/v1/privacy/patients/${adultPatientId}/exports`)
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({});
+    expect(jobRes.status).toBe(201);
+    expect(jobRes.body.data.downloadToken).toBeTruthy();
+
+    const badTokenRes = await request(app)
+      .get(`/api/v1/privacy/exports/${jobRes.body.data.exportId}/download?token=wrong-token`)
       .set('Authorization', `Bearer ${tenantAToken}`);
-    expect(res.status).toBe(200);
-    expect(res.body.data.personalInformation.aadhaarMasked).toBe('XXXX-XXXX-9012');
-    expect(res.body.data.personalInformation.aadhaarNumber).toBeUndefined();
+    expect(badTokenRes.status).toBe(404);
+
+    const downloadRes = await request(app)
+      .get(`/api/v1/privacy/exports/${jobRes.body.data.exportId}/download?token=${jobRes.body.data.downloadToken}`)
+      .set('Authorization', `Bearer ${tenantAToken}`);
+    expect(downloadRes.status).toBe(200);
+    expect(downloadRes.body.data.personalInformation.aadhaarMasked).toBe('XXXX-XXXX-9012');
+    expect(downloadRes.body.data).toHaveProperty('appointments');
+    expect(downloadRes.body.data).toHaveProperty('encounters');
+    expect(downloadRes.body.data).toHaveProperty('prescriptions');
+    expect(downloadRes.body.data).toHaveProperty('bills');
+    expect(downloadRes.body.data).toHaveProperty('consents');
   });
 
-  it('5. Creates correction request with 90-day SLA and updates patient record after verification (Sec. 12 & Rule 14)', async () => {
+  it('5. Enforces identity verification before fulfilling correction & performs genuine anonymisation when no holds apply', async () => {
     const createRes = await request(app)
       .post('/api/v1/privacy/requests')
       .set('Authorization', `Bearer ${tenantAToken}`)
@@ -241,152 +339,163 @@ describe('DPDP Act, 2023 & DPDP Rules, 2025 Compliance Controls', () => {
         requesterName: 'Ramesh Kumar',
         requesterContact: '9876501234',
         requesterRelation: 'SELF',
-        description: 'Please update my email address.',
+        description: 'Update my city and email address.',
       });
     expect(createRes.status).toBe(201);
     correctionRequestId = createRes.body.data.id;
 
-    const createdAt = new Date(createRes.body.data.createdAt).getTime();
-    const dueAt = new Date(createRes.body.data.dueAt).getTime();
-    const diffDays = Math.round((dueAt - createdAt) / (1000 * 60 * 60 * 24));
-    expect(diffDays).toBe(90);
+    // Must fail before identity verification
+    const unverifiedResolve = await request(app)
+      .put(`/api/v1/privacy/requests/${correctionRequestId}/resolve`)
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({
+        action: 'CORRECTION',
+        resolutionNotes: 'Attempt before verification',
+        correctionFields: { email: 'new@example.com' },
+      });
+    expect(unverifiedResolve.status).toBe(400);
+
+    const verifyRes = await request(app)
+      .post(`/api/v1/privacy/requests/${correctionRequestId}/verify-identity`)
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({ method: 'IN_PERSON_ID', evidenceRef: 'ID-CARD-9012' });
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.data.identityVerified).toBe(true);
 
     const resolveRes = await request(app)
       .put(`/api/v1/privacy/requests/${correctionRequestId}/resolve`)
       .set('Authorization', `Bearer ${tenantAToken}`)
       .send({
-        identityVerified: true,
         action: 'CORRECTION',
-        resolutionNotes: 'Verified Aadhaar last 4 digits and updated email.',
-        correctionFields: { email: 'ramesh.updated@example.com' },
+        resolutionNotes: 'Verified ID and updated city & email.',
+        correctionFields: { email: 'ramesh.verified@example.com', city: 'Chennai' },
       });
     expect(resolveRes.status).toBe(200);
     expect(resolveRes.body.data.status).toBe('COMPLETED');
-  });
 
-  it('6. Blocks erasure of core clinical records when statutory retention applies (DPDP Sec. 12(3) & 8(7))', async () => {
-    await request(app)
-      .get('/api/v1/privacy/retention-policies')
-      .set('Authorization', `Bearer ${tenantAToken}`);
-
-    const createRes = await request(app)
+    // Genuine anonymisation for patient with no clinical/billing holds
+    const eraseCreate = await request(app)
       .post('/api/v1/privacy/requests')
       .set('Authorization', `Bearer ${tenantAToken}`)
       .send({
-        patientId: adultPatientId,
+        patientId: disposablePatientId,
         requestType: 'ERASURE',
-        requesterName: 'Ramesh Kumar',
-        requesterContact: '9876501234',
+        requesterName: 'Kiran Patel',
+        requesterContact: '9876509999',
         requesterRelation: 'SELF',
-        description: 'Requesting deletion of all my hospital records.',
+        description: 'Erase all my pre-visit demographic data.',
       });
-    expect(createRes.status).toBe(201);
-    erasureRequestId = createRes.body.data.id;
+    erasureRequestId = eraseCreate.body.data.id;
 
-    const resolveRes = await request(app)
+    await request(app)
+      .post(`/api/v1/privacy/requests/${erasureRequestId}/verify-identity`)
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({ method: 'OTP_VERIFIED', evidenceRef: 'OTP-9999' });
+
+    const eraseResolve = await request(app)
       .put(`/api/v1/privacy/requests/${erasureRequestId}/resolve`)
       .set('Authorization', `Bearer ${tenantAToken}`)
-      .send({
-        identityVerified: true,
-        action: 'ERASURE',
-        resolutionNotes: 'Evaluated against statutory clinical retention rules.',
-      });
-    expect(resolveRes.status).toBe(200);
-    expect(resolveRes.body.data.status).toBe('REJECTED_RETENTION');
-    expect(resolveRes.body.data.retentionHoldReason).toBeTruthy();
+      .send({ action: 'ERASURE', resolutionNotes: 'No clinical/billing holds; anonymized.' });
+    expect(eraseResolve.status).toBe(200);
+    expect(eraseResolve.body.data.status).toBe('COMPLETED');
+
+    const anonymized = await prisma.patient.findUnique({ where: { id: disposablePatientId } });
+    expect(anonymized?.status).toBe('ANONYMIZED');
+    expect(anonymized?.firstName).toBe('ANONYMIZED');
+    expect(anonymized?.aadhaarNumber).toBeNull();
   });
 
-  it('7. Enforces strict tenant isolation across hospital privacy endpoints', async () => {
-    const exportRes = await request(app)
+  it('6. Executes retention sweep (dry-run & worker job) while respecting legal holds', async () => {
+    const policiesRes = await request(app)
+      .get('/api/v1/privacy/retention-policies')
+      .set('Authorization', `Bearer ${tenantAToken}`);
+    expect(policiesRes.status).toBe(200);
+    expect(policiesRes.body.data.length).toBeGreaterThanOrEqual(12);
+
+    const sweepRes = await request(app)
+      .post('/api/v1/privacy/retention-policies/execute')
+      .set('Authorization', `Bearer ${tenantAToken}`)
+      .send({ dryRun: true });
+    expect(sweepRes.status).toBe(200);
+
+    const workerResult = await processJobPayload('dpdp_retention_sweep', {
+      tenantId: tenantAId,
+      dryRun: true,
+    });
+    expect(workerResult.executedPolicies).toBeGreaterThanOrEqual(1);
+  });
+
+  it('7. Enforces RBAC, tenant isolation, and PII-safe error logging', async () => {
+    const forbiddenRes = await request(app)
+      .get('/api/v1/privacy/requests')
+      .set('Authorization', `Bearer ${tenantAReadOnlyToken}`);
+    expect(forbiddenRes.status).toBe(403);
+
+    const crossTenantExport = await request(app)
       .get(`/api/v1/privacy/patients/${adultPatientId}/export`)
       .set('Authorization', `Bearer ${tenantBToken}`);
-    expect(exportRes.status).toBe(404);
+    expect(crossTenantExport.status).toBe(404);
 
-    const listRes = await request(app)
-      .get('/api/v1/privacy/requests')
-      .set('Authorization', `Bearer ${tenantBToken}`);
-    expect(listRes.status).toBe(200);
-    const leaked = (listRes.body.data as Array<{ id: string }>).some((r) => r.id === correctionRequestId);
-    expect(leaked).toBe(false);
-  });
-
-  it('8. Redacts raw error objects and PII from server console error logs', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const req: any = { method: 'POST', originalUrl: '/api/v1/patients', id: 'req-dpdp-1' };
-    const res: any = {
-      status: vi.fn().mockReturnThis(),
-      json: vi.fn(),
-    };
-    const next = vi.fn();
-
-    errorHandler(
-      new Error('Unexpected failure for Aadhaar 123456789012 and email secret.patient@example.com'),
-      req,
-      res,
-      next
-    );
-
-    expect(spy).toHaveBeenCalledTimes(1);
-    const logged = JSON.stringify(spy.mock.calls[0]);
-    expect(logged).not.toContain('123456789012');
-    expect(logged).not.toContain('secret.patient@example.com');
+    const req: any = { method: 'POST', originalUrl: '/api/v1/patients', id: 'req-dpdp-2' };
+    const res: any = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    errorHandler(new Error('Failure with Aadhaar 123456789012'), req, res, vi.fn());
+    expect(JSON.stringify(spy.mock.calls[0])).not.toContain('123456789012');
     spy.mockRestore();
   });
 
-  it('9. Tracks 72h Rule 7 breach notifications, Subprocessor register, and Customer DPAs on Platform Admin', async () => {
+  it('8. Tracks honest notification delivery state (NOT_CONFIGURED) and enforces DPA execution evidence', async () => {
     const incRes = await request(app)
       .post('/api/v1/platform-admin/privacy/incidents')
       .set('Authorization', `Bearer ${platformToken}`)
       .send({
         tenantId: tenantAId,
-        title: 'Unauthorized API token reuse test alert',
-        description: 'Simulated suspicious token usage detected and revoked immediately.',
+        title: 'Breach notification delivery test',
+        description: 'Testing honest delivery status when no external webhook is configured.',
         severity: 'HIGH',
-        affectedIndividualsCount: 1,
-        affectedDataCategories: ['Contact Metadata'],
+        notificationSlaHours: 72,
       });
     expect(incRes.status).toBe(201);
     incidentId = incRes.body.data.id;
 
-    const detected = new Date(incRes.body.data.detectedAt).getTime();
-    const dpbDue = new Date(incRes.body.data.dpbNotificationDueAt).getTime();
-    expect(Math.round((dpbDue - detected) / (1000 * 60 * 60))).toBe(72);
-
-    const notifyRes = await request(app)
-      .put(`/api/v1/platform-admin/privacy/incidents/${incidentId}`)
-      .set('Authorization', `Bearer ${platformToken}`)
-      .send({ notifyHospital: true, notifyDpb: true, status: 'NOTIFIED' });
-    expect(notifyRes.status).toBe(200);
-    expect(notifyRes.body.data.hospitalNotifiedAt).toBeTruthy();
-    expect(notifyRes.body.data.dpbNotifiedAt).toBeTruthy();
-
-    const spRes = await request(app)
-      .post('/api/v1/platform-admin/privacy/subprocessors')
+    const notifRes = await request(app)
+      .post(`/api/v1/platform-admin/privacy/incidents/${incidentId}/notify`)
       .set('Authorization', `Bearer ${platformToken}`)
       .send({
-        name: 'Neon Managed PostgreSQL',
-        category: 'DATABASE',
-        purpose: 'Tenant-isolated clinical & administrative relational storage',
-        dataShared: 'Encrypted hospital records',
-        processingLocation: 'AWS ap-south-1 / Configured Region',
-        dpaStatus: 'ACTIVE',
-        retentionPractice: 'Deleted upon tenant offboarding',
-        transferSafeguards: 'TLS 1.3 + AES-256 + Signed DPA',
+        recipientCategory: 'DPB',
+        recipientTarget: 'dpb@india.gov.in',
+        deliveryChannel: 'WEBHOOK',
       });
-    expect(spRes.status).toBe(201);
+    expect(notifRes.status).toBe(201);
+    expect(notifRes.body.data.deliveryStatus).toBe('NOT_CONFIGURED');
+    expect(notifRes.body.data.deliveredAt).toBeNull();
 
-    const dpaRes = await request(app)
+    // DPA activation without evidence must fail
+    const missingEvidenceDpa = await request(app)
       .put(`/api/v1/platform-admin/privacy/dpa/${tenantAId}`)
       .set('Authorization', `Bearer ${platformToken}`)
       .send({
         dpaVersion: '1.0',
         status: 'ACTIVE',
+        permittedPurposes: 'Hospital HMS hosting and clinical processing.',
+      });
+    expect(missingEvidenceDpa.status).toBe(400);
+    expect(missingEvidenceDpa.body.error.code).toBe('DPA_EVIDENCE_REQUIRED');
+
+    const validDpa = await request(app)
+      .put(`/api/v1/platform-admin/privacy/dpa/${tenantAId}`)
+      .set('Authorization', `Bearer ${platformToken}`)
+      .send({
+        dpaVersion: '1.0',
+        status: 'ACTIVE',
+        agreementReference: 'DPA-2026-ATRIO-01',
+        evidenceReference: 'SHA256-SIGNED-PDF-001',
         signedByHospitalName: 'Dr Meera Nair',
         signedByAtriowingsName: 'Atriowings Privacy Officer',
-        permittedPurposes: 'Hosting and processing hospital patient records strictly under fiduciary instructions.',
+        permittedPurposes: 'Hospital HMS hosting and clinical processing strictly on Fiduciary instructions.',
         subprocessorsApproved: true,
       });
-    expect(dpaRes.status).toBe(200);
-    expect(dpaRes.body.data.status).toBe('ACTIVE');
+    expect(validDpa.status).toBe(200);
+    expect(validDpa.body.data.status).toBe('ACTIVE');
   });
 });

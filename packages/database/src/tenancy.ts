@@ -89,6 +89,7 @@ const GLOBAL_OR_UNSCOPED_MODELS = new Set([
   'Payslip',
   'JournalLine',
   'SecurityIncident',
+  'IncidentNotification',
   'Subprocessor',
 ]);
 

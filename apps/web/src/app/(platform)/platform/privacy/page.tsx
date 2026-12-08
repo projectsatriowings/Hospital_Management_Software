@@ -11,12 +11,7 @@ import {
   CheckCircle2,
   RefreshCw,
 } from 'lucide-react';
-import {
-  Button,
-  Badge,
-  Input,
-  ErrorState,
-} from '@enterprise-hms/ui';
+import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
 type TabKey = 'overview' | 'incidents' | 'subprocessors' | 'dpa';
@@ -30,6 +25,18 @@ interface PrivacyOverview {
   subprocessorsCount: number;
 }
 
+interface IncidentNotification {
+  id: string;
+  recipientCategory: string;
+  recipientTarget: string;
+  deliveryChannel: string;
+  deliveryProvider: string;
+  deliveryStatus: string;
+  attemptCount: number;
+  deliveredAt?: string | null;
+  failureReason?: string | null;
+}
+
 interface SecurityIncident {
   id: string;
   tenantId?: string | null;
@@ -40,10 +47,12 @@ interface SecurityIncident {
   status: string;
   affectedIndividualsCount: number;
   detectedAt: string;
+  notificationSlaHours: number;
   dpbNotificationDueAt: string;
   hospitalNotifiedAt?: string | null;
   dpbNotifiedAt?: string | null;
   principalsNotifiedAt?: string | null;
+  notifications?: IncidentNotification[];
 }
 
 interface Subprocessor {
@@ -53,9 +62,10 @@ interface Subprocessor {
   purpose: string;
   dataShared: string;
   processingLocation: string;
+  agreementReference?: string | null;
+  approvalStatus: string;
+  securityAssessmentStatus: string;
   dpaStatus: string;
-  retentionPractice: string;
-  transferSafeguards: string;
 }
 
 interface CustomerDpaRow {
@@ -66,9 +76,10 @@ interface CustomerDpaRow {
     id: string;
     dpaVersion: string;
     status: string;
+    agreementReference?: string | null;
+    evidenceReference?: string | null;
     signedByHospitalName?: string | null;
     signedByAtriowingsName?: string | null;
-    permittedPurposes: string;
     signedAt?: string | null;
   } | null;
 }
@@ -89,7 +100,7 @@ export default function PlatformPrivacyPage() {
     description: '',
     severity: 'HIGH',
     affectedIndividualsCount: 0,
-    containmentActions: '',
+    notificationSlaHours: 72,
   });
   const [creatingInc, setCreatingInc] = useState(false);
 
@@ -99,15 +110,20 @@ export default function PlatformPrivacyPage() {
     purpose: '',
     dataShared: '',
     processingLocation: 'India (Mumbai)',
+    agreementReference: '',
+    approvalStatus: 'APPROVED',
+    securityAssessmentStatus: 'REVIEWED',
     dpaStatus: 'ACTIVE',
     retentionPractice: 'Deleted on tenant termination or within 30 days',
     transferSafeguards: 'TLS 1.3 in transit, AES-256 at rest, contractual DPA',
   });
   const [savingSp, setSavingSp] = useState(false);
 
+  const [dpaEvidence, setDpaEvidence] = useState<Record<string, { ref: string; evidence: string }>>({});
+
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+    setTimeout(() => setToast(null), 5000);
   };
 
   const loadAll = async () => {
@@ -146,9 +162,9 @@ export default function PlatformPrivacyPage() {
         description: '',
         severity: 'HIGH',
         affectedIndividualsCount: 0,
-        containmentActions: '',
+        notificationSlaHours: 72,
       });
-      showToast('Security incident logged with 72-hour DPDP Rule 7 DPB notification deadline.');
+      showToast('Security incident logged with configured notification SLA.');
       await loadAll();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create security incident');
@@ -157,17 +173,37 @@ export default function PlatformPrivacyPage() {
     }
   };
 
-  const handleNotify = async (
-    id: string,
-    payload: { notifyHospital?: boolean; notifyDpb?: boolean; notifyPrincipals?: boolean; status?: string }
+  const handleDispatchNotification = async (
+    incidentId: string,
+    recipientCategory: 'HOSPITAL' | 'DPB' | 'DATA_PRINCIPALS'
   ) => {
     setError(null);
     try {
-      await platformAdminApi.updateIncident(id, payload);
-      showToast('Incident notification timestamps updated.');
+      const res = await platformAdminApi.dispatchIncidentNotification(incidentId, {
+        recipientCategory,
+        recipientTarget: `${recipientCategory.toLowerCase()}@notification-target`,
+        deliveryChannel: 'WEBHOOK',
+      });
+      const status = res?.data?.deliveryStatus;
+      showToast(
+        status === 'SENT'
+          ? `Notification delivered (${recipientCategory}).`
+          : `Notification recorded as ${status || 'PENDING'} (configure delivery provider in env for live dispatch).`
+      );
       await loadAll();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update incident');
+      setError(err instanceof Error ? err.message : 'Failed to dispatch notification');
+    }
+  };
+
+  const handleRetryNotification = async (notifId: string) => {
+    setError(null);
+    try {
+      const res = await platformAdminApi.retryIncidentNotification(notifId);
+      showToast(`Retry completed with status: ${res?.data?.deliveryStatus || 'UNKNOWN'}.`);
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to retry notification');
     }
   };
 
@@ -183,6 +219,9 @@ export default function PlatformPrivacyPage() {
         purpose: '',
         dataShared: '',
         processingLocation: 'India (Mumbai)',
+        agreementReference: '',
+        approvalStatus: 'APPROVED',
+        securityAssessmentStatus: 'REVIEWED',
         dpaStatus: 'ACTIVE',
         retentionPractice: 'Deleted on tenant termination or within 30 days',
         transferSafeguards: 'TLS 1.3 in transit, AES-256 at rest, contractual DPA',
@@ -198,20 +237,23 @@ export default function PlatformPrivacyPage() {
 
   const handleActivateDpa = async (tenantId: string, orgName: string) => {
     setError(null);
+    const ev = dpaEvidence[tenantId] || { ref: '', evidence: '' };
     try {
       await platformAdminApi.updateDpa(tenantId, {
         dpaVersion: '1.0',
         status: 'ACTIVE',
+        agreementReference: ev.ref,
+        evidenceReference: ev.evidence,
         signedByHospitalName: `${orgName} Authorized Signatory`,
         signedByAtriowingsName: 'Atriowings Privacy Officer',
         permittedPurposes:
           'Hospital HMS hosting, clinical workflow processing, backups, and security monitoring strictly on Hospital Data Fiduciary instructions.',
         subprocessorsApproved: true,
       });
-      showToast(`DPA marked ACTIVE for ${orgName}.`);
+      showToast(`DPA activated with execution evidence for ${orgName}.`);
       await loadAll();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update DPA');
+      setError(err instanceof Error ? err.message : 'Failed to activate DPA');
     }
   };
 
@@ -233,7 +275,8 @@ export default function PlatformPrivacyPage() {
             Atriowings DPDP Privacy &amp; Breach Governance
           </h1>
           <p className="text-sm text-text-muted mt-1">
-            Data Processor controls (counts only, zero patient PHI), Rule 7 72h breach tracking, subprocessors &amp; DPAs.
+            Data Processor oversight (aggregate counts only, zero patient PHI), verified breach notification delivery,
+            subprocessors &amp; evidence-backed DPAs.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={loadAll}>
@@ -254,7 +297,7 @@ export default function PlatformPrivacyPage() {
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         {[
           { key: 'overview', label: 'Governance Overview', icon: ShieldCheck },
-          { key: 'incidents', label: `Breach & 72h Rule 7 (${incidents.length})`, icon: AlertTriangle },
+          { key: 'incidents', label: `Breach & Delivery (${incidents.length})`, icon: AlertTriangle },
           { key: 'subprocessors', label: `Subprocessors (${subprocessors.length})`, icon: Server },
           { key: 'dpa', label: `Customer DPAs (${dpas.length})`, icon: FileCheck2 },
         ].map(({ key, label, icon: Icon }) => (
@@ -291,114 +334,125 @@ export default function PlatformPrivacyPage() {
       {activeTab === 'incidents' && (
         <div className="space-y-6">
           <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Report Personal Data Breach (DPDP Rule 7 — 72h SLA)</h2>
-            <div>
-              <form onSubmit={handleCreateIncident} className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-text-muted mb-1">Incident Title</label>
-                  <Input
-                    value={incForm.title}
-                    onChange={(e) => setIncForm({ ...incForm, title: e.target.value })}
-                    placeholder="Concise description of security/personal data incident"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Severity</label>
-                  <select
-                    className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                    value={incForm.severity}
-                    onChange={(e) => setIncForm({ ...incForm, severity: e.target.value })}
-                  >
-                    <option value="LOW">LOW</option>
-                    <option value="MEDIUM">MEDIUM</option>
-                    <option value="HIGH">HIGH</option>
-                    <option value="CRITICAL">CRITICAL</option>
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-text-muted mb-1">Nature &amp; Impact</label>
-                  <Input
-                    value={incForm.description}
-                    onChange={(e) => setIncForm({ ...incForm, description: e.target.value })}
-                    placeholder="Describe scope, affected systems, and root cause"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Affected Individuals (Est.)</label>
-                  <Input
-                    type="number"
-                    min={0}
-                    value={incForm.affectedIndividualsCount}
-                    onChange={(e) =>
-                      setIncForm({ ...incForm, affectedIndividualsCount: Number(e.target.value) || 0 })
-                    }
-                  />
-                </div>
-                <div className="md:col-span-3">
-                  <Button type="submit" disabled={creatingInc}>
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    {creatingInc ? 'Logging...' : 'Log Incident & Start 72h Clock'}
-                  </Button>
-                </div>
-              </form>
-            </div>
+            <h2 className="text-lg font-semibold text-text">Report Personal Data Breach</h2>
+            <form onSubmit={handleCreateIncident} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-text-muted mb-1">Incident Title</label>
+                <Input
+                  value={incForm.title}
+                  onChange={(e) => setIncForm({ ...incForm, title: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Severity</label>
+                <select
+                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+                  value={incForm.severity}
+                  onChange={(e) => setIncForm({ ...incForm, severity: e.target.value })}
+                >
+                  <option value="LOW">LOW</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-text-muted mb-1">Nature &amp; Impact</label>
+                <Input
+                  value={incForm.description}
+                  onChange={(e) => setIncForm({ ...incForm, description: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">SLA Window (Hours)</label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={incForm.notificationSlaHours}
+                  onChange={(e) =>
+                    setIncForm({ ...incForm, notificationSlaHours: Number(e.target.value) || 72 })
+                  }
+                />
+              </div>
+              <div className="md:col-span-3">
+                <Button type="submit" disabled={creatingInc}>
+                  <Plus className="w-4 h-4 mr-1.5" />
+                  {creatingInc ? 'Logging...' : 'Log Incident'}
+                </Button>
+              </div>
+            </form>
           </div>
 
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Incident Register</h2>
-            <div className="space-y-3">
-              {incidents.length === 0 ? (
-                <p className="text-sm text-text-muted">No security incidents logged.</p>
-              ) : (
-                incidents.map((inc) => (
-                  <div key={inc.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold text-text">{inc.incidentNumber}</span>
-                        <Badge variant={inc.severity === 'CRITICAL' || inc.severity === 'HIGH' ? 'critical' : 'warning'}>
-                          {inc.severity}
-                        </Badge>
-                        <Badge variant="outline">{inc.status}</Badge>
-                      </div>
-                      <span className="text-xs text-text-muted">
-                        DPB 72h Due: {new Date(inc.dpbNotificationDueAt).toLocaleString()}
-                      </span>
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
+            <h2 className="text-lg font-semibold text-text">Incident Register &amp; Verified Delivery Log</h2>
+            {incidents.length === 0 ? (
+              <p className="text-sm text-text-muted">No security incidents logged.</p>
+            ) : (
+              incidents.map((inc) => (
+                <div key={inc.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-text">{inc.incidentNumber}</span>
+                      <Badge variant={inc.severity === 'CRITICAL' || inc.severity === 'HIGH' ? 'critical' : 'warning'}>
+                        {inc.severity}
+                      </Badge>
+                      <Badge variant="outline">{inc.status}</Badge>
                     </div>
-                    <p className="font-medium text-sm text-text">{inc.title}</p>
-                    <p className="text-xs text-text-muted">{inc.description}</p>
-                    <div className="flex flex-wrap gap-2 pt-1">
+                    <span className="text-xs text-text-muted">
+                      SLA ({inc.notificationSlaHours}h) Due: {new Date(inc.dpbNotificationDueAt).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="font-medium text-sm text-text">{inc.title}</p>
+                  <p className="text-xs text-text-muted">{inc.description}</p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {(['HOSPITAL', 'DPB', 'DATA_PRINCIPALS'] as const).map((cat) => (
                       <Button
+                        key={cat}
                         size="sm"
                         variant="outline"
-                        disabled={Boolean(inc.hospitalNotifiedAt)}
-                        onClick={() => handleNotify(inc.id, { notifyHospital: true, status: 'INVESTIGATING' })}
+                        onClick={() => handleDispatchNotification(inc.id, cat)}
                       >
                         <BellRing className="w-3.5 h-3.5 mr-1" />
-                        {inc.hospitalNotifiedAt ? 'Hospital Notified' : 'Notify Hospital'}
+                        Dispatch {cat} Notice
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={Boolean(inc.dpbNotifiedAt)}
-                        onClick={() => handleNotify(inc.id, { notifyDpb: true, status: 'NOTIFIED' })}
-                      >
-                        {inc.dpbNotifiedAt ? 'DPB Notified' : 'Record DPB Notice'}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={Boolean(inc.principalsNotifiedAt)}
-                        onClick={() => handleNotify(inc.id, { notifyPrincipals: true })}
-                      >
-                        {inc.principalsNotifiedAt ? 'Principals Notified' : 'Record Principal Notice'}
-                      </Button>
-                    </div>
+                    ))}
                   </div>
-                ))
-              )}
-            </div>
+                  {inc.notifications && inc.notifications.length > 0 && (
+                    <div className="space-y-1 pt-2 border-t border-border">
+                      {inc.notifications.map((n) => (
+                        <div key={n.id} className="flex items-center justify-between text-xs">
+                          <span className="text-text-muted">
+                            {n.recipientCategory} ({n.deliveryChannel}/{n.deliveryProvider}) &mdash; Attempts:{' '}
+                            {n.attemptCount}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <Badge
+                              variant={
+                                n.deliveryStatus === 'SENT'
+                                  ? 'stable'
+                                  : n.deliveryStatus === 'NOT_CONFIGURED'
+                                  ? 'warning'
+                                  : 'critical'
+                              }
+                            >
+                              {n.deliveryStatus}
+                            </Badge>
+                            {n.deliveryStatus !== 'SENT' && (
+                              <Button size="sm" variant="ghost" onClick={() => handleRetryNotification(n.id)}>
+                                Retry
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
@@ -407,133 +461,143 @@ export default function PlatformPrivacyPage() {
         <div className="space-y-6">
           <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
             <h2 className="text-lg font-semibold text-text">Register / Update Subprocessor</h2>
-            <div>
-              <form onSubmit={handleAddSubprocessor} className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Vendor Name</label>
-                  <Input
-                    value={spForm.name}
-                    onChange={(e) => setSpForm({ ...spForm, name: e.target.value })}
-                    placeholder="e.g., Neon PostgreSQL"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Category</label>
-                  <select
-                    className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                    value={spForm.category}
-                    onChange={(e) => setSpForm({ ...spForm, category: e.target.value })}
-                  >
-                    <option value="CLOUD_HOSTING">CLOUD_HOSTING</option>
-                    <option value="DATABASE">DATABASE</option>
-                    <option value="SPEECH">SPEECH</option>
-                    <option value="OCR">OCR</option>
-                    <option value="MESSAGING">MESSAGING</option>
-                    <option value="PAYMENTS">PAYMENTS</option>
-                    <option value="VIDEO">VIDEO</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Processing Location</label>
-                  <Input
-                    value={spForm.processingLocation}
-                    onChange={(e) => setSpForm({ ...spForm, processingLocation: e.target.value })}
-                    required
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-text-muted mb-1">Purpose</label>
-                  <Input
-                    value={spForm.purpose}
-                    onChange={(e) => setSpForm({ ...spForm, purpose: e.target.value })}
-                    placeholder="Managed relational database hosting"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Data Shared</label>
-                  <Input
-                    value={spForm.dataShared}
-                    onChange={(e) => setSpForm({ ...spForm, dataShared: e.target.value })}
-                    placeholder="Encrypted patient & clinical records"
-                    required
-                  />
-                </div>
-                <div className="md:col-span-3">
-                  <Button type="submit" disabled={savingSp}>
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    {savingSp ? 'Saving...' : 'Save Subprocessor'}
-                  </Button>
-                </div>
-              </form>
-            </div>
+            <form onSubmit={handleAddSubprocessor} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Vendor Name</label>
+                <Input
+                  value={spForm.name}
+                  onChange={(e) => setSpForm({ ...spForm, name: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Category</label>
+                <select
+                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+                  value={spForm.category}
+                  onChange={(e) => setSpForm({ ...spForm, category: e.target.value })}
+                >
+                  <option value="CLOUD_HOSTING">CLOUD_HOSTING</option>
+                  <option value="DATABASE">DATABASE</option>
+                  <option value="SPEECH">SPEECH</option>
+                  <option value="OCR">OCR</option>
+                  <option value="MESSAGING">MESSAGING</option>
+                  <option value="PAYMENTS">PAYMENTS</option>
+                  <option value="VIDEO">VIDEO</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Agreement Reference</label>
+                <Input
+                  value={spForm.agreementReference}
+                  onChange={(e) => setSpForm({ ...spForm, agreementReference: e.target.value })}
+                  placeholder="DPA-SUB-2026-01"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-text-muted mb-1">Purpose</label>
+                <Input
+                  value={spForm.purpose}
+                  onChange={(e) => setSpForm({ ...spForm, purpose: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Data Shared</label>
+                <Input
+                  value={spForm.dataShared}
+                  onChange={(e) => setSpForm({ ...spForm, dataShared: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="md:col-span-3">
+                <Button type="submit" disabled={savingSp}>
+                  <Plus className="w-4 h-4 mr-1.5" />
+                  {savingSp ? 'Saving...' : 'Save Subprocessor'}
+                </Button>
+              </div>
+            </form>
           </div>
 
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
             <h2 className="text-lg font-semibold text-text">Active Subprocessor Register</h2>
-            <div className="space-y-3">
-              {subprocessors.length === 0 ? (
-                <p className="text-sm text-text-muted">No subprocessors registered in database yet.</p>
-              ) : (
-                subprocessors.map((sp) => (
-                  <div key={sp.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm text-text">{sp.name}</span>
-                      <div className="flex items-center gap-2">
-                        <Badge variant="info">{sp.category}</Badge>
-                        <Badge variant={sp.dpaStatus === 'ACTIVE' ? 'stable' : 'warning'}>{sp.dpaStatus}</Badge>
-                      </div>
+            {subprocessors.length === 0 ? (
+              <p className="text-sm text-text-muted">No subprocessors registered yet.</p>
+            ) : (
+              subprocessors.map((sp) => (
+                <div key={sp.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-text">{sp.name}</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="info">{sp.category}</Badge>
+                      <Badge variant={sp.approvalStatus === 'APPROVED' ? 'stable' : 'warning'}>
+                        {sp.approvalStatus}
+                      </Badge>
+                      <Badge variant="outline">{sp.securityAssessmentStatus}</Badge>
                     </div>
-                    <p className="text-xs text-text-muted">
-                      <strong>Purpose:</strong> {sp.purpose} &bull; <strong>Location:</strong> {sp.processingLocation}
-                    </p>
-                    <p className="text-xs text-text-muted">
-                      <strong>Data:</strong> {sp.dataShared}
-                    </p>
                   </div>
-                ))
-              )}
-            </div>
+                  <p className="text-xs text-text-muted">
+                    <strong>Purpose:</strong> {sp.purpose} &bull; <strong>Location:</strong> {sp.processingLocation}
+                  </p>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
       {activeTab === 'dpa' && (
-        <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
+        <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
           <h2 className="text-lg font-semibold text-text">Hospital Customer Data Processing Agreements (DPAs)</h2>
-          <div className="space-y-3">
-            {dpas.map((row) => (
-              <div
-                key={row.tenantId}
-                className="p-3 rounded-lg border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-text">{row.organizationName}</span>
-                    <span className="font-mono text-xs text-text-muted">{row.tenantCode}</span>
-                    <Badge variant={row.dpa?.status === 'ACTIVE' ? 'stable' : 'warning'}>
-                      {row.dpa?.status || 'NOT_EXECUTED'}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-text-muted mt-1">
-                    {row.dpa
-                      ? `DPA v${row.dpa.dpaVersion} — Signed: ${
-                          row.dpa.signedAt ? new Date(row.dpa.signedAt).toLocaleDateString() : 'Pending'
-                        }`
-                      : 'No DPA executed yet'}
-                  </p>
+          {dpas.map((row) => (
+            <div key={row.tenantId} className="p-3 rounded-lg border border-border space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-sm text-text">{row.organizationName}</span>
+                  <span className="font-mono text-xs text-text-muted">{row.tenantCode}</span>
+                  <Badge variant={row.dpa?.status === 'ACTIVE' || row.dpa?.status === 'EXECUTED' ? 'stable' : 'warning'}>
+                    {row.dpa?.status || 'NOT_EXECUTED'}
+                  </Badge>
                 </div>
-                <Button
-                  size="sm"
-                  variant={row.dpa?.status === 'ACTIVE' ? 'outline' : 'primary'}
-                  onClick={() => handleActivateDpa(row.tenantId, row.organizationName)}
-                >
-                  {row.dpa?.status === 'ACTIVE' ? 'Re-verify DPA' : 'Execute / Activate DPA'}
+                {row.dpa?.signedAt && (
+                  <span className="text-xs text-text-muted">
+                    Signed: {new Date(row.dpa.signedAt).toLocaleDateString()}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <Input
+                  placeholder="Agreement Ref (e.g. DPA-2026-001)"
+                  value={dpaEvidence[row.tenantId]?.ref ?? row.dpa?.agreementReference ?? ''}
+                  onChange={(e) =>
+                    setDpaEvidence({
+                      ...dpaEvidence,
+                      [row.tenantId]: {
+                        ref: e.target.value,
+                        evidence: dpaEvidence[row.tenantId]?.evidence ?? row.dpa?.evidenceReference ?? '',
+                      },
+                    })
+                  }
+                />
+                <Input
+                  placeholder="Signed Evidence Ref / SHA256"
+                  value={dpaEvidence[row.tenantId]?.evidence ?? row.dpa?.evidenceReference ?? ''}
+                  onChange={(e) =>
+                    setDpaEvidence({
+                      ...dpaEvidence,
+                      [row.tenantId]: {
+                        ref: dpaEvidence[row.tenantId]?.ref ?? row.dpa?.agreementReference ?? '',
+                        evidence: e.target.value,
+                      },
+                    })
+                  }
+                />
+                <Button size="sm" variant="primary" onClick={() => handleActivateDpa(row.tenantId, row.organizationName)}>
+                  Activate DPA (With Evidence)
                 </Button>
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

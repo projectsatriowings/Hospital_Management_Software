@@ -12,16 +12,16 @@ import {
   XCircle,
   Save,
   RefreshCw,
+  Download,
+  History,
+  Play,
+  Archive,
+  KeyRound,
 } from 'lucide-react';
-import {
-  Button,
-  Badge,
-  Input,
-  ErrorState,
-} from '@enterprise-hms/ui';
+import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { privacyApi } from '@/lib/api';
 
-type TabKey = 'notice' | 'requests' | 'retention' | 'dpa';
+type TabKey = 'notice' | 'requests' | 'retention' | 'audit';
 
 interface PrivacyNotice {
   id: string;
@@ -42,7 +42,9 @@ interface PrivacyNotice {
   grievanceOfficerName: string;
   grievanceOfficerEmail: string;
   grievanceOfficerPhone?: string | null;
+  isActive: boolean;
   publishedAt: string;
+  archivedAt?: string | null;
 }
 
 interface DataPrincipalRequest {
@@ -54,11 +56,14 @@ interface DataPrincipalRequest {
   requesterContact: string;
   requesterRelation: string;
   identityVerified: boolean;
+  identityVerificationMethod?: string | null;
   description: string;
   status: string;
+  slaDays: number;
   dueAt: string;
   retentionHoldReason?: string | null;
   resolutionNotes?: string | null;
+  statusHistory?: Array<{ status: string; at: string; notes?: string }>;
   createdAt: string;
 }
 
@@ -73,16 +78,35 @@ interface RetentionPolicy {
   legalHold: boolean;
 }
 
+interface RetentionExecutionLog {
+  id: string;
+  category: string;
+  mode: string;
+  status: string;
+  eligibleCount: number;
+  processedCount: number;
+  failedCount: number;
+  errorMessage?: string | null;
+  retryCount: number;
+  executedAt: string;
+}
+
+interface PrivacyAuditRow {
+  id: string;
+  action: string;
+  entity: string;
+  entityId?: string | null;
+  createdAt: string;
+}
+
 interface DpaRecord {
   id: string;
-  version: string;
+  dpaVersion: string;
   status: string;
-  fiduciaryName: string;
-  processorName: string;
-  signatoryName?: string | null;
-  signatoryRole?: string | null;
+  agreementReference?: string | null;
+  signedByHospitalName?: string | null;
+  signedByAtriowingsName?: string | null;
   signedAt?: string | null;
-  effectiveFrom: string;
 }
 
 interface SecurityIncident {
@@ -93,8 +117,13 @@ interface SecurityIncident {
   status: string;
   detectedAt: string;
   dpbNotificationDueAt: string;
-  hospitalNotifiedAt?: string | null;
-  summary: string;
+  description: string;
+  notifications?: Array<{
+    id: string;
+    recipientCategory: string;
+    deliveryChannel: string;
+    deliveryStatus: string;
+  }>;
 }
 
 export default function HospitalPrivacyPage() {
@@ -104,8 +133,9 @@ export default function HospitalPrivacyPage() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [notice, setNotice] = useState<PrivacyNotice | null>(null);
+  const [noticeHistory, setNoticeHistory] = useState<PrivacyNotice[]>([]);
   const [noticeForm, setNoticeForm] = useState({
-    version: '1.0',
+    version: '1.1',
     title: '',
     summary: '',
     privacyOfficerName: '',
@@ -126,27 +156,44 @@ export default function HospitalPrivacyPage() {
     patientId: '',
   });
   const [creatingReq, setCreatingReq] = useState(false);
+  const [exportInfo, setExportInfo] = useState<{ exportId: string; downloadToken: string; expiresAt: string } | null>(
+    null
+  );
 
   const [policies, setPolicies] = useState<RetentionPolicy[]>([]);
+  const [executions, setExecutions] = useState<RetentionExecutionLog[]>([]);
+  const [runningSweep, setRunningSweep] = useState(false);
+
+  const [auditLogs, setAuditLogs] = useState<PrivacyAuditRow[]>([]);
   const [dpa, setDpa] = useState<DpaRecord | null>(null);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 5000);
+  };
 
   const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [noticeRes, reqRes, retRes, dpaRes, incRes] = await Promise.all([
+      const [noticeRes, noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes] = await Promise.all([
         privacyApi.getNotice(),
+        privacyApi.getNotices(),
         privacyApi.getRequests(),
         privacyApi.getRetentionPolicies(),
+        privacyApi.getRetentionExecutions(),
+        privacyApi.getPrivacyAudit(),
         privacyApi.getDpa(),
         privacyApi.getIncidents(),
       ]);
+
       const n: PrivacyNotice | null = noticeRes?.data?.notice || null;
       setNotice(n);
+      setNoticeHistory(Array.isArray(noticesRes?.data) ? noticesRes.data : []);
       if (n) {
         setNoticeForm({
-          version: n.version,
+          version: `${n.version}-next`,
           title: n.title,
           summary: n.summary,
           privacyOfficerName: n.privacyOfficerName,
@@ -158,11 +205,12 @@ export default function HospitalPrivacyPage() {
       }
       setRequests(Array.isArray(reqRes?.data) ? reqRes.data : []);
       setPolicies(Array.isArray(retRes?.data) ? retRes.data : []);
+      setExecutions(Array.isArray(execRes?.data) ? execRes.data : []);
+      setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
       setDpa(dpaRes?.data || null);
       setIncidents(Array.isArray(incRes?.data) ? incRes.data : []);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to load DPDP compliance settings';
-      setError(msg);
+      setError(err instanceof Error ? err.message : 'Failed to load DPDP compliance settings');
     } finally {
       setLoading(false);
     }
@@ -171,11 +219,6 @@ export default function HospitalPrivacyPage() {
   useEffect(() => {
     loadAll();
   }, []);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 4000);
-  };
 
   const handlePublishNotice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,12 +232,23 @@ export default function HospitalPrivacyPage() {
         purposes: notice.purposes,
         sharingRecipients: notice.sharingRecipients,
       });
-      showToast('Privacy notice published and active version updated.');
+      showToast(`Published privacy notice v${noticeForm.version}. Previous version preserved in history.`);
       await loadAll();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to publish privacy notice');
     } finally {
       setSavingNotice(false);
+    }
+  };
+
+  const handleArchiveNotice = async (id: string) => {
+    setError(null);
+    try {
+      await privacyApi.archiveNotice(id);
+      showToast('Privacy notice version archived.');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to archive notice');
     }
   };
 
@@ -215,12 +269,38 @@ export default function HospitalPrivacyPage() {
         description: '',
         patientId: '',
       });
-      showToast('Data Principal request logged with 90-day DPDP Rule 14 SLA.');
+      showToast('Data Principal request logged under configured SLA.');
       await loadAll();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create request');
     } finally {
       setCreatingReq(false);
+    }
+  };
+
+  const handleVerifyIdentity = async (id: string) => {
+    setError(null);
+    try {
+      await privacyApi.verifyRequestIdentity(id, {
+        method: 'IN_PERSON_ID',
+        evidenceRef: `VERIFIED-BY-STAFF-${Date.now()}`,
+      });
+      showToast('Requester identity verified and logged.');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to verify identity');
+    }
+  };
+
+  const handleGenerateExport = async (patientId: string, requestId: string) => {
+    setError(null);
+    try {
+      const res = await privacyApi.createPatientExportJob(patientId, requestId);
+      setExportInfo(res?.data || null);
+      showToast('Time-limited patient data export generated (expires in 24 hours).');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to generate patient export');
     }
   };
 
@@ -231,11 +311,7 @@ export default function HospitalPrivacyPage() {
   ) => {
     setError(null);
     try {
-      await privacyApi.resolveRequest(id, {
-        identityVerified: true,
-        action,
-        resolutionNotes: notes,
-      });
+      await privacyApi.resolveRequest(id, { action, resolutionNotes: notes });
       showToast(`Request updated (${action}).`);
       await loadAll();
     } catch (err: unknown) {
@@ -243,22 +319,36 @@ export default function HospitalPrivacyPage() {
     }
   };
 
-  const handleUpdateRetention = async (policy: RetentionPolicy, retentionDays: number) => {
+  const handleToggleLegalHold = async (policy: RetentionPolicy) => {
     setError(null);
     try {
       await privacyApi.upsertRetentionPolicy({
         category: policy.category,
         purpose: policy.purpose,
-        retentionDays,
+        retentionDays: policy.retentionDays,
         legalBasis: policy.legalBasis,
         statutoryReference: policy.statutoryReference || undefined,
         autoAnonymize: policy.autoAnonymize,
-        legalHold: policy.legalHold,
+        legalHold: !policy.legalHold,
       });
-      showToast(`Retention policy for ${policy.category} updated.`);
+      showToast(`Legal hold ${!policy.legalHold ? 'enabled' : 'released'} for ${policy.category}.`);
       await loadAll();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to update retention policy');
+    }
+  };
+
+  const handleRunRetentionSweep = async (dryRun: boolean) => {
+    setRunningSweep(true);
+    setError(null);
+    try {
+      await privacyApi.executeRetentionSweep({ dryRun });
+      showToast(dryRun ? 'Retention dry-run completed.' : 'Retention sweep executed and logged.');
+      await loadAll();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to run retention sweep');
+    } finally {
+      setRunningSweep(false);
     }
   };
 
@@ -280,7 +370,8 @@ export default function HospitalPrivacyPage() {
             Privacy &amp; DPDP Act Compliance
           </h1>
           <p className="text-sm text-text-muted mt-1">
-            Hospital Data Fiduciary controls under India&apos;s DPDP Act, 2023 &amp; DPDP Rules, 2025.
+            Hospital Data Fiduciary controls: notices, consent &amp; guardian verification, Data Principal rights,
+            comprehensive export, retention enforcement, and audit history.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={loadAll}>
@@ -300,10 +391,10 @@ export default function HospitalPrivacyPage() {
 
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         {[
-          { key: 'notice', label: 'Privacy Notice & Purposes', icon: FileText },
+          { key: 'notice', label: 'Notices & Purposes', icon: FileText },
           { key: 'requests', label: `Data Principal Rights (${requests.length})`, icon: Scale },
-          { key: 'retention', label: 'Retention Schedule', icon: Clock },
-          { key: 'dpa', label: `DPA & Breach Notices (${incidents.length})`, icon: AlertTriangle },
+          { key: 'retention', label: `Retention & Sweeps (${policies.length})`, icon: Clock },
+          { key: 'audit', label: `Audit, DPA & Incidents (${auditLogs.length})`, icon: History },
         ].map(({ key, label, icon: Icon }) => (
           <Button
             key={key}
@@ -318,17 +409,17 @@ export default function HospitalPrivacyPage() {
       </div>
 
       {activeTab === 'notice' && notice && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-text">Active Patient Privacy Notice</h2>
-              <Badge variant="info">v{notice.version}</Badge>
-            </div>
-            <div>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-text">Publish New Privacy Notice Version</h2>
+                <Badge variant="info">Active: v{notice.version}</Badge>
+              </div>
               <form onSubmit={handlePublishNotice} className="space-y-4">
                 <div className="grid grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-text-muted mb-1">Version</label>
+                    <label className="block text-xs font-medium text-text-muted mb-1">New Version</label>
                     <Input
                       value={noticeForm.version}
                       onChange={(e) => setNoticeForm({ ...noticeForm, version: e.target.value })}
@@ -394,38 +485,49 @@ export default function HospitalPrivacyPage() {
                 </div>
                 <Button type="submit" disabled={savingNotice}>
                   <Save className="w-4 h-4 mr-1.5" />
-                  {savingNotice ? 'Publishing...' : 'Publish Notice Version'}
+                  {savingNotice ? 'Publishing...' : 'Publish New Notice Version'}
                 </Button>
               </form>
             </div>
-          </div>
 
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Declared Processing Purposes &amp; Data Categories</h2>
-            <div className="space-y-4 text-sm">
-              <div>
-                <h3 className="font-semibold text-text mb-2">Categories of Personal Data</h3>
-                <ul className="list-disc pl-5 space-y-1 text-text-muted">
-                  {notice.dataCategories.map((cat, idx) => (
-                    <li key={idx}>{cat}</li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <h3 className="font-semibold text-text mb-2">Itemized Purposes (DPDP Sec. 5 &amp; 6)</h3>
-                <div className="space-y-2">
-                  {notice.purposes.map((p) => (
-                    <div key={p.code} className="p-2.5 rounded border border-border bg-surface-subtle">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-text">{p.name}</span>
-                        <Badge variant={p.isMandatoryForCare ? 'info' : 'neutral'}>
-                          {p.isMandatoryForCare ? 'Core Care / Statutory' : 'Optional Consent'}
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-text-muted mt-1">{p.description}</p>
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
+              <h2 className="text-lg font-semibold text-text">Notice Version History &amp; Purposes</h2>
+              <div className="space-y-2">
+                {noticeHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-2.5 rounded border border-border bg-surface-subtle flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-semibold text-text">v{item.version}</span> &mdash; {item.title}
+                      <p className="text-text-muted">Published: {new Date(item.publishedAt).toLocaleDateString()}</p>
                     </div>
-                  ))}
-                </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={item.isActive ? 'stable' : item.archivedAt ? 'neutral' : 'outline'}>
+                        {item.isActive ? 'ACTIVE' : item.archivedAt ? 'ARCHIVED' : 'SUPERSEDED'}
+                      </Badge>
+                      {!item.archivedAt && !item.isActive && (
+                        <Button size="sm" variant="ghost" onClick={() => handleArchiveNotice(item.id)}>
+                          <Archive className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-2 pt-2">
+                <h3 className="text-sm font-semibold text-text">Itemized Processing Purposes</h3>
+                {notice.purposes.map((p) => (
+                  <div key={p.code} className="p-2.5 rounded border border-border bg-surface-subtle text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-text">{p.name}</span>
+                      <Badge variant={p.isMandatoryForCare ? 'info' : 'neutral'}>
+                        {p.isMandatoryForCare ? p.legalBasis : 'Explicit Consent'}
+                      </Badge>
+                    </div>
+                    <p className="text-text-muted mt-1">{p.description}</p>
+                  </div>
+                ))}
               </div>
             </div>
           </div>
@@ -434,125 +536,151 @@ export default function HospitalPrivacyPage() {
 
       {activeTab === 'requests' && (
         <div className="space-y-6">
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Log Data Principal Request / Grievance (90-Day Rule 14 SLA)</h2>
-            <div>
-              <form onSubmit={handleCreateRequest} className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Request Type</label>
-                  <select
-                    className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                    value={newReq.requestType}
-                    onChange={(e) => setNewReq({ ...newReq, requestType: e.target.value })}
-                  >
-                    <option value="ACCESS">Right to Access Summary (Sec. 11)</option>
-                    <option value="CORRECTION">Right to Correction / Update (Sec. 12)</option>
-                    <option value="ERASURE">Right to Erasure (Sec. 12)</option>
-                    <option value="GRIEVANCE">Grievance Redressal (Sec. 13)</option>
-                    <option value="NOMINATION">Nomination (Sec. 14)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Requester Name</label>
-                  <Input
-                    value={newReq.requesterName}
-                    onChange={(e) => setNewReq({ ...newReq, requesterName: e.target.value })}
-                    placeholder="Full name"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Contact (Phone / Email)</label>
-                  <Input
-                    value={newReq.requesterContact}
-                    onChange={(e) => setNewReq({ ...newReq, requesterContact: e.target.value })}
-                    placeholder="Phone or email"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text-muted mb-1">Patient ID (Optional)</label>
-                  <Input
-                    value={newReq.patientId}
-                    onChange={(e) => setNewReq({ ...newReq, patientId: e.target.value })}
-                    placeholder="Patient UUID"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-medium text-text-muted mb-1">Request Details</label>
-                  <Input
-                    value={newReq.description}
-                    onChange={(e) => setNewReq({ ...newReq, description: e.target.value })}
-                    placeholder="Describe access, correction, erasure, or grievance details"
-                    required
-                  />
-                </div>
-                <div className="md:col-span-3">
-                  <Button type="submit" disabled={creatingReq}>
-                    <Plus className="w-4 h-4 mr-1.5" />
-                    {creatingReq ? 'Submitting...' : 'Submit Request'}
-                  </Button>
-                </div>
-              </form>
+          {exportInfo && (
+            <div className="p-4 rounded-xl border border-brand bg-surface-subtle text-sm space-y-1">
+              <div className="font-semibold text-text flex items-center gap-2">
+                <Download className="w-4 h-4 text-brand" />
+                Time-Limited Patient Data Export Ready
+              </div>
+              <p className="text-xs text-text-muted">
+                Export ID: <span className="font-mono">{exportInfo.exportId}</span> &bull; Expires:{' '}
+                {new Date(exportInfo.expiresAt).toLocaleString()}
+              </p>
             </div>
-          </div>
+          )}
 
           <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Submitted Requests &amp; Grievances</h2>
-            <div className="space-y-3">
-              {requests.length === 0 ? (
-                <p className="text-sm text-text-muted">No Data Principal requests recorded yet.</p>
-              ) : (
-                requests.map((r) => (
-                  <div key={r.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-semibold text-text">{r.requestNumber}</span>
-                        <Badge variant="info">{r.requestType}</Badge>
-                        <Badge
-                          variant={
-                            r.status === 'COMPLETED'
-                              ? 'stable'
-                              : r.status === 'REJECTED_RETENTION'
-                              ? 'warning'
-                              : 'neutral'
-                          }
-                        >
-                          {r.status}
-                        </Badge>
-                      </div>
-                      <span className="text-xs text-text-muted">
-                        SLA Due: {new Date(r.dueAt).toLocaleDateString()}
-                      </span>
+            <h2 className="text-lg font-semibold text-text">Log Data Principal Request / Grievance</h2>
+            <form onSubmit={handleCreateRequest} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Request Type</label>
+                <select
+                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+                  value={newReq.requestType}
+                  onChange={(e) => setNewReq({ ...newReq, requestType: e.target.value })}
+                >
+                  <option value="ACCESS">Right to Access Export</option>
+                  <option value="CORRECTION">Right to Correction / Update</option>
+                  <option value="ERASURE">Right to Erasure / Anonymisation</option>
+                  <option value="GRIEVANCE">Grievance Redressal</option>
+                  <option value="WITHDRAWAL">Consent Withdrawal</option>
+                  <option value="NOMINATION">Nomination</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Requester Name</label>
+                <Input
+                  value={newReq.requesterName}
+                  onChange={(e) => setNewReq({ ...newReq, requesterName: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Contact</label>
+                <Input
+                  value={newReq.requesterContact}
+                  onChange={(e) => setNewReq({ ...newReq, requesterContact: e.target.value })}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text-muted mb-1">Patient ID (Optional)</label>
+                <Input
+                  value={newReq.patientId}
+                  onChange={(e) => setNewReq({ ...newReq, patientId: e.target.value })}
+                  placeholder="Patient UUID"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-text-muted mb-1">Request Details</label>
+                <Input
+                  value={newReq.description}
+                  onChange={(e) => setNewReq({ ...newReq, description: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="md:col-span-3">
+                <Button type="submit" disabled={creatingReq}>
+                  <Plus className="w-4 h-4 mr-1.5" />
+                  {creatingReq ? 'Submitting...' : 'Submit Request'}
+                </Button>
+              </div>
+            </form>
+          </div>
+
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
+            <h2 className="text-lg font-semibold text-text">Request Queue &amp; Identity Verification</h2>
+            {requests.length === 0 ? (
+              <p className="text-sm text-text-muted">No Data Principal requests recorded yet.</p>
+            ) : (
+              requests.map((r) => (
+                <div key={r.id} className="p-3 rounded-lg border border-border bg-surface-subtle space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-semibold text-text">{r.requestNumber}</span>
+                      <Badge variant="info">{r.requestType}</Badge>
+                      <Badge
+                        variant={
+                          r.status === 'COMPLETED'
+                            ? 'stable'
+                            : r.status === 'PARTIALLY_COMPLETED' || r.status === 'REJECTED_RETENTION'
+                            ? 'warning'
+                            : 'neutral'
+                        }
+                      >
+                        {r.status}
+                      </Badge>
+                      <Badge variant={r.identityVerified ? 'stable' : 'warning'}>
+                        {r.identityVerified ? 'ID Verified' : 'ID Unverified'}
+                      </Badge>
                     </div>
-                    <p className="text-sm text-text">
-                      <strong>{r.requesterName}</strong> ({r.requesterRelation}) &mdash; {r.description}
-                    </p>
-                    {r.retentionHoldReason && (
-                      <p className="text-xs text-warning">Retention Hold: {r.retentionHoldReason}</p>
+                    <span className="text-xs text-text-muted">
+                      SLA ({r.slaDays}d) Due: {new Date(r.dueAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <p className="text-sm text-text">
+                    <strong>{r.requesterName}</strong> ({r.requesterRelation}) &mdash; {r.description}
+                  </p>
+                  {r.retentionHoldReason && (
+                    <p className="text-xs text-warning">Retention / Exception: {r.retentionHoldReason}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {!r.identityVerified && (
+                      <Button size="sm" variant="outline" onClick={() => handleVerifyIdentity(r.id)}>
+                        <KeyRound className="w-3.5 h-3.5 mr-1" />
+                        Verify Identity
+                      </Button>
                     )}
-                    {r.status === 'SUBMITTED' && (
-                      <div className="flex flex-wrap gap-2 pt-1">
+                    {r.patientId && r.identityVerified && r.requestType === 'ACCESS' && (
+                      <Button size="sm" variant="outline" onClick={() => handleGenerateExport(r.patientId!, r.id)}>
+                        <Download className="w-3.5 h-3.5 mr-1" />
+                        Generate Export
+                      </Button>
+                    )}
+                    {(r.status === 'SUBMITTED' || r.status === 'IN_REVIEW') && (
+                      <>
                         {r.requestType === 'ERASURE' ? (
                           <Button
                             size="sm"
                             variant="outline"
+                            disabled={!r.identityVerified}
                             onClick={() =>
-                              handleResolve(r.id, 'ERASURE', 'Evaluated against clinical statutory retention schedule.')
+                              handleResolve(r.id, 'ERASURE', 'Evaluated selective erasure and statutory retention.')
                             }
                           >
-                            Evaluate Erasure / Retention Hold
+                            Execute / Evaluate Erasure
                           </Button>
                         ) : (
                           <Button
                             size="sm"
                             variant="primary"
+                            disabled={!r.identityVerified}
                             onClick={() =>
-                              handleResolve(r.id, 'COMPLETE', 'Request fulfilled after identity verification.')
+                              handleResolve(r.id, 'COMPLETE', 'Request fulfilled following verification.')
                             }
                           >
                             <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                            Mark Completed
+                            Complete Request
                           </Button>
                         )}
                         <Button
@@ -563,103 +691,149 @@ export default function HospitalPrivacyPage() {
                           <XCircle className="w-3.5 h-3.5 mr-1" />
                           Escalate
                         </Button>
-                      </div>
+                      </>
                     )}
                   </div>
-                ))
-              )}
-            </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
       {activeTab === 'retention' && (
-        <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-          <h2 className="text-lg font-semibold text-text">Data Retention &amp; Erasure Schedule (DPDP Sec. 8(7))</h2>
-          <div className="space-y-3">
-            {policies.map((p) => (
-              <div
-                key={p.id}
-                className="p-3 rounded-lg border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-text">{p.category}</span>
-                    <Badge variant="outline">{p.legalBasis}</Badge>
-                    {p.autoAnonymize && <Badge variant="info">Auto-Anonymize</Badge>}
-                  </div>
-                  <p className="text-xs text-text-muted mt-1">{p.purpose}</p>
-                  {p.statutoryReference && (
-                    <p className="text-xs text-text-muted">Basis: {p.statutoryReference}</p>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-medium text-text">{p.retentionDays} days</span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleUpdateRetention(p, p.retentionDays)}
-                  >
-                    Verify
-                  </Button>
-                </div>
+        <div className="space-y-6">
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg font-semibold text-text">Data Retention Policies &amp; Legal Holds</h2>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" disabled={runningSweep} onClick={() => handleRunRetentionSweep(true)}>
+                  <Play className="w-3.5 h-3.5 mr-1" />
+                  Run Dry-Run Sweep
+                </Button>
+                <Button size="sm" variant="primary" disabled={runningSweep} onClick={() => handleRunRetentionSweep(false)}>
+                  Execute Retention Sweep
+                </Button>
               </div>
-            ))}
+            </div>
+            <div className="space-y-2">
+              {policies.map((p) => (
+                <div
+                  key={p.id}
+                  className="p-3 rounded-lg border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sm text-text">{p.category}</span>
+                      <Badge variant="outline">{p.legalBasis}</Badge>
+                      {p.autoAnonymize && <Badge variant="info">Auto-Anonymize</Badge>}
+                      {p.legalHold && <Badge variant="warning">LEGAL HOLD</Badge>}
+                    </div>
+                    <p className="text-xs text-text-muted mt-1">{p.purpose}</p>
+                    {p.statutoryReference && <p className="text-xs text-text-muted">Basis: {p.statutoryReference}</p>}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-sm font-medium text-text">{p.retentionDays} days</span>
+                    <Button size="sm" variant="outline" onClick={() => handleToggleLegalHold(p)}>
+                      {p.legalHold ? 'Release Hold' : 'Apply Hold'}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
+            <h2 className="text-lg font-semibold text-text">Retention Worker Execution History</h2>
+            {executions.length === 0 ? (
+              <p className="text-sm text-text-muted">No retention sweeps executed yet.</p>
+            ) : (
+              executions.slice(0, 20).map((ex) => (
+                <div key={ex.id} className="p-2.5 rounded border border-border bg-surface-subtle flex items-center justify-between text-xs">
+                  <div>
+                    <span className="font-semibold text-text">{ex.category}</span> ({ex.mode}) &mdash; Eligible:{' '}
+                    {ex.eligibleCount}, Processed: {ex.processedCount}
+                  </div>
+                  <Badge
+                    variant={
+                      ex.status === 'COMPLETED'
+                        ? 'stable'
+                        : ex.status === 'SKIPPED_LEGAL_HOLD'
+                        ? 'warning'
+                        : 'critical'
+                    }
+                  >
+                    {ex.status}
+                  </Badge>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
-      {activeTab === 'dpa' && (
+      {activeTab === 'audit' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Data Processing Agreement (Hospital &harr; Atriowings)</h2>
-            <div className="text-sm space-y-2">
-              {dpa ? (
-                <>
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">Status</span>
-                    <Badge variant={dpa.status === 'ACTIVE' ? 'stable' : 'warning'}>{dpa.status}</Badge>
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
+            <h2 className="text-lg font-semibold text-text">Privacy Audit History</h2>
+            {auditLogs.length === 0 ? (
+              <p className="text-sm text-text-muted">No privacy audit events recorded yet.</p>
+            ) : (
+              auditLogs.slice(0, 25).map((log) => (
+                <div key={log.id} className="p-2.5 rounded border border-border bg-surface-subtle text-xs flex justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-text">{log.action}</span>
+                    <p className="text-text-muted">{log.entity}</p>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">Data Fiduciary</span>
-                    <span className="font-medium text-text">{dpa.fiduciaryName}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">Data Processor</span>
-                    <span className="font-medium text-text">{dpa.processorName}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-text-muted">DPA Version</span>
-                    <span className="font-mono text-text">{dpa.version}</span>
-                  </div>
-                </>
-              ) : (
-                <p className="text-text-muted">
-                  No executed DPA record found yet. Atriowings Platform Admin can record or activate the customer DPA.
-                </p>
-              )}
-            </div>
+                  <span className="text-text-muted shrink-0">{new Date(log.createdAt).toLocaleString()}</span>
+                </div>
+              ))
+            )}
           </div>
 
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-4">
-            <h2 className="text-lg font-semibold text-text">Security Incident &amp; Breach Notifications</h2>
-            <div className="space-y-3 text-sm">
+          <div className="space-y-6">
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-2 text-sm">
+              <h2 className="text-lg font-semibold text-text">Data Processing Agreement (DPA)</h2>
+              {dpa ? (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-text-muted">Status</span>
+                    <Badge variant={dpa.status === 'ACTIVE' || dpa.status === 'EXECUTED' ? 'stable' : 'warning'}>
+                      {dpa.status}
+                    </Badge>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-text-muted">Version</span>
+                    <span className="font-mono text-text">{dpa.dpaVersion}</span>
+                  </div>
+                  {dpa.agreementReference && (
+                    <div className="flex justify-between">
+                      <span className="text-text-muted">Reference</span>
+                      <span className="font-mono text-text">{dpa.agreementReference}</span>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-text-muted">No DPA recorded yet.</p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
+              <h2 className="text-lg font-semibold text-text flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warning" />
+                Tenant Security Incidents
+              </h2>
               {incidents.length === 0 ? (
                 <p className="text-text-muted">No security incidents reported for this hospital.</p>
               ) : (
                 incidents.map((inc) => (
-                  <div key={inc.id} className="p-3 rounded border border-border space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-semibold text-text">{inc.incidentNumber}</span>
-                      <Badge variant={inc.severity === 'CRITICAL' || inc.severity === 'HIGH' ? 'critical' : 'warning'}>
-                        {inc.severity}
-                      </Badge>
+                  <div key={inc.id} className="p-3 rounded border border-border space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-mono font-semibold text-text">{inc.incidentNumber}</span>
+                      <Badge variant="warning">{inc.severity}</Badge>
                     </div>
                     <p className="font-medium text-text">{inc.title}</p>
-                    <p className="text-xs text-text-muted">{inc.summary}</p>
-                    <p className="text-xs text-text-muted">
-                      DPB 72h Deadline: {new Date(inc.dpbNotificationDueAt).toLocaleString()}
-                    </p>
+                    <p className="text-text-muted">{inc.description}</p>
                   </div>
                 ))
               )}
