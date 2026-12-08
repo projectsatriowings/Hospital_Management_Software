@@ -289,8 +289,16 @@ router.put('/notifications/:id/read', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const notifId = req.params.id;
+    const canManageAll =
+      req.user!.permissions?.includes('*') ||
+      req.user!.permissions?.includes('settings.update') ||
+      req.user!.permissions?.includes('notifications.manage');
 
-    const success = await notificationService.markAsRead(tenantId, notifId);
+    const success = await notificationService.markAsRead(
+      tenantId,
+      notifId,
+      canManageAll ? undefined : req.user!.userId
+    );
     if (!success) {
       throw AppError.notFound('Notification not found or access denied');
     }
@@ -488,8 +496,7 @@ router.get(
   async (req, res, next) => {
     try {
       const job = await workerQueue.getJobStatus(req.params.id);
-      const jobTenantId = (job as any)?.tenantId || (job as any)?.data?.tenantId;
-      if (!job || (jobTenantId && jobTenantId !== req.tenantId)) {
+      if (!job || !job.tenantId || job.tenantId !== req.tenantId) {
         throw AppError.notFound('Job not found');
       }
 

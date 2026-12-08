@@ -75,8 +75,10 @@ async function refreshSession(): Promise<boolean> {
         body: JSON.stringify({}),
       });
       const refreshJson = await refreshRes.json().catch(() => ({}));
-      if (refreshRes.ok && refreshJson.data?.accessToken) {
-        inMemoryAccessToken = refreshJson.data.accessToken;
+      if (refreshRes.ok) {
+        if (refreshJson.data?.accessToken) {
+          inMemoryAccessToken = refreshJson.data.accessToken;
+        }
         return true;
       }
       return false;

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
 import multer from 'multer';
@@ -161,22 +162,23 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
     let hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
     let branchId = req.branchId || (req.user as any)?.branchId;
 
-    if (!hospitalId || !branchId) {
-      let hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
-      if (!hospital) {
-        hospital = await req.prismaTenant.hospital.findFirst();
-      }
-      if (hospital) {
-        hospitalId = hospital.id;
-        let branch = await req.prismaTenant.branch.findFirst({ where: { hospitalId } });
-        if (!branch) {
-          branch = await req.prismaTenant.branch.findFirst();
-        }
-        if (branch) branchId = branch.id;
-      }
-    }
-
     const body = CreateRadiologyOrderSchema.parse(req.body);
+    await assertTenantOwnership(tenantId, {
+      patientId: body.patientId,
+      doctorId: body.doctorId,
+      encounterId: body.encounterId,
+      hospitalId,
+      branchId,
+    });
+
+    if (!hospitalId || !branchId) {
+      const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+      if (!hospital) throw AppError.badRequest('No hospital found for your organization.');
+      hospitalId = hospital.id;
+      const branch = await req.prismaTenant.branch.findFirst({ where: { hospitalId } });
+      if (!branch) throw AppError.badRequest('No branch found for your hospital.');
+      branchId = branch.id;
+    }
     const itemList = body.items || [
       {
         testName: `${body.modality} ${body.bodyPart}`,

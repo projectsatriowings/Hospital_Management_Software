@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 
 const router = Router();
 
@@ -400,38 +401,33 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
     let hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
     let branchId = req.branchId || (req.user as any)?.branchId;
 
-    if (!hospitalId || !branchId) {
-      let hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
-      if (!hospital) hospital = await req.prismaTenant.hospital.findFirst();
-      if (hospital) {
-        hospitalId = hospital.id;
-        let branch = await req.prismaTenant.branch.findFirst({ where: { hospitalId } });
-        if (!branch) branch = await req.prismaTenant.branch.findFirst();
-        if (branch) branchId = branch.id;
-      }
-    }
-
     const body = CreateAdmissionSchema.parse(req.body);
+
+    await assertTenantOwnership(tenantId, {
+      patientId: body.patientId,
+      doctorId: body.attendingDocId || body.admittingDocId,
+      departmentId: body.departmentId,
+      bedId: body.bedId,
+      hospitalId,
+      branchId,
+    });
+
+    if (!hospitalId || !branchId) {
+      const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+      if (!hospital) throw AppError.badRequest('No hospital found for your organization.');
+      hospitalId = hospital.id;
+      const branch = await req.prismaTenant.branch.findFirst({ where: { hospitalId } });
+      if (!branch) throw AppError.badRequest('No branch found for your hospital.');
+      branchId = branch.id;
+    }
 
     let doctorId = body.attendingDocId || body.admittingDocId;
     if (!doctorId) {
-      let doctor = await req.prismaTenant.doctor.findFirst({ where: { isActive: true } });
+      const doctor = await req.prismaTenant.doctor.findFirst({
+        where: { isActive: true, branch: { hospitalId } },
+      });
       if (!doctor) {
-        let dept = await req.prismaTenant.department.findFirst({ where: { branchId } });
-        if (!dept) {
-          dept = await req.prismaTenant.department.create({
-            data: { branchId: branchId!, name: 'Internal Medicine', code: 'MED-01' },
-          });
-        }
-        doctor = await req.prismaTenant.doctor.create({
-          data: {
-            userId,
-            branchId: branchId!,
-            departmentId: dept.id,
-            specialization: 'Internal Medicine',
-            licenseNumber: 'DOC-IPD-001',
-          },
-        });
+        throw AppError.badRequest('A valid attending or admitting doctor is required for admission.');
       }
       doctorId = doctor.id;
     }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/modules';
 
 const router = Router();
@@ -218,49 +219,46 @@ router.post('/encounters', requirePermission('opd.consultation.create'), async (
   try {
     const validatedData = StartEncounterSchema.parse(req.body);
 
-    // Multi-hospital safety: every fallback below is scoped to the caller's
-    // hospital. Doctor/Branch/Department are not tenant-auto-scoped, so an
-    // unscoped findFirst() would silently pick another hospital's records.
+    await assertTenantOwnership(req.tenantId!, {
+      patientId: validatedData.patientId,
+      doctorId: validatedData.doctorId,
+      branchId: validatedData.branchId,
+      departmentId: validatedData.departmentId,
+      appointmentId: validatedData.appointmentId,
+    });
+
     const hospitalScope: any = req.hospitalId
       ? { branch: { hospitalId: req.hospitalId } }
       : { branch: { hospital: { tenantId: req.tenantId } } };
 
     // Validate doctorId explicitly (must belong to the caller's hospital)
-    let doctorExists = await req.prismaTenant.doctor.findFirst({
-      where: { id: validatedData.doctorId, ...hospitalScope },
-      include: { branch: { select: { hospitalId: true } } },
-    });
+    let doctorExists = validatedData.doctorId
+      ? await req.prismaTenant.doctor.findFirst({
+          where: { id: validatedData.doctorId, ...hospitalScope },
+          include: { branch: { select: { hospitalId: true } } },
+        })
+      : await req.prismaTenant.doctor.findFirst({
+          where: { isActive: true, ...hospitalScope },
+          include: { branch: { select: { hospitalId: true } } },
+        });
 
     if (!doctorExists) {
-      // Fallback for UI mock data — still scoped to the caller's hospital
-      doctorExists = await req.prismaTenant.doctor.findFirst({
-        where: { isActive: true, ...hospitalScope },
-        include: { branch: { select: { hospitalId: true } } },
-      });
-      if (!doctorExists) {
-        return res.status(422).json({
-          success: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'No doctors exist in your hospital to assign to this encounter.',
-          },
-        });
-      }
+      throw AppError.forbidden(
+        'Doctor not found in your hospital or organization.',
+        'CROSS_TENANT_REFERENCE'
+      );
     }
 
     const actualDoctorId = doctorExists.id;
 
     // Validate branchId explicitly (must belong to the caller's hospital)
-    let actualBranchId = validatedData.branchId;
+    let actualBranchId = validatedData.branchId || req.branchId || doctorExists.branchId;
     if (actualBranchId) {
-      const branchExists = await req.prismaTenant.branch.findFirst({
-        where: req.hospitalId
-          ? { id: actualBranchId, hospitalId: req.hospitalId }
-          : { id: actualBranchId, hospital: { tenantId: req.tenantId } },
+      await assertTenantOwnership(req.tenantId!, {
+        branchId: actualBranchId,
+        hospitalId: req.hospitalId,
       });
-      if (!branchExists) actualBranchId = undefined;
     }
-    if (!actualBranchId) actualBranchId = req.branchId || doctorExists.branchId;
     if (!actualBranchId) {
       const fallbackBranch = await req.prismaTenant.branch.findFirst({
         where: req.hospitalId

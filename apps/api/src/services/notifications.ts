@@ -108,9 +108,10 @@ class NotificationService implements INotificationService {
     return list.length;
   }
 
-  async markAsRead(tenantId: string, notificationId: string): Promise<boolean> {
+  async markAsRead(tenantId: string, notificationId: string, requiredRecipientId?: string): Promise<boolean> {
     const item = this.inAppNotifications.get(notificationId);
     if (!item || item.tenantId !== tenantId) return false;
+    if (requiredRecipientId && item.recipientId !== requiredRecipientId) return false;
 
     item.isRead = true;
     item.readAt = new Date().toISOString();

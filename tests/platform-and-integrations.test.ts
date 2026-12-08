@@ -10,6 +10,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
   let tenantId: string;
   let hospitalId: string;
   let authToken: string;
+  let testUserId: string;
   let patientId: string;
   let encounterId: string;
 
@@ -53,6 +54,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
       },
     });
 
+    testUserId = user.id;
     authToken = authService.generateAccessToken({
       userId: user.id,
       tenantId,
@@ -66,6 +68,13 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
         'enterprise.modules.manage',
         'patients.read',
         'patients.create',
+        'patients.update',
+        'notifications.send',
+        'notifications.manage',
+        'settings.update',
+        'laboratory.orders.create',
+        'laboratory.results.enter',
+        'laboratory.results.read',
       ],
       hospitalId,
     });
@@ -78,6 +87,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
       'patients',
       'opd',
       'billing',
+      'laboratory',
     ]);
 
     // 5. Seed Branch, Department, Doctor
@@ -326,6 +336,39 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
     });
 
     it('Laboratory Analyzer Feed: processes automated instrument results and flags critical values', async () => {
+      const existingSample = await prisma.labSample.findUnique({ where: { sampleId: 'SMP-2026-8812' } });
+      if (!existingSample) {
+        const doc = await prisma.doctor.findFirst({ where: { userId: testUserId } });
+        const order = await prisma.investigationOrder.create({
+          data: {
+            tenantId,
+            encounterId,
+            patientId,
+            doctorId: doc!.id,
+            departmentId: doc!.departmentId!,
+            items: {
+              create: [{ testName: 'Basic Metabolic Panel', testCode: 'BMP', category: 'LABORATORY' }],
+            },
+          },
+          include: { items: true },
+        });
+        const specimen =
+          (await prisma.specimenType.findFirst({ where: { tenantId } })) ||
+          (await prisma.specimenType.create({
+            data: { tenantId, name: 'Whole Blood', code: `WB-${Date.now()}` },
+          }));
+        await prisma.labSample.create({
+          data: {
+            tenantId,
+            sampleId: 'SMP-2026-8812',
+            orderItemId: order.items[0].id,
+            patientId,
+            specimenTypeId: specimen.id,
+            status: 'RECEIVED',
+          },
+        });
+      }
+
       const feedRes = await request(app)
         .post('/api/v1/integrations/analyzers/feed')
         .set('Authorization', `Bearer ${authToken}`)
@@ -373,18 +416,34 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
 
   describe('Enterprise Multi-Hospital Admin Module', () => {
     const prevPlatformCode = process.env.PLATFORM_TENANT_CODE;
+    let platformAdminToken: string;
     beforeAll(() => {
       process.env.PLATFORM_TENANT_CODE = 'TEST-PLATFORM-TENANT';
+      platformAdminToken = authService.generateAccessToken({
+        userId: 'platform-admin-test-user',
+        tenantId,
+        email: 'platform.admin@test.com',
+        roles: ['Platform Super Admin'],
+        permissions: ['*'],
+        hospitalId,
+      });
     });
     afterAll(() => {
       if (prevPlatformCode === undefined) delete process.env.PLATFORM_TENANT_CODE;
       else process.env.PLATFORM_TENANT_CODE = prevPlatformCode;
     });
 
+    it('denies HospitalAdmin access to platform-only /api/v1/enterprise/hospitals', async () => {
+      const denied = await request(app)
+        .get('/api/v1/enterprise/hospitals')
+        .set('Authorization', `Bearer ${authToken}`);
+      expect(denied.status).toBe(403);
+    });
+
     it('GET /api/v1/enterprise/hospitals lists network facilities', async () => {
       const res = await request(app)
         .get('/api/v1/enterprise/hospitals')
-        .set('Authorization', `Bearer ${authToken}`);
+        .set('Authorization', `Bearer ${platformAdminToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -395,23 +454,23 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
     it('POST /api/v1/enterprise/hospitals registers new network facility', async () => {
       const res = await request(app)
         .post('/api/v1/enterprise/hospitals')
-        .set('Authorization', `Bearer ${authToken}`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
         .send({
-          name: 'St. Jude Trauma & Surgical Wing',
+          name: 'St. Jude Trauma Surgical Wing',
           city: 'Chicago',
           state: 'IL',
           currency: 'USD',
         });
 
       expect(res.status).toBe(201);
-      expect(res.body.data.name).toBe('St. Jude Trauma & Surgical Wing');
+      expect(res.body.data.name).toBe('St. Jude Trauma Surgical Wing');
       expect(res.body.data.mainBranchId).toBeDefined();
     });
 
     it('GET /api/v1/enterprise/cross-site-metrics aggregates network capacity', async () => {
       const res = await request(app)
         .get('/api/v1/enterprise/cross-site-metrics')
-        .set('Authorization', `Bearer ${authToken}`);
+        .set('Authorization', `Bearer ${platformAdminToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.data.networkOverview.totalHospitals).toBeGreaterThanOrEqual(1);
@@ -497,7 +556,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
         .post('/api/v1/platform/notifications/send')
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          recipientId: 'user-doc-01',
+          recipientId: testUserId,
           title: 'Critical Lab Result Ready',
           message: 'Potassium 7.2 mmol/L flagged for Patient Alice Walker',
           channel: 'IN_APP',
@@ -509,7 +568,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
 
       // 2. Query in-app notification & mark as read
       const listRes = await request(app)
-        .get('/api/v1/platform/notifications?recipientId=user-doc-01')
+        .get(`/api/v1/platform/notifications?recipientId=${testUserId}`)
         .set('Authorization', `Bearer ${authToken}`);
 
       expect(listRes.status).toBe(200);
@@ -526,7 +585,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
         .post('/api/v1/platform/notifications/send')
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          recipientId: 'patient-alice',
+          recipientId: testUserId,
           recipientContact: '+15559876543',
           title: 'Appointment Reminder',
           message: 'Reminder: Doctor appointment at 10:00 AM tomorrow',

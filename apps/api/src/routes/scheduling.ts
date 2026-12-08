@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 
 const router = Router();
 
@@ -428,21 +429,19 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
   try {
     const validatedData = BookAppointmentSchema.parse(req.body);
 
-    // Multi-hospital safety: fallbacks are scoped to the caller's hospital.
-    // Branch/Doctor/Department are not tenant-auto-scoped.
+    await assertTenantOwnership(req.tenantId!, {
+      patientId: validatedData.patientId,
+      branchId: validatedData.branchId,
+      doctorId: validatedData.doctorId,
+      departmentId: validatedData.departmentId,
+    });
+
     const hospitalBranchScope: any = req.hospitalId
       ? { hospitalId: req.hospitalId }
       : { hospital: { tenantId: req.tenantId } };
 
     // Resolve branchId
     let branchId = validatedData.branchId || req.branchId;
-    if (branchId && req.hospitalId && branchId !== req.branchId) {
-      const b = await req.prismaTenant.branch.findFirst({
-        where: { id: branchId, ...hospitalBranchScope },
-        select: { id: true },
-      });
-      if (!b) branchId = req.branchId;
-    }
     if (!branchId) {
       const dbBranch = await req.prismaTenant.branch.findFirst({
         where: { isActive: true, ...hospitalBranchScope },
@@ -456,9 +455,6 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
     if (!doctorId) {
       const dbDoc = await req.prismaTenant.doctor.findFirst({
         where: branchId ? { branchId, isActive: true } : { isActive: true, branch: hospitalBranchScope },
-        select: { id: true, branchId: true, departmentId: true },
-      }) || await req.prismaTenant.doctor.findFirst({
-        where: { isActive: true, branch: hospitalBranchScope },
         select: { id: true, branchId: true, departmentId: true },
       });
       if (dbDoc) {

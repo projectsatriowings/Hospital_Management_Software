@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import {
   personNameSchema,
   indianMobileSchema,
@@ -399,9 +400,11 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       ...patientFields
     } = validatedData;
 
-    // Resolve valid hospitalId
+    // Validate explicit hospitalId belongs to tenant; resolve default only when omitted
     let hospitalId = inputHospitalId;
-    if (!hospitalId || hospitalId === 'default-hospital') {
+    if (hospitalId && hospitalId !== 'default-hospital') {
+      await assertTenantOwnership(req.tenantId!, { hospitalId });
+    } else {
       hospitalId = req.hospitalId;
     }
     if (!hospitalId || hospitalId === 'default-hospital') {
@@ -409,7 +412,10 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
         where: { tenantId: req.tenantId },
         select: { id: true },
       });
-      hospitalId = defaultHosp?.id || 'default-hospital';
+      if (!defaultHosp) {
+        throw AppError.badRequest('No hospital found for your organization.');
+      }
+      hospitalId = defaultHosp.id;
     }
 
     const isApproximateDob = !dateOfBirth && age !== undefined;

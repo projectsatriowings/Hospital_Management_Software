@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
 import {
@@ -356,6 +357,12 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
     }
 
     const body = CreateBillSchema.parse(req.body);
+    await assertTenantOwnership(tenantId, {
+      patientId: body.patientId,
+      encounterId: body.encounterId,
+      hospitalId,
+      branchId,
+    });
     const billNumber = generateBillNumber('BL');
 
     let defaultCharge = await req.prismaTenant.chargeMaster.findFirst({ where: { tenantId } });

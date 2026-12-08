@@ -375,4 +375,228 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
       .set('Authorization', `Bearer ${tokenA}`);
     expect(rawKeyDownload.status).toBe(403);
   });
+
+  it('E. Blocks select-omitting-tenantId bypass, parent-owned model bypass, and nested connect/delete attacks', async () => {
+    const clientA = createTenantClient(tenantAId, prisma);
+
+    // 1. findUnique with select omitting tenantId must STILL block Tenant B
+    const selectBypass = await clientA.patient.findUnique({
+      where: { id: patientBId },
+      select: { id: true, firstName: true },
+    });
+    expect(selectBypass).toBeNull();
+
+    // 2. Parent-owned model (Branch, EmergencyContact) scoped automatically
+    const branchReadByA = await clientA.branch.findUnique({ where: { id: branchBId } });
+    expect(branchReadByA).toBeNull();
+    const branchesA = await clientA.branch.findMany({ where: { id: branchBId } });
+    expect(branchesA.length).toBe(0);
+
+    // 3. Nested connect attack: creating EmergencyContact on Tenant B patient
+    await expect(
+      clientA.emergencyContact.create({
+        data: {
+          name: 'Attacker',
+          relationship: 'Other',
+          mobile: '9876543210',
+          patient: { connect: { id: patientBId } },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 4. Nested connectOrCreate attack on Tenant B patient
+    await expect(
+      clientA.emergencyContact.create({
+        data: {
+          name: 'Attacker2',
+          relationship: 'Other',
+          mobile: '9876543211',
+          patient: {
+            connectOrCreate: {
+              where: { id: patientBId },
+              create: {
+                tenantId: tenantAId,
+                hospitalId: hospitalAId,
+                mrn: `COC-${Date.now()}`,
+                firstName: 'X',
+                lastName: 'Y',
+                dateOfBirth: new Date('1990-01-01'),
+                gender: 'MALE',
+                mobile: '9876543211',
+              },
+            },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+
+    // 5. Nested delete attack on Tenant B emergency contact from Tenant A patient update
+    const contactB = await prisma.emergencyContact.create({
+      data: { patientId: patientBId, name: 'B Contact', relationship: 'Spouse', phone: '9876500001' },
+    });
+    await expect(
+      clientA.patient.update({
+        where: { id: patientAId },
+        data: {
+          emergencyContacts: {
+            delete: { id: contactB.id },
+          },
+        },
+      })
+    ).rejects.toThrow(TenantViolationError);
+  });
+
+  it('F. Blocks cross-tenant references on real clinical, billing, notification, and worker routes', async () => {
+    // Ensure modules enabled for Tenant A
+    for (const mod of ['patients', 'scheduling', 'opd', 'ipd', 'laboratory', 'radiology', 'billing']) {
+      await prisma.tenantEntitlement.upsert({
+        where: { tenantId_moduleId: { tenantId: tenantAId, moduleId: mod } },
+        update: { enabled: true },
+        create: { tenantId: tenantAId, moduleId: mod, enabled: true },
+      });
+    }
+
+    // Cross-tenant hospital on patient creation
+    const crossHospPatient = await request(app)
+      .post('/api/v1/patients')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        hospitalId: hospitalBId,
+        firstName: 'Cross',
+        lastName: 'Hospital',
+        dateOfBirth: '1990-01-01',
+        gender: 'MALE',
+        mobile: '9876543333',
+        address: '123 Cross Street',
+        city: 'Chennai',
+        state: 'TN',
+        postalCode: '600001',
+        hasKnownAllergies: false,
+        emergencyContact: {
+          name: 'Emergency Contact',
+          relationship: 'Spouse',
+          phone: '9876543334',
+        },
+      });
+    expect(crossHospPatient.status).toBe(403);
+
+    // Cross-tenant patient on appointment booking
+    const crossAppt = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        patientId: patientBId,
+        appointmentDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+        startTime: '10:00',
+        endTime: '10:30',
+        branchId: branchAId,
+      });
+    expect(crossAppt.status).toBe(404);
+
+    // Cross-tenant branch on OPD encounter
+    const crossEnc = await request(app)
+      .post('/api/v1/opd/encounters')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        patientId: patientAId,
+        branchId: branchBId,
+      });
+    expect([403, 404]).toContain(crossEnc.status);
+
+    // Cross-tenant patient on IPD admission
+    const crossAdm = await request(app)
+      .post('/api/v1/ipd/admissions')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ patientId: patientBId });
+    expect(crossAdm.status).toBe(404);
+
+    // Cross-tenant patient on Lab & Radiology orders
+    const crossLab = await request(app)
+      .post('/api/v1/laboratory/orders')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ patientId: patientBId, tests: [{ testName: 'CBC', testCode: 'CBC', price: 100 }] });
+    expect(crossLab.status).toBe(404);
+
+    const crossRad = await request(app)
+      .post('/api/v1/radiology/orders')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ patientId: patientBId, modality: 'XRAY', bodyPart: 'Chest', price: 500 });
+    expect(crossRad.status).toBe(404);
+
+    // Cross-tenant patient on Billing
+    const crossBill = await request(app)
+      .post('/api/v1/billing/bills')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ patientId: patientBId, items: [{ description: 'Consult', quantity: 1, unitPrice: 500 }] });
+    expect(crossBill.status).toBe(404);
+
+    // Cross-user notification mark-as-read denied
+    const notifRes = await request(app)
+      .post('/api/v1/platform/notifications/send')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        recipientId: userAId,
+        title: 'Private Alert',
+        message: 'For user A only',
+        channel: 'IN_APP',
+      });
+    expect(notifRes.status).toBe(201);
+    const notifId = notifRes.body.data.notificationId;
+
+    // Different user in same tenant (without manage permission) cannot mark userA's notification read
+    const otherUserInAToken = authService.generateAccessToken({
+      userId: 'other-user-in-tenant-a',
+      tenantId: tenantAId,
+      email: 'other@hospitala.org',
+      roles: ['Nurse'],
+      permissions: ['opd.consultation.read'],
+    });
+    const markOtherRead = await request(app)
+      .put(`/api/v1/platform/notifications/${notifId}/read`)
+      .set('Authorization', `Bearer ${otherUserInAToken}`);
+    expect(markOtherRead.status).toBe(404);
+
+    // Worker job isolation: Tenant B cannot read Tenant A's job
+    const jobRes = await request(app)
+      .post('/api/v1/platform/jobs/enqueue')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ jobType: 'reminders', payload: { appointmentIds: ['a1'] } });
+    expect(jobRes.status).toBe(202);
+    const jobId = jobRes.body.data.id;
+
+    const crossJobStatus = await request(app)
+      .get(`/api/v1/platform/jobs/${jobId}`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(crossJobStatus.status).toBe(404);
+  });
+
+  it('G. Enforces strict CSRF origin validation and hides tokens from browser cookie JSON responses', async () => {
+    // Browser login with X-Requested-With: XMLHttpRequest omits accessToken/refreshToken from JSON
+    const browserLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ email: userAEmail, password: userAPassword });
+    expect(browserLogin.status).toBe(200);
+    expect(browserLogin.body.data.accessToken).toBeUndefined();
+    expect(browserLogin.body.data.refreshToken).toBeUndefined();
+    expect(browserLogin.body.data.user.email).toBe(userAEmail);
+
+    const setCookies = browserLogin.headers['set-cookie'] as unknown as string[];
+    const accessCookie = setCookies.find((c) => c.startsWith('hms_access_token='))!.split(';')[0];
+
+    // Lookalike untrusted origin attack with cookie must fail CSRF check
+    const lookalikeCsrf = await request(app)
+      .post('/api/v1/patients')
+      .set('Cookie', accessCookie)
+      .set('Origin', 'http://localhost:3000.evil.com')
+      .send({
+        firstName: 'Csrf',
+        lastName: 'Attack',
+        dateOfBirth: '1990-01-01',
+        gender: 'MALE',
+        mobile: '9876548888',
+      });
+    expect(lookalikeCsrf.status).toBe(403);
+    expect(lookalikeCsrf.body.error.code).toBe('CSRF_FAILED');
+  });
 });

@@ -19,6 +19,7 @@ export interface JobData {
 
 export interface JobStatusResult {
   id: string;
+  tenantId?: string;
   jobType: JobType;
   status: 'waiting' | 'active' | 'completed' | 'failed';
   progress?: number;
@@ -54,6 +55,7 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
     const jobId = 'sim-job-' + Date.now() + '-' + crypto.randomUUID().slice(0, 8);
     const jobRecord: JobStatusResult = {
       id: jobId,
+      tenantId,
       jobType,
       status: 'waiting',
       createdAt: new Date().toISOString(),
@@ -88,7 +90,9 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
   }
 
   async listJobs(tenantId?: string): Promise<JobStatusResult[]> {
-    return Array.from(this.jobs.values()).sort(
+    const all = Array.from(this.jobs.values());
+    const filtered = tenantId ? all.filter((j) => j.tenantId === tenantId) : [];
+    return filtered.sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   }
@@ -154,6 +158,7 @@ class BullMQQueueAdapter implements IWorkerQueue {
 
     return {
       id: String(job.id),
+      tenantId,
       jobType,
       status: 'waiting',
       createdAt: new Date().toISOString(),
@@ -167,6 +172,7 @@ class BullMQQueueAdapter implements IWorkerQueue {
     const state = await job.getState();
     return {
       id: String(job.id),
+      tenantId: job.data?.tenantId,
       jobType: job.name as JobType,
       status: (state === 'delayed' ? 'waiting' : state) as any,
       result: job.returnvalue,
@@ -176,13 +182,16 @@ class BullMQQueueAdapter implements IWorkerQueue {
     };
   }
 
-  async listJobs(): Promise<JobStatusResult[]> {
+  async listJobs(tenantId?: string): Promise<JobStatusResult[]> {
+    if (!tenantId) return [];
     const jobs = await this.queue.getJobs(['waiting', 'active', 'completed', 'failed']);
     const results: JobStatusResult[] = [];
     for (const j of jobs) {
+      if (j.data?.tenantId !== tenantId) continue;
       const state = await j.getState();
       results.push({
         id: String(j.id),
+        tenantId: j.data?.tenantId,
         jobType: j.name as JobType,
         status: (state === 'delayed' ? 'waiting' : state) as any,
         result: j.returnvalue,

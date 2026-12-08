@@ -58,7 +58,7 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       userId: adminUser.id,
       tenantId,
       email: adminUser.email,
-      roles: ['HospitalAdmin', 'SuperAdmin'],
+      roles: ['HospitalAdmin', 'Platform Super Admin'],
       permissions: ['*'],
       hospitalId,
     });

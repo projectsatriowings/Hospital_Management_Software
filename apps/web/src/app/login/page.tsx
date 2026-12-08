@@ -58,8 +58,8 @@ export default function LoginPage() {
       });
   }, []);
   const persistAuthSession = (data: any) => {
-    if (!data?.accessToken) return;
-    setSessionAccessToken(data.accessToken);
+    if (!data?.user) return;
+    if (data.accessToken) setSessionAccessToken(data.accessToken);
     if (data.user?.tenantId) localStorage.setItem('hms_tenant_id', data.user.tenantId);
     if (data.user) localStorage.setItem('hms_user', JSON.stringify(data.user));
     localStorage.removeItem('hms_access_token');

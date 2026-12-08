@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 
 const router = Router();
 
@@ -124,17 +125,18 @@ router.get('/orders', requirePermission('dietary.orders.read'), async (req, res,
 router.post('/orders', requirePermission('dietary.orders.create'), async (req, res, next) => {
   try {
     const data = CreateDietOrderSchema.parse(req.body);
-    let doctorId = data.doctorId;
+    await assertTenantOwnership(req.tenantId!, {
+      patientId: data.patientId,
+      encounterId: data.encounterId,
+      doctorId: data.doctorId,
+    });
 
+    let doctorId = data.doctorId;
     if (!doctorId) {
       const doc = await req.prismaTenant.doctor.findFirst({
         where: { userId: req.user!.userId },
       });
-      if (doc) doctorId = doc.id;
-      else {
-        const anyDoc = await req.prismaTenant.doctor.findFirst();
-        doctorId = anyDoc?.id;
-      }
+      doctorId = doc?.id;
     }
     if (!doctorId) {
       throw AppError.badRequest('Doctor identity required for clinical diet order');

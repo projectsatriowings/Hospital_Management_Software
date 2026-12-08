@@ -175,12 +175,12 @@ router.post('/login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
+    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
 
     res.json({
       success: true,
       data: {
-        accessToken,
-        refreshToken,
+        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken }),
         expiresIn: 900, // 15 minutes in seconds
         user: {
           id: user.id,
@@ -240,12 +240,12 @@ router.post('/refresh', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, newRefreshToken);
+    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
 
     res.json({
       success: true,
       data: {
-        accessToken,
-        refreshToken: newRefreshToken,
+        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken: newRefreshToken }),
         expiresIn: 900,
       },
     });
@@ -596,12 +596,12 @@ router.post('/demo-login', async (req, res, next) => {
     );
 
     setSessionCookies(res, accessToken, refreshToken);
+    const isBrowserCookieClient = req.headers['x-requested-with'] === 'XMLHttpRequest';
 
     res.json({
       success: true,
       data: {
-        accessToken,
-        refreshToken,
+        ...(isBrowserCookieClient ? {} : { accessToken, refreshToken }),
         expiresIn: 900,
         user: {
           id: user.id,

@@ -6,7 +6,7 @@ import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
-import { getCookieValue } from '../utils/sessionCookies';
+import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
 declare global {
   namespace Express {
@@ -36,15 +36,18 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     return next(AppError.unauthorized('Authentication token missing.'));
   }
 
-  // CSRF guard for cookie-authenticated state-changing requests
+  // Strict CSRF guard for cookie-authenticated state-changing requests
   const isStateChanging = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
   if (authenticatedViaCookie && isStateChanging) {
     const requestedWith = req.headers['x-requested-with'];
-    const origin = req.headers.origin;
-    const host = req.headers.host;
-    const originMatchesHost =
-      typeof origin === 'string' && typeof host === 'string' && origin.includes(host);
-    if (requestedWith !== 'XMLHttpRequest' && !originMatchesHost) {
+    const origin = req.headers.origin as string | undefined;
+    const host = req.headers.host as string | undefined;
+    const originValid = origin ? isTrustedOrigin(origin, host) : false;
+    // If an Origin header is present, it MUST strictly match a trusted origin
+    if (origin && !originValid) {
+      return next(AppError.forbidden('Untrusted origin for cookie-authenticated request.', 'CSRF_FAILED'));
+    }
+    if (requestedWith !== 'XMLHttpRequest' && !originValid) {
       return next(AppError.forbidden('CSRF validation failed for cookie-authenticated request.', 'CSRF_FAILED'));
     }
   }
