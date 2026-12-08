@@ -176,11 +176,92 @@ model Patient {
       expect(bill.billNumber).toMatch(/^INV-\d{8}-0007$/);
     });
 
-    it('does not swallow unrelated database errors', async () => {
+    it('retries on P2002 with meta.target: ["bill_number"] and produces unique number', async () => {
+      let createCalls = 0;
+      const mockClient = {
+        bill: {
+          findFirst: async () => ({ billNumber: 'INV-20261208-0005' }),
+          create: async ({ data }: any) => {
+            createCalls++;
+            if (createCalls === 1) {
+              const err: any = new Error('Unique constraint failed');
+              err.code = 'P2002';
+              err.meta = { target: ['bill_number'] };
+              throw err;
+            }
+            return { id: `bill-${createCalls}`, ...data };
+          },
+        },
+      };
+
+      const bill = await createBillWithUniqueNumber(mockClient, {
+        tenantId: 't1',
+        hospitalId: 'h1',
+        branchId: 'b1',
+        patientId: 'p1',
+        chargeCode: 'OPD-01',
+        description: 'Consult',
+        quantity: 1,
+        unitPrice: 500,
+        sourceModule: 'OPD',
+        createdById: 'u1',
+      });
+
+      expect(createCalls).toBe(2);
+      expect(bill.billNumber).toMatch(/^INV-\d{8}-0007$/);
+    });
+
+    it('immediately propagates P2002 for unrelated, missing, empty, or malformed targets without retrying', async () => {
+      const baseInput = {
+        tenantId: 't1',
+        hospitalId: 'h1',
+        branchId: 'b1',
+        patientId: 'p1',
+        chargeCode: 'OPD-01',
+        description: 'Consult',
+        quantity: 1,
+        unitPrice: 500,
+        sourceModule: 'OPD' as const,
+        createdById: 'u1',
+      };
+
+      const cases: Array<{ label: string; meta: any }> = [
+        { label: 'unrelated target ["patientId"]', meta: { target: ['patientId'] } },
+        { label: 'missing meta.target', meta: {} },
+        { label: 'null meta.target', meta: { target: null } },
+        { label: 'empty target []', meta: { target: [] } },
+        { label: 'malformed target object', meta: { target: { invalid: true } } },
+      ];
+
+      for (const tc of cases) {
+        let createCalls = 0;
+        const mockClient = {
+          bill: {
+            findFirst: async () => null,
+            create: async () => {
+              createCalls++;
+              const err: any = new Error(`P2002 ${tc.label}`);
+              err.code = 'P2002';
+              err.meta = tc.meta;
+              throw err;
+            },
+          },
+        };
+
+        await expect(createBillWithUniqueNumber(mockClient, baseInput)).rejects.toThrow(
+          `P2002 ${tc.label}`
+        );
+        expect(createCalls).toBe(1);
+      }
+    });
+
+    it('immediately propagates P2003 without retrying', async () => {
+      let createCalls = 0;
       const mockClient = {
         bill: {
           findFirst: async () => null,
           create: async () => {
+            createCalls++;
             const err: any = new Error('Foreign key constraint failed');
             err.code = 'P2003';
             throw err;
@@ -202,6 +283,39 @@ model Patient {
           createdById: 'u1',
         })
       ).rejects.toThrow('Foreign key constraint failed');
+      expect(createCalls).toBe(1);
+    });
+
+    it('propagates final error when billNumber collision retries are exhausted', async () => {
+      let createCalls = 0;
+      const mockClient = {
+        bill: {
+          findFirst: async () => null,
+          create: async () => {
+            createCalls++;
+            const err: any = new Error('Persistent billNumber collision');
+            err.code = 'P2002';
+            err.meta = { target: ['billNumber'] };
+            throw err;
+          },
+        },
+      };
+
+      await expect(
+        createBillWithUniqueNumber(mockClient, {
+          tenantId: 't1',
+          hospitalId: 'h1',
+          branchId: 'b1',
+          patientId: 'p1',
+          chargeCode: 'OPD-01',
+          description: 'Consult',
+          quantity: 1,
+          unitPrice: 500,
+          sourceModule: 'OPD',
+          createdById: 'u1',
+        })
+      ).rejects.toThrow('Persistent billNumber collision');
+      expect(createCalls).toBe(8);
     });
 
     it('handles concurrent Promise.all invocations without duplicate billNumbers', async () => {

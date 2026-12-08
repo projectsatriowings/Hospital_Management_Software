@@ -20,12 +20,25 @@ export interface PostChargeInput {
 
 const MAX_BILL_CREATE_ATTEMPTS = 8;
 
-function isBillNumberUniqueCollision(err: any): boolean {
+export function isBillNumberUniqueCollision(err: any): boolean {
   if (err?.code !== 'P2002') return false;
   const target = err?.meta?.target;
-  if (!target) return true;
-  if (Array.isArray(target)) return target.includes('billNumber') || target.includes('bill_number');
-  return String(target).includes('billNumber') || String(target).includes('bill_number');
+  if (target === null || target === undefined) return false;
+  if (Array.isArray(target)) {
+    return (
+      target.length === 1 &&
+      (target[0] === 'billNumber' || target[0] === 'bill_number')
+    );
+  }
+  if (typeof target === 'string') {
+    return (
+      target === 'billNumber' ||
+      target === 'bill_number' ||
+      target === 'bills_billNumber_key' ||
+      target === 'bills_bill_number_key'
+    );
+  }
+  return false;
 }
 
 export async function createBillWithUniqueNumber(client: any, input: PostChargeInput) {

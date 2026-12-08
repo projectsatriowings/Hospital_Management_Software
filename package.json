@@ -29,7 +29,7 @@
     "@axe-core/playwright": "^4.13.0",
     "@playwright/test": "^1.63.0",
     "@tanstack/react-table": "^8.21.3",
-    "@types/node": "^20.0.0",
+    "@types/node": "^22.0.0",
     "@types/supertest": "^7.2.1",
     "motion": "^13.5.1",
     "supertest": "^7.3.1",
