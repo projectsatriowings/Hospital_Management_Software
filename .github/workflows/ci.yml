@@ -53,8 +53,11 @@ jobs:
         run: npx prisma db push --skip-generate --accept-data-loss
         working-directory: packages/database
 
+      - name: Seed minimal baseline data for CI
+        run: npm run seed:minimal
+
       - name: Build shared packages
-        run: npm run build --workspace=@enterprise-hms/types --workspace=@enterprise-hms/modules
+        run: npm run build --workspace=@enterprise-hms/types --workspace=@enterprise-hms/config --workspace=@enterprise-hms/modules --workspace=@enterprise-hms/database
 
       - name: Run Typecheck
         run: npm run typecheck
