@@ -13,12 +13,19 @@ import {
   EmptyState,
   ErrorState,
   TableSkeletonRows,
+  ToastContainer,
 } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   UserPlus,
   AlertTriangle,
   Eye,
   Users,
+  Search,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
@@ -64,7 +71,31 @@ export default function PatientsDirectoryPage() {
   const [patients, setPatients] = useState<PatientRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [genderFilter, setGenderFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const limit = 20;
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+  }, []);
+
+  // Debounce server-side search query
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInput.trim());
+      setPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   // Registration Modal State
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
@@ -75,19 +106,24 @@ export default function PatientsDirectoryPage() {
 
   const [formData, setFormData] = useState({
     hospitalId: '',
+    mrn: '',
     firstName: '',
     lastName: '',
     dateOfBirth: '',
     age: '',
     gender: 'FEMALE',
     mobile: '',
+    alternatePhone: '',
     email: '',
     bloodGroup: '',
     aadhaarNumber: '',
+    abhaNumber: '',
+    abhaAddress: '',
     insuranceProvider: '',
     insurancePolicyNumber: '',
     address: '',
     city: '',
+    state: '',
     postalCode: '',
     emergencyContactName: '',
     emergencyContactPhone: '',
@@ -106,14 +142,21 @@ export default function PatientsDirectoryPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await patientsApi.list({ q: searchQuery });
+      const res = await patientsApi.list({
+        q: searchQuery || undefined,
+        gender: genderFilter || undefined,
+        status: statusFilter || undefined,
+        page,
+        limit,
+      });
       setPatients(res.data || []);
+      setTotal(typeof res.meta?.total === 'number' ? res.meta.total : (res.data || []).length);
     } catch (err: any) {
       setError(err.message || 'Failed to load patients directory');
     } finally {
       setLoading(false);
     }
-  }, [searchQuery]);
+  }, [searchQuery, genderFilter, statusFilter, page, limit]);
 
   useEffect(() => {
     loadPatients();
@@ -164,8 +207,14 @@ export default function PatientsDirectoryPage() {
 
     errs.gender = !formData.gender ? 'Gender is required' : null;
     errs.mobile = validateIndianMobile(formData.mobile, 'Mobile number');
+    if (formData.alternatePhone.trim()) {
+      errs.alternatePhone = validateIndianMobile(formData.alternatePhone, 'Alternate phone');
+    }
     errs.email = validateEmail(formData.email, false, 'Email');
     errs.aadhaarNumber = validateAadhaar(formData.aadhaarNumber, false);
+    if (formData.abhaNumber.trim() && !/^\d{14}$/.test(formData.abhaNumber.replace(/[-\s]/g, ''))) {
+      errs.abhaNumber = 'ABHA number must be 14 digits';
+    }
 
     if (formData.insuranceProvider.trim()) {
       errs.insurancePolicyNumber = validateFreeText(formData.insurancePolicyNumber, {
@@ -242,19 +291,24 @@ export default function PatientsDirectoryPage() {
   const resetForm = () => {
     setFormData({
       hospitalId: '',
+      mrn: '',
       firstName: '',
       lastName: '',
       dateOfBirth: '',
       age: '',
       gender: 'FEMALE',
       mobile: '',
+      alternatePhone: '',
       email: '',
       bloodGroup: '',
       aadhaarNumber: '',
+      abhaNumber: '',
+      abhaAddress: '',
       insuranceProvider: '',
       insurancePolicyNumber: '',
       address: '',
       city: '',
+      state: '',
       postalCode: '',
       emergencyContactName: '',
       emergencyContactPhone: '',
@@ -295,19 +349,24 @@ export default function PatientsDirectoryPage() {
       setIsSubmitting(true);
       const payload: any = {
         hospitalId: formData.hospitalId || undefined,
+        mrn: formData.mrn.trim() || undefined,
         firstName: formData.firstName.trim(),
         lastName: formData.lastName.trim(),
         dateOfBirth: dobMode === 'dob' ? formData.dateOfBirth : undefined,
         age: dobMode === 'age' ? Number(formData.age) : undefined,
         gender: formData.gender,
         mobile: formData.mobile.trim(),
+        alternatePhone: formData.alternatePhone.trim() || undefined,
         email: formData.email.trim() || undefined,
         bloodGroup: formData.bloodGroup || undefined,
         aadhaarNumber: formData.aadhaarNumber.trim() || undefined,
+        abhaNumber: formData.abhaNumber.trim() ? formData.abhaNumber.replace(/[-\s]/g, '') : undefined,
+        abhaAddress: formData.abhaAddress.trim() || undefined,
         insuranceProvider: formData.insuranceProvider.trim() || undefined,
         insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
         address: formData.address.trim(),
         city: formData.city.trim(),
+        state: formData.state.trim() || undefined,
         postalCode: formData.postalCode.trim(),
         emergencyContact: {
           name: formData.emergencyContactName.trim(),
@@ -326,6 +385,11 @@ export default function PatientsDirectoryPage() {
       setIsRegisterOpen(false);
       resetForm();
       loadPatients();
+      showToast(
+        'Patient Registered',
+        res.data?.mrn ? `Record ${res.data.mrn} created successfully.` : 'Patient registered successfully.',
+        'success'
+      );
       if (res.data?.id) {
         router.push('/patients/' + res.data.id);
       }
@@ -434,6 +498,16 @@ export default function PatientsDirectoryPage() {
     []
   );
 
+  const hasActiveFilters = Boolean(searchQuery || genderFilter || statusFilter);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const clearFilters = () => {
+    setSearchInput('');
+    setSearchQuery('');
+    setGenderFilter('');
+    setStatusFilter('');
+    setPage(1);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -459,6 +533,85 @@ export default function PatientsDirectoryPage() {
         </div>
       </div>
 
+      {/* Server-backed Search & Filter Controls */}
+      <div className="bg-surface rounded-xl border border-border p-4 shadow-sm">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-6 relative">
+            <label htmlFor="patient-directory-search" className="block text-xs font-medium text-text-muted mb-1">
+              Search Patients
+            </label>
+            <div className="relative">
+              <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="patient-directory-search"
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search by MRN, name, mobile, email, or ABHA..."
+                className="w-full rounded-lg border border-border bg-surface pl-9 pr-9 py-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearchQuery('');
+                    setPage(1);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="md:col-span-2">
+            <Select
+              label="Gender"
+              value={genderFilter}
+              onChange={(e) => {
+                setGenderFilter(e.target.value);
+                setPage(1);
+              }}
+              options={[
+                { value: '', label: 'All Genders' },
+                { value: 'FEMALE', label: 'Female' },
+                { value: 'MALE', label: 'Male' },
+                { value: 'OTHER', label: 'Other' },
+              ]}
+            />
+          </div>
+          <div className="md:col-span-2">
+            <Select
+              label="Status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              options={[
+                { value: '', label: 'All Statuses' },
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'INACTIVE', label: 'Inactive' },
+              ]}
+            />
+          </div>
+          <div className="md:col-span-2 flex justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={clearFilters}
+              disabled={!hasActiveFilters && !searchInput}
+              className="w-full"
+            >
+              Clear Filters
+            </Button>
+          </div>
+        </div>
+      </div>
+
       {loading && patients.length === 0 ? (
         <div className="bg-surface p-6 rounded-xl border border-border">
           <TableSkeletonRows rows={5} cols={5} />
@@ -466,24 +619,65 @@ export default function PatientsDirectoryPage() {
       ) : error ? (
         <ErrorState title="Failed to Load Directory" message={error} onRetry={loadPatients} />
       ) : patients.length === 0 ? (
-        <EmptyState
-          icon={<Users className="w-8 h-8 text-text-muted" />}
-          title="No Patients Registered"
-          description="Register a new patient to initialize their medical record number and start clinical encounters."
-          actionLabel="Register First Patient"
-          onAction={() => {
-            resetForm();
-            setIsRegisterOpen(true);
-          }}
-        />
+        hasActiveFilters ? (
+          <EmptyState
+            icon={<Search className="w-8 h-8 text-text-muted" />}
+            title="No Matching Patients Found"
+            description="Try adjusting your search query, MRN, phone number, or filters."
+            actionLabel="Clear Search & Filters"
+            onAction={clearFilters}
+          />
+        ) : (
+          <EmptyState
+            icon={<Users className="w-8 h-8 text-text-muted" />}
+            title="No Patients Registered"
+            description="Register a new patient to initialize their medical record number and start clinical encounters."
+            actionLabel="Register First Patient"
+            onAction={() => {
+              resetForm();
+              setIsRegisterOpen(true);
+            }}
+          />
+        )
       ) : (
-        <div className="bg-surface rounded-xl border border-border shadow-sm p-4">
+        <div className="bg-surface rounded-xl border border-border shadow-sm p-4 space-y-4">
           <DataTable
             data={patients}
             columns={columns}
-            searchPlaceholder="Search patients by name, MRN, mobile, email..."
+            searchPlaceholder="Filter current page..."
             exportFileName="patients_directory"
           />
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-border text-xs text-text-muted">
+            <div>
+              Showing {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of {total} patients
+              {loading && ' (Refreshing...)'}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={page <= 1 || loading}
+              >
+                <ChevronLeft className="w-4 h-4 mr-1" />
+                Previous
+              </Button>
+              <span className="px-2 font-medium text-text tabular-nums">
+                Page {page} of {totalPages}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={page >= totalPages || loading}
+              >
+                Next
+                <ChevronRight className="w-4 h-4 ml-1" />
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -509,8 +703,17 @@ export default function PatientsDirectoryPage() {
                   <span className="font-semibold">Possible Duplicate Record Detected:</span>
                   <div className="mt-1 space-y-1">
                     {duplicates.map((d: any) => (
-                      <div key={d.id} className="font-mono">
-                        • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {d.mobile}
+                      <div key={d.id} className="font-mono flex items-center justify-between gap-2">
+                        <span>
+                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {d.mobile}
+                        </span>
+                        <Link
+                          href={`/patients/${d.id}`}
+                          target="_blank"
+                          className="inline-flex items-center gap-1 text-info-text hover:underline font-sans font-medium shrink-0"
+                        >
+                          View Record <ExternalLink className="w-3 h-3" />
+                        </Link>
                       </div>
                     ))}
                   </div>
@@ -663,6 +866,53 @@ export default function PatientsDirectoryPage() {
                 onBlur={() => markTouched('aadhaarNumber')}
               />
               <FieldError msg={showErr('aadhaarNumber')} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div>
+              <Input
+                data-field="mrn"
+                label="Existing MRN (Optional)"
+                placeholder="Auto-generated if blank"
+                value={formData.mrn}
+                onChange={(e) => setFormData({ ...formData, mrn: e.target.value })}
+              />
+            </div>
+            <div>
+              <Input
+                data-field="abhaNumber"
+                label="ABHA Number (Optional)"
+                inputMode="numeric"
+                maxLength={14}
+                placeholder="14-digit ABHA ID"
+                value={formData.abhaNumber}
+                onChange={(e) => setFormData({ ...formData, abhaNumber: restrictDigits(e.target.value, 14) })}
+                onBlur={() => markTouched('abhaNumber')}
+              />
+              <FieldError msg={showErr('abhaNumber')} />
+            </div>
+            <div>
+              <Input
+                data-field="abhaAddress"
+                label="ABHA Address (Optional)"
+                placeholder="e.g. name@abdm"
+                value={formData.abhaAddress}
+                onChange={(e) => setFormData({ ...formData, abhaAddress: e.target.value })}
+              />
+            </div>
+            <div>
+              <Input
+                data-field="alternatePhone"
+                label="Alternate Mobile (Optional)"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="10 digits"
+                value={formData.alternatePhone}
+                onChange={(e) => setFormData({ ...formData, alternatePhone: restrictDigits(e.target.value, 10) })}
+                onBlur={() => markTouched('alternatePhone')}
+              />
+              <FieldError msg={showErr('alternatePhone')} />
             </div>
           </div>
 
@@ -893,6 +1143,13 @@ export default function PatientsDirectoryPage() {
           </div>
         </form>
       </Dialog>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
     </div>
   );
 }

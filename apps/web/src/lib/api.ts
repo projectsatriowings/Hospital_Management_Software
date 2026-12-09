@@ -565,6 +565,22 @@ export const opdApi = {
   getPrintSummary: async (encounterId: string) => {
     return request('/opd/encounters/' + encounterId + '/print');
   },
+
+  createFollowUp: async (
+    encounterId: string,
+    data: { followUpDate: string; reason?: string; instructions?: string }
+  ) => {
+    return request('/opd/encounters/' + encounterId + '/follow-ups', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  getFollowUps: async (params?: { patientId?: string; doctorId?: string }) => {
+    const searchParams = new URLSearchParams(toCleanParams(params));
+    const qs = searchParams.toString();
+    return request('/opd/follow-ups' + (qs ? '?' + qs : ''));
+  },
 };
 
 // ==========================================
@@ -1152,6 +1168,31 @@ export const ipdApi = {
     request('/ipd/admissions/' + admissionId + '/billing-clearance'),
   dischargePatient: async (admissionId: string) =>
     request('/ipd/admissions/' + admissionId + '/discharge', { method: 'POST' }),
+  getCarePlans: async (admissionId: string) =>
+    request('/ipd/admissions/' + admissionId + '/care-plans'),
+  createCarePlan: async (
+    admissionId: string,
+    data: {
+      problem: string;
+      goal: string;
+      assignedToId?: string;
+      targetDate?: string;
+      items?: Array<{ intervention: string; frequency: string }>;
+    }
+  ) =>
+    request('/ipd/admissions/' + admissionId + '/care-plans', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  updateCarePlanItem: async (
+    planId: string,
+    itemId: string,
+    status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'SKIPPED'
+  ) =>
+    request('/ipd/care-plans/' + planId + '/items/' + itemId, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
 };
 
 // ==========================================

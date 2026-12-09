@@ -28,7 +28,7 @@ import {
   Trash2,
   MessageCircle,
 } from 'lucide-react';
-import { opdApi } from '@/lib/api';
+import { opdApi, authApi, settingsApi } from '@/lib/api';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
 import { getMissingRxFields, type ParsedRxItem } from '@/lib/rxParser';
 import {
@@ -36,7 +36,6 @@ import {
   prescriptionWhatsAppMessage,
   feedbackWhatsAppMessage,
 } from '@/lib/whatsapp';
-import { settingsApi } from '@/lib/api';
 
 export default function ConsultationWorkspacePage({
   params,
@@ -67,16 +66,25 @@ export default function ConsultationWorkspacePage({
   const [soap, setSoap] = useState({
     chiefComplaint: '',
     historyOfPresent: '',
+    pastMedical: '',
+    pastSurgical: '',
     examinationFindings: '',
     assessmentPlan: '',
   });
 
-  // Diagnosis form
+  // Diagnosis form (starts clean, never pre-filled)
   const [diagnosis, setDiagnosis] = useState({
-    diagnosisCode: 'J06.9',
-    description: 'Acute upper respiratory infection, unspecified',
+    diagnosisCode: '',
+    description: '',
     type: 'PRIMARY',
   });
+
+  // Saved vs unsaved tracking & inline feedback
+  const [dirtyVitals, setDirtyVitals] = useState(false);
+  const [dirtySoap, setDirtySoap] = useState(false);
+  const [dirtyDiagnosis, setDirtyDiagnosis] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
 
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
@@ -103,12 +111,49 @@ export default function ConsultationWorkspacePage({
   const [savingPrescription, setSavingPrescription] = useState(false);
   const [closingEncounter, setClosingEncounter] = useState(false);
 
+  // Follow-up state
+  const [followUps, setFollowUps] = useState<any[]>([]);
+  const [loadingFollowUps, setLoadingFollowUps] = useState(false);
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [followUpSuccess, setFollowUpSuccess] = useState<string | null>(null);
+  const [canCreateFollowUp, setCanCreateFollowUp] = useState(true);
+  const [followUpForm, setFollowUpForm] = useState({
+    followUpDate: '',
+    reason: '',
+    instructions: '',
+  });
+
   const loadEncounter = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
       const res = await opdApi.getEncounter(encounterId);
       setEncounter(res.data);
+
+      authApi
+        .getMe()
+        .then((meRes: any) => {
+          const perms: string[] = meRes?.data?.permissions || [];
+          const roles: string[] = meRes?.data?.roles || [];
+          const allowed =
+            roles.includes('System Administrator') ||
+            roles.includes('Super Admin') ||
+            roles.includes('Hospital Admin') ||
+            perms.includes('*') ||
+            perms.includes('opd.consultation.create');
+          setCanCreateFollowUp(allowed);
+        })
+        .catch(() => {});
+
+      if (res.data?.patientId) {
+        setLoadingFollowUps(true);
+        opdApi
+          .getFollowUps({ patientId: res.data.patientId })
+          .then((fuRes: any) => setFollowUps(fuRes?.data || []))
+          .catch(() => setFollowUps([]))
+          .finally(() => setLoadingFollowUps(false));
+      }
 
       if (res.data?.vitals?.[0]) {
         const v = res.data.vitals[0];
@@ -122,15 +167,24 @@ export default function ConsultationWorkspacePage({
           height: v.height,
           weight: v.weight,
         });
+        setDirtyVitals(false);
       }
 
-      if (res.data?.clinicalHistory) {
-        const ch = res.data.clinicalHistory;
-        setSoap((prev) => ({
-          ...prev,
-          chiefComplaint: ch.chiefComplaint || '',
-          historyOfPresent: ch.historyOfPresent || '',
-        }));
+      const ch = res.data?.clinicalHistory;
+      const latestExam = res.data?.examinations?.[0];
+      const latestPlan = (res.data?.notes || []).find(
+        (n: any) => n.noteType === 'ASSESSMENT_PLAN'
+      );
+      if (ch || latestExam || latestPlan) {
+        setSoap({
+          chiefComplaint: ch?.chiefComplaint || '',
+          historyOfPresent: ch?.historyOfPresent || '',
+          pastMedical: ch?.pastMedical || '',
+          pastSurgical: ch?.pastSurgical || '',
+          examinationFindings: latestExam?.findings || '',
+          assessmentPlan: latestPlan?.content || '',
+        });
+        setDirtySoap(false);
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load consultation encounter');
@@ -167,42 +221,102 @@ export default function ConsultationWorkspacePage({
     setAllergyConflictWarning(warning);
   }, [prescriptionItems, encounter]);
 
+  const isClosed =
+    encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
+
   const handleSaveVitals = async () => {
+    if (savingVitals || isClosed) return;
+    setFeedback(null);
     try {
       setSavingVitals(true);
       await opdApi.recordVitals(encounterId, vitals);
-      alert('Vitals saved successfully');
-      loadEncounter();
+      setDirtyVitals(false);
+      setFeedback({ type: 'success', message: 'Vitals saved successfully.' });
+      await loadEncounter();
     } catch (err: any) {
-      alert(`Failed to save vitals: ${err.message}`);
+      setFeedback({ type: 'error', message: `Failed to save vitals: ${err.message}` });
     } finally {
       setSavingVitals(false);
     }
   };
 
   const handleSaveSoap = async () => {
+    if (savingSoap || isClosed) return;
+    setFeedback(null);
+    if (!soap.chiefComplaint.trim() && !soap.examinationFindings.trim() && !soap.assessmentPlan.trim()) {
+      setFeedback({ type: 'error', message: 'Enter at least one SOAP clinical note before saving.' });
+      return;
+    }
     try {
       setSavingSoap(true);
       await opdApi.recordSoap(encounterId, soap);
-      alert('Clinical notes saved successfully');
-      loadEncounter();
+      setDirtySoap(false);
+      setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
+      await loadEncounter();
     } catch (err: any) {
-      alert(`Failed to save SOAP notes: ${err.message}`);
+      setFeedback({ type: 'error', message: `Failed to save SOAP notes: ${err.message}` });
     } finally {
       setSavingSoap(false);
     }
   };
 
   const handleAddDiagnosis = async () => {
+    if (savingDiagnosis || isClosed) return;
+    setFeedback(null);
+    if (!diagnosis.description.trim()) {
+      setFeedback({ type: 'error', message: 'Diagnosis description is required.' });
+      return;
+    }
     try {
       setSavingDiagnosis(true);
-      await opdApi.addDiagnosis(encounterId, diagnosis);
-      alert('Diagnosis documented');
-      loadEncounter();
+      await opdApi.addDiagnosis(encounterId, {
+        ...diagnosis,
+        diagnosisCode: diagnosis.diagnosisCode.trim() || undefined,
+        description: diagnosis.description.trim(),
+      });
+      setDiagnosis({ diagnosisCode: '', description: '', type: 'PRIMARY' });
+      setDirtyDiagnosis(false);
+      setFeedback({ type: 'success', message: 'Diagnosis documented.' });
+      await loadEncounter();
     } catch (err: any) {
-      alert(`Failed to add diagnosis: ${err.message}`);
+      setFeedback({ type: 'error', message: `Failed to add diagnosis: ${err.message}` });
     } finally {
       setSavingDiagnosis(false);
+    }
+  };
+
+  const handleCreateFollowUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingFollowUp) return;
+    setFollowUpError(null);
+    setFollowUpSuccess(null);
+
+    if (!followUpForm.followUpDate) {
+      setFollowUpError('Please select a follow-up date.');
+      return;
+    }
+    if (!followUpForm.reason.trim()) {
+      setFollowUpError('Please enter a follow-up reason.');
+      return;
+    }
+
+    try {
+      setSavingFollowUp(true);
+      await opdApi.createFollowUp(encounterId, {
+        followUpDate: new Date(followUpForm.followUpDate).toISOString(),
+        reason: followUpForm.reason.trim(),
+        instructions: followUpForm.instructions.trim() || undefined,
+      });
+      setFollowUpForm({ followUpDate: '', reason: '', instructions: '' });
+      setFollowUpSuccess('Follow-up visit scheduled successfully.');
+      if (encounter?.patientId) {
+        const fuRes = await opdApi.getFollowUps({ patientId: encounter.patientId });
+        setFollowUps(fuRes?.data || []);
+      }
+    } catch (err: any) {
+      setFollowUpError(err.message || 'Failed to schedule follow-up');
+    } finally {
+      setSavingFollowUp(false);
     }
   };
 
@@ -211,16 +325,24 @@ export default function ConsultationWorkspacePage({
   );
 
   const handleSavePrescription = async () => {
+    if (savingPrescription || isClosed) return;
+    setFeedback(null);
     if (prescriptionItems.length === 0) {
-      alert('Add at least one medicine before signing.');
+      setFeedback({ type: 'error', message: 'Add at least one medicine before signing.' });
       return;
     }
     if (hasIncompleteRx) {
-      alert('Please complete all required medicine fields (Name, Dosage, Route, Frequency, Duration) before signing.');
+      setFeedback({
+        type: 'error',
+        message: 'Please complete all required medicine fields (Name, Dosage, Route, Frequency, Duration) before signing.',
+      });
       return;
     }
     if (overrideAllergyAlerts && overrideRationale.trim().length < 5) {
-      alert('Please enter a clinical benefit/risk rationale (at least 5 characters) for the allergy override.');
+      setFeedback({
+        type: 'error',
+        message: 'Please enter a clinical benefit/risk rationale (at least 5 characters) for the allergy override.',
+      });
       return;
     }
     try {
@@ -245,13 +367,14 @@ export default function ConsultationWorkspacePage({
       setOverrideAllergyAlerts(false);
       setOverrideRationale('');
       setAllergyConflictWarning(null);
-      alert('Prescription signed and sent to pharmacy queue');
-      loadEncounter();
+      setPrescriptionItems([]);
+      setFeedback({ type: 'success', message: 'Prescription signed and sent to pharmacy queue.' });
+      await loadEncounter();
     } catch (err: any) {
       if (err?.code === 'DRUG_ALLERGY_CONFLICT') {
         setAllergyConflictWarning(err.message);
       } else {
-        alert(`Prescription failed: ${err.message}`);
+        setFeedback({ type: 'error', message: `Prescription failed: ${err.message}` });
       }
     } finally {
       setSavingPrescription(false);
@@ -259,14 +382,20 @@ export default function ConsultationWorkspacePage({
   };
 
   const handleCloseEncounter = async () => {
-    if (!confirm('Close this consultation and capture outpatient charges?')) return;
+    if (closingEncounter || isClosed) return;
+    setFeedback(null);
     try {
       setClosingEncounter(true);
       await opdApi.closeEncounter(encounterId);
-      alert('Encounter completed! Consultation fee recorded.');
-      router.push(`/patients/${encounter.patientId}`);
+      setIsCloseDialogOpen(false);
+      setFeedback({
+        type: 'success',
+        message: 'Encounter completed and locked. Consultation charges captured.',
+      });
+      await loadEncounter();
     } catch (err: any) {
-      alert(`Failed to close encounter: ${err.message}`);
+      setIsCloseDialogOpen(false);
+      setFeedback({ type: 'error', message: `Failed to close encounter: ${err.message}` });
     } finally {
       setClosingEncounter(false);
     }
@@ -292,11 +421,15 @@ export default function ConsultationWorkspacePage({
   }
 
   const pb = encounter.patientBanner;
+  const resolvedPatientName =
+    pb?.name && !pb.name.includes('${')
+      ? pb.name
+      : `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim();
   const bannerData = pb
     ? {
-        id: pb.id || encounter.patientId,
+        id: pb.id || pb.patientId || encounter.patientId,
         mrn: pb.mrn,
-        name: pb.name,
+        name: resolvedPatientName,
         gender: pb.gender,
         ageYears: pb.age,
         bloodGroup: pb.bloodGroup,
@@ -314,7 +447,7 @@ export default function ConsultationWorkspacePage({
   return (
     <div className="space-y-6">
       {/* Top Navigation */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href={`/patients/${encounter.patientId}`}
           className="inline-flex items-center text-sm font-medium text-text-muted hover:text-text"
@@ -324,21 +457,62 @@ export default function ConsultationWorkspacePage({
         </Link>
         <div className="flex items-center gap-2">
           <Badge
-            variant={encounter.status === 'COMPLETED' ? 'stable' : 'warning'}
+            variant={
+              encounter.status === 'COMPLETED'
+                ? 'stable'
+                : encounter.status === 'CANCELLED'
+                ? 'critical'
+                : 'warning'
+            }
           >
             Consultation {encounter.status}
           </Badge>
           <Button
             variant="primary"
-            onClick={handleCloseEncounter}
+            onClick={() => setIsCloseDialogOpen(true)}
             isLoading={closingEncounter}
-            disabled={encounter.status === 'COMPLETED'}
+            disabled={isClosed || closingEncounter}
           >
             <CheckCircle2 className="w-4 h-4 mr-1.5" />
-            Complete & Close Encounter
+            {isClosed ? `Encounter ${encounter.status}` : 'Complete & Close Encounter'}
           </Button>
         </div>
       </div>
+
+      {isClosed && (
+        <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-border bg-surface-subtle text-xs text-text-muted">
+          <CheckCircle2 className="w-4 h-4 text-stable shrink-0" />
+          <span>
+            This encounter is <strong className="text-text">{encounter.status}</strong> and locked from further clinical edits.
+          </span>
+        </div>
+      )}
+
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
+            feedback.type === 'success'
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-medium underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Persistent Patient Banner */}
       {bannerData && (
@@ -355,15 +529,23 @@ export default function ConsultationWorkspacePage({
           {/* Vitals Form Card */}
           <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
-              <h3 className="font-bold text-text text-sm flex items-center gap-2">
-                <Activity className="w-4 h-4 text-info" />
-                Vital Signs & Anthropometry
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-text text-sm flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-info" />
+                  Vital Signs &amp; Anthropometry
+                </h3>
+                {dirtyVitals ? (
+                  <Badge variant="warning">Unsaved</Badge>
+                ) : encounter.vitals?.length > 0 ? (
+                  <Badge variant="stable">Saved</Badge>
+                ) : null}
+              </div>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleSaveVitals}
                 isLoading={savingVitals}
+                disabled={isClosed || savingVitals}
               >
                 Save Vitals
               </Button>
@@ -373,70 +555,86 @@ export default function ConsultationWorkspacePage({
               <Input
                 label="BP Systolic (mmHg)"
                 type="number"
-                value={vitals.bpSystolic}
-                onChange={(e) =>
-                  setVitals({ ...vitals, bpSystolic: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.bpSystolic ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, bpSystolic: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="BP Diastolic (mmHg)"
                 type="number"
-                value={vitals.bpDiastolic}
-                onChange={(e) =>
-                  setVitals({ ...vitals, bpDiastolic: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.bpDiastolic ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, bpDiastolic: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="Pulse Rate (bpm)"
                 type="number"
-                value={vitals.pulse}
-                onChange={(e) =>
-                  setVitals({ ...vitals, pulse: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.pulse ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, pulse: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="Temperature (°F)"
                 type="number"
                 step="0.1"
-                value={vitals.temperature}
-                onChange={(e) =>
-                  setVitals({ ...vitals, temperature: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.temperature ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, temperature: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="SpO2 (%)"
                 type="number"
-                value={vitals.spo2}
-                onChange={(e) =>
-                  setVitals({ ...vitals, spo2: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.spo2 ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, spo2: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="Resp. Rate (/min)"
                 type="number"
-                value={vitals.respiratoryRate}
-                onChange={(e) =>
+                disabled={isClosed}
+                value={vitals.respiratoryRate ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
                   setVitals({
                     ...vitals,
-                    respiratoryRate: Number(e.target.value),
-                  })
-                }
+                    respiratoryRate: e.target.value ? Number(e.target.value) : undefined,
+                  });
+                }}
               />
               <Input
                 label="Height (cm)"
                 type="number"
-                value={vitals.height}
-                onChange={(e) =>
-                  setVitals({ ...vitals, height: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.height ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, height: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
               <Input
                 label="Weight (kg)"
                 type="number"
-                value={vitals.weight}
-                onChange={(e) =>
-                  setVitals({ ...vitals, weight: Number(e.target.value) })
-                }
+                disabled={isClosed}
+                value={vitals.weight ?? ''}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, weight: e.target.value ? Number(e.target.value) : undefined });
+                }}
               />
             </div>
           </div>
@@ -444,15 +642,23 @@ export default function ConsultationWorkspacePage({
           {/* SOAP Clinical Notes Card */}
           <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
-              <h3 className="font-bold text-text text-sm flex items-center gap-2">
-                <FileText className="w-4 h-4 text-info" />
-                SOAP Consultation Workspace
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-text text-sm flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-info" />
+                  SOAP Consultation Workspace
+                </h3>
+                {dirtySoap ? (
+                  <Badge variant="warning">Unsaved</Badge>
+                ) : encounter.clinicalHistory ? (
+                  <Badge variant="stable">Saved</Badge>
+                ) : null}
+              </div>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={handleSaveSoap}
                 isLoading={savingSoap}
+                disabled={isClosed || savingSoap}
               >
                 Save Notes
               </Button>
@@ -462,26 +668,54 @@ export default function ConsultationWorkspacePage({
               <Textarea
                 label="Subjective: Chief Complaint & Symptoms"
                 placeholder="Patient presents with persistent cough and fever for 3 days..."
+                disabled={isClosed}
                 value={soap.chiefComplaint}
-                onChange={(e) =>
-                  setSoap({ ...soap, chiefComplaint: e.target.value })
-                }
+                onChange={(e) => {
+                  setDirtySoap(true);
+                  setSoap({ ...soap, chiefComplaint: e.target.value });
+                }}
               />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Textarea
+                  label="History of Present Illness"
+                  placeholder="Onset, duration, severity..."
+                  disabled={isClosed}
+                  value={soap.historyOfPresent}
+                  onChange={(e) => {
+                    setDirtySoap(true);
+                    setSoap({ ...soap, historyOfPresent: e.target.value });
+                  }}
+                />
+                <Textarea
+                  label="Past Medical / Surgical History"
+                  placeholder="Relevant chronic conditions or surgeries..."
+                  disabled={isClosed}
+                  value={soap.pastMedical}
+                  onChange={(e) => {
+                    setDirtySoap(true);
+                    setSoap({ ...soap, pastMedical: e.target.value });
+                  }}
+                />
+              </div>
               <Textarea
                 label="Objective: Physical Examination Findings"
                 placeholder="Chest clear on auscultation. Pharyngeal congestion noted..."
+                disabled={isClosed}
                 value={soap.examinationFindings}
-                onChange={(e) =>
-                  setSoap({ ...soap, examinationFindings: e.target.value })
-                }
+                onChange={(e) => {
+                  setDirtySoap(true);
+                  setSoap({ ...soap, examinationFindings: e.target.value });
+                }}
               />
               <Textarea
                 label="Assessment & Clinical Management Plan"
                 placeholder="Acute upper respiratory tract infection. Advised rest, hydration, and symptomatic pharmacotherapy..."
+                disabled={isClosed}
                 value={soap.assessmentPlan}
-                onChange={(e) =>
-                  setSoap({ ...soap, assessmentPlan: e.target.value })
-                }
+                onChange={(e) => {
+                  setDirtySoap(true);
+                  setSoap({ ...soap, assessmentPlan: e.target.value });
+                }}
               />
             </div>
           </div>
@@ -521,18 +755,22 @@ export default function ConsultationWorkspacePage({
               <Input
                 label="ICD Code"
                 placeholder="e.g. J06.9"
+                disabled={isClosed}
                 value={diagnosis.diagnosisCode}
-                onChange={(e) =>
-                  setDiagnosis({ ...diagnosis, diagnosisCode: e.target.value })
-                }
+                onChange={(e) => {
+                  setDirtyDiagnosis(true);
+                  setDiagnosis({ ...diagnosis, diagnosisCode: e.target.value });
+                }}
               />
               <Input
                 label="Diagnosis Description"
                 placeholder="e.g. Acute upper respiratory infection"
+                disabled={isClosed}
                 value={diagnosis.description}
-                onChange={(e) =>
-                  setDiagnosis({ ...diagnosis, description: e.target.value })
-                }
+                onChange={(e) => {
+                  setDirtyDiagnosis(true);
+                  setDiagnosis({ ...diagnosis, description: e.target.value });
+                }}
               />
               <Button
                 variant="outline"
@@ -540,6 +778,7 @@ export default function ConsultationWorkspacePage({
                 className="w-full"
                 onClick={handleAddDiagnosis}
                 isLoading={savingDiagnosis}
+                disabled={isClosed || savingDiagnosis}
               >
                 + Add Diagnosis
               </Button>
@@ -557,6 +796,7 @@ export default function ConsultationWorkspacePage({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={isClosed}
                 onClick={() =>
                   setPrescriptionItems((prev) => [
                     ...prev,
@@ -786,6 +1026,8 @@ export default function ConsultationWorkspacePage({
                 onClick={handleSavePrescription}
                 isLoading={savingPrescription}
                 disabled={
+                  isClosed ||
+                  savingPrescription ||
                   prescriptionItems.length === 0 ||
                   hasIncompleteRx ||
                   (Boolean(allergyConflictWarning) &&
@@ -849,9 +1091,173 @@ export default function ConsultationWorkspacePage({
                   </a>
                 )}
             </div>
+
+            {/* Follow-up Scheduling & History */}
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <h3 className="text-sm font-semibold text-text">OPD Follow-Up Plan &amp; History</h3>
+                <Badge variant="neutral">{followUps.length}</Badge>
+              </div>
+
+              {followUpError && (
+                <div className="p-2.5 rounded-lg bg-critical/10 border border-critical/30 text-xs text-critical">
+                  {followUpError}
+                </div>
+              )}
+              {followUpSuccess && (
+                <div className="p-2.5 rounded-lg bg-stable/10 border border-stable/30 text-xs text-stable">
+                  {followUpSuccess}
+                </div>
+              )}
+
+              {canCreateFollowUp ? (
+                <form onSubmit={handleCreateFollowUp} className="space-y-3">
+                  <Input
+                    label="Follow-up Date"
+                    type="date"
+                    value={followUpForm.followUpDate}
+                    onChange={(e) =>
+                      setFollowUpForm((prev) => ({ ...prev, followUpDate: e.target.value }))
+                    }
+                    required
+                  />
+                  <Input
+                    label="Reason for Follow-up"
+                    placeholder="e.g. Blood pressure & medication review"
+                    value={followUpForm.reason}
+                    onChange={(e) =>
+                      setFollowUpForm((prev) => ({ ...prev, reason: e.target.value }))
+                    }
+                    required
+                  />
+                  <Textarea
+                    label="Patient Instructions (Optional)"
+                    placeholder="e.g. Bring fasting blood sugar report"
+                    value={followUpForm.instructions}
+                    onChange={(e) =>
+                      setFollowUpForm((prev) => ({ ...prev, instructions: e.target.value }))
+                    }
+                  />
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    size="sm"
+                    className="w-full"
+                    isLoading={savingFollowUp}
+                    disabled={savingFollowUp}
+                  >
+                    Schedule Follow-Up
+                  </Button>
+                </form>
+              ) : (
+                <p className="text-xs text-text-muted">
+                  You have read-only access to follow-up history.
+                </p>
+              )}
+
+              <div className="space-y-2 pt-2 border-t border-border">
+                <h4 className="text-xs font-semibold text-text-muted uppercase tracking-wider">
+                  Scheduled Follow-Ups
+                </h4>
+                {loadingFollowUps ? (
+                  <p className="text-xs text-text-muted">Loading follow-ups...</p>
+                ) : followUps.length === 0 ? (
+                  <p className="text-xs text-text-muted">No follow-ups scheduled for this patient yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-52 overflow-y-auto">
+                    {followUps.map((fu: any) => (
+                      <div
+                        key={fu.id}
+                        className="p-2.5 rounded-lg border border-border bg-surface-subtle text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-text">
+                            {new Date(fu.followUpDate).toLocaleDateString()}
+                          </span>
+                          <Badge variant={fu.status === 'COMPLETED' ? 'stable' : 'info'}>
+                            {fu.status}
+                          </Badge>
+                        </div>
+                        {fu.reason && <p className="text-text">{fu.reason}</p>}
+                        {fu.instructions && (
+                          <p className="text-text-muted">{fu.instructions}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
+      {/* Encounter Completion Confirmation Dialog */}
+      <Dialog
+        isOpen={isCloseDialogOpen}
+        onClose={() => setIsCloseDialogOpen(false)}
+        title="Complete &amp; Close Encounter"
+        description="Review the recorded clinical summary before locking this consultation."
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border border-border bg-surface-subtle">
+            <div>
+              <span className="text-text-muted">Vitals Recorded:</span>{' '}
+              <strong className="text-text">{encounter.vitals?.length || 0}</strong>
+            </div>
+            <div>
+              <span className="text-text-muted">SOAP Notes:</span>{' '}
+              <strong className="text-text">{encounter.clinicalHistory ? 'Saved' : 'Not saved'}</strong>
+            </div>
+            <div>
+              <span className="text-text-muted">Diagnoses:</span>{' '}
+              <strong className="text-text">{encounter.diagnoses?.length || 0}</strong>
+            </div>
+            <div>
+              <span className="text-text-muted">Prescriptions:</span>{' '}
+              <strong className="text-text">{encounter.prescriptions?.length || 0}</strong>
+            </div>
+          </div>
+
+          {(dirtyVitals || dirtySoap || dirtyDiagnosis || prescriptionItems.length > 0) && (
+            <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-warning-text">
+              You have unsaved changes in the form. Save them first if you want them included before locking.
+            </div>
+          )}
+
+          {(!encounter.diagnoses?.length || !encounter.clinicalHistory) && (
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-text-muted">
+              Note: { !encounter.clinicalHistory ? 'SOAP notes ' : '' }{ !encounter.diagnoses?.length ? 'ICD-10 diagnosis ' : '' }not yet recorded. You may still complete the encounter if clinically appropriate.
+            </div>
+          )}
+
+          <p className="text-text-muted">
+            Completing this encounter will lock clinical editing, mark the linked appointment/queue token as COMPLETED, and capture the outpatient consultation charge.
+          </p>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsCloseDialogOpen(false)}
+              disabled={closingEncounter}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={handleCloseEncounter}
+              isLoading={closingEncounter}
+              disabled={closingEncounter || isClosed}
+            >
+              Confirm &amp; Complete
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

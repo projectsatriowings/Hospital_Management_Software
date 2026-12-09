@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi } from '@/lib/api';
+import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
 import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
@@ -12,12 +12,13 @@ export default function IpdChartPage() {
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
   const [admission, setAdmission] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'discharge'>('mar');
+  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>('mar');
   
   // Data lists
   const [assessments, setAssessments] = useState<any[]>([]);
   const [intakeOutput, setIntakeOutput] = useState<any[]>([]);
   const [rounds, setRounds] = useState<any[]>([]);
+  const [carePlans, setCarePlans] = useState<any[]>([]);
   const [medOrders, setMedOrders] = useState<any[]>([]);
   const [marRecords, setMarRecords] = useState<any[]>([]);
   const [dischargeSummary, setDischargeSummary] = useState<any>(null);
@@ -99,14 +100,27 @@ export default function IpdChartPage() {
   });
   const [discharging, setDischarging] = useState(false);
 
+  // Care Plans state
+  const [canManageCarePlans, setCanManageCarePlans] = useState(true);
+  const [showCarePlanModal, setShowCarePlanModal] = useState(false);
+  const [savingCarePlan, setSavingCarePlan] = useState(false);
+  const [updatingCarePlanItemId, setUpdatingCarePlanItemId] = useState<string | null>(null);
+  const [carePlanForm, setCarePlanForm] = useState({
+    problem: '',
+    goal: '',
+    targetDate: '',
+    items: [{ intervention: '', frequency: 'Q4H' }],
+  });
+
   const loadAllData = async () => {
     try {
       setLoading(true);
-      const [admRes, assessRes, ioRes, roundsRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
+      const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
         ipdApi.getAdmission(id),
         ipdApi.getNursingAssessments(id),
         ipdApi.getIntakeOutput(id),
         ipdApi.getRounds(id),
+        ipdApi.getCarePlans(id).catch(() => ({ data: [] })),
         ipdApi.getMedicationOrders(id),
         ipdApi.getMar(id),
         ipdApi.getDischargeSummary(id),
@@ -117,6 +131,24 @@ export default function IpdChartPage() {
       setAssessments(assessRes.data || []);
       setIntakeOutput(ioRes.data || []);
       setRounds(roundsRes.data || []);
+      setCarePlans(carePlansRes.data || []);
+
+      authApi
+        .getMe()
+        .then((meRes: any) => {
+          const perms: string[] = meRes?.data?.permissions || [];
+          const roles: string[] = meRes?.data?.roles || [];
+          const allowed =
+            roles.includes('System Administrator') ||
+            roles.includes('Super Admin') ||
+            roles.includes('Hospital Admin') ||
+            perms.includes('*') ||
+            perms.includes('ipd.nursing.create') ||
+            perms.includes('ipd.rounds.create') ||
+            perms.includes('ipd.admissions.edit');
+          setCanManageCarePlans(allowed);
+        })
+        .catch(() => {});
       setMedOrders(medsRes.data || []);
       setMarRecords(marRes.data || []);
       setDischargeSummary(summaryRes.data || null);
@@ -237,6 +269,64 @@ export default function IpdChartPage() {
       setMsg({ type: 'error', text: err.message || 'Failed to save round note' });
     } finally {
       setIsSubmittingRound(false);
+    }
+  };
+
+  const isAdmissionClosed =
+    admission?.status === 'DISCHARGED' || admission?.status === 'CANCELLED';
+
+  const handleSaveCarePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingCarePlan || isAdmissionClosed) return;
+    if (!carePlanForm.problem.trim() || !carePlanForm.goal.trim()) {
+      setMsg({ type: 'error', text: 'Care plan problem and goal are required' });
+      return;
+    }
+    const cleanItems = carePlanForm.items.filter(
+      (it) => it.intervention.trim() && it.frequency.trim()
+    );
+    try {
+      setSavingCarePlan(true);
+      await ipdApi.createCarePlan(id, {
+        problem: carePlanForm.problem.trim(),
+        goal: carePlanForm.goal.trim(),
+        targetDate: carePlanForm.targetDate
+          ? new Date(carePlanForm.targetDate).toISOString()
+          : undefined,
+        items: cleanItems.length > 0 ? cleanItems : undefined,
+      });
+      setMsg({ type: 'success', text: 'Clinical care plan created' });
+      showToast('Care Plan Created', 'Inpatient care plan saved successfully.', 'success');
+      setShowCarePlanModal(false);
+      setCarePlanForm({
+        problem: '',
+        goal: '',
+        targetDate: '',
+        items: [{ intervention: '', frequency: 'Q4H' }],
+      });
+      await loadAllData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message || 'Failed to create care plan' });
+    } finally {
+      setSavingCarePlan(false);
+    }
+  };
+
+  const handleUpdateCarePlanItemStatus = async (
+    planId: string,
+    itemId: string,
+    status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'SKIPPED'
+  ) => {
+    if (isAdmissionClosed || !canManageCarePlans) return;
+    try {
+      setUpdatingCarePlanItemId(itemId);
+      await ipdApi.updateCarePlanItem(planId, itemId, status);
+      setMsg({ type: 'success', text: `Care plan intervention marked ${status}` });
+      await loadAllData();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err.message || 'Failed to update care plan item' });
+    } finally {
+      setUpdatingCarePlanItemId(null);
     }
   };
 
@@ -441,6 +531,15 @@ export default function IpdChartPage() {
           }`}
         >
           Doctor Rounds ({rounds.length})
+        </button>
+        <button
+          onClick={() => setActiveTab('carePlans')}
+          className={`px-4 py-2.5 border-b-2 whitespace-nowrap transition-colors ${ activeTab ==='carePlans'
+              ? 'border-brand text-info font-semibold'
+              : 'border-transparent text-text-muted hover:text-text'
+          }`}
+        >
+          Care Plans ({carePlans.length})
         </button>
         <button
           onClick={() => setActiveTab('discharge')}
@@ -851,6 +950,210 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* 5. Clinical Care Plans */}
+      {activeTab === 'carePlans' && (
+        <div className="space-y-4">
+          <div className="flex justify-between items-center">
+            <div>
+              <h2 className="text-base font-semibold text-text">Inpatient Clinical Care Plans</h2>
+              <p className="text-xs text-text-muted">
+                Structured multidisciplinary problems, clinical goals, and nursing/physician interventions.
+              </p>
+            </div>
+            {canManageCarePlans && !isAdmissionClosed && (
+              <button
+                onClick={() => setShowCarePlanModal(true)}
+                className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              >
+                + New Care Plan
+              </button>
+            )}
+          </div>
+
+          {isAdmissionClosed && (
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle text-xs text-text-muted">
+              Admission is <strong>{admission.status}</strong>. Care plans are read-only.
+            </div>
+          )}
+
+          {carePlans.length === 0 ? (
+            <div className="bg-surface border border-border rounded-xl p-8 text-center text-xs text-text-muted">
+              No care plans documented for this admission yet.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {carePlans.map((plan: any) => (
+                <div
+                  key={plan.id}
+                  className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-text">{plan.problem}</h3>
+                      <p className="text-xs text-text-muted mt-0.5">
+                        Goal: <span className="text-text font-medium">{plan.goal}</span>
+                      </p>
+                    </div>
+                    <div className="text-right text-xs space-y-1">
+                      <span className="inline-block px-2 py-0.5 rounded bg-info-bg text-info-text font-semibold">
+                        {plan.status}
+                      </span>
+                      {plan.targetDate && (
+                        <p className="text-text-muted">
+                          Target: {new Date(plan.targetDate).toLocaleDateString()}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {plan.items?.length > 0 ? (
+                    <div className="space-y-2">
+                      {plan.items.map((item: any) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-border bg-surface-subtle text-xs"
+                        >
+                          <div>
+                            <p className="font-medium text-text">{item.intervention}</p>
+                            <p className="text-text-muted">Frequency: {item.frequency}</p>
+                          </div>
+                          <Select
+                            value={item.status}
+                            disabled={
+                              isAdmissionClosed ||
+                              !canManageCarePlans ||
+                              updatingCarePlanItemId === item.id
+                            }
+                            onChange={(e) =>
+                              handleUpdateCarePlanItemStatus(
+                                plan.id,
+                                item.id,
+                                e.target.value as any
+                              )
+                            }
+                            className="px-2.5 py-1 border border-border rounded-lg text-xs bg-surface"
+                          >
+                            <option value="PENDING">PENDING</option>
+                            <option value="IN_PROGRESS">IN_PROGRESS</option>
+                            <option value="COMPLETED">COMPLETED</option>
+                            <option value="SKIPPED">SKIPPED</option>
+                          </Select>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-text-muted">No interventions added.</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Care Plan Modal */}
+      <Dialog
+        isOpen={showCarePlanModal}
+        onClose={() => setShowCarePlanModal(false)}
+        title="Create Inpatient Care Plan"
+        description="Define the clinical problem, measurable goal, and scheduled interventions."
+        maxWidth="lg"
+        zIndex={60}
+      >
+        <form onSubmit={handleSaveCarePlan} className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Clinical Problem *</label>
+            <input
+              type="text"
+              value={carePlanForm.problem}
+              onChange={(e) => setCarePlanForm({ ...carePlanForm, problem: e.target.value })}
+              placeholder="e.g. Acute hypoxemia secondary to pneumonia"
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Care Goal *</label>
+            <input
+              type="text"
+              value={carePlanForm.goal}
+              onChange={(e) => setCarePlanForm({ ...carePlanForm, goal: e.target.value })}
+              placeholder="e.g. Maintain SpO2 >= 94% on room air within 48 hours"
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Target Date (Optional)</label>
+            <input
+              type="date"
+              value={carePlanForm.targetDate}
+              onChange={(e) => setCarePlanForm({ ...carePlanForm, targetDate: e.target.value })}
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="space-y-2 border-t border-border pt-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-text">Interventions</label>
+              <button
+                type="button"
+                onClick={() =>
+                  setCarePlanForm({
+                    ...carePlanForm,
+                    items: [...carePlanForm.items, { intervention: '', frequency: 'Q4H' }],
+                  })
+                }
+                className="text-xs text-info font-semibold hover:underline"
+              >
+                + Add Intervention
+              </button>
+            </div>
+            {carePlanForm.items.map((it, idx) => (
+              <div key={idx} className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={it.intervention}
+                  onChange={(e) => {
+                    const next = [...carePlanForm.items];
+                    next[idx] = { ...next[idx], intervention: e.target.value };
+                    setCarePlanForm({ ...carePlanForm, items: next });
+                  }}
+                  placeholder="Intervention"
+                  className="col-span-2 px-2.5 py-1.5 border border-border rounded-lg text-xs"
+                />
+                <input
+                  type="text"
+                  value={it.frequency}
+                  onChange={(e) => {
+                    const next = [...carePlanForm.items];
+                    next[idx] = { ...next[idx], frequency: e.target.value };
+                    setCarePlanForm({ ...carePlanForm, items: next });
+                  }}
+                  placeholder="Frequency"
+                  className="px-2.5 py-1.5 border border-border rounded-lg text-xs"
+                />
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowCarePlanModal(false)}
+              className="px-3.5 py-1.5 border border-border rounded-lg text-xs font-semibold text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingCarePlan}
+              className="px-4 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {savingCarePlan ? 'Saving...' : 'Save Care Plan'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* MAR 5-Rights Administration Modal */}
       <Dialog

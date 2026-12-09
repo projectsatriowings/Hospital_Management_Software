@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -23,7 +23,7 @@ const UpdateStaffSchema = z.object({
 
 const staffInclude = {
   user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true } },
-  branch: { select: { id: true, name: true } },
+  branch: { select: { id: true, name: true, hospitalId: true } },
   department: { select: { id: true, name: true, code: true } },
 };
 
@@ -46,7 +46,10 @@ function mapStaff(s: any) {
 }
 
 // GET /api/v1/staff - List staff (branch-scoped by default)
-router.get('/', async (req, res, next) => {
+router.get(
+  '/',
+  requireAnyPermission(['staff.read', 'staff.create', 'staff.update']),
+  async (req, res, next) => {
   try {
     let branchId = (req.query.branchId as string) || req.branchId;
     // Prevent cross-hospital probing via ?branchId=
@@ -89,16 +92,19 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/staff/:id
-router.get('/:id', async (req, res, next) => {
-  try {
-    const staff = await req.prismaTenant.staff.findUnique({
-      where: { id: req.params.id },
-      include: staffInclude,
-    });
+router.get(
+  '/:id',
+  requireAnyPermission(['staff.read', 'staff.create', 'staff.update']),
+  async (req, res, next) => {
+    try {
+      const staff = await req.prismaTenant.staff.findUnique({
+        where: { id: req.params.id },
+        include: staffInclude,
+      });
 
-    if (!staff) {
-      return next(AppError.notFound('Staff record not found'));
-    }
+      if (!staff || (req.hospitalId && staff.branch?.hospitalId !== req.hospitalId)) {
+        return next(AppError.notFound('Staff record not found'));
+      }
 
     res.json({ success: true, data: mapStaff(staff) });
   } catch (err) {

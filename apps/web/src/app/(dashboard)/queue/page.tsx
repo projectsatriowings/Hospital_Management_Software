@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Button,
   Badge,
-  Skeleton,
+  Input,
+  Select,
   TableSkeletonRows,
   ErrorState,
   EmptyState,
@@ -17,57 +18,128 @@ import {
   Stethoscope,
   CheckCircle2,
   UserX,
-  SkipForward,
   RotateCcw,
   Users,
   Monitor,
+  XCircle,
+  AlertTriangle,
+  Undo2,
 } from 'lucide-react';
-import { schedulingApi, opdApi } from '@/lib/api';
+import { schedulingApi, opdApi, authApi } from '@/lib/api';
+
+function hasPerm(perms: string[], roles: string[], target: string): boolean {
+  if (
+    roles.includes('System Administrator') ||
+    roles.includes('Super Admin') ||
+    roles.includes('Hospital Admin') ||
+    perms.includes('*')
+  ) {
+    return true;
+  }
+  const prefix = target.split('.')[0];
+  return perms.includes(target) || perms.includes(`${prefix}.*`);
+}
+
+function formatTime(iso?: string | null): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 export default function QueueBoardPage() {
   const router = useRouter();
   const [queueItems, setQueueItems] = useState<any[]>([]);
   const [displayBoard, setDisplayBoard] = useState<any>(null);
+  const [doctorsList, setDoctorsList] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Filters
+  const [dateFilter, setDateFilter] = useState(() => new Date().toISOString().slice(0, 10));
+  const [statusFilter, setStatusFilter] = useState('');
+  const [doctorFilter, setDoctorFilter] = useState('');
+
+  // Permissions & Concurrency Guards
+  const [canManageQueue, setCanManageQueue] = useState(true);
+  const [canConsult, setCanConsult] = useState(true);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    authApi
+      .getMe()
+      .then((res: any) => {
+        const perms: string[] = res?.data?.permissions || [];
+        const roles: string[] = res?.data?.roles || [];
+        setCanManageQueue(hasPerm(perms, roles, 'scheduling.queue.manage'));
+        setCanConsult(hasPerm(perms, roles, 'opd.consultation.create'));
+      })
+      .catch(() => {});
+
+    schedulingApi
+      .getDoctors()
+      .then((res: any) => {
+        if (res?.data) setDoctorsList(res.data);
+      })
+      .catch(() => {});
+  }, []);
 
   const loadQueue = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     try {
       setLoading(true);
       setError(null);
       const [qRes, dRes] = await Promise.all([
-        schedulingApi.getQueue(),
+        schedulingApi.getQueue({
+          date: dateFilter || undefined,
+          status: statusFilter || undefined,
+          doctorId: doctorFilter || undefined,
+        }),
         schedulingApi.getDisplayBoard(),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setQueueItems(qRes.data || []);
       setDisplayBoard((dRes as any).displayBoard || (dRes as any).data?.displayBoard || null);
     } catch (err: any) {
+      if (seq !== requestSeqRef.current) return;
       setError(err.message || 'Failed to load OPD queue data');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [dateFilter, statusFilter, doctorFilter]);
 
   useEffect(() => {
     loadQueue();
-    // Auto-refresh queue every 15 seconds
     const interval = setInterval(loadQueue, 15000);
     return () => clearInterval(interval);
   }, [loadQueue]);
 
   const handleUpdateStatus = async (id: string, status: string) => {
+    if (updatingId) return;
+    setFeedback(null);
     try {
+      setUpdatingId(id);
       await schedulingApi.updateQueueStatus(id, status);
-      loadQueue();
+      setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
+      await loadQueue();
     } catch (err: any) {
-      alert(`Status update failed: ${err.message}`);
+      setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  // Start Consult: mark IN_CONSULTATION, open the encounter, go to the consult screen
+  // Start Consult: mark IN_CONSULTATION, open/create the encounter, go to consult screen
   const handleStartConsult = async (item: any) => {
+    if (updatingId) return;
+    setFeedback(null);
     try {
-      await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+      setUpdatingId(item.id);
+      if (item.status !== 'IN_CONSULTATION') {
+        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+      }
       const res = await opdApi.startEncounter({
         patientId: item.patientId,
         doctorId: item.doctorId,
@@ -80,27 +152,40 @@ export default function QueueBoardPage() {
         router.push(`/opd/consultation/${res.data.id}`);
         return;
       }
-      loadQueue();
+      await loadQueue();
     } catch (err: any) {
-      alert(`Start consultation failed: ${err.message}`);
+      setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
+      await loadQueue();
+    } finally {
+      setUpdatingId(null);
     }
   };
 
   // Re-open the consultation screen for a token already IN_CONSULTATION
   const handleOpenConsultation = async (item: any) => {
+    if (updatingId) return;
+    setFeedback(null);
     try {
+      setUpdatingId(item.id);
       const res = await opdApi.getEncounters({ patientId: item.patientId });
       const encounters: any[] = res.data || [];
       const open = encounters.find(
-        (e) => e.status !== 'COMPLETED' && e.status !== 'CLOSED'
-      );
+        (e) =>
+          (item.appointmentId ? e.appointmentId === item.appointmentId : true) &&
+          e.status !== 'COMPLETED' &&
+          e.status !== 'CANCELLED' &&
+          e.status !== 'CLOSED'
+      ) || encounters.find((e) => e.status !== 'COMPLETED' && e.status !== 'CANCELLED' && e.status !== 'CLOSED');
+
       if (open?.id) {
         router.push(`/opd/consultation/${open.id}`);
         return;
       }
       await handleStartConsult(item);
     } catch (err: any) {
-      alert(`Open consultation failed: ${err.message}`);
+      setFeedback({ type: 'error', message: `Open consultation failed: ${err.message}` });
+    } finally {
+      setUpdatingId(null);
     }
   };
 
@@ -110,12 +195,12 @@ export default function QueueBoardPage() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">
-            OPD Queue & Token Board
+            OPD Queue &amp; Token Board
           </h1>
           <p className="text-sm text-text-muted mt-1">
             Real-time outpatient consultation token calling and waiting room display monitor.
           </p>
-          <div className="mt-2 inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs text-text-muted">
+          <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs text-text-muted">
             <span className="font-semibold text-text">Workflow:</span>
             <span>Check-in creates a token</span>
             <span>&rarr;</span>
@@ -126,8 +211,8 @@ export default function QueueBoardPage() {
             <span className="text-stable font-medium">Complete</span>
           </div>
         </div>
-        <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={loadQueue}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={loadQueue} isLoading={loading}>
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Refresh Queue
           </Button>
@@ -138,127 +223,189 @@ export default function QueueBoardPage() {
             </Button>
           </Link>
           <Link href="/appointments">
-            <Button variant="primary">
-              <Users className="w-4 h-4 mr-2" />
+            <Button variant="primary" size="sm">
+              <Users className="w-4 h-4 mr-1.5" />
               Check In Next Patient
             </Button>
           </Link>
         </div>
       </div>
 
-      {/* Large Live Display Board Banner (hidden when data failed to load) */}
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
+            feedback.type === 'success'
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-medium underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Large Live Display Board Banner */}
       {!error && (
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Now Calling Panel */}
-        <div className="lg:col-span-2 p-6 bg-surface text-brand-foreground rounded-2xl shadow-lg border border-border space-y-4">
-          <div className="flex items-center justify-between border-b border-border pb-3">
-            <div className="flex items-center gap-2">
-              <Volume2 className="w-5 h-5 text-info animate-pulse" />
-              <span className="text-xs uppercase tracking-wider font-semibold text-info">
-                Live Consultation Station
-              </span>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 p-6 bg-surface text-brand-foreground rounded-2xl shadow-lg border border-border space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2">
+                <Volume2 className="w-5 h-5 text-info animate-pulse" />
+                <span className="text-xs uppercase tracking-wider font-semibold text-info">
+                  Live Consultation Station
+                </span>
+              </div>
+              {!loading && (
+                <span className="text-xs font-mono text-text-muted">Auto-sync active</span>
+              )}
             </div>
-            {!error && !loading && (
-              <span className="text-xs font-mono text-text-muted">
-                Auto-sync active
-              </span>
+
+            {displayBoard?.nowCalling?.length === 0 ? (
+              <div className="py-8 text-center text-text-muted text-sm">
+                No patient currently being called to a consultation room.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {displayBoard?.nowCalling?.map((item: any, idx: number) => (
+                  <div
+                    key={idx}
+                    className="p-4 bg-surface-raised/80 border border-border rounded-xl space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-3xl font-extrabold text-info tabular-nums">
+                        {item.token}
+                      </span>
+                      <Badge variant={item.status === 'IN_CONSULTATION' ? 'warning' : 'stable'}>
+                        {item.status.replace('_', ' ')}
+                      </Badge>
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-text text-base">{item.patientName}</h3>
+                      <p className="text-xs text-text-muted">
+                        {item.doctorName} • {item.room}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
-          {displayBoard?.nowCalling?.length === 0 ? (
-            <div className="py-8 text-center text-text-muted text-sm">
-              No patient currently being called to a consultation room.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {displayBoard?.nowCalling?.map((item: any, idx: number) => (
-                <div
-                  key={idx}
-                  className="p-4 bg-surface-raised/80 border border-border rounded-xl space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-3xl font-extrabold text-info tabular-nums">
-                      {item.token}
-                    </span>
-                    <Badge variant={item.status === 'IN_CONSULTATION' ? 'warning' : 'stable'}>
-                      {item.status.replace('_', ' ')}
-                    </Badge>
+          <div className="p-6 bg-surface border border-border rounded-2xl shadow-sm space-y-4">
+            <h3 className="font-semibold text-sm text-text border-b border-border pb-2">
+              Up Next in Queue
+            </h3>
+            {displayBoard?.nextTokens?.length === 0 ? (
+              <p className="text-xs text-text-muted py-4 text-center">No waiting tokens.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {displayBoard?.nextTokens?.map((w: any, idx: number) => (
+                  <div
+                    key={idx}
+                    className="px-3 py-1.5 bg-surface-subtle border border-border rounded-lg text-xs font-mono font-bold text-text tabular-nums"
+                  >
+                    {w.token}
                   </div>
-                  <div>
-                    <h3 className="font-bold text-brand-foreground text-base">
-                      {item.patientName}
-                    </h3>
-                    <p className="text-xs text-text-muted">
-                      {item.doctorName} • {item.room}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
+
+            <h3 className="font-semibold text-sm text-text border-b border-border pb-2 pt-2">
+              Recently Completed
+            </h3>
+            {displayBoard?.recentlyCompleted?.length === 0 ? (
+              <p className="text-xs text-text-muted py-2">No completed tokens today.</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {displayBoard?.recentlyCompleted?.map((token: string, idx: number) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-1 bg-stable-bg text-stable-text border border-stable-border rounded text-xs font-mono tabular-nums"
+                  >
+                    {token}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
+      )}
 
-        {/* Up Next & Completed */}
-        <div className="p-6 bg-surface border border-border rounded-2xl shadow-sm space-y-4">
-          <h3 className="font-semibold text-sm text-text border-b border-border pb-2">
-            Up Next in Queue
-          </h3>
-          {displayBoard?.nextTokens?.length === 0 ? (
-            <p className="text-xs text-text-muted py-4 text-center">No waiting tokens.</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {displayBoard?.nextTokens?.map((w: any, idx: number) => (
-                <div
-                  key={idx}
-                  className="px-3 py-1.5 bg-surface-subtle border border-border rounded-lg text-xs font-mono font-bold text-text tabular-nums"
-                >
-                  {w.token}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <h3 className="font-semibold text-sm text-text border-b border-border pb-2 pt-2">
-            Recently Completed
-          </h3>
-          {displayBoard?.recentlyCompleted?.length === 0 ? (
-            <p className="text-xs text-text-muted py-2">No completed tokens today.</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {displayBoard?.recentlyCompleted?.map((token: string, idx: number) => (
-                <span
-                  key={idx}
-                  className="px-2 py-1 bg-stable-bg text-stable-text border border-stable-border rounded text-xs font-mono tabular-nums"
-                >
-                  {token}
-                </span>
-              ))}
-            </div>
+      {/* Filter Bar */}
+      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+        <Input
+          label="Queue Date"
+          type="date"
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value)}
+        />
+        <Select
+          label="Status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          options={[
+            { value: '', label: 'All Statuses' },
+            { value: 'WAITING', label: 'Waiting' },
+            { value: 'CALLED', label: 'Called' },
+            { value: 'IN_CONSULTATION', label: 'In Consultation' },
+            { value: 'COMPLETED', label: 'Completed' },
+            { value: 'CANCELLED', label: 'Cancelled' },
+            { value: 'NO_SHOW', label: 'No Show' },
+          ]}
+        />
+        <Select
+          label="Doctor"
+          value={doctorFilter}
+          onChange={(e) => setDoctorFilter(e.target.value)}
+          options={[
+            { value: '', label: 'All Doctors' },
+            ...doctorsList.map((d) => ({ value: d.id, label: d.name })),
+          ]}
+        />
+        <div>
+          {(statusFilter || doctorFilter) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setStatusFilter('');
+                setDoctorFilter('');
+              }}
+            >
+              Clear Filters
+            </Button>
           )}
         </div>
       </div>
-      )}
 
       {/* Operator Queue Control Table */}
       <div className="bg-surface rounded-xl border border-border shadow-sm p-5 space-y-4">
-        <h3 className="font-bold text-text text-base">
-          Queue Operator Management Table
-        </h3>
+        <h3 className="font-bold text-text text-base">Queue Operator Management Table</h3>
 
         {loading && queueItems.length === 0 ? (
-          <TableSkeletonRows rows={4} cols={6} />
+          <TableSkeletonRows rows={4} cols={7} />
         ) : error ? (
-          <ErrorState
-            title="Failed to Load Queue"
-            message={error}
-            onRetry={loadQueue}
-          />
+          <ErrorState title="Failed to Load Queue" message={error} onRetry={loadQueue} />
         ) : queueItems.length === 0 ? (
           <EmptyState
             icon={<Clock className="w-8 h-8 text-text-muted" />}
             title="Queue Empty"
-            description="Patients checked in for today's OPD appointments will appear here with token numbers."
-            actionLabel="View Today's Appointments"
+            description="Patients checked in for OPD appointments will appear here with token numbers."
+            actionLabel="View Appointments"
             onAction={() => router.push('/appointments')}
           />
         ) : (
@@ -268,117 +415,209 @@ export default function QueueBoardPage() {
                 <tr>
                   <th className="px-4 py-3">Token</th>
                   <th className="px-4 py-3">Patient</th>
-                  <th className="px-4 py-3">Doctor</th>
-                  <th className="px-4 py-3">Check-In Time</th>
+                  <th className="px-4 py-3">Doctor &amp; Dept</th>
+                  <th className="px-4 py-3">Timestamps</th>
                   <th className="px-4 py-3">Priority</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {queueItems.map((item: any) => (
-                  <tr key={item.id} className="hover:bg-surface-subtle/50 transition-colors">
-                    <td className="px-4 py-3 font-mono font-bold text-info-text tabular-nums">
-                      {item.queueNumber}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Link
-                        href={`/patients/${item.patientId}`}
-                        className="font-medium text-text hover:text-info-text hover:underline"
-                      >
-                        {item.patient?.firstName} {item.patient?.lastName}
-                      </Link>
-                      <p className="text-xs text-text-muted font-mono">
-                        {item.patient?.mrn}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3">
-                      Dr. {item.doctor?.user?.firstName} {item.doctor?.user?.lastName}
-                    </td>
-                    <td className="px-4 py-3 text-xs tabular-nums text-text-muted">
-                      {new Date(item.checkInTime).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge variant={item.priority === 'EMERGENCY' ? 'critical' : 'neutral'}>
-                        {item.priority}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge
-                        variant={
-                          item.status === 'COMPLETED'
-                            ? 'stable'
-                            : item.status === 'IN_CONSULTATION'
-                            ? 'warning'
-                            : item.status === 'CALLED'
-                            ? 'info'
-                            : item.status === 'NO_SHOW' || item.status === 'SKIPPED'
-                            ? 'critical'
-                            : 'neutral'
-                        }
-                      >
-                        {item.status.replace('_', ' ')}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {item.status === 'WAITING' && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleUpdateStatus(item.id, 'CALLED')}
-                          >
-                            <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
-                            Call Token
-                          </Button>
+                {queueItems.map((item: any) => {
+                  const isRowBusy = updatingId === item.id;
+                  const anyBusy = updatingId !== null;
+                  return (
+                    <tr key={item.id} className="hover:bg-surface-subtle/50 transition-colors">
+                      <td className="px-4 py-3 font-mono font-bold text-info-text tabular-nums">
+                        <div>{item.queueNumber}</div>
+                        {item.appointmentId && (
+                          <div className="text-[10px] font-sans font-normal text-text-muted">
+                            Appt linked
+                          </div>
                         )}
-                        {item.status === 'CALLED' && (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => handleStartConsult(item)}
-                          >
-                            <Stethoscope className="w-3.5 h-3.5 mr-1" />
-                            Start Consult
-                          </Button>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Link
+                          href={`/patients/${item.patientId}`}
+                          className="font-medium text-text hover:text-info-text hover:underline"
+                        >
+                          {item.patient?.firstName} {item.patient?.lastName}
+                        </Link>
+                        <p className="text-xs text-text-muted font-mono">{item.patient?.mrn}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="text-text">
+                          Dr. {item.doctor?.user?.firstName} {item.doctor?.user?.lastName}
+                        </div>
+                        <div className="text-xs text-text-muted">
+                          {item.department?.name || 'OPD'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-[11px] tabular-nums text-text-muted space-y-0.5">
+                        <div>In: {formatTime(item.checkInTime)}</div>
+                        {item.calledTime && <div>Called: {formatTime(item.calledTime)}</div>}
+                        {item.consultStartTime && (
+                          <div>Start: {formatTime(item.consultStartTime)}</div>
                         )}
-                        {item.status === 'IN_CONSULTATION' && (
-                          <>
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              onClick={() => handleOpenConsultation(item)}
-                            >
-                              <Stethoscope className="w-3.5 h-3.5 mr-1" />
-                              Open Consultation
-                            </Button>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleUpdateStatus(item.id, 'COMPLETED')}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-stable" />
-                              Complete
-                            </Button>
-                          </>
-                        )}
-                        {item.status !== 'COMPLETED' && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
-                            className="text-critical hover:text-critical-text hover:bg-critical-bg"
-                          >
-                            <UserX className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        {item.consultEndTime && <div>End: {formatTime(item.consultEndTime)}</div>}
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge variant={item.priority === 'EMERGENCY' ? 'critical' : 'neutral'}>
+                          {item.priority}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge
+                          variant={
+                            item.status === 'COMPLETED'
+                              ? 'stable'
+                              : item.status === 'IN_CONSULTATION'
+                              ? 'warning'
+                              : item.status === 'CALLED'
+                              ? 'info'
+                              : item.status === 'NO_SHOW' || item.status === 'CANCELLED'
+                              ? 'critical'
+                              : 'neutral'
+                          }
+                        >
+                          {item.status.replace('_', ' ')}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {canManageQueue && item.status === 'WAITING' && (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                isLoading={isRowBusy}
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Call
+                              </Button>
+                              {canConsult && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleStartConsult(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Start Consult
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Cancel Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Mark No Show"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
+                                className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                              </Button>
+                            </>
+                          )}
+
+                          {canManageQueue && item.status === 'CALLED' && (
+                            <>
+                              {canConsult && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleStartConsult(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Start Consult
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                title="Return to Waiting"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'WAITING')}
+                              >
+                                <Undo2 className="w-3.5 h-3.5 mr-1" />
+                                Waiting
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Cancel Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Mark No Show"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
+                                className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                              </Button>
+                            </>
+                          )}
+
+                          {item.status === 'IN_CONSULTATION' && (
+                            <>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                isLoading={isRowBusy}
+                                disabled={anyBusy}
+                                onClick={() => handleOpenConsultation(item)}
+                              >
+                                <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                Open Consultation
+                              </Button>
+                              {canManageQueue && (
+                                <>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'COMPLETED')}
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 mr-1 text-stable" />
+                                    Complete
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Cancel Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  </Button>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
