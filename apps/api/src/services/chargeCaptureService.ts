@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 import { entitlementService } from './entitlementService';
 import { StandaloneChargeCapturePort } from '@enterprise-hms/modules';
+import { roundMoney } from '../utils/money';
 
 export interface PostChargeInput {
   tenantId: string;
@@ -41,6 +42,19 @@ export function isBillNumberUniqueCollision(err: any): boolean {
   return false;
 }
 
+function resolveBillType(sourceModule: PostChargeInput['sourceModule']): string {
+  switch (sourceModule) {
+    case 'PHARMACY':
+      return 'PHARMACY';
+    case 'IPD':
+      return 'IPD';
+    case 'EMERGENCY':
+      return 'EMERGENCY';
+    default:
+      return 'OPD';
+  }
+}
+
 export async function createBillWithUniqueNumber(client: any, input: PostChargeInput) {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const prefix = `INV-${dateStr}-`;
@@ -76,7 +90,7 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
           patientId: input.patientId,
           encounterId: input.encounterId || null,
           billNumber,
-          billType: input.sourceModule === 'PHARMACY' ? 'PHARMACY' : 'OPD',
+          billType: resolveBillType(input.sourceModule),
           status: 'DRAFT',
           subTotal: 0,
           grossTotal: 0,
@@ -93,6 +107,62 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
   }
 }
 
+async function resolveTenantChargeMaster(
+  client: any,
+  tenantId: string,
+  chargeCode: string,
+  description: string,
+  sourceModule: string
+) {
+  const scopedCode = `${tenantId.slice(0, 8)}:${chargeCode}`;
+  let chargeMaster = await client.chargeMaster.findFirst({
+    where: {
+      tenantId,
+      code: { in: [chargeCode, scopedCode] },
+    },
+  });
+
+  if (chargeMaster) return chargeMaster;
+
+  try {
+    return await client.chargeMaster.create({
+      data: {
+        tenantId,
+        code: chargeCode,
+        name: description,
+        category: sourceModule,
+        isBillable: true,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      const existingSameTenant = await client.chargeMaster.findFirst({
+        where: { tenantId, code: { in: [chargeCode, scopedCode] } },
+      });
+      if (existingSameTenant) return existingSameTenant;
+
+      // Global code collision with another tenant -> create tenant-scoped code
+      try {
+        return await client.chargeMaster.create({
+          data: {
+            tenantId,
+            code: scopedCode,
+            name: description,
+            category: sourceModule,
+            isBillable: true,
+          },
+        });
+      } catch {
+        const retry = await client.chargeMaster.findFirst({
+          where: { tenantId, code: scopedCode },
+        });
+        if (retry) return retry;
+      }
+    }
+    throw err;
+  }
+}
+
 export interface ChargeCaptureResult {
   success: boolean;
   receiptMode: 'INVOICE' | 'POS';
@@ -100,6 +170,7 @@ export interface ChargeCaptureResult {
   billItemId?: string;
   amount: number;
   isBilled: boolean;
+  deduplicated?: boolean;
 }
 
 export class ChargeCaptureService {
@@ -114,24 +185,21 @@ export class ChargeCaptureService {
    */
   async postCharge(
     input: PostChargeInput,
-    // Pass the caller's transaction client when calling inside $transaction,
-    // otherwise freshly-created rows (e.g. walk-in POS patient) are invisible
-    // to the base client and bill creation fails on the patient FK.
     client: any = prisma
   ): Promise<ChargeCaptureResult> {
     const isBillingEnabled = await entitlementService.isModuleEnabled(input.tenantId, 'billing');
-
-    const totalAmount = input.quantity * input.unitPrice;
+    const safeQty = Math.max(1, Math.trunc(input.quantity));
+    const safeUnitPrice = Math.max(0, roundMoney(input.unitPrice));
+    const totalAmount = roundMoney(safeQty * safeUnitPrice);
 
     if (!isBillingEnabled) {
-      // Billing module is disabled - degrade gracefully to standalone POS
       await this.fallbackPort.postCharge({
         patientId: input.patientId,
         encounterId: input.encounterId,
         chargeCode: input.chargeCode,
         description: input.description,
-        quantity: input.quantity,
-        unitPrice: input.unitPrice,
+        quantity: safeQty,
+        unitPrice: safeUnitPrice,
         sourceModule: input.sourceModule,
         sourceReferenceId: input.sourceReferenceId,
       });
@@ -144,7 +212,32 @@ export class ChargeCaptureService {
       };
     }
 
-    // Billing module IS enabled - flow charges into Bill and BillItem
+    // Idempotency guard: do not double-post the exact same sourceModule + sourceReferenceId
+    if (input.sourceReferenceId) {
+      const existingItem = await client.billItem.findFirst({
+        where: {
+          sourceModule: input.sourceModule,
+          sourceRefId: input.sourceReferenceId,
+          bill: {
+            tenantId: input.tenantId,
+            status: { not: 'CANCELLED' },
+          },
+        },
+        select: { id: true, billId: true, lineTotal: true },
+      });
+      if (existingItem) {
+        return {
+          success: true,
+          receiptMode: 'INVOICE',
+          billId: existingItem.billId,
+          billItemId: existingItem.id,
+          amount: roundMoney(existingItem.lineTotal),
+          isBilled: true,
+          deduplicated: true,
+        };
+      }
+    }
+
     let bill = input.encounterId
       ? await client.bill.findFirst({
           where: {
@@ -169,51 +262,42 @@ export class ChargeCaptureService {
       bill = await createBillWithUniqueNumber(client, input);
     }
 
-    // Find or create ChargeMaster item
-    let chargeMaster = await client.chargeMaster.findFirst({
-      where: { code: input.chargeCode },
-    });
+    const chargeMaster = await resolveTenantChargeMaster(
+      client,
+      input.tenantId,
+      input.chargeCode,
+      input.description,
+      input.sourceModule
+    );
 
-    if (!chargeMaster) {
-      try {
-        chargeMaster = await client.chargeMaster.create({
-          data: {
-            tenantId: input.tenantId,
-            code: input.chargeCode,
-            name: input.description,
-            category: input.sourceModule,
-            isBillable: true,
-          },
-        });
-      } catch {
-        chargeMaster = (await client.chargeMaster.findFirst({
-          where: { code: input.chargeCode },
-        }))!;
-      }
-    }
-
-    // Create BillItem
     const billItem = await client.billItem.create({
       data: {
         billId: bill.id,
         chargeMasterId: chargeMaster.id,
         serviceName: input.description,
-        quantity: input.quantity,
-        unitPrice: input.unitPrice,
+        quantity: safeQty,
+        unitPrice: safeUnitPrice,
         lineTotal: totalAmount,
         sourceModule: input.sourceModule,
         sourceRefId: input.sourceReferenceId || null,
       },
     });
 
-    // Update Bill Totals
+    const newSubTotal = roundMoney((bill.subTotal || 0) + totalAmount);
+    const newGrossTotal = roundMoney((bill.grossTotal || 0) + totalAmount);
+    const newOutstanding = Math.max(0, roundMoney(newGrossTotal - (bill.paidAmount || 0)));
+    const newPatientPayable = Math.max(
+      0,
+      roundMoney(newGrossTotal - (bill.paidAmount || 0) - (bill.payerExpected || 0))
+    );
+
     await client.bill.update({
       where: { id: bill.id },
       data: {
-        subTotal: { increment: totalAmount },
-        grossTotal: { increment: totalAmount },
-        patientPayable: { increment: totalAmount },
-        outstandingAmount: { increment: totalAmount },
+        subTotal: newSubTotal,
+        grossTotal: newGrossTotal,
+        patientPayable: newPatientPayable,
+        outstandingAmount: newOutstanding,
       },
     });
 

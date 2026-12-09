@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { roundMoney } from '../utils/money';
 
 const router = Router();
 
@@ -34,7 +36,7 @@ const CreateTpaSchema = z.object({
 
 const AddPatientInsuranceSchema = z.object({
   patientId: z.string().optional(),
-  providerId: z.string(),
+  providerId: z.string().min(1),
   tpaId: z.string().optional(),
   policyNumber: z.string().min(3),
   memberId: z.string().optional(),
@@ -45,8 +47,8 @@ const AddPatientInsuranceSchema = z.object({
 });
 
 const CreateClaimSchema = z.object({
-  billId: z.string(),
-  providerId: z.string(),
+  billId: z.string().min(1),
+  providerId: z.string().min(1),
   tpaId: z.string().optional(),
   claimedAmount: z.number().positive().optional(),
   claimAmount: z.number().positive().optional(),
@@ -100,23 +102,30 @@ router.post('/providers', requirePermission('insurance.providers.create'), async
     const body = CreateProviderSchema.parse(req.body);
     const contactInfo = body.contact || body.contactPerson || body.phone;
 
-    const provider = await req.prismaTenant.insuranceProvider.upsert({
-      where: { code: body.code },
-      update: {
-        name: body.name,
-        contact: contactInfo,
-        email: body.email,
-        address: body.address,
-      },
-      create: {
-        tenantId,
-        name: body.name,
-        code: body.code,
-        contact: contactInfo,
-        email: body.email,
-        address: body.address,
-      },
+    const existing = await req.prismaTenant.insuranceProvider.findFirst({
+      where: { tenantId, code: body.code },
     });
+
+    const provider = existing
+      ? await req.prismaTenant.insuranceProvider.update({
+          where: { id: existing.id },
+          data: {
+            name: body.name,
+            contact: contactInfo,
+            email: body.email,
+            address: body.address,
+          },
+        })
+      : await req.prismaTenant.insuranceProvider.create({
+          data: {
+            tenantId,
+            name: body.name,
+            code: body.code,
+            contact: contactInfo,
+            email: body.email,
+            address: body.address,
+          },
+        });
 
     res.status(201).json({ success: true, data: provider });
   } catch (error) {
@@ -145,23 +154,30 @@ router.post('/tpas', requirePermission('insurance.providers.create'), async (req
     const body = CreateTpaSchema.parse(req.body);
     const contactInfo = body.contact || body.contactPerson || body.phone;
 
-    const tpa = await req.prismaTenant.tpa.upsert({
-      where: { code: body.code },
-      update: {
-        name: body.name,
-        contact: contactInfo,
-        email: body.email,
-        address: body.address,
-      },
-      create: {
-        tenantId,
-        name: body.name,
-        code: body.code,
-        contact: contactInfo,
-        email: body.email,
-        address: body.address,
-      },
+    const existing = await req.prismaTenant.tpa.findFirst({
+      where: { tenantId, code: body.code },
     });
+
+    const tpa = existing
+      ? await req.prismaTenant.tpa.update({
+          where: { id: existing.id },
+          data: {
+            name: body.name,
+            contact: contactInfo,
+            email: body.email,
+            address: body.address,
+          },
+        })
+      : await req.prismaTenant.tpa.create({
+          data: {
+            tenantId,
+            name: body.name,
+            code: body.code,
+            contact: contactInfo,
+            email: body.email,
+            address: body.address,
+          },
+        });
 
     res.status(201).json({ success: true, data: tpa });
   } catch (error) {
@@ -176,10 +192,25 @@ router.post('/tpas', requirePermission('insurance.providers.create'), async (req
 // POST /api/v1/insurance/policies
 router.post('/policies', requirePermission('insurance.policies.create'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const body = AddPatientInsuranceSchema.parse(req.body);
     const patientId = body.patientId || req.body.patientId;
     if (!patientId) {
       throw AppError.badRequest('patientId is required');
+    }
+
+    await assertTenantOwnership(tenantId, { patientId });
+
+    const provider = await req.prismaTenant.insuranceProvider.findFirst({
+      where: { id: body.providerId, tenantId },
+    });
+    if (!provider) throw AppError.notFound('Insurance provider not found in your organization');
+
+    if (body.tpaId) {
+      const tpa = await req.prismaTenant.tpa.findFirst({
+        where: { id: body.tpaId, tenantId },
+      });
+      if (!tpa) throw AppError.notFound('TPA not found in your organization');
     }
 
     let tpaId = body.tpaId;
@@ -187,7 +218,7 @@ router.post('/policies', requirePermission('insurance.policies.create'), async (
       const tpaCode = `TPA-${Date.now().toString().slice(-6)}`;
       const newTpa = await req.prismaTenant.tpa.create({
         data: {
-          tenantId: req.tenantId!,
+          tenantId,
           name: body.tpaName,
           code: tpaCode,
         },
@@ -222,8 +253,11 @@ router.post('/policies', requirePermission('insurance.policies.create'), async (
 // GET /api/v1/insurance/patients/:patientId/policies
 router.get('/patients/:patientId/policies', requirePermission('insurance.policies.read'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
+    await assertTenantOwnership(tenantId, { patientId: req.params.patientId });
+
     const policies = await req.prismaTenant.patientInsurance.findMany({
-      where: { patientId: req.params.patientId, isActive: true },
+      where: { patientId: req.params.patientId, isActive: true, patient: { tenantId } },
       include: { provider: true, tpa: true },
       orderBy: { createdAt: 'desc' },
     });
@@ -237,7 +271,14 @@ router.get('/patients/:patientId/policies', requirePermission('insurance.policie
 // POST /api/v1/insurance/patients/:patientId/policies
 router.post('/patients/:patientId/policies', requirePermission('insurance.policies.create'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const body = AddPatientInsuranceSchema.parse(req.body);
+    await assertTenantOwnership(tenantId, { patientId: req.params.patientId });
+
+    const provider = await req.prismaTenant.insuranceProvider.findFirst({
+      where: { id: body.providerId, tenantId },
+    });
+    if (!provider) throw AppError.notFound('Insurance provider not found in your organization');
 
     const policy = await req.prismaTenant.patientInsurance.create({
       data: {
@@ -280,9 +321,13 @@ router.post('/pre-auth', requirePermission('insurance.claims.create'), async (re
       plannedProcedure,
     } = req.body;
 
+    if (patientId) {
+      await assertTenantOwnership(req.tenantId!, { patientId });
+    }
+
     const id = preAuthNumber || `PA-${Date.now()}`;
-    const amountRequested = Number(requestedAmount ?? estimatedAmount ?? 0);
-    const amountApproved = Number(approvedAmount ?? amountRequested);
+    const amountRequested = roundMoney(Number(requestedAmount ?? estimatedAmount ?? 0));
+    const amountApproved = roundMoney(Number(approvedAmount ?? amountRequested));
 
     res.status(201).json({
       success: true,
@@ -375,41 +420,60 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
     const tenantId = req.tenantId!;
     const body = CreateClaimSchema.parse(req.body);
 
-    const bill = await req.prismaTenant.bill.findFirst({
-      where: { tenantId, id: body.billId },
-    });
+    const claim = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: body.billId },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot submit insurance claim for a cancelled bill');
+      }
 
-    if (!bill) {
-      throw AppError.notFound('Bill invoice not found');
-    }
+      const provider = await tx.insuranceProvider.findFirst({
+        where: { tenantId, id: body.providerId },
+      });
+      if (!provider) throw AppError.notFound('Insurance provider not found');
 
-    const claimNumber = generateClaimNumber();
-    const amount = body.claimedAmount ?? body.claimAmount ?? bill.grossTotal;
+      if (body.tpaId) {
+        const tpa = await tx.tpa.findFirst({ where: { tenantId, id: body.tpaId } });
+        if (!tpa) throw AppError.notFound('TPA not found');
+      }
 
-    const claim = await req.prismaTenant.claim.create({
-      data: {
-        tenantId,
-        billId: bill.id,
-        providerId: body.providerId,
-        tpaId: body.tpaId,
-        claimNumber,
-        claimedAmount: amount,
-        status: 'SUBMITTED',
-        remarks: body.remarks || body.diagnosisNotes,
-      },
-      include: {
-        provider: true,
-        tpa: true,
-        bill: { include: { patient: true } },
-      },
-    });
+      const amount = roundMoney(body.claimedAmount ?? body.claimAmount ?? bill.grossTotal);
+      if (amount > roundMoney(bill.grossTotal) + 0.01) {
+        throw AppError.badRequest(
+          `Claimed amount (${amount.toFixed(2)}) exceeds bill gross total (${bill.grossTotal.toFixed(2)})`
+        );
+      }
 
-    await req.prismaTenant.bill.update({
-      where: { id: bill.id },
-      data: {
-        payerExpected: amount,
-        patientPayable: Math.max(0, bill.grossTotal - amount),
-      },
+      const claimNumber = generateClaimNumber();
+      const created = await tx.claim.create({
+        data: {
+          tenantId,
+          billId: bill.id,
+          providerId: body.providerId,
+          tpaId: body.tpaId,
+          claimNumber,
+          claimedAmount: amount,
+          status: 'SUBMITTED',
+          remarks: body.remarks || body.diagnosisNotes,
+        },
+        include: {
+          provider: true,
+          tpa: true,
+          bill: { include: { patient: true } },
+        },
+      });
+
+      await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          payerExpected: amount,
+          patientPayable: Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0) - amount)),
+        },
+      });
+
+      return created;
     });
 
     res.status(201).json({
@@ -422,69 +486,93 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
   }
 });
 
-// POST /api/v1/insurance/claims/:id/settle (Settle Claim)
+// POST /api/v1/insurance/claims/:id/settle (Transactional Claim Settlement & Bill Sync)
 router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = SettleClaimSchema.parse(req.body);
 
-    const claim = await req.prismaTenant.claim.findFirst({
-      where: { tenantId, id: req.params.id },
-      include: { bill: true },
-    });
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const claim = await tx.claim.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { bill: true },
+      });
 
-    if (!claim) {
-      throw AppError.notFound('Claim record not found');
-    }
+      if (!claim) {
+        throw AppError.notFound('Claim record not found');
+      }
 
-    if (claim.status === 'SETTLED' || claim.status === 'REJECTED') {
-      throw AppError.badRequest(`Cannot settle claim with status ${claim.status}`);
-    }
+      if (claim.status === 'SETTLED' || claim.status === 'REJECTED') {
+        throw AppError.badRequest(`Cannot settle claim with status ${claim.status}`, 'INVALID_STATUS_TRANSITION');
+      }
 
-    const settled = body.settledAmount ?? body.approvedAmount ?? 0;
-    const deduction = body.coPayAmount ?? body.deductionAmount ?? 0;
-    const ref = body.paymentReference || body.transactionRef || 'SETTLE-REF';
-    const notes = body.notes || body.remarks || 'Settlement processed';
-    const finalStatus = settled < claim.claimedAmount ? 'PARTIALLY_SETTLED' : 'SETTLED';
+      const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? 0);
+      if (settled > roundMoney(claim.claimedAmount) + 0.01) {
+        throw AppError.badRequest(
+          `Settled amount (${settled.toFixed(2)}) exceeds claimed amount (${claim.claimedAmount.toFixed(2)})`
+        );
+      }
 
-    const settlement = await req.prismaTenant.claimSettlement.create({
-      data: {
-        claimId: claim.id,
-        settlementDate: body.settlementDate ? new Date(body.settlementDate) : new Date(),
-        amount: settled,
-        transactionRef: ref,
-        recordedById: userId,
-      },
-    });
+      const deduction = roundMoney(body.coPayAmount ?? body.deductionAmount ?? 0);
+      const ref = body.paymentReference || body.transactionRef || 'SETTLE-REF';
+      const finalStatus = settled < claim.claimedAmount ? 'PARTIALLY_SETTLED' : 'SETTLED';
+      const settleDate = body.settlementDate ? new Date(body.settlementDate) : new Date();
 
-    const updatedClaim = await req.prismaTenant.claim.update({
-      where: { id: claim.id },
-      data: {
-        approvedAmount: settled,
-        status: finalStatus,
-      },
-      include: { provider: true, tpa: true, settlements: true },
-    });
+      const settlement = await tx.claimSettlement.create({
+        data: {
+          claimId: claim.id,
+          settlementDate: settleDate,
+          amount: settled,
+          transactionRef: ref,
+          recordedById: userId,
+        },
+      });
 
-    // Also update bill
-    await req.prismaTenant.bill.update({
-      where: { id: claim.billId },
-      data: {
-        paidAmount: { increment: settled },
-        outstandingAmount: Math.max(0, claim.bill.outstandingAmount - settled),
-        patientPayable: Math.max(0, claim.bill.grossTotal - settled),
-      },
+      const updatedClaim = await tx.claim.update({
+        where: { id: claim.id },
+        data: {
+          approvedAmount: settled,
+          patientResponsibility: deduction,
+          settlementDate: settleDate,
+          status: finalStatus,
+          ...(body.notes || body.remarks ? { remarks: body.notes || body.remarks } : {}),
+        },
+        include: { provider: true, tpa: true, settlements: true },
+      });
+
+      const newPaid = roundMoney((claim.bill.paidAmount || 0) + settled);
+      const rawOutstanding = roundMoney(claim.bill.grossTotal - newPaid);
+      const newOutstanding = rawOutstanding <= 0.009 ? 0 : rawOutstanding;
+      const nextBillStatus =
+        claim.bill.status === 'CANCELLED'
+          ? 'CANCELLED'
+          : newOutstanding === 0
+          ? 'PAID'
+          : 'PARTIALLY_PAID';
+
+      await tx.bill.update({
+        where: { id: claim.billId },
+        data: {
+          paidAmount: newPaid,
+          outstandingAmount: newOutstanding,
+          patientPayable: newOutstanding,
+          payerExpected: Math.max(0, roundMoney((claim.bill.payerExpected || 0) - settled)),
+          status: nextBillStatus,
+        },
+      });
+
+      return { updatedClaim, settlement, settled };
     });
 
     res.json({
       success: true,
       message: 'Claim settled successfully',
       data: {
-        ...updatedClaim,
+        ...outcome.updatedClaim,
         settlement: {
-          ...settlement,
-          settledAmount: settled,
+          ...outcome.settlement,
+          settledAmount: outcome.settled,
         },
       },
     });

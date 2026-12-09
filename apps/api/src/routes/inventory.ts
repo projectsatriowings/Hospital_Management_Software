@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { moneySchema, quantitySchema, percentageSchema } from '@enterprise-hms/types';
+import { roundMoney } from '../utils/money';
 
 const router = Router();
 
@@ -43,8 +44,17 @@ const CreateAdjustmentSchema = z.object({
   productId: z.string().min(1, 'Product ID is required'),
   batchId: z.string().min(1, 'Batch ID is required'),
   locationId: z.string().min(1, 'Location ID is required'),
-  quantity: z.number().int(), // positive to add, negative to write off
+  quantity: z.number().int().refine((v) => v !== 0, 'Adjustment quantity cannot be zero'),
   reason: z.string().min(1, 'Adjustment reason is required'),
+});
+
+const CreateTransferSchema = z.object({
+  productId: z.string().min(1, 'Product ID is required'),
+  batchId: z.string().min(1, 'Source batch ID is required'),
+  fromLocationId: z.string().min(1, 'Source location ID is required'),
+  toLocationId: z.string().min(1, 'Destination location ID is required'),
+  quantity: z.number().int().positive('Transfer quantity must be greater than zero'),
+  notes: z.string().optional(),
 });
 
 const CreateLocationSchema = z.object({
@@ -171,72 +181,70 @@ router.post('/items', requirePermission('inventory.adjust'), async (req, res, ne
     const tenantId = req.tenantId!;
     const body = CreateProductSchema.parse(req.body);
 
-    // Upsert Category
-    let category = await req.prismaTenant.productCategory.findFirst({
-      where: { tenantId, name: body.categoryName },
-    });
-    if (!category) {
-      category = await req.prismaTenant.productCategory.create({
-        data: { tenantId, name: body.categoryName },
+    const product = await req.prismaTenant.$transaction(async (tx: any) => {
+      let category = await tx.productCategory.findFirst({
+        where: { tenantId, name: body.categoryName },
       });
-    }
-
-    // Upsert Unit
-    const tenantUnitSuffix = `${body.unitName}-${tenantId.slice(0, 6)}`;
-    let unit = await req.prismaTenant.unit.findFirst({
-      where: { tenantId, name: { in: [body.unitName, tenantUnitSuffix] } },
-    });
-    if (!unit) {
-      try {
-        unit = await req.prismaTenant.unit.create({
-          data: { tenantId, name: body.unitName },
+      if (!category) {
+        category = await tx.productCategory.create({
+          data: { tenantId, name: body.categoryName },
         });
-      } catch (e: any) {
-        if (e?.code === 'P2002') {
-          unit = await req.prismaTenant.unit.create({
-            data: { tenantId, name: `${tenantUnitSuffix}-${Date.now()}` },
+      }
+
+      const tenantUnitSuffix = `${body.unitName}-${tenantId.slice(0, 6)}`;
+      let unit = await tx.unit.findFirst({
+        where: { tenantId, name: { in: [body.unitName, tenantUnitSuffix] } },
+      });
+      if (!unit) {
+        try {
+          unit = await tx.unit.create({
+            data: { tenantId, name: body.unitName },
           });
-        } else {
-          throw e;
+        } catch (e: any) {
+          if (e?.code === 'P2002') {
+            unit = await tx.unit.create({
+              data: { tenantId, name: `${tenantUnitSuffix}-${Date.now()}` },
+            });
+          } else {
+            throw e;
+          }
         }
       }
-    }
 
-    // Optional Generic
-    let genericId: string | null = null;
-    if (body.genericName) {
-      let generic = await req.prismaTenant.genericMedicine.findFirst({
-        where: { tenantId, name: body.genericName },
-      });
-      if (!generic) {
-        generic = await req.prismaTenant.genericMedicine.create({
-          data: { tenantId, name: body.genericName },
+      let genericId: string | null = null;
+      if (body.genericName) {
+        let generic = await tx.genericMedicine.findFirst({
+          where: { tenantId, name: body.genericName },
         });
+        if (!generic) {
+          generic = await tx.genericMedicine.create({
+            data: { tenantId, name: body.genericName },
+          });
+        }
+        genericId = generic.id;
       }
-      genericId = generic.id;
-    }
 
-    // Create Product
-    const product = await req.prismaTenant.product.create({
-      data: {
-        tenantId,
-        name: body.name,
-        code: body.code,
-        categoryId: category.id,
-        unitId: unit.id,
-        genericId,
-        dosageForm: body.dosageForm || null,
-        strength: body.strength || null,
-        manufacturer: body.manufacturer || null,
-        requiresPrescription: body.requiresPrescription,
-        reorderLevel: body.reorderLevel,
-        taxRate: body.taxRate,
-      },
-      include: {
-        category: true,
-        unit: true,
-        generic: true,
-      },
+      return tx.product.create({
+        data: {
+          tenantId,
+          name: body.name,
+          code: body.code,
+          categoryId: category.id,
+          unitId: unit.id,
+          genericId,
+          dosageForm: body.dosageForm || null,
+          strength: body.strength || null,
+          manufacturer: body.manufacturer || null,
+          requiresPrescription: body.requiresPrescription,
+          reorderLevel: body.reorderLevel,
+          taxRate: body.taxRate,
+        },
+        include: {
+          category: true,
+          unit: true,
+          generic: true,
+        },
+      });
     });
 
     res.status(201).json({
@@ -294,95 +302,101 @@ router.get('/items/:id', requirePermission('inventory.view'), async (req, res, n
   }
 });
 
-// POST /api/v1/inventory/batches (Receive new stock batch)
+// POST /api/v1/inventory/batches (Receive new stock batch — transactional)
 router.post('/batches', requirePermission('inventory.adjust'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = CreateBatchSchema.parse(req.body);
 
-    const product = await req.prismaTenant.product.findFirst({
-      where: { tenantId, id: body.productId },
-    });
-    if (!product) throw AppError.notFound('Product not found');
-
-    const location = await req.prismaTenant.inventoryLocation.findFirst({
-      where: { tenantId, id: body.locationId },
-    });
-    if (!location) throw AppError.notFound('Location not found');
-
-    let supplierId: string | null = null;
-    if (body.supplierName) {
-      let supplier = await req.prismaTenant.supplier.findFirst({
-        where: { tenantId, name: body.supplierName },
-      });
-      if (!supplier) {
-        supplier = await req.prismaTenant.supplier.create({
-          data: {
-            tenantId,
-            name: body.supplierName,
-            code: 'SUP-' + crypto.randomInt(1000, 10000),
-          },
-        });
-      }
-      supplierId = supplier.id;
-    }
-
     const expiryDate = new Date(body.expiryDate);
+    if (Number.isNaN(expiryDate.getTime())) {
+      throw AppError.badRequest('Invalid expiry date');
+    }
+    if (expiryDate.getTime() <= Date.now()) {
+      throw AppError.badRequest('Cannot receive an already expired stock batch', 'EXPIRED_BATCH_NOT_ALLOWED');
+    }
     const manufactureDate = body.manufactureDate ? new Date(body.manufactureDate) : null;
 
-    // Upsert Batch
-    const batch = await req.prismaTenant.inventoryBatch.upsert({
-      where: {
-        productId_locationId_batchNumber: {
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const product = await tx.product.findFirst({
+        where: { tenantId, id: body.productId },
+      });
+      if (!product) throw AppError.notFound('Product not found');
+
+      const location = await tx.inventoryLocation.findFirst({
+        where: { tenantId, id: body.locationId },
+      });
+      if (!location) throw AppError.notFound('Location not found');
+
+      let supplierId: string | null = null;
+      if (body.supplierName) {
+        let supplier = await tx.supplier.findFirst({
+          where: { tenantId, name: body.supplierName },
+        });
+        if (!supplier) {
+          supplier = await tx.supplier.create({
+            data: {
+              tenantId,
+              name: body.supplierName,
+              code: 'SUP-' + crypto.randomInt(1000, 10000),
+            },
+          });
+        }
+        supplierId = supplier.id;
+      }
+
+      const batch = await tx.inventoryBatch.upsert({
+        where: {
+          productId_locationId_batchNumber: {
+            productId: body.productId,
+            locationId: body.locationId,
+            batchNumber: body.batchNumber,
+          },
+        },
+        update: {
+          availableQty: { increment: body.quantity },
+          purchaseRate: roundMoney(body.purchaseRate),
+          mrp: roundMoney(body.mrp),
+          sellingRate: roundMoney(body.sellingRate),
+          expiryDate,
+          status: 'ACTIVE',
+        },
+        create: {
+          tenantId,
           productId: body.productId,
           locationId: body.locationId,
           batchNumber: body.batchNumber,
+          expiryDate,
+          manufactureDate,
+          purchaseRate: roundMoney(body.purchaseRate),
+          mrp: roundMoney(body.mrp),
+          sellingRate: roundMoney(body.sellingRate),
+          availableQty: body.quantity,
+          supplierId,
+          status: 'ACTIVE',
         },
-      },
-      update: {
-        availableQty: { increment: body.quantity },
-        purchaseRate: body.purchaseRate,
-        mrp: body.mrp,
-        sellingRate: body.sellingRate,
-        expiryDate,
-      },
-      create: {
-        tenantId,
-        productId: body.productId,
-        locationId: body.locationId,
-        batchNumber: body.batchNumber,
-        expiryDate,
-        manufactureDate,
-        purchaseRate: body.purchaseRate,
-        mrp: body.mrp,
-        sellingRate: body.sellingRate,
-        availableQty: body.quantity,
-        supplierId,
-        status: 'ACTIVE',
-      },
-    });
+      });
 
-    // Record Inward Movement in Inventory Ledger
-    const ledger = await req.prismaTenant.inventoryLedger.create({
-      data: {
-        tenantId,
-        productId: body.productId,
-        batchId: batch.id,
-        locationId: body.locationId,
-        transactionType: 'PURCHASE',
-        quantity: body.quantity,
-        userId,
-        notes: `Received batch ${body.batchNumber}`,
-      },
+      const ledger = await tx.inventoryLedger.create({
+        data: {
+          tenantId,
+          productId: body.productId,
+          batchId: batch.id,
+          locationId: body.locationId,
+          transactionType: 'PURCHASE',
+          quantity: body.quantity,
+          userId,
+          notes: `Received batch ${body.batchNumber}`,
+        },
+      });
+
+      return { batch, ledgerId: ledger.id };
     });
 
     res.status(201).json({
       success: true,
-      data: {
-        batch,
-        ledgerId: ledger.id,
-      },
+      data: result,
     });
   } catch (error) {
     next(error);
@@ -400,7 +414,6 @@ router.get('/batches', requirePermission('inventory.view'), async (req, res, nex
     if (productId) where.productId = productId;
     if (locationId) where.locationId = locationId;
 
-    // FEFO: Sort by expiryDate ASCENDING so soonest-to-expire is first
     const batches = await req.prismaTenant.inventoryBatch.findMany({
       where,
       include: {
@@ -419,48 +432,191 @@ router.get('/batches', requirePermission('inventory.view'), async (req, res, nex
   }
 });
 
-// POST /api/v1/inventory/adjustments (Stock adjustment/write-off)
+// POST /api/v1/inventory/adjustments (Atomic transactional stock adjustment / write-off)
 router.post('/adjustments', requirePermission('inventory.adjust'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = CreateAdjustmentSchema.parse(req.body);
 
-    const batch = await req.prismaTenant.inventoryBatch.findFirst({
-      where: { tenantId, id: body.batchId },
-    });
-    if (!batch) throw AppError.notFound('Batch not found');
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const batch = await tx.inventoryBatch.findFirst({
+        where: { tenantId, id: body.batchId },
+      });
+      if (!batch) throw AppError.notFound('Batch not found');
 
-    const newQty = batch.availableQty + body.quantity;
-    if (newQty < 0) {
-      throw AppError.badRequest(`Cannot reduce stock by ${Math.abs(body.quantity)}; current available is ${batch.availableQty}`);
-    }
+      if (batch.productId !== body.productId || batch.locationId !== body.locationId) {
+        throw AppError.badRequest(
+          'Batch does not match the specified product and location',
+          'BATCH_MISMATCH'
+        );
+      }
 
-    const updatedBatch = await req.prismaTenant.inventoryBatch.update({
-      where: { id: batch.id },
-      data: { availableQty: newQty },
-    });
+      if (body.quantity < 0) {
+        const decQty = Math.abs(body.quantity);
+        const resUpdate = await tx.inventoryBatch.updateMany({
+          where: { id: batch.id, tenantId, availableQty: { gte: decQty } },
+          data: { availableQty: { decrement: decQty } },
+        });
+        if (resUpdate.count === 0) {
+          throw AppError.badRequest(
+            `Cannot reduce stock by ${decQty}; current available is ${batch.availableQty}`,
+            'INSUFFICIENT_STOCK'
+          );
+        }
+      } else {
+        await tx.inventoryBatch.update({
+          where: { id: batch.id },
+          data: { availableQty: { increment: body.quantity } },
+        });
+      }
 
-    const ledger = await req.prismaTenant.inventoryLedger.create({
-      data: {
-        tenantId,
-        productId: body.productId,
-        batchId: body.batchId,
-        locationId: body.locationId,
-        transactionType: 'ADJUSTMENT',
-        quantity: body.quantity,
-        userId,
-        notes: body.reason,
-      },
+      const updatedBatch = await tx.inventoryBatch.findFirst({
+        where: { id: batch.id, tenantId },
+      });
+
+      const ledger = await tx.inventoryLedger.create({
+        data: {
+          tenantId,
+          productId: body.productId,
+          batchId: body.batchId,
+          locationId: body.locationId,
+          transactionType: 'ADJUSTMENT',
+          quantity: body.quantity,
+          userId,
+          notes: body.reason,
+        },
+      });
+
+      return {
+        batchId: updatedBatch.id,
+        availableQty: updatedBatch.availableQty,
+        ledgerId: ledger.id,
+      };
     });
 
     res.json({
       success: true,
-      data: {
-        batchId: updatedBatch.id,
-        availableQty: updatedBatch.availableQty,
-        ledgerId: ledger.id,
-      },
+      data: outcome,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/transfers (Atomic inter-location stock batch transfer)
+router.post('/transfers', requirePermission('inventory.adjust'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreateTransferSchema.parse(req.body);
+
+    if (body.fromLocationId === body.toLocationId) {
+      throw AppError.badRequest('Source and destination locations must be different');
+    }
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const [fromLoc, toLoc, sourceBatch] = await Promise.all([
+        tx.inventoryLocation.findFirst({ where: { id: body.fromLocationId, tenantId } }),
+        tx.inventoryLocation.findFirst({ where: { id: body.toLocationId, tenantId } }),
+        tx.inventoryBatch.findFirst({ where: { id: body.batchId, tenantId } }),
+      ]);
+
+      if (!fromLoc) throw AppError.notFound('Source inventory location not found');
+      if (!toLoc) throw AppError.notFound('Destination inventory location not found');
+      if (!sourceBatch) throw AppError.notFound('Source batch not found');
+
+      if (sourceBatch.productId !== body.productId || sourceBatch.locationId !== body.fromLocationId) {
+        throw AppError.badRequest('Batch does not belong to the source location or product', 'BATCH_MISMATCH');
+      }
+
+      const dec = await tx.inventoryBatch.updateMany({
+        where: { id: sourceBatch.id, tenantId, availableQty: { gte: body.quantity } },
+        data: { availableQty: { decrement: body.quantity } },
+      });
+      if (dec.count === 0) {
+        throw AppError.badRequest(
+          `Insufficient stock in source batch ${sourceBatch.batchNumber}; available: ${sourceBatch.availableQty}`,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+
+      const destBatch = await tx.inventoryBatch.upsert({
+        where: {
+          productId_locationId_batchNumber: {
+            productId: body.productId,
+            locationId: body.toLocationId,
+            batchNumber: sourceBatch.batchNumber,
+          },
+        },
+        update: {
+          availableQty: { increment: body.quantity },
+          purchaseRate: sourceBatch.purchaseRate,
+          mrp: sourceBatch.mrp,
+          sellingRate: sourceBatch.sellingRate,
+          expiryDate: sourceBatch.expiryDate,
+          status: sourceBatch.status,
+        },
+        create: {
+          tenantId,
+          productId: body.productId,
+          locationId: body.toLocationId,
+          batchNumber: sourceBatch.batchNumber,
+          expiryDate: sourceBatch.expiryDate,
+          manufactureDate: sourceBatch.manufactureDate,
+          purchaseRate: sourceBatch.purchaseRate,
+          mrp: sourceBatch.mrp,
+          sellingRate: sourceBatch.sellingRate,
+          availableQty: body.quantity,
+          supplierId: sourceBatch.supplierId,
+          status: sourceBatch.status,
+        },
+      });
+
+      const transferRef = `TRF-${Date.now().toString().slice(-8)}`;
+      const notesOut = body.notes || `Transferred ${body.quantity} to ${toLoc.name}`;
+      const notesIn = body.notes || `Received ${body.quantity} from ${fromLoc.name}`;
+
+      await tx.inventoryLedger.create({
+        data: {
+          tenantId,
+          productId: body.productId,
+          batchId: sourceBatch.id,
+          locationId: body.fromLocationId,
+          transactionType: 'TRANSFER_OUT',
+          quantity: -body.quantity,
+          referenceId: transferRef,
+          userId,
+          notes: notesOut,
+        },
+      });
+
+      await tx.inventoryLedger.create({
+        data: {
+          tenantId,
+          productId: body.productId,
+          batchId: destBatch.id,
+          locationId: body.toLocationId,
+          transactionType: 'TRANSFER_IN',
+          quantity: body.quantity,
+          referenceId: transferRef,
+          userId,
+          notes: notesIn,
+        },
+      });
+
+      const updatedSource = await tx.inventoryBatch.findFirst({ where: { id: sourceBatch.id } });
+      return {
+        transferRef,
+        sourceBatch: updatedSource,
+        destinationBatch: destBatch,
+      };
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Stock transferred between locations successfully',
+      data: result,
     });
   } catch (error) {
     next(error);
@@ -474,7 +630,6 @@ router.get('/alerts', requirePermission('inventory.view'), async (req, res, next
     const now = new Date();
     const ninetyDaysFuture = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
 
-    // 1. Low stock products
     const products = await req.prismaTenant.product.findMany({
       where: { tenantId, isActive: true },
       include: {
@@ -499,7 +654,6 @@ router.get('/alerts', requirePermission('inventory.view'), async (req, res, next
       })
       .filter((p: any) => p.currentStock <= p.reorderLevel);
 
-    // 2. Near-expiry batches (expiring within 90 days)
     const expiringBatches = await req.prismaTenant.inventoryBatch.findMany({
       where: {
         tenantId,

@@ -103,12 +103,13 @@ export default function PrescriptionQueuePage() {
         const qty = parseInt(String(formItem.quantity), 10);
         
         if (qty > 0) {
+           const medLabel = item.medicationName || item.drugName || 'Medication';
            if (!item.productId) {
-              throw new Error(`Product mapping missing for "${item.drugName}". Please configure this medication in inventory.`);
+              throw new Error(`Product mapping missing for "${medLabel}". Please configure this medication in inventory.`);
            }
            const batch = item.fefoBatches?.find((b: any) => b.id === formItem.batchId);
            if (batch && qty > batch.availableQty) {
-              throw new Error(`Not enough stock for ${item.drugName} in the selected batch. Available: ${batch.availableQty}, Requested: ${qty}`);
+              throw new Error(`Not enough stock for ${medLabel} in the selected batch. Available: ${batch.availableQty}, Requested: ${qty}`);
            }
            
            itemsToDispense.push({
@@ -301,7 +302,7 @@ export default function PrescriptionQueuePage() {
                     <div key={item.id} className="p-3 bg-surface border border-border rounded-lg text-sm">
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 mb-3">
                         <div>
-                          <span className="font-bold text-text">{item.drugName}</span>
+                          <span className="font-bold text-text">{item.medicationName || item.drugName}</span>
                           {!item.productId && (
                             <Badge variant="critical" className="ml-2">Product Not Linked</Badge>
                           )}

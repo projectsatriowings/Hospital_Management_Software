@@ -1,14 +1,22 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { CreditCard, Download, RefreshCw } from 'lucide-react';
+import { CreditCard, Download, RefreshCw, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
-import { Button, Badge, Input } from '@enterprise-hms/ui';
+import { Button, Badge, Input, Dialog, Select } from '@enterprise-hms/ui';
 
 export default function PaymentsList() {
   const [payments, setPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Refund modal
+  const [refundTarget, setRefundTarget] = useState<any | null>(null);
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundMethod, setRefundMethod] = useState<'CASH' | 'CARD' | 'UPI' | 'BANK_TRANSFER' | 'ORIGINAL_METHOD'>('ORIGINAL_METHOD');
+  const [refundReason, setRefundReason] = useState('');
+  const [submittingRefund, setSubmittingRefund] = useState(false);
 
   const loadPayments = async () => {
     setLoading(true);
@@ -16,7 +24,7 @@ export default function PaymentsList() {
       const res = await billingApi.getPayments();
       if (res.data) setPayments(res.data);
     } catch (err: any) {
-      console.error(err);
+      setFeedback({ type: 'error', text: err.message || 'Failed to load payments' });
     } finally {
       setLoading(false);
     }
@@ -25,6 +33,36 @@ export default function PaymentsList() {
   useEffect(() => {
     loadPayments();
   }, []);
+
+  const handleOpenRefund = (p: any) => {
+    const refundedSoFar = (p.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0);
+    const maxRefund = Math.max(0, (p.amount || 0) - refundedSoFar);
+    setRefundTarget(p);
+    setRefundAmount(maxRefund.toFixed(2));
+    setRefundMethod('ORIGINAL_METHOD');
+    setRefundReason('');
+  };
+
+  const handleSubmitRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget) return;
+    setSubmittingRefund(true);
+    setFeedback(null);
+    try {
+      await billingApi.refundPayment(refundTarget.id, {
+        amount: parseFloat(refundAmount),
+        refundMethod,
+        reason: refundReason,
+      });
+      setRefundTarget(null);
+      setFeedback({ type: 'success', text: 'Refund processed successfully' });
+      await loadPayments();
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message || 'Refund failed' });
+    } finally {
+      setSubmittingRefund(false);
+    }
+  };
 
   const filteredPayments = payments.filter((p) => {
     if (!search) return true;
@@ -43,13 +81,25 @@ export default function PaymentsList() {
             <CreditCard className="w-6 h-6 text-info" />
             <h1 className="text-2xl font-bold text-text tracking-tight">Payments & Receipts</h1>
           </div>
-          <p className="text-text-muted mt-1">Audit trail of point-of-sale collections, digital transactions, and payment receipts</p>
+          <p className="text-text-muted mt-1">Audit trail of point-of-sale collections, digital transactions, refunds, and payment receipts</p>
         </div>
         <Button variant="secondary" onClick={() => loadPayments()} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
+          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-lg border text-sm ${
+            feedback.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
         <div className="p-4 border-b border-border bg-surface-subtle/60 flex items-center justify-between">
@@ -71,7 +121,7 @@ export default function PaymentsList() {
                 <th className="px-5 py-3.5">Method & Ref</th>
                 <th className="px-5 py-3.5 text-right">Amount</th>
                 <th className="px-5 py-3.5">Status</th>
-                <th className="px-5 py-3.5 text-right">Receipt PDF</th>
+                <th className="px-5 py-3.5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -85,7 +135,7 @@ export default function PaymentsList() {
                     {p.patient ? `${p.patient.firstName} ${p.patient.lastName}` : 'Walk-in'}
                   </td>
                   <td className="px-5 py-3.5 font-mono text-xs text-text">
-                    {p.bill?.billNumber || 'Direct Payment'}
+                    {p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit' : 'Direct Payment')}
                   </td>
                   <td className="px-5 py-3.5">
                     <span className="font-semibold text-text text-xs px-2 py-0.5 rounded bg-surface-subtle">
@@ -99,20 +149,38 @@ export default function PaymentsList() {
                     ₹{(p.amount || 0).toFixed(2)}
                   </td>
                   <td className="px-5 py-3.5">
-                    <Badge variant={p.status === 'SUCCESS' ? 'stable' : 'warning'} size="sm">
+                    <Badge
+                      variant={
+                        p.status === 'SUCCESS'
+                          ? 'stable'
+                          : p.status === 'REFUNDED'
+                          ? 'critical'
+                          : 'warning'
+                      }
+                      size="sm"
+                    >
                       {p.status}
                     </Badge>
                   </td>
-                  <td className="px-5 py-3.5 text-right">
-                    <a
-                      href={billingApi.getReceiptPdfUrl(p.id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle"
+                  <td className="px-5 py-3.5 text-right space-x-2">
+                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRefund(p)}
+                        className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-critical-text hover:bg-critical-bg cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                        Refund
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`)}
+                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />
                       Receipt
-                    </a>
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -127,6 +195,56 @@ export default function PaymentsList() {
           </table>
         </div>
       </div>
+
+      {/* Refund Modal */}
+      <Dialog
+        isOpen={Boolean(refundTarget)}
+        onClose={() => setRefundTarget(null)}
+        title={`Issue Refund for ${refundTarget?.receiptNumber || ''}`}
+      >
+        <form onSubmit={handleSubmitRefund} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Refund Amount (₹) *</label>
+            <Input
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={refundAmount}
+              onChange={(e) => setRefundAmount(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Refund Method *</label>
+            <Select
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface"
+              value={refundMethod}
+              onChange={(e: any) => setRefundMethod(e.target.value)}
+            >
+              <option value="ORIGINAL_METHOD">Original Payment Method</option>
+              <option value="CASH">Cash</option>
+              <option value="CARD">Card</option>
+              <option value="UPI">UPI</option>
+              <option value="BANK_TRANSFER">Bank Transfer</option>
+            </Select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Reason for Refund *</label>
+            <Input
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+              placeholder="e.g. Cancelled test or duplicate charge"
+              required
+            />
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setRefundTarget(null)}>Cancel</Button>
+            <Button variant="destructive" type="submit" disabled={submittingRefund}>
+              {submittingRefund ? 'Processing...' : 'Confirm Refund'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

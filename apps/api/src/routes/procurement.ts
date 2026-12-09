@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { roundMoney } from '../utils/money';
 
 const router = Router();
 
@@ -39,6 +40,10 @@ const CreateSupplierSchema = z.object({
   email: z.string().email().optional(),
   address: z.string().optional(),
   taxInfo: z.string().optional(),
+});
+
+const UpdateSupplierSchema = CreateSupplierSchema.partial().extend({
+  isActive: z.boolean().optional(),
 });
 
 const CreatePurchaseRequestSchema = z.object({
@@ -151,6 +156,37 @@ router.post('/suppliers', requirePermission('procurement.create_po'), async (req
   }
 });
 
+// PATCH /api/v1/procurement/suppliers/:id
+router.patch('/suppliers/:id', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const body = UpdateSupplierSchema.parse(req.body);
+
+    const existing = await req.prismaTenant.supplier.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!existing) throw AppError.notFound('Supplier not found');
+
+    const updated = await req.prismaTenant.supplier.update({
+      where: { id: existing.id },
+      data: {
+        name: body.name ?? existing.name,
+        code: body.code ?? existing.code,
+        contactName: body.contactName !== undefined ? body.contactName : existing.contactName,
+        phone: body.phone !== undefined ? body.phone : existing.phone,
+        email: body.email !== undefined ? body.email : existing.email,
+        address: body.address !== undefined ? body.address : existing.address,
+        taxInfo: body.taxInfo !== undefined ? body.taxInfo : existing.taxInfo,
+        isActive: body.isActive !== undefined ? body.isActive : existing.isActive,
+      },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // =========================================================================
 // 2. PURCHASE REQUESTS / REQUISITIONS (PR)
 // =========================================================================
@@ -185,10 +221,25 @@ router.post('/requests', requirePermission('procurement.create_po'), async (req,
 
     let branchId = body.branchId || req.branchId || (req.user as any)?.branchId;
     if (!branchId) {
-      const b = await req.prismaTenant.branch.findFirst();
+      const b = await req.prismaTenant.branch.findFirst({ where: { hospital: { tenantId } } });
       branchId = b?.id;
+    } else {
+      const b = await req.prismaTenant.branch.findFirst({
+        where: { id: branchId, hospital: { tenantId } },
+      });
+      if (!b) throw AppError.forbidden('Branch does not belong to your organization', 'CROSS_TENANT_REFERENCE');
     }
-    if (!branchId) throw AppError.badRequest('Branch context is required. You do not have a branch assigned. Please contact the system administrator to assign a branch to your account.');
+    if (!branchId) {
+      throw AppError.badRequest('Branch context is required. You do not have a branch assigned. Please contact the system administrator to assign a branch to your account.');
+    }
+
+    for (const item of body.items) {
+      const prod = await req.prismaTenant.product.findFirst({
+        where: { id: item.productId, tenantId },
+        select: { id: true },
+      });
+      if (!prod) throw AppError.notFound(`Product not found: ${item.productId}`);
+    }
 
     const prNumber = generatePrNumber();
 
@@ -229,30 +280,44 @@ router.post('/requests', requirePermission('procurement.create_po'), async (req,
 // PATCH /api/v1/procurement/requests/:id/approve
 router.patch('/requests/:id/approve', requirePermission('procurement.create_po'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const body = ApprovePurchaseRequestSchema.parse(req.body);
-    const pr = await req.prismaTenant.purchaseRequest.findFirst({
-      where: { id: req.params.id },
-      include: { items: true },
-    });
 
-    if (!pr) throw AppError.notFound('Purchase request not found');
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const pr = await tx.purchaseRequest.findFirst({
+        where: { id: req.params.id, tenantId },
+        include: { items: true },
+      });
 
-    if (body.items && body.items.length > 0) {
-      for (const it of body.items) {
-        await req.prismaTenant.purchaseRequestItem.update({
-          where: { id: it.itemId },
-          data: { approvedQuantity: it.approvedQuantity },
-        });
+      if (!pr) throw AppError.notFound('Purchase request not found');
+      if (pr.status !== 'PENDING_APPROVAL' && pr.status !== 'DRAFT') {
+        throw AppError.badRequest(
+          `Purchase request in status "${pr.status}" cannot be approved or rejected`,
+          'INVALID_STATUS_TRANSITION'
+        );
       }
-    }
 
-    const updated = await req.prismaTenant.purchaseRequest.update({
-      where: { id: pr.id },
-      data: {
-        status: body.approved ? 'APPROVED' : 'REJECTED',
-        reason: body.rejectionReason || pr.reason,
-      },
-      include: { items: { include: { product: true } } },
+      if (body.items && body.items.length > 0) {
+        const prItemIds = new Set(pr.items.map((x: any) => x.id));
+        for (const it of body.items) {
+          if (!prItemIds.has(it.itemId)) {
+            throw AppError.badRequest(`Item ${it.itemId} does not belong to purchase request ${pr.prNumber}`);
+          }
+          await tx.purchaseRequestItem.update({
+            where: { id: it.itemId },
+            data: { approvedQuantity: it.approvedQuantity },
+          });
+        }
+      }
+
+      return tx.purchaseRequest.update({
+        where: { id: pr.id },
+        data: {
+          status: body.approved ? 'APPROVED' : 'REJECTED',
+          reason: body.rejectionReason || pr.reason,
+        },
+        include: { items: { include: { product: true } } },
+      });
     });
 
     res.json({
@@ -296,55 +361,112 @@ router.post('/orders', requirePermission('procurement.create_po'), async (req, r
     const userId = req.user!.userId;
     const body = CreatePurchaseOrderSchema.parse(req.body);
 
-    const poNumber = generatePoNumber();
-
-    let totalAmount = 0;
-    const itemsData = body.items.map((i) => {
-      const lineTotal = i.quantity * i.unitPrice + i.taxAmount - i.discount;
-      totalAmount += lineTotal;
-      return {
-        productId: i.productId,
-        quantity: i.quantity,
-        unitPrice: i.unitPrice,
-        taxAmount: i.taxAmount,
-        discount: i.discount,
-        lineTotal,
-      };
-    });
-
-    const po = await req.prismaTenant.purchaseOrder.create({
-      data: {
-        tenantId,
-        supplierId: body.supplierId,
-        requestId: body.requestId,
-        poNumber,
-        status: 'SENT',
-        expectedDelivery: body.expectedDelivery ? new Date(body.expectedDelivery) : undefined,
-        totalAmount,
-        createdById: userId,
-        items: {
-          create: itemsData,
-        },
-      },
-      include: {
-        supplier: true,
-        items: { include: { product: true } },
-      },
-    });
-
-    // If linked to PR, update PR status to PO_CREATED
-    if (body.requestId) {
-      await req.prismaTenant.purchaseRequest.update({
-        where: { id: body.requestId },
-        data: { status: 'PO_CREATED' },
+    const po = await req.prismaTenant.$transaction(async (tx: any) => {
+      const supplier = await tx.supplier.findFirst({
+        where: { id: body.supplierId, tenantId, isActive: true },
       });
-    }
+      if (!supplier) throw AppError.notFound('Active supplier not found in your organization');
+
+      if (body.requestId) {
+        const pr = await tx.purchaseRequest.findFirst({
+          where: { id: body.requestId, tenantId },
+        });
+        if (!pr) throw AppError.notFound('Purchase request not found');
+        if (pr.status !== 'APPROVED') {
+          throw AppError.badRequest(
+            `Purchase request must be APPROVED before issuing PO (current: ${pr.status})`,
+            'INVALID_STATUS_TRANSITION'
+          );
+        }
+      }
+
+      let totalAmount = 0;
+      const itemsData = [];
+      for (const i of body.items) {
+        const prod = await tx.product.findFirst({
+          where: { id: i.productId, tenantId },
+          select: { id: true },
+        });
+        if (!prod) throw AppError.notFound(`Product not found: ${i.productId}`);
+
+        const lineTotal = Math.max(0, roundMoney(i.quantity * i.unitPrice + i.taxAmount - i.discount));
+        totalAmount = roundMoney(totalAmount + lineTotal);
+        itemsData.push({
+          productId: i.productId,
+          quantity: i.quantity,
+          unitPrice: roundMoney(i.unitPrice),
+          taxAmount: roundMoney(i.taxAmount),
+          discount: roundMoney(i.discount),
+          lineTotal,
+        });
+      }
+
+      const poNumber = generatePoNumber();
+      const createdPo = await tx.purchaseOrder.create({
+        data: {
+          tenantId,
+          supplierId: body.supplierId,
+          requestId: body.requestId,
+          poNumber,
+          status: 'SENT',
+          expectedDelivery: body.expectedDelivery ? new Date(body.expectedDelivery) : undefined,
+          totalAmount,
+          createdById: userId,
+          items: {
+            create: itemsData,
+          },
+        },
+        include: {
+          supplier: true,
+          items: { include: { product: true } },
+        },
+      });
+
+      if (body.requestId) {
+        await tx.purchaseRequest.update({
+          where: { id: body.requestId },
+          data: { status: 'PO_CREATED' },
+        });
+      }
+
+      return createdPo;
+    });
 
     res.status(201).json({
       success: true,
-      message: `Purchase Order ${poNumber} issued to supplier`,
+      message: `Purchase Order ${po.poNumber} issued to supplier`,
       data: po,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/procurement/orders/:id/cancel
+router.post('/orders/:id/cancel', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const po = await req.prismaTenant.purchaseOrder.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!po) throw AppError.notFound('Purchase Order not found');
+    if (po.status === 'COMPLETED' || po.status === 'CANCELLED' || po.status === 'PARTIAL') {
+      throw AppError.badRequest(`Cannot cancel PO in status "${po.status}"`, 'INVALID_STATUS_TRANSITION');
+    }
+    const existingGrnLog = await req.prismaTenant.auditLog.findFirst({
+      where: { tenantId, action: 'PO_GOODS_RECEIVED', entity: 'PurchaseOrder', entityId: po.id },
+      select: { id: true },
+    });
+    if (existingGrnLog) {
+      throw AppError.badRequest('Cannot cancel PO that already has recorded goods receipts', 'INVALID_STATUS_TRANSITION');
+    }
+
+    const updated = await req.prismaTenant.purchaseOrder.update({
+      where: { id: po.id },
+      data: { status: 'CANCELLED' },
+    });
+
+    res.json({ success: true, message: `Purchase Order ${po.poNumber} cancelled`, data: updated });
   } catch (error) {
     next(error);
   }
@@ -373,8 +495,7 @@ router.get('/goods-receipts', requirePermission('procurement.receive_grn'), asyn
   }
 });
 
-// POST /api/v1/procurement/goods-receipts
-// Completes receipt, creates GRN record, and AUTOMATICALLY creates or increments InventoryBatch in destination location!
+// POST /api/v1/procurement/goods-receipts (Transactional GRN + InventoryBatch + Ledger + PO status)
 router.post('/goods-receipts', requirePermission('procurement.receive_grn'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
@@ -384,141 +505,225 @@ router.post('/goods-receipts', requirePermission('procurement.receive_grn'), asy
     const invoiceNumber = body.invoiceNumber || generateGrnNumber();
     const invoiceDate = body.invoiceDate ? new Date(body.invoiceDate) : new Date();
 
-    // Determine target location (e.g. Pharmacy location or Main Store)
-    let locationId = body.destinationLocationId;
-    if (!locationId) {
-      // Find a pharmacy location, or any inventory location
-      const loc =
-        (await req.prismaTenant.inventoryLocation.findFirst({
-          where: { tenantId, type: 'PHARMACY' },
-        })) || (await req.prismaTenant.inventoryLocation.findFirst({ where: { tenantId } }));
-      locationId = loc?.id;
-    }
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const supplier = await tx.supplier.findFirst({
+        where: { id: body.supplierId, tenantId },
+      });
+      if (!supplier) throw AppError.notFound('Supplier not found in your organization');
 
-    if (!locationId) {
-      // Create a default Pharmacy location if none exists
-      let branch = await req.prismaTenant.branch.findFirst({ where: { tenantId } });
-      if (!branch) branch = await req.prismaTenant.branch.findFirst();
-      const hospitalId = branch?.hospitalId || req.hospitalId || tenantId;
+      let linkedPo: any = null;
+      if (body.purchaseOrderId) {
+        linkedPo = await tx.purchaseOrder.findFirst({
+          where: { id: body.purchaseOrderId, tenantId },
+          include: { items: true },
+        });
+        if (!linkedPo) throw AppError.notFound('Purchase Order not found');
+        if (linkedPo.supplierId !== body.supplierId) {
+          throw AppError.badRequest('Supplier does not match the linked Purchase Order');
+        }
+        if (linkedPo.status === 'CANCELLED' || linkedPo.status === 'COMPLETED') {
+          throw AppError.badRequest(
+            `Cannot receive goods against PO in status "${linkedPo.status}"`,
+            'INVALID_STATUS_TRANSITION'
+          );
+        }
+      }
 
-      const newLoc = await req.prismaTenant.inventoryLocation.create({
+      let locationId = body.destinationLocationId;
+      if (locationId) {
+        const loc = await tx.inventoryLocation.findFirst({
+          where: { id: locationId, tenantId },
+        });
+        if (!loc) throw AppError.notFound('Destination inventory location not found');
+      } else {
+        const loc =
+          (await tx.inventoryLocation.findFirst({ where: { tenantId, type: 'PHARMACY' } })) ||
+          (await tx.inventoryLocation.findFirst({ where: { tenantId } }));
+        locationId = loc?.id;
+      }
+
+      if (!locationId) {
+        const branch = await tx.branch.findFirst({ where: { hospital: { tenantId } } });
+        if (!branch) throw AppError.badRequest('No hospital branch found for creating default inventory location');
+
+        const newLoc = await tx.inventoryLocation.create({
+          data: {
+            tenantId,
+            hospitalId: branch.hospitalId,
+            branchId: branch.id,
+            name: 'Central Inpatient & Outpatient Pharmacy',
+            type: 'PHARMACY',
+            isActive: true,
+          },
+        });
+        locationId = newLoc.id;
+      }
+
+      let totalAmount = 0;
+      const receiptItemsData = [];
+      for (const i of body.items) {
+        const prod = await tx.product.findFirst({
+          where: { id: i.productId, tenantId },
+          select: { id: true },
+        });
+        if (!prod) throw AppError.notFound(`Product not found: ${i.productId}`);
+
+        const exp = new Date(i.expiryDate);
+        if (Number.isNaN(exp.getTime())) {
+          throw AppError.badRequest(`Invalid expiry date for batch ${i.batchNumber}`);
+        }
+        if (exp.getTime() <= Date.now()) {
+          throw AppError.badRequest(`Cannot receive expired batch ${i.batchNumber}`, 'EXPIRED_BATCH_NOT_ALLOWED');
+        }
+
+        const lineTotal = roundMoney(i.quantity * i.purchaseRate + i.taxAmount);
+        totalAmount = roundMoney(totalAmount + lineTotal);
+        receiptItemsData.push({
+          productId: i.productId,
+          batchNumber: i.batchNumber,
+          expiryDate: exp,
+          quantity: i.quantity,
+          purchaseRate: roundMoney(i.purchaseRate),
+          mrp: roundMoney(i.mrp || i.sellingRate || i.purchaseRate * 1.25),
+          sellingRate: roundMoney(i.sellingRate || i.mrp || i.purchaseRate * 1.25),
+          taxAmount: roundMoney(i.taxAmount),
+          totalAmount: lineTotal,
+        });
+      }
+
+      const receipt = await tx.goodsReceipt.create({
         data: {
           tenantId,
-          hospitalId: hospitalId!,
-          branchId: branch!.id,
-          name: 'Central Inpatient & Outpatient Pharmacy',
-          type: 'PHARMACY',
-          isActive: true,
+          supplierId: body.supplierId,
+          invoiceNumber,
+          invoiceDate,
+          totalAmount,
+          status: 'COMPLETED',
+          receivedById: userId,
+          items: {
+            create: receiptItemsData,
+          },
+        },
+        include: {
+          supplier: true,
+          items: { include: { product: true } },
         },
       });
-      locationId = newLoc.id;
-    }
 
-    let totalAmount = 0;
-    const receiptItemsData = body.items.map((i) => {
-      const lineTotal = i.quantity * i.purchaseRate + i.taxAmount;
-      totalAmount += lineTotal;
-      return {
-        productId: i.productId,
-        batchNumber: i.batchNumber,
-        expiryDate: new Date(i.expiryDate),
-        quantity: i.quantity,
-        purchaseRate: i.purchaseRate,
-        mrp: i.mrp || i.sellingRate || i.purchaseRate * 1.25,
-        sellingRate: i.sellingRate || i.mrp || i.purchaseRate * 1.25,
-        taxAmount: i.taxAmount,
-        totalAmount: lineTotal,
-      };
-    });
-
-    const receipt = await req.prismaTenant.goodsReceipt.create({
-      data: {
-        tenantId,
-        supplierId: body.supplierId,
-        invoiceNumber,
-        invoiceDate,
-        totalAmount,
-        status: 'COMPLETED',
-        receivedById: userId,
-        items: {
-          create: receiptItemsData,
-        },
-      },
-      include: {
-        supplier: true,
-        items: { include: { product: true } },
-      },
-    });
-
-    // Restock Inventory Batches for each item
-    const createdBatches = [];
-    for (const item of receiptItemsData) {
-      const batch = await req.prismaTenant.inventoryBatch.upsert({
-        where: {
-          productId_locationId_batchNumber: {
+      const createdBatches = [];
+      for (const item of receiptItemsData) {
+        const batch = await tx.inventoryBatch.upsert({
+          where: {
+            productId_locationId_batchNumber: {
+              productId: item.productId,
+              locationId: locationId!,
+              batchNumber: item.batchNumber,
+            },
+          },
+          update: {
+            availableQty: { increment: item.quantity },
+            purchaseRate: item.purchaseRate,
+            mrp: item.mrp,
+            sellingRate: item.sellingRate,
+            expiryDate: item.expiryDate,
+            status: 'ACTIVE',
+          },
+          create: {
+            tenantId,
             productId: item.productId,
             locationId: locationId!,
             batchNumber: item.batchNumber,
+            expiryDate: item.expiryDate,
+            purchaseRate: item.purchaseRate,
+            mrp: item.mrp,
+            sellingRate: item.sellingRate,
+            availableQty: item.quantity,
+            supplierId: body.supplierId,
+            status: 'ACTIVE',
           },
-        },
-        update: {
-          availableQty: { increment: item.quantity },
-          purchaseRate: item.purchaseRate,
-          mrp: item.mrp,
-          sellingRate: item.sellingRate,
-          expiryDate: item.expiryDate,
-          status: 'ACTIVE',
-        },
-        create: {
-          tenantId,
-          productId: item.productId,
-          locationId: locationId!,
-          batchNumber: item.batchNumber,
-          expiryDate: item.expiryDate,
-          purchaseRate: item.purchaseRate,
-          mrp: item.mrp,
-          sellingRate: item.sellingRate,
-          availableQty: item.quantity,
-          supplierId: body.supplierId,
-          status: 'ACTIVE',
-        },
-        include: { product: true, location: true },
-      });
+          include: { product: true, location: true },
+        });
 
-      // Write Inventory Ledger Entry
-      await req.prismaTenant.inventoryLedger.create({
-        data: {
-          tenantId,
-          productId: item.productId,
-          batchId: batch.id,
-          locationId: locationId!,
-          transactionType: 'PURCHASE',
-          quantity: item.quantity,
-          referenceId: receipt.id,
-          userId,
-          notes: `GRN ${invoiceNumber} received from ${receipt.supplier.name}`,
-        },
-      });
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: item.productId,
+            batchId: batch.id,
+            locationId: locationId!,
+            transactionType: 'PURCHASE',
+            quantity: item.quantity,
+            referenceId: receipt.id,
+            userId,
+            notes: `GRN ${invoiceNumber} received from ${receipt.supplier.name}${linkedPo ? ` (PO ${linkedPo.poNumber})` : ''}`,
+          },
+        });
 
-      createdBatches.push(batch);
-    }
+        createdBatches.push(batch);
+      }
 
-    // If linked to PO, mark PO as COMPLETED
-    if (body.purchaseOrderId) {
-      await req.prismaTenant.purchaseOrder.update({
-        where: { id: body.purchaseOrderId },
-        data: { status: 'COMPLETED' },
-      });
-    }
+      if (linkedPo) {
+        const priorLogs = await tx.auditLog.findMany({
+          where: {
+            tenantId,
+            action: 'PO_GOODS_RECEIVED',
+            entity: 'PurchaseOrder',
+            entityId: linkedPo.id,
+          },
+          select: { after: true },
+        });
+        const receivedByProduct = new Map<string, number>();
+        for (const log of priorLogs) {
+          const priorItems = Array.isArray((log.after as any)?.items) ? (log.after as any).items : [];
+          for (const pi of priorItems) {
+            receivedByProduct.set(
+              pi.productId,
+              (receivedByProduct.get(pi.productId) || 0) + Number(pi.quantity || 0)
+            );
+          }
+        }
+        for (const it of receiptItemsData) {
+          receivedByProduct.set(
+            it.productId,
+            (receivedByProduct.get(it.productId) || 0) + it.quantity
+          );
+        }
+        const fullyReceived = linkedPo.items.every(
+          (poItem: any) => (receivedByProduct.get(poItem.productId) || 0) >= poItem.quantity
+        );
+        await tx.purchaseOrder.update({
+          where: { id: linkedPo.id },
+          data: { status: fullyReceived ? 'COMPLETED' : 'PARTIAL' },
+        });
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'PO_GOODS_RECEIVED',
+            entity: 'PurchaseOrder',
+            entityId: linkedPo.id,
+            after: {
+              grnId: receipt.id,
+              invoiceNumber,
+              items: receiptItemsData.map((it) => ({
+                productId: it.productId,
+                quantity: it.quantity,
+              })),
+            },
+          },
+        });
+      }
+
+      return { receipt, locationId, createdBatches };
+    });
 
     res.status(201).json({
       success: true,
-      message: `Goods Received Note ${invoiceNumber} completed; ${createdBatches.length} batch(es) restocked to ${createdBatches[0]?.location?.name || 'Inventory'}`,
+      message: `Goods Received Note ${invoiceNumber} completed; ${outcome.createdBatches.length} batch(es) restocked to ${outcome.createdBatches[0]?.location?.name || 'Inventory'}`,
       data: {
-        ...receipt,
-        receipt,
-        destinationLocationId: locationId,
-        batches: createdBatches,
+        ...outcome.receipt,
+        receipt: outcome.receipt,
+        destinationLocationId: outcome.locationId,
+        batches: outcome.createdBatches,
       },
     });
   } catch (error) {
@@ -533,8 +738,9 @@ router.post('/goods-receipts', requirePermission('procurement.receive_grn'), asy
 // GET /api/v1/procurement/match-summary/:poId
 router.get('/match-summary/:poId', requirePermission('procurement.create_po'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const po = await req.prismaTenant.purchaseOrder.findFirst({
-      where: { id: req.params.poId },
+      where: { id: req.params.poId, tenantId },
       include: {
         supplier: true,
         request: { include: { items: true } },
@@ -545,10 +751,10 @@ router.get('/match-summary/:poId', requirePermission('procurement.create_po'), a
     if (!po) throw AppError.notFound('Purchase Order not found');
 
     const grns = await req.prismaTenant.goodsReceipt.findMany({
-      where: { supplierId: po.supplierId },
+      where: { tenantId, supplierId: po.supplierId },
       include: { items: { include: { product: true } } },
       orderBy: { createdAt: 'desc' },
-      take: 5,
+      take: 10,
     });
 
     res.json({

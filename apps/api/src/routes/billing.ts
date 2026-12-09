@@ -7,6 +7,8 @@ import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
+import { roundMoney, calculateLineTotal, computeBillTotals } from '../utils/money';
+import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import {
   getPaymentGateway,
   getRazorpayKeyId,
@@ -49,37 +51,42 @@ router.post('/payments/webhook', async (req, res) => {
       (event.event === 'payment.captured' || event.event === 'order.paid') &&
       paymentEntity?.order_id
     ) {
-      const pending = await prisma.payment.findFirst({
-        where: { transactionRef: paymentEntity.order_id, status: 'PENDING' },
-      });
+      await prisma.$transaction(async (tx) => {
+        const pending = await tx.payment.findFirst({
+          where: { transactionRef: paymentEntity.order_id, status: 'PENDING' },
+        });
 
-      if (pending) {
-        await prisma.payment.update({
+        if (!pending) return;
+
+        await tx.payment.update({
           where: { id: pending.id },
           data: { status: 'SUCCESS', transactionRef: paymentEntity.id },
         });
 
         if (pending.billId) {
-          const bill = await prisma.bill.findUnique({ where: { id: pending.billId } });
-          if (bill) {
-            const newPaidAmount = bill.paidAmount + pending.amount;
-            const newBalance = Math.max(0, bill.grossTotal - newPaidAmount);
-            await prisma.bill.update({
+          const bill = await tx.bill.findUnique({ where: { id: pending.billId } });
+          if (bill && bill.status !== 'CANCELLED') {
+            const newPaidAmount = roundMoney(bill.paidAmount + pending.amount);
+            const newBalance = Math.max(0, roundMoney(bill.grossTotal - newPaidAmount));
+            await tx.bill.update({
               where: { id: bill.id },
               data: {
                 paidAmount: newPaidAmount,
                 outstandingAmount: newBalance,
-                status: newBalance <= 0 ? 'PAID' : 'PARTIALLY_PAID',
-                patientPayable: Math.max(0, bill.patientPayable - pending.amount),
+                status: newBalance <= 0.009 ? 'PAID' : 'PARTIALLY_PAID',
+                patientPayable: Math.max(
+                  0,
+                  roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
+                ),
               },
             });
           }
         }
-      }
+      });
     }
 
     res.json({ success: true });
-  } catch (err) {
+  } catch {
     res.status(500).json({ success: false });
   }
 });
@@ -135,6 +142,30 @@ const ProcessPaymentSchema = z.object({
   referenceNumber: z.string().optional(),
 });
 
+const RefundPaymentSchema = z.object({
+  amount: moneySchema('Refund amount').refine((v) => v > 0, {
+    message: 'Refund amount must be greater than 0',
+  }),
+  refundMethod: z.enum(['CASH', 'CARD', 'UPI', 'BANK_TRANSFER', 'ORIGINAL_METHOD']).default('CASH'),
+  reason: z.string().min(3, 'Refund reason is required'),
+  transactionRef: z.string().optional(),
+});
+
+const CreateAdvanceSchema = z.object({
+  patientId: z.string().min(1, 'Patient ID is required'),
+  amount: moneySchema('Advance amount').refine((v) => v > 0, {
+    message: 'Advance amount must be greater than 0',
+  }),
+  paymentMethod: z.enum(['CASH', 'CARD', 'UPI', 'BANK_TRANSFER']).default('CASH'),
+  transactionRef: z.string().optional(),
+});
+
+const ApplyAdvanceSchema = z.object({
+  amount: moneySchema('Amount').refine((v) => v > 0, {
+    message: 'Amount must be greater than 0',
+  }).optional(),
+});
+
 function generateBillNumber(prefix: string = 'BL'): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = crypto.randomInt(1000, 10000);
@@ -146,6 +177,34 @@ function generateReceiptNumber(): string {
   const rand = crypto.randomInt(1000, 10000);
   return `RCPT-${dateStr}-${rand}`;
 }
+
+async function getOrCreateDefaultChargeMaster(client: any, tenantId: string, code: string, name: string, category: string) {
+  const scopedCode = `${tenantId.slice(0, 8)}:${code}`;
+  let charge = await client.chargeMaster.findFirst({
+    where: { tenantId, code: { in: [code, scopedCode] } },
+  });
+  if (charge) return charge;
+  charge = await client.chargeMaster.findFirst({ where: { tenantId } });
+  if (charge) return charge;
+
+  try {
+    return await client.chargeMaster.create({
+      data: { tenantId, code, name, category, taxRate: 0 },
+    });
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      return client.chargeMaster.create({
+        data: { tenantId, code: scopedCode, name, category, taxRate: 0 },
+      });
+    }
+    throw err;
+  }
+}
+
+const withOutstanding = (bill: any) => ({
+  ...bill,
+  outstandingAmount: roundMoney(Math.max(0, (bill.grossTotal || 0) - (bill.paidAmount || 0))),
+});
 
 // =========================================================================
 // 1. TARIFFS & CHARGE MASTER
@@ -193,35 +252,49 @@ router.post('/tariffs', requirePermission('billing.tariffs.manage'), async (req,
       throw AppError.badRequest('Hospital context is required. You do not have a hospital assigned. Please contact the system administrator to assign a hospital to your account.');
     }
 
-    const { name, code, category = 'CONSULTATION', rate = 100, taxPercent = 0, tariffType = 'GENERAL' } = req.body;
-
-    const chargeCode = `CHG-${code || Date.now()}`;
-    const charge = await req.prismaTenant.chargeMaster.upsert({
-      where: { code: chargeCode },
-      update: { name, category, taxRate: Number(taxPercent) },
-      create: {
-        tenantId,
-        code: chargeCode,
-        name,
-        category,
-        taxRate: Number(taxPercent),
-      },
+    const TariffBodySchema = z.object({
+      name: z.string().min(1, 'Tariff name is required'),
+      code: z.string().optional(),
+      category: z.string().default('CONSULTATION'),
+      rate: moneySchema('Tariff rate').default(100),
+      taxPercent: z.number().min(0).max(100).default(0),
+      tariffType: z.string().default('GENERAL'),
     });
+    const parsed = TariffBodySchema.parse(req.body);
 
-    const tariffCode = code || `TAR-${Date.now()}`;
+    const chargeCode = `CHG-${parsed.code || Date.now()}`;
+    const existingCharge = await req.prismaTenant.chargeMaster.findFirst({
+      where: { tenantId, code: chargeCode },
+    });
+    const charge = existingCharge
+      ? await req.prismaTenant.chargeMaster.update({
+          where: { id: existingCharge.id },
+          data: { name: parsed.name, category: parsed.category, taxRate: parsed.taxPercent },
+        })
+      : await req.prismaTenant.chargeMaster.create({
+          data: {
+            tenantId,
+            code: chargeCode,
+            name: parsed.name,
+            category: parsed.category,
+            taxRate: parsed.taxPercent,
+          },
+        });
+
+    const tariffCode = parsed.code || `TAR-${Date.now()}`;
     const tariff = await req.prismaTenant.tariff.create({
       data: {
         tenantId,
         hospitalId,
-        name,
+        name: parsed.name,
         code: tariffCode,
-        tariffType,
+        tariffType: parsed.tariffType,
         validFrom: new Date(),
         items: {
           create: [
             {
               chargeMasterId: charge.id,
-              price: Number(rate),
+              price: roundMoney(parsed.rate),
               discount: 0,
             },
           ],
@@ -259,28 +332,23 @@ router.get('/charges', requirePermission('billing.tariffs.read'), async (req, re
 // 2. INVOICES & BILLS
 // =========================================================================
 
-// GET /api/v1/billing/bills (List Bills)
-// outstandingAmount is derived (gross - paid). The stored column was never
-// maintained (always 0), which hid the Collect Payment button in the UI.
-const withOutstanding = (bill: any) => ({
-  ...bill,
-  outstandingAmount: Math.max(0, (bill.grossTotal || 0) - (bill.paidAmount || 0)),
-});
-
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const { patientId, status, billType, page = '1', limit = '50' } = req.query;
 
     const where: any = { tenantId };
-    // Ignore literal "undefined"/"null" strings some clients send for unset filters
     const real = (v: any) => v && v !== 'undefined' && v !== 'null';
     if (real(patientId)) where.patientId = String(patientId);
-    if (real(status)) where.status = String(status);
+    if (real(status)) {
+      const s = String(status).toUpperCase();
+      where.status = s === 'FINALIZED' || s === 'INVOICED' ? { in: ['INVOICED', 'FINALIZED'] } : s;
+    }
     if (real(billType)) where.billType = String(billType);
 
-    const take = parseInt(String(limit), 10);
-    const skip = (parseInt(String(page), 10) - 1) * take;
+    const take = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
+    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
+    const skip = (pageNum - 1) * take;
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -302,7 +370,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     res.json({
       success: true,
       data: bills.map(withOutstanding),
-      pagination: { total, page: parseInt(String(page), 10), limit: take },
+      pagination: { total, page: pageNum, limit: take },
     });
   } catch (error) {
     next(error);
@@ -321,7 +389,10 @@ router.get('/bills/:id', requirePermission('billing.bills.read'), async (req, re
           include: { chargeMaster: true },
         },
         payments: {
-          include: { receivedBy: { select: { firstName: true, lastName: true, email: true } } },
+          include: {
+            receivedBy: { select: { firstName: true, lastName: true, email: true } },
+            refunds: true,
+          },
         },
         claims: {
           include: { provider: true, tpa: true },
@@ -363,42 +434,54 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
       hospitalId,
       branchId,
     });
-    const billNumber = generateBillNumber('BL');
 
-    let defaultCharge = await req.prismaTenant.chargeMaster.findFirst({ where: { tenantId } });
-    if (!defaultCharge) {
-      defaultCharge = await req.prismaTenant.chargeMaster.create({
-        data: {
-          tenantId,
-          code: 'GEN-CONSULT',
-          name: 'General Consultation',
-          category: 'CONSULTATION',
-          taxRate: 0,
-        },
+    if (body.tariffId) {
+      const tariff = await req.prismaTenant.tariff.findFirst({
+        where: { id: body.tariffId, tenantId },
+        select: { id: true },
       });
+      if (!tariff) throw AppError.notFound('Tariff not found in your organization');
     }
 
-    const itemsToCreate = (body.items || []).map((i) => {
-      const price = i.unitPrice ?? i.rate ?? 0;
-      const name = i.serviceName || i.description || 'Medical Service';
-      const lineTotal = i.quantity * price - i.discountAmount + i.taxAmount;
-      return {
-        chargeMasterId: i.chargeMasterId || defaultCharge!.id,
-        serviceName: name,
+    const defaultCharge = await getOrCreateDefaultChargeMaster(
+      req.prismaTenant,
+      tenantId,
+      'GEN-CONSULT',
+      'General Consultation',
+      'CONSULTATION'
+    );
+
+    const itemsToCreate: any[] = [];
+    for (const i of body.items || []) {
+      let chargeMasterId = defaultCharge.id;
+      if (i.chargeMasterId) {
+        const cm = await req.prismaTenant.chargeMaster.findFirst({
+          where: { id: i.chargeMasterId, tenantId },
+          select: { id: true },
+        });
+        if (!cm) throw AppError.notFound('ChargeMaster item not found in your organization');
+        chargeMasterId = cm.id;
+      }
+
+      const price = roundMoney(i.unitPrice ?? i.rate ?? 0);
+      const discount = roundMoney(i.discountAmount || 0);
+      const tax = roundMoney(i.taxAmount || 0);
+      const lineTotal = calculateLineTotal(i.quantity, price, discount, tax);
+
+      itemsToCreate.push({
+        chargeMasterId,
+        serviceName: i.serviceName || i.description || 'Medical Service',
         quantity: i.quantity,
         unitPrice: price,
-        discountAmount: i.discountAmount,
-        taxAmount: i.taxAmount,
+        discountAmount: discount,
+        taxAmount: tax,
         lineTotal,
         sourceModule: i.sourceModule || i.category || 'OPD',
         sourceRefId: i.sourceRefId,
-      };
-    });
+      });
+    }
 
-    const subTotal = itemsToCreate.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-    const totalDiscount = itemsToCreate.reduce((sum, item) => sum + item.discountAmount, 0);
-    const totalTax = itemsToCreate.reduce((sum, item) => sum + item.taxAmount, 0);
-    const grossTotal = subTotal - totalDiscount + totalTax;
+    const totals = computeBillTotals(itemsToCreate, 0, 0);
 
     let creatorId = req.user?.userId;
     if (!creatorId) {
@@ -406,18 +489,20 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
       creatorId = u?.id;
     }
 
+    const billNumber = generateBillNumber('BL');
     const bill = await req.prismaTenant.bill.create({
       data: {
         tenantId,
         billNumber,
         billType: body.billType,
         status: 'DRAFT',
-        subTotal,
-        totalDiscount,
-        totalTax,
-        grossTotal,
+        subTotal: totals.subTotal,
+        totalDiscount: totals.totalDiscount,
+        totalTax: totals.totalTax,
+        grossTotal: totals.grossTotal,
         paidAmount: 0,
-        patientPayable: grossTotal,
+        outstandingAmount: totals.grossTotal,
+        patientPayable: totals.grossTotal,
         patient: { connect: { id: body.patientId } },
         hospital: { connect: { id: hospitalId! } },
         branch: { connect: { id: branchId! } },
@@ -440,7 +525,7 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
       data: {
         ...bill,
         totalAmount: bill.grossTotal,
-        balanceAmount: bill.grossTotal - bill.paidAmount,
+        balanceAmount: bill.outstandingAmount,
       },
     });
   } catch (error) {
@@ -452,73 +537,75 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
 router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const bill = await req.prismaTenant.bill.findFirst({
-      where: { tenantId, id: req.params.id },
-      include: { items: true },
-    });
-
-    if (!bill) {
-      throw AppError.notFound('Bill invoice not found');
-    }
-
-    if (bill.status === 'PAID' || bill.status === 'CANCELLED') {
-      throw AppError.badRequest(`Cannot modify bill with status ${bill.status}`);
-    }
-
     const body = AddBillItemSchema.parse(req.body);
 
-    let chargeMasterId = body.chargeMasterId;
-    if (!chargeMasterId) {
-      let defaultCharge = await req.prismaTenant.chargeMaster.findFirst({ where: { tenantId } });
-      if (!defaultCharge) {
-        defaultCharge = await req.prismaTenant.chargeMaster.create({
-          data: {
-            tenantId,
-            code: 'MISC-001',
-            name: 'Miscellaneous Clinical Service',
-            category: 'MISC',
-            taxRate: 0,
-          },
-        });
+    const updatedBill = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { items: true },
+      });
+
+      if (!bill) {
+        throw AppError.notFound('Bill invoice not found');
       }
-      chargeMasterId = defaultCharge.id;
-    }
 
-    const price = body.unitPrice ?? body.rate ?? 0;
-    const name = body.serviceName || body.description || 'Clinical Service';
-    const lineTotal = body.quantity * price - body.discountAmount + body.taxAmount;
+      if (bill.status === 'PAID' || bill.status === 'CANCELLED') {
+        throw AppError.badRequest(`Cannot modify bill with status ${bill.status}`, 'INVALID_STATUS_TRANSITION');
+      }
 
-    const newItem = await req.prismaTenant.billItem.create({
-      data: {
-        billId: bill.id,
-        chargeMasterId,
-        serviceName: name,
-        quantity: body.quantity,
-        unitPrice: price,
-        discountAmount: body.discountAmount,
-        taxAmount: body.taxAmount,
-        lineTotal,
-        sourceModule: body.sourceModule || 'OPD',
-        sourceRefId: body.sourceRefId,
-      },
-    });
+      let chargeMasterId = body.chargeMasterId;
+      if (chargeMasterId) {
+        const cm = await tx.chargeMaster.findFirst({
+          where: { id: chargeMasterId, tenantId },
+          select: { id: true },
+        });
+        if (!cm) throw AppError.notFound('ChargeMaster item not found in your organization');
+      } else {
+        const defaultCharge = await getOrCreateDefaultChargeMaster(
+          tx,
+          tenantId,
+          'MISC-001',
+          'Miscellaneous Clinical Service',
+          'MISC'
+        );
+        chargeMasterId = defaultCharge.id;
+      }
 
-    const allItems = [...bill.items, newItem];
-    const subTotal = allItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
-    const totalDiscount = allItems.reduce((sum, item) => sum + item.discountAmount, 0);
-    const totalTax = allItems.reduce((sum, item) => sum + item.taxAmount, 0);
-    const grossTotal = subTotal - totalDiscount + totalTax;
+      const price = roundMoney(body.unitPrice ?? body.rate ?? 0);
+      const discount = roundMoney(body.discountAmount || 0);
+      const tax = roundMoney(body.taxAmount || 0);
+      const lineTotal = calculateLineTotal(body.quantity, price, discount, tax);
 
-    const updatedBill = await req.prismaTenant.bill.update({
-      where: { id: bill.id },
-      data: {
-        subTotal,
-        totalDiscount,
-        totalTax,
-        grossTotal,
-        patientPayable: Math.max(0, grossTotal - bill.paidAmount - bill.payerExpected),
-      },
-      include: { items: true, patient: true },
+      const newItem = await tx.billItem.create({
+        data: {
+          billId: bill.id,
+          chargeMasterId,
+          serviceName: body.serviceName || body.description || 'Clinical Service',
+          quantity: body.quantity,
+          unitPrice: price,
+          discountAmount: discount,
+          taxAmount: tax,
+          lineTotal,
+          sourceModule: body.sourceModule || 'OPD',
+          sourceRefId: body.sourceRefId,
+        },
+      });
+
+      const allItems = [...bill.items, newItem];
+      const totals = computeBillTotals(allItems, bill.paidAmount || 0, bill.payerExpected || 0);
+
+      return tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          subTotal: totals.subTotal,
+          totalDiscount: totals.totalDiscount,
+          totalTax: totals.totalTax,
+          grossTotal: totals.grossTotal,
+          outstandingAmount: totals.outstandingAmount,
+          patientPayable: totals.patientPayable,
+        },
+        include: { items: true, patient: true },
+      });
     });
 
     res.json({
@@ -527,7 +614,7 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
       data: {
         ...updatedBill,
         totalAmount: updatedBill.grossTotal,
-        balanceAmount: updatedBill.grossTotal - updatedBill.paidAmount,
+        balanceAmount: updatedBill.outstandingAmount,
       },
     });
   } catch (error) {
@@ -539,31 +626,51 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
 router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const bill = await req.prismaTenant.bill.findFirst({
-      where: { tenantId, id: req.params.id },
-      include: { items: true },
-    });
 
-    if (!bill) {
-      throw AppError.notFound('Bill invoice not found');
-    }
+    const updatedBill = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { items: true },
+      });
 
-    if (bill.items.length === 0) {
-      throw AppError.badRequest('Cannot finalize a bill with 0 items');
-    }
+      if (!bill) {
+        throw AppError.notFound('Bill invoice not found');
+      }
 
-    const invoiceNumber = bill.billNumber.startsWith('INV-')
-      ? bill.billNumber
-      : generateBillNumber('INV');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot finalize a cancelled bill', 'INVALID_STATUS_TRANSITION');
+      }
 
-    const updatedBill = await req.prismaTenant.bill.update({
-      where: { id: bill.id },
-      data: {
-        billNumber: invoiceNumber,
-        status: bill.paidAmount >= bill.grossTotal ? 'PAID' : 'INVOICED',
-        outstandingAmount: Math.max(0, bill.grossTotal - bill.paidAmount),
-      },
-      include: { items: true, patient: true },
+      if (bill.items.length === 0) {
+        throw AppError.badRequest('Cannot finalize a bill with 0 items');
+      }
+
+      const totals = computeBillTotals(bill.items, bill.paidAmount || 0, bill.payerExpected || 0);
+      const invoiceNumber = bill.billNumber.startsWith('INV-')
+        ? bill.billNumber
+        : generateBillNumber('INV');
+
+      const nextStatus =
+        totals.outstandingAmount <= 0.009
+          ? 'PAID'
+          : (bill.paidAmount || 0) > 0
+          ? 'PARTIALLY_PAID'
+          : 'INVOICED';
+
+      return tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          billNumber: invoiceNumber,
+          status: nextStatus,
+          subTotal: totals.subTotal,
+          totalDiscount: totals.totalDiscount,
+          totalTax: totals.totalTax,
+          grossTotal: totals.grossTotal,
+          outstandingAmount: totals.outstandingAmount,
+          patientPayable: totals.patientPayable,
+        },
+        include: { items: true, patient: true },
+      });
     });
 
     res.json({
@@ -572,7 +679,7 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
       data: {
         ...updatedBill,
         totalAmount: updatedBill.grossTotal,
-        balanceAmount: updatedBill.grossTotal - updatedBill.paidAmount,
+        balanceAmount: updatedBill.outstandingAmount,
       },
     });
   } catch (error) {
@@ -580,77 +687,604 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
   }
 });
 
+// POST /api/v1/billing/bills/:id/cancel
+router.post('/bills/:id/cancel', requirePermission('billing.bills.edit'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { reason } = z.object({ reason: z.string().min(3).optional() }).parse(req.body || {});
+
+    const cancelledBill = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Bill is already cancelled', 'INVALID_STATUS_TRANSITION');
+      }
+      if ((bill.paidAmount || 0) > 0) {
+        throw AppError.badRequest(
+          'Cannot cancel a bill with active payments. Issue a refund first.',
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const updated = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          status: 'CANCELLED',
+          outstandingAmount: 0,
+          patientPayable: 0,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'BILL_CANCELLED',
+          entity: 'Bill',
+          entityId: bill.id,
+          before: { status: bill.status, grossTotal: bill.grossTotal },
+          after: { status: 'CANCELLED', reason: reason || 'Cancelled by billing clerk' },
+        },
+      });
+
+      return updated;
+    });
+
+    res.json({ success: true, message: 'Bill cancelled', data: cancelledBill });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // =========================================================================
-// 3. PAYMENTS & COLLECTIONS
+// 3. PAYMENTS, REFUNDS, ADVANCES & CLEARANCE
 // =========================================================================
 
-// POST /api/v1/billing/bills/:id/payments (Process Payment)
+// POST /api/v1/billing/bills/:id/payments (Process Payment — Transactional, Rounded, Idempotent)
 router.post('/bills/:id/payments', requirePermission('billing.payments.create'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
+    const body = ProcessPaymentSchema.parse(req.body);
+    const idempotencyKey = (req.headers['idempotency-key'] as string | undefined)?.trim();
 
-    const bill = await req.prismaTenant.bill.findFirst({
-      where: { tenantId, id: req.params.id },
-      include: { patient: true },
+    const mode = (body.paymentMode || body.paymentMethod || 'CASH').toUpperCase();
+    const ref = (body.referenceNumber || body.transactionRef || '').trim();
+    const payAmount = roundMoney(body.amount);
+
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { items: true, patient: true },
+      });
+
+      if (!bill) {
+        throw AppError.notFound('Bill invoice not found');
+      }
+
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot collect payment for a cancelled bill', 'INVALID_STATUS_TRANSITION');
+      }
+
+      // Check idempotency key replay
+      if (idempotencyKey) {
+        const existingLog = await tx.auditLog.findFirst({
+          where: {
+            tenantId,
+            action: 'PAYMENT_IDEMPOTENCY',
+            entity: 'BillPayment',
+            entityId: `${bill.id}:${idempotencyKey}`,
+          },
+        });
+        if (existingLog && (existingLog.after as any)?.paymentId) {
+          const replayPayment = await tx.payment.findFirst({
+            where: { id: (existingLog.after as any).paymentId, tenantId },
+            include: { receivedBy: { select: { firstName: true, lastName: true } } },
+          });
+          if (replayPayment) {
+            return {
+              payment: replayPayment,
+              bill: {
+                ...bill,
+                totalAmount: bill.grossTotal,
+                balanceAmount: Math.max(0, roundMoney(bill.grossTotal - bill.paidAmount)),
+              },
+              idempotentReplay: true,
+            };
+          }
+        }
+      }
+
+      // Guard against duplicate transaction reference on the same bill
+      if (ref) {
+        const dupPayment = await tx.payment.findFirst({
+          where: {
+            tenantId,
+            billId: bill.id,
+            transactionRef: ref,
+            status: 'SUCCESS',
+          },
+        });
+        if (dupPayment) {
+          throw AppError.conflict(
+            `Duplicate payment detected: transaction reference "${ref}" was already recorded for this bill.`,
+            'DUPLICATE_PAYMENT'
+          );
+        }
+      }
+
+      const currentOutstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
+      if (bill.status === 'PAID' || currentOutstanding <= 0.009) {
+        throw AppError.badRequest('Bill is already fully paid', 'BILL_ALREADY_PAID');
+      }
+
+      if (payAmount > roundMoney(currentOutstanding + 0.01)) {
+        throw AppError.badRequest(
+          `Payment amount (${payAmount.toFixed(2)}) exceeds outstanding balance (${currentOutstanding.toFixed(2)})`,
+          'OVERPAYMENT_NOT_ALLOWED'
+        );
+      }
+
+      const receiptNumber = generateReceiptNumber();
+      const payment = await tx.payment.create({
+        data: {
+          tenantId,
+          billId: bill.id,
+          patientId: bill.patientId,
+          receiptNumber,
+          paymentMethod: mode,
+          amount: payAmount,
+          transactionRef: ref,
+          status: 'SUCCESS',
+          paymentType: 'BILL_PAYMENT',
+          receivedById: userId,
+        },
+        include: {
+          receivedBy: { select: { firstName: true, lastName: true } },
+        },
+      });
+
+      const newPaidAmount = roundMoney((bill.paidAmount || 0) + payAmount);
+      const rawBalance = roundMoney(bill.grossTotal - newPaidAmount);
+      const newBalance = rawBalance <= 0.009 ? 0 : rawBalance;
+      const newStatus = newBalance === 0 ? 'PAID' : 'PARTIALLY_PAID';
+      const newPatientPayable = Math.max(
+        0,
+        roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
+      );
+
+      const updatedBill = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          paidAmount: newPaidAmount,
+          outstandingAmount: newBalance,
+          status: newStatus,
+          patientPayable: newPatientPayable,
+        },
+        include: { items: true, patient: true },
+      });
+
+      if (idempotencyKey) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'PAYMENT_IDEMPOTENCY',
+            entity: 'BillPayment',
+            entityId: `${bill.id}:${idempotencyKey}`,
+            after: { paymentId: payment.id, amount: payAmount },
+          },
+        });
+      }
+
+      return {
+        payment,
+        bill: {
+          ...updatedBill,
+          totalAmount: updatedBill.grossTotal,
+          balanceAmount: newBalance,
+        },
+        idempotentReplay: false,
+      };
     });
 
-    if (!bill) {
-      throw AppError.notFound('Bill invoice not found');
+    res.status(outcome.idempotentReplay ? 200 : 201).json({
+      success: true,
+      message: outcome.idempotentReplay
+        ? 'Payment already recorded (idempotent replay)'
+        : 'Payment processed successfully',
+      data: {
+        payment: outcome.payment,
+        bill: outcome.bill,
+        ...(outcome.idempotentReplay ? { idempotentReplay: true } : {}),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/payments/:id/refund (Issue Payment Refund / Reversal)
+router.post('/payments/:id/refund', requirePermission('billing.payments.create'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = RefundPaymentSchema.parse(req.body);
+    const refundAmount = roundMoney(body.amount);
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const payment = await tx.payment.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { refunds: true, bill: true },
+      });
+
+      if (!payment) {
+        throw AppError.notFound('Payment record not found');
+      }
+
+      if (payment.status !== 'SUCCESS' && payment.status !== 'PARTIALLY_REFUNDED') {
+        throw AppError.badRequest(
+          `Cannot refund payment with status ${payment.status}`,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const alreadyRefunded = roundMoney(
+        (payment.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0)
+      );
+      const refundableRemaining = roundMoney(payment.amount - alreadyRefunded);
+
+      if (refundAmount > refundableRemaining + 0.001) {
+        throw AppError.badRequest(
+          `Refund amount (${refundAmount.toFixed(2)}) exceeds refundable balance (${refundableRemaining.toFixed(2)})`,
+          'REFUND_EXCEEDS_PAYMENT'
+        );
+      }
+
+      const refundMethod =
+        body.refundMethod === 'ORIGINAL_METHOD' ? payment.paymentMethod : body.refundMethod;
+
+      const refund = await tx.refund.create({
+        data: {
+          tenantId,
+          paymentId: payment.id,
+          amount: refundAmount,
+          reason: body.reason,
+          refundMethod,
+          transactionRef: body.transactionRef || `RFND-${Date.now().toString().slice(-6)}`,
+          status: 'COMPLETED',
+          refundedById: userId,
+        },
+        include: {
+          refundedBy: { select: { firstName: true, lastName: true } },
+        },
+      });
+
+      const totalRefundedAfter = roundMoney(alreadyRefunded + refundAmount);
+      const nextPaymentStatus =
+        totalRefundedAfter >= roundMoney(payment.amount) - 0.009
+          ? 'REFUNDED'
+          : 'PARTIALLY_REFUNDED';
+
+      const updatedPayment = await tx.payment.update({
+        where: { id: payment.id },
+        data: { status: nextPaymentStatus },
+      });
+
+      let updatedBill: any = null;
+      if (payment.billId && payment.bill && payment.paymentType !== 'ADVANCE') {
+        const newPaid = Math.max(0, roundMoney((payment.bill.paidAmount || 0) - refundAmount));
+        const newBalance = Math.max(0, roundMoney(payment.bill.grossTotal - newPaid));
+        const nextBillStatus =
+          payment.bill.status === 'CANCELLED'
+            ? 'CANCELLED'
+            : newBalance <= 0.009
+            ? 'PAID'
+            : newPaid > 0
+            ? 'PARTIALLY_PAID'
+            : 'INVOICED';
+
+        updatedBill = await tx.bill.update({
+          where: { id: payment.billId },
+          data: {
+            paidAmount: newPaid,
+            outstandingAmount: newBalance,
+            status: nextBillStatus,
+            patientPayable: Math.max(
+              0,
+              roundMoney(payment.bill.grossTotal - newPaid - (payment.bill.payerExpected || 0))
+            ),
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYMENT_REFUNDED',
+          entity: 'Refund',
+          entityId: refund.id,
+          after: {
+            paymentId: payment.id,
+            billId: payment.billId,
+            amount: refundAmount,
+            reason: body.reason,
+          },
+        },
+      });
+
+      return { refund, payment: updatedPayment, bill: updatedBill };
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Refund processed successfully',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/refunds (List Refunds)
+router.get('/refunds', requirePermission('billing.payments.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const refunds = await req.prismaTenant.refund.findMany({
+      where: { tenantId },
+      include: {
+        payment: {
+          select: {
+            id: true,
+            receiptNumber: true,
+            paymentMethod: true,
+            billId: true,
+            patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+          },
+        },
+        refundedBy: { select: { firstName: true, lastName: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    res.json({ success: true, data: refunds });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/advances (Patient Advance Deposits & Remaining Balance)
+router.get('/advances', requirePermission('billing.payments.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const patientId = req.query.patientId ? String(req.query.patientId) : undefined;
+
+    const advances = await req.prismaTenant.payment.findMany({
+      where: {
+        tenantId,
+        paymentType: 'ADVANCE',
+        ...(patientId ? { patientId } : {}),
+      },
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        refunds: true,
+        receivedBy: { select: { firstName: true, lastName: true } },
+      },
+      orderBy: { paymentDate: 'desc' },
+    });
+
+    const applications = await req.prismaTenant.payment.findMany({
+      where: {
+        tenantId,
+        paymentType: 'ADVANCE_APPLICATION',
+        status: 'SUCCESS',
+        ...(patientId ? { patientId } : {}),
+      },
+      select: { patientId: true, amount: true },
+    });
+
+    const appliedByPatient = new Map<string, number>();
+    for (const app of applications) {
+      appliedByPatient.set(
+        app.patientId,
+        roundMoney((appliedByPatient.get(app.patientId) || 0) + app.amount)
+      );
     }
 
-    const body = ProcessPaymentSchema.parse(req.body);
-    const receiptNumber = generateReceiptNumber();
-    const mode = (body.paymentMode || body.paymentMethod || 'CASH').toUpperCase();
-    const ref = body.referenceNumber || body.transactionRef || '';
+    const totalDepositsByPatient = new Map<string, number>();
+    for (const adv of advances) {
+      const refunded = (adv.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0);
+      const net = Math.max(0, roundMoney(adv.amount - refunded));
+      totalDepositsByPatient.set(
+        adv.patientId,
+        roundMoney((totalDepositsByPatient.get(adv.patientId) || 0) + net)
+      );
+    }
 
+    const patientBalances: Record<string, number> = {};
+    for (const [pid, dep] of totalDepositsByPatient.entries()) {
+      patientBalances[pid] = Math.max(0, roundMoney(dep - (appliedByPatient.get(pid) || 0)));
+    }
+
+    res.json({
+      success: true,
+      data: advances,
+      meta: { patientBalances },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/advances (Collect Patient Advance Deposit)
+router.post('/advances', requirePermission('billing.payments.create'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreateAdvanceSchema.parse(req.body);
+
+    await assertTenantOwnership(tenantId, { patientId: body.patientId });
+
+    const amount = roundMoney(body.amount);
     const payment = await req.prismaTenant.payment.create({
       data: {
         tenantId,
-        billId: bill.id,
-        patientId: bill.patientId,
-        receiptNumber,
-        paymentMethod: mode,
-        amount: body.amount,
-        transactionRef: ref,
+        billId: null,
+        patientId: body.patientId,
+        receiptNumber: generateReceiptNumber(),
+        paymentMethod: body.paymentMethod,
+        amount,
+        transactionRef: body.transactionRef || '',
         status: 'SUCCESS',
-        paymentType: 'BILL_PAYMENT',
+        paymentType: 'ADVANCE',
         receivedById: userId,
       },
       include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
         receivedBy: { select: { firstName: true, lastName: true } },
       },
     });
 
-    const newPaidAmount = bill.paidAmount + body.amount;
-    const newBalance = Math.max(0, bill.grossTotal - newPaidAmount);
-    const newStatus = newBalance <= 0 ? 'PAID' : 'PARTIALLY_PAID';
-
-    const updatedBill = await req.prismaTenant.bill.update({
-      where: { id: bill.id },
-      data: {
-        paidAmount: newPaidAmount,
-        outstandingAmount: newBalance,
-        status: newStatus,
-        patientPayable: Math.max(0, bill.patientPayable - body.amount),
-      },
-      include: { items: true, patient: true },
+    res.status(201).json({
+      success: true,
+      message: 'Patient advance deposit recorded successfully',
+      data: payment,
     });
+  } catch (error) {
+    next(error);
+  }
+});
 
-    const billResponse = {
-      ...updatedBill,
-      totalAmount: updatedBill.grossTotal,
-      balanceAmount: newBalance,
-    };
+// POST /api/v1/billing/bills/:id/apply-advance (Apply Patient Advance Balance to Bill)
+router.post('/bills/:id/apply-advance', requirePermission('billing.payments.create'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = ApplyAdvanceSchema.parse(req.body || {});
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { items: true, patient: true },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED' || bill.status === 'PAID') {
+        throw AppError.badRequest(`Cannot apply advance to bill with status ${bill.status}`);
+      }
+
+      const outstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
+      if (outstanding <= 0.009) {
+        throw AppError.badRequest('Bill has no outstanding balance');
+      }
+
+      const advances = await tx.payment.findMany({
+        where: { tenantId, patientId: bill.patientId, paymentType: 'ADVANCE' },
+        include: { refunds: true },
+      });
+      const totalDeposited = roundMoney(
+        advances.reduce((sum: number, a: any) => {
+          const refunded = (a.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0);
+          return sum + Math.max(0, a.amount - refunded);
+        }, 0)
+      );
+
+      const appliedRows = await tx.payment.findMany({
+        where: {
+          tenantId,
+          patientId: bill.patientId,
+          paymentType: 'ADVANCE_APPLICATION',
+          status: 'SUCCESS',
+        },
+        select: { amount: true },
+      });
+      const totalApplied = roundMoney(appliedRows.reduce((s: number, a: any) => s + a.amount, 0));
+      const availableAdvance = Math.max(0, roundMoney(totalDeposited - totalApplied));
+
+      if (availableAdvance <= 0.009) {
+        throw AppError.badRequest('Patient has no available advance balance', 'INSUFFICIENT_ADVANCE');
+      }
+
+      const applyAmount = body.amount
+        ? roundMoney(body.amount)
+        : roundMoney(Math.min(availableAdvance, outstanding));
+
+      if (applyAmount > availableAdvance + 0.001) {
+        throw AppError.badRequest(
+          `Requested advance (${applyAmount.toFixed(2)}) exceeds available balance (${availableAdvance.toFixed(2)})`,
+          'INSUFFICIENT_ADVANCE'
+        );
+      }
+      if (applyAmount > outstanding + 0.001) {
+        throw AppError.badRequest(
+          `Requested advance (${applyAmount.toFixed(2)}) exceeds bill balance (${outstanding.toFixed(2)})`,
+          'OVERPAYMENT_NOT_ALLOWED'
+        );
+      }
+
+      const payment = await tx.payment.create({
+        data: {
+          tenantId,
+          billId: bill.id,
+          patientId: bill.patientId,
+          receiptNumber: generateReceiptNumber(),
+          paymentMethod: 'ADVANCE',
+          amount: applyAmount,
+          transactionRef: `ADV-APPLY-${Date.now().toString().slice(-6)}`,
+          status: 'SUCCESS',
+          paymentType: 'ADVANCE_APPLICATION',
+          receivedById: userId,
+        },
+      });
+
+      const newPaid = roundMoney((bill.paidAmount || 0) + applyAmount);
+      const rawBal = roundMoney(bill.grossTotal - newPaid);
+      const newBalance = rawBal <= 0.009 ? 0 : rawBal;
+      const newStatus = newBalance === 0 ? 'PAID' : 'PARTIALLY_PAID';
+
+      const updatedBill = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          paidAmount: newPaid,
+          outstandingAmount: newBalance,
+          status: newStatus,
+          patientPayable: Math.max(
+            0,
+            roundMoney(bill.grossTotal - newPaid - (bill.payerExpected || 0))
+          ),
+        },
+        include: { items: true, patient: true },
+      });
+
+      return {
+        payment,
+        bill: { ...updatedBill, totalAmount: updatedBill.grossTotal, balanceAmount: newBalance },
+        remainingAdvance: roundMoney(availableAdvance - applyAmount),
+      };
+    });
 
     res.status(201).json({
       success: true,
-      message: 'Payment processed successfully',
-      data: {
-        payment,
-        bill: billResponse,
-      },
+      message: 'Advance applied to bill successfully',
+      data: result,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/clearance/admission/:admissionId (IPD Discharge Billing Dependency)
+router.get('/clearance/admission/:admissionId', requirePermission('billing.bills.read'), async (req, res, next) => {
+  try {
+    const clearance = await getAdmissionBillingClearance(
+      req.prismaTenant,
+      req.tenantId!,
+      req.params.admissionId
+    );
+    res.json({ success: true, data: clearance });
   } catch (error) {
     next(error);
   }
@@ -677,14 +1311,17 @@ router.post('/bills/:id/pay-online', requirePermission('billing.payments.create'
     if (!bill) {
       throw AppError.notFound('Bill invoice not found');
     }
+    if (bill.status === 'CANCELLED') {
+      throw AppError.badRequest('Cannot pay a cancelled bill');
+    }
 
-    const balance = Math.max(0, bill.grossTotal - bill.paidAmount);
-    if (balance <= 0) {
+    const balance = Math.max(0, roundMoney(bill.grossTotal - bill.paidAmount));
+    if (balance <= 0.009) {
       return next(AppError.badRequest('Bill is already fully paid'));
     }
 
     const body = PayOnlineSchema.parse(req.body || {});
-    const amount = body.amount && body.amount <= balance ? body.amount : balance;
+    const amount = body.amount && body.amount <= balance ? roundMoney(body.amount) : balance;
 
     const gateway = getPaymentGateway();
     const order = await gateway.createOrder({
@@ -751,43 +1388,56 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
       return next(AppError.badRequest('Payment signature verification failed'));
     }
 
-    const payment = await req.prismaTenant.payment.findFirst({
-      where: { tenantId, billId: req.params.id, transactionRef: body.orderId },
-    });
-    if (!payment) {
-      return next(AppError.notFound('Pending online payment not found for this order'));
-    }
-    if (payment.status === 'SUCCESS') {
-      return res.json({ success: true, data: { payment, alreadyProcessed: true } });
-    }
-
-    const updatedPayment = await req.prismaTenant.payment.update({
-      where: { id: payment.id },
-      data: { status: 'SUCCESS', transactionRef: body.paymentId },
-    });
-
-    const bill = await req.prismaTenant.bill.findFirst({
-      where: { tenantId, id: req.params.id },
-    });
-
-    let updatedBill: any = bill;
-    if (bill) {
-      const newPaidAmount = bill.paidAmount + payment.amount;
-      const newBalance = Math.max(0, bill.grossTotal - newPaidAmount);
-      updatedBill = await req.prismaTenant.bill.update({
-        where: { id: bill.id },
-        data: {
-          paidAmount: newPaidAmount,
-          status: newBalance <= 0 ? 'PAID' : 'PARTIALLY_PAID',
-          patientPayable: Math.max(0, bill.patientPayable - payment.amount),
-        },
-        include: { items: true, patient: true },
+    const settled = await req.prismaTenant.$transaction(async (tx: any) => {
+      const payment = await tx.payment.findFirst({
+        where: { tenantId, billId: req.params.id, transactionRef: body.orderId },
       });
-    }
+      if (!payment) {
+        throw AppError.notFound('Pending online payment not found for this order');
+      }
+      if (payment.status === 'SUCCESS') {
+        const existingBill = await tx.bill.findFirst({
+          where: { tenantId, id: req.params.id },
+          include: { items: true, patient: true },
+        });
+        return { payment, bill: existingBill, alreadyProcessed: true };
+      }
+
+      const updatedPayment = await tx.payment.update({
+        where: { id: payment.id },
+        data: { status: 'SUCCESS', transactionRef: body.paymentId },
+      });
+
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+      });
+
+      let updatedBill: any = bill;
+      if (bill) {
+        const newPaidAmount = roundMoney(bill.paidAmount + payment.amount);
+        const rawBal = roundMoney(bill.grossTotal - newPaidAmount);
+        const newBalance = rawBal <= 0.009 ? 0 : rawBal;
+        updatedBill = await tx.bill.update({
+          where: { id: bill.id },
+          data: {
+            paidAmount: newPaidAmount,
+            outstandingAmount: newBalance,
+            status: newBalance === 0 ? 'PAID' : 'PARTIALLY_PAID',
+            patientPayable: Math.max(
+              0,
+              roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
+            ),
+          },
+          include: { items: true, patient: true },
+        });
+      }
+
+      return { payment: updatedPayment, bill: updatedBill, alreadyProcessed: false };
+    });
 
     res.json({
       success: true,
-      data: { payment: updatedPayment, bill: updatedBill },
+      data: settled,
     });
   } catch (error) {
     next(error);
@@ -804,6 +1454,7 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
         patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
         bill: { select: { id: true, billNumber: true, grossTotal: true } },
         receivedBy: { select: { firstName: true, lastName: true } },
+        refunds: true,
       },
       orderBy: { paymentDate: 'desc' },
       take: 50,
@@ -816,20 +1467,86 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
 });
 
 // =========================================================================
-// 4. CASHIER SHIFTS
+// 4. CASHIER SHIFTS (PERSISTENT & RECONCILED)
 // =========================================================================
+
+// GET /api/v1/billing/cashier/shifts/current
+router.get('/cashier/shifts/current', requirePermission('billing.cashier'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const key = `cashier_shift_${userId}`;
+
+    const setting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+    if (!setting) {
+      return res.json({ success: true, data: null });
+    }
+    const shift = JSON.parse(setting.value);
+    if (shift.status === 'OPEN') {
+      const openedAt = new Date(shift.openedAt);
+      const payments = await req.prismaTenant.payment.findMany({
+        where: {
+          tenantId,
+          receivedById: userId,
+          paymentDate: { gte: openedAt },
+          status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+        },
+        select: { amount: true, paymentMethod: true },
+      });
+      const refunds = await req.prismaTenant.refund.findMany({
+        where: { tenantId, refundedById: userId, createdAt: { gte: openedAt } },
+        select: { amount: true, refundMethod: true },
+      });
+      const totalCollections = roundMoney(
+        payments.reduce((s: number, p: any) => s + (p.amount || 0), 0)
+      );
+      const totalRefunds = roundMoney(
+        refunds.reduce((s: number, r: any) => s + (r.amount || 0), 0)
+      );
+      shift.totalCollections = totalCollections;
+      shift.totalRefunds = totalRefunds;
+    }
+    res.json({ success: true, data: shift });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // POST /api/v1/billing/cashier/shifts/open
 router.post('/cashier/shifts/open', requirePermission('billing.cashier'), async (req, res, next) => {
   try {
-    const { openingBalance = 0 } = req.body;
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { openingBalance = 0 } = z
+      .object({ openingBalance: moneySchema('Opening balance').default(0) })
+      .parse(req.body || {});
+
     const shift = {
       id: `SHIFT-${Date.now()}`,
+      userId,
       status: 'OPEN',
-      openedAt: new Date(),
-      openingBalance: Number(openingBalance),
+      openedAt: new Date().toISOString(),
+      openingBalance: roundMoney(Number(openingBalance)),
       totalCollections: 0,
     };
+
+    const key = `cashier_shift_${userId}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({
+        where: { id: existing.id },
+        data: { value: JSON.stringify(shift) },
+      });
+    } else {
+      await req.prismaTenant.systemSetting.create({
+        data: { tenantId, key, value: JSON.stringify(shift) },
+      });
+    }
+
     res.json({ success: true, message: 'Cashier shift opened', data: shift });
   } catch (error) {
     next(error);
@@ -839,15 +1556,87 @@ router.post('/cashier/shifts/open', requirePermission('billing.cashier'), async 
 // POST /api/v1/billing/cashier/shifts/close
 router.post('/cashier/shifts/close', requirePermission('billing.cashier'), async (req, res, next) => {
   try {
-    const { closingBalance = 0, notes } = req.body;
-    const shift = {
-      id: `SHIFT-${Date.now()}`,
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { closingBalance = 0, notes } = z
+      .object({
+        closingBalance: moneySchema('Closing balance').default(0),
+        notes: z.string().optional(),
+      })
+      .parse(req.body || {});
+
+    const key = `cashier_shift_${userId}`;
+    const setting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+    const openShift = setting ? JSON.parse(setting.value) : null;
+    const openedAt = openShift?.openedAt ? new Date(openShift.openedAt) : new Date(Date.now() - 24 * 3600 * 1000);
+    const openingBalance = roundMoney(Number(openShift?.openingBalance || 0));
+
+    const payments = await req.prismaTenant.payment.findMany({
+      where: {
+        tenantId,
+        receivedById: userId,
+        paymentDate: { gte: openedAt },
+        status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+      },
+      select: { amount: true, paymentMethod: true },
+    });
+    const refunds = await req.prismaTenant.refund.findMany({
+      where: { tenantId, refundedById: userId, createdAt: { gte: openedAt } },
+      select: { amount: true, refundMethod: true },
+    });
+
+    const cashCollections = roundMoney(
+      payments.filter((p: any) => p.paymentMethod === 'CASH').reduce((s: number, p: any) => s + p.amount, 0)
+    );
+    const nonCashCollections = roundMoney(
+      payments.filter((p: any) => p.paymentMethod !== 'CASH').reduce((s: number, p: any) => s + p.amount, 0)
+    );
+    const cashRefunds = roundMoney(
+      refunds.filter((r: any) => r.refundMethod === 'CASH').reduce((s: number, r: any) => s + r.amount, 0)
+    );
+    const totalCollections = roundMoney(cashCollections + nonCashCollections);
+    const expectedClosingCash = roundMoney(openingBalance + cashCollections - cashRefunds);
+    const declaredClosing = roundMoney(Number(closingBalance));
+    const variance = roundMoney(declaredClosing - expectedClosingCash);
+
+    const closedShift = {
+      id: openShift?.id || `SHIFT-${Date.now()}`,
+      userId,
       status: 'CLOSED',
-      closedAt: new Date(),
-      closingBalance: Number(closingBalance),
+      openedAt: openedAt.toISOString(),
+      closedAt: new Date().toISOString(),
+      openingBalance,
+      cashCollections,
+      nonCashCollections,
+      totalCollections,
+      cashRefunds,
+      expectedClosingCash,
+      closingBalance: declaredClosing,
+      variance,
       notes: notes || 'Cashier shift closed successfully',
     };
-    res.json({ success: true, message: 'Cashier shift closed', data: shift });
+
+    if (setting) {
+      await req.prismaTenant.systemSetting.update({
+        where: { id: setting.id },
+        data: { value: JSON.stringify(closedShift) },
+      });
+    }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'CASHIER_SHIFT_CLOSED',
+        entity: 'CashierShift',
+        entityId: closedShift.id,
+        after: closedShift,
+      },
+    });
+
+    res.json({ success: true, message: 'Cashier shift closed', data: closedShift });
   } catch (error) {
     next(error);
   }
@@ -875,7 +1664,7 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
       throw AppError.notFound('Bill invoice not found');
     }
 
-    const pdfBuffer = await pdfService.generateInvoicePdf(bill);
+    const pdfBuffer = await pdfService.generateInvoicePdf(withOutstanding(bill));
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Invoice-${bill.billNumber}.pdf"`);

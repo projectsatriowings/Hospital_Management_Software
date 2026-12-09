@@ -595,7 +595,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
     // 4. Critical alerts badge: aggregate unacknowledged critical panic lab results + active alerts
     let criticalAlertsCount: number | null = null;
     try {
-      criticalAlertsCount = getUnacknowledgedCriticalAlertsCount();
+      criticalAlertsCount = await getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant);
     } catch (err: any) {
       console.error('Failed to count critical alerts badge:', err.message);
       criticalAlertsCount = 0;
