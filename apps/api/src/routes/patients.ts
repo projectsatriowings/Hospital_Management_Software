@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
+import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
@@ -541,56 +542,67 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
       req.prismaTenant.patient.findFirst({ where: { id: targetPatientId } }),
     ]);
 
-    if (!source) throw AppError.notFound(`Source patient "\${sourcePatientId}" not found`);
-    if (!target) throw AppError.notFound(`Target patient "\${targetPatientId}" not found`);
+    if (!source) throw AppError.notFound(`Source patient "${sourcePatientId}" not found`);
+    if (!target) throw AppError.notFound(`Target patient "${targetPatientId}" not found`);
     if (source.mergedIntoPatientId) throw AppError.badRequest('Source patient is already merged');
+    if (target.mergedIntoPatientId) throw AppError.badRequest('Target patient is already merged into another record');
 
-    // Move clinical records to target
-    await req.prismaTenant.encounter.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
+    const updatedSource = await req.prismaTenant.$transaction(async (tx: any) => {
+      await tx.encounter.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.appointment.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.prescription.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.admission.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientAllergy.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientAlert.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientDocument.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
 
-    await req.prismaTenant.appointment.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    await req.prismaTenant.patientAllergy.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    await req.prismaTenant.patientAlert.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    // Mark source patient merged
-    const updatedSource = await req.prismaTenant.patient.update({
-      where: { id: source.id },
-      data: {
-        mergedIntoPatientId: target.id,
-        mergedAt: new Date(),
-        status: 'MERGED',
-      },
-    });
-
-    // Create Audit Log
-    await req.prismaTenant.auditLog.create({
-      data: {
-        userId: req.user?.userId,
-        action: 'PATIENT_MERGE',
-        entity: 'Patient',
-        entityId: target.id,
-        after: {
-          sourcePatientId: source.id,
-          sourceMrn: source.mrn,
-          targetPatientId: target.id,
-          targetMrn: target.mrn,
-          reason,
+      const merged = await tx.patient.update({
+        where: { id: source.id },
+        data: {
+          mergedIntoPatientId: target.id,
+          mergedAt: new Date(),
+          status: 'MERGED',
         },
-      },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: req.user?.userId,
+          action: 'PATIENT_MERGE',
+          entity: 'Patient',
+          entityId: target.id,
+          after: {
+            sourcePatientId: source.id,
+            sourceMrn: source.mrn,
+            targetPatientId: target.id,
+            targetMrn: target.mrn,
+            reason,
+          },
+        },
+      });
+
+      return merged;
     });
 
     res.json({
