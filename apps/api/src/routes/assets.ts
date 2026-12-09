@@ -278,4 +278,91 @@ router.patch(['/tasks/:id/complete', '/maintenance/:id/complete'], requirePermis
   }
 });
 
+// POST /api/v1/assets/:id/transfer (Transfer Asset Location / Custodian)
+router.post(['/:id/transfer', '/assets/:id/transfer'], requirePermission('assets.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { locationId, assignedToId, reason } = req.body;
+
+    const asset = await req.prismaTenant.asset.findFirst({ where: { id: req.params.id, tenantId } });
+    if (!asset) throw AppError.notFound('Asset not found');
+    if (asset.status === 'DISPOSED') {
+      throw AppError.badRequest('Cannot transfer a disposed asset', 'ASSET_DISPOSED');
+    }
+
+    if (assignedToId) {
+      const emp = await req.prismaTenant.employee.findFirst({ where: { id: assignedToId, tenantId } });
+      if (!emp) throw AppError.notFound('Target employee not found');
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const a = await tx.asset.update({
+        where: { id: asset.id },
+        data: {
+          ...(locationId !== undefined ? { locationId: locationId || null } : {}),
+          ...(assignedToId !== undefined ? { assignedToId: assignedToId || null } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'ASSET_TRANSFERRED',
+          entity: 'Asset',
+          entityId: asset.id,
+          before: { locationId: asset.locationId, assignedToId: asset.assignedToId },
+          after: { locationId: a.locationId, assignedToId: a.assignedToId, reason: reason || null },
+        },
+      });
+      return a;
+    });
+
+    res.json({ success: true, message: 'Asset transferred successfully', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/assets/:id/dispose (Dispose Fixed Asset with Audit Log)
+router.post(['/:id/dispose', '/assets/:id/dispose'], requirePermission('assets.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { reason } = req.body;
+    if (!reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Disposal reason is required');
+    }
+
+    const asset = await req.prismaTenant.asset.findFirst({ where: { id: req.params.id, tenantId } });
+    if (!asset) throw AppError.notFound('Asset not found');
+    if (asset.status === 'DISPOSED') {
+      throw AppError.badRequest('Asset is already disposed');
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const a = await tx.asset.update({
+        where: { id: asset.id },
+        data: { status: 'DISPOSED' },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'ASSET_DISPOSED',
+          entity: 'Asset',
+          entityId: asset.id,
+          before: { status: asset.status },
+          after: { status: 'DISPOSED', reason },
+        },
+      });
+      return a;
+    });
+
+    res.json({ success: true, message: 'Asset marked as DISPOSED', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

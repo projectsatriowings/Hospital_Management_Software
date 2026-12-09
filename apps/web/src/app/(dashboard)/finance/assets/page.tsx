@@ -374,17 +374,28 @@ export default function BiomedicalAssetsDashboard() {
                           {asset.status}
                         </span>
                       </td>
-                      <td className="px-6 py-4 text-right">
+                      <td className="px-6 py-4 text-right space-x-2">
                         {asset.status === 'ACTIVE' && (
-                          <button
-                            onClick={() => {
-                              setBreakdownForm((prev) => ({ ...prev, assetId: asset.id }));
-                              setIsReportBreakdownOpen(true);
-                            }}
-                            className="px-2.5 py-1 text-xs font-semibold text-critical-text hover:bg-critical-bg rounded"
-                          >
-                            Report Fault
-                          </button>
+                          <>
+                            <button
+                              onClick={() => {
+                                setBreakdownForm((prev) => ({ ...prev, assetId: asset.id }));
+                                setIsReportBreakdownOpen(true);
+                              }}
+                              className="px-2.5 py-1 text-xs font-semibold text-critical-text hover:bg-critical-bg rounded"
+                            >
+                              Report Fault
+                            </button>
+                            <button
+                              onClick={async () => {
+                                await assetsApi.disposeAsset(asset.id, 'End of lifecycle disposal');
+                                loadData();
+                              }}
+                              className="px-2.5 py-1 text-xs font-semibold text-text-muted hover:bg-surface-subtle rounded border border-border"
+                            >
+                              Dispose
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>

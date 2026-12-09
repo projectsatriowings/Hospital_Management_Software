@@ -1675,6 +1675,38 @@ export const hrApi = {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/hr/payroll/payslips' + qs);
   },
+  updateEmployee: async (id: string, data: any) =>
+    request('/hr/employees/' + id, { method: 'PUT', body: JSON.stringify(data) }),
+  updateEmployeeStatus: async (id: string, status: string, reason?: string) =>
+    request('/hr/employees/' + id + '/status', { method: 'PATCH', body: JSON.stringify({ status, reason }) }),
+  getSalaryStructure: async (employeeId: string) =>
+    request('/hr/employees/' + employeeId + '/salary-structure'),
+  saveSalaryStructure: async (employeeId: string, data: any) =>
+    request('/hr/employees/' + employeeId + '/salary-structure', { method: 'PUT', body: JSON.stringify(data) }),
+  approvePayrollPeriod: async (periodId: string) =>
+    request('/hr/payroll/periods/' + periodId + '/approve', { method: 'POST' }),
+  payPayrollPeriod: async (periodId: string, paymentRef?: string) =>
+    request('/hr/payroll/periods/' + periodId + '/pay', { method: 'POST', body: JSON.stringify({ paymentRef }) }),
+  checkIn: async (employeeId: string) =>
+    request('/hr/attendance/check-in', { method: 'POST', body: JSON.stringify({ employeeId }) }),
+  checkOut: async (employeeId: string) =>
+    request('/hr/attendance/check-out', { method: 'POST', body: JSON.stringify({ employeeId }) }),
+  correctAttendance: async (id: string, data: any) =>
+    request('/hr/attendance/' + id + '/correct', { method: 'PATCH', body: JSON.stringify(data) }),
+  cancelLeave: async (id: string) =>
+    request('/hr/leaves/' + id + '/cancel', { method: 'POST' }),
+  getLeaveBalances: async (employeeId?: string) =>
+    request('/hr/leaves/balances' + (employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '')),
+  getShifts: async () => request('/hr/shifts'),
+  saveShift: async (data: any) => request('/hr/shifts', { method: 'POST', body: JSON.stringify(data) }),
+  getRosters: async () => request('/hr/rosters'),
+  createRoster: async (data: any) => request('/hr/rosters', { method: 'POST', body: JSON.stringify(data) }),
+  getAdvancesReimbursements: async () => request('/hr/advances-reimbursements'),
+  createAdvanceReimbursement: async (data: any) =>
+    request('/hr/advances-reimbursements', { method: 'POST', body: JSON.stringify(data) }),
+  approveAdvanceReimbursement: async (id: string, status = 'APPROVED') =>
+    request('/hr/advances-reimbursements/' + id + '/approve', { method: 'PATCH', body: JSON.stringify({ status }) }),
+  getDashboard: async () => request('/hr/dashboard'),
 };
 
 // ==========================================
@@ -1735,6 +1767,10 @@ export const assetsApi = {
     request('/assets/tasks/' + id + '/complete', { method: 'PATCH', body: JSON.stringify(data) }),
   completeMaintenanceTask: async (id: string, data: any) =>
     request('/assets/tasks/' + id + '/complete', { method: 'PATCH', body: JSON.stringify(data) }),
+  transferAsset: async (id: string, data: { locationId?: string; assignedToId?: string; reason?: string }) =>
+    request('/assets/' + id + '/transfer', { method: 'POST', body: JSON.stringify(data) }),
+  disposeAsset: async (id: string, reason: string) =>
+    request('/assets/' + id + '/dispose', { method: 'POST', body: JSON.stringify({ reason }) }),
 };
 
 // ==========================================

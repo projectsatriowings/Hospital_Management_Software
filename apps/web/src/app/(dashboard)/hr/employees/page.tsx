@@ -780,12 +780,13 @@ export default function HumanResourcesDashboard() {
                   <th className="px-6 py-4">Total Deductions</th>
                   <th className="px-6 py-4">Net Payout</th>
                   <th className="px-6 py-4">Status</th>
+                  <th className="px-6 py-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {payrollPeriods.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
+                    <td colSpan={6} className="px-6 py-12 text-center text-text-muted">
                       No payroll cycles processed yet. Click &quot;Run Payroll Cycle&quot; to calculate this month.
                     </td>
                   </tr>
@@ -802,6 +803,32 @@ export default function HumanResourcesDashboard() {
                         <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-stable-bg text-stable-text">
                           {period.status}
                         </span>
+                      </td>
+                      <td className="px-6 py-4 text-right space-x-2">
+                        {period.status === 'FINALIZED' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await hrApi.approvePayrollPeriod(period.id);
+                              loadData();
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold rounded bg-surface-subtle text-text hover:bg-surface-raised border border-border"
+                          >
+                            Approve
+                          </button>
+                        )}
+                        {period.status === 'APPROVED' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await hrApi.payPayrollPeriod(period.id, `BANK-${period.year}-${period.month}`);
+                              loadData();
+                            }}
+                            className="px-2.5 py-1 text-xs font-semibold rounded bg-brand text-brand-foreground hover:bg-brand-hover"
+                          >
+                            Mark Paid
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))

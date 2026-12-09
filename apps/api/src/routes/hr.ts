@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { authService } from '../services/authService';
+import { roundMoney } from '../utils/money';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import {
   personNameSchema,
   optionalEmailSchema,
@@ -365,16 +367,40 @@ router.get(['/leaves', '/leave'], requirePermission('hr.employees.manage'), asyn
   }
 });
 
-// POST /api/v1/hr/leaves or /api/v1/hr/leave
+// POST /api/v1/hr/leaves or /api/v1/hr/leave (with date & overlap validation)
 router.post(['/leaves', '/leave'], requirePermission('hr.employees.manage'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const body = SubmitLeaveSchema.parse(req.body);
+    const start = new Date(body.startDate);
+    const end = new Date(body.endDate);
+    if (end.getTime() < start.getTime()) {
+      throw AppError.badRequest('Leave end date cannot precede start date');
+    }
+
+    const emp = await req.prismaTenant.employee.findFirst({
+      where: { id: body.employeeId, tenantId },
+    });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const overlapping = await req.prismaTenant.leaveRequest.findFirst({
+      where: {
+        employeeId: body.employeeId,
+        status: { in: ['PENDING', 'APPROVED'] },
+        startDate: { lte: end },
+        endDate: { gte: start },
+      },
+    });
+    if (overlapping) {
+      throw AppError.conflict('Overlapping leave request already exists for this period', 'LEAVE_OVERLAP');
+    }
+
     const leave = await req.prismaTenant.leaveRequest.create({
       data: {
         employeeId: body.employeeId,
         leaveType: body.leaveType,
-        startDate: new Date(body.startDate),
-        endDate: new Date(body.endDate),
+        startDate: start,
+        endDate: end,
         reason: body.reason,
         status: 'PENDING',
       },
@@ -421,13 +447,22 @@ router.patch(['/leaves/:id/approve', '/leaves/:id', '/leave/:id/approve', '/leav
 // 5. PAYROLL RUN & PAYSLIPS
 // =========================================================================
 
-// POST /api/v1/hr/payroll/run
+// POST /api/v1/hr/payroll/run (Uses SalaryStructure + Attendance Overtime, Prevents Re-run of Approved/Paid)
 router.post('/payroll/run', requirePermission('hr.employees.manage'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const body = ProcessPayrollSchema.parse(req.body);
 
-    // 1. Upsert payroll period
+    const existingPeriod = await req.prismaTenant.payrollPeriod.findFirst({
+      where: { tenantId, month: body.month, year: body.year },
+    });
+    if (existingPeriod && ['APPROVED', 'PAID'].includes(existingPeriod.status)) {
+      throw AppError.conflict(
+        `Payroll period ${body.month}/${body.year} is already ${existingPeriod.status} and locked`,
+        'PAYROLL_LOCKED'
+      );
+    }
+
     const period = await req.prismaTenant.payrollPeriod.upsert({
       where: {
         tenantId_month_year: {
@@ -445,20 +480,40 @@ router.post('/payroll/run', requirePermission('hr.employees.manage'), async (req
       },
     });
 
-    // 2. Fetch all active employees
     const employees = await req.prismaTenant.employee.findMany({
       where: { tenantId, status: 'ACTIVE' },
     });
 
-    // 3. Generate payslips
+    const periodStart = new Date(body.year, body.month - 1, 1);
+    const periodEnd = new Date(body.year, body.month, 0, 23, 59, 59);
+
     const payslips = [];
     for (const emp of employees) {
-      const basicPay = 4500;
-      const allowances = 750;
-      const deductions = 350;
-      const netPay = basicPay + allowances - deductions;
+      const salaryStruct = await req.prismaTenant.salaryStructure.findFirst({
+        where: { employeeId: emp.id, status: 'ACTIVE' },
+      });
 
-      // Upsert payslip for this employee and period
+      const basicPay = roundMoney(salaryStruct?.basicSalary ?? 4500);
+      const allowancesObj = (salaryStruct?.allowances as Record<string, number> | null) || {};
+      const deductionsObj = (salaryStruct?.deductions as Record<string, number> | null) || {};
+
+      const baseAllowances = salaryStruct
+        ? roundMoney(Object.values(allowancesObj).reduce((s, v) => s + Number(v || 0), 0))
+        : 750;
+      const deductions = salaryStruct
+        ? roundMoney(Object.values(deductionsObj).reduce((s, v) => s + Number(v || 0), 0))
+        : 350;
+
+      const attendances = await req.prismaTenant.attendance.findMany({
+        where: { employeeId: emp.id, date: { gte: periodStart, lte: periodEnd } },
+        select: { overtimeHours: true },
+      });
+      const totalOvertimeHours = attendances.reduce((s: number, a: any) => s + (a.overtimeHours || 0), 0);
+      const overtimePay = roundMoney(totalOvertimeHours * (basicPay / 160) * 1.5);
+
+      const allowances = roundMoney(baseAllowances + overtimePay);
+      const netPay = Math.max(0, roundMoney(basicPay + allowances - deductions));
+
       let slip = await req.prismaTenant.payslip.findFirst({
         where: { employeeId: emp.id, payrollPeriodId: period.id },
       });
@@ -474,6 +529,11 @@ router.post('/payroll/run', requirePermission('hr.employees.manage'), async (req
             netPay,
             status: 'GENERATED',
           },
+        });
+      } else {
+        slip = await req.prismaTenant.payslip.update({
+          where: { id: slip.id },
+          data: { basicPay, totalAllowances: allowances, totalDeductions: deductions, netPay },
         });
       }
       payslips.push(slip);
@@ -491,7 +551,7 @@ router.post('/payroll/run', requirePermission('hr.employees.manage'), async (req
         period: { ...period, status: 'FINALIZED' },
         payslipCount: payslips.length,
         payslipsCount: payslips.length,
-        totalDisbursement: payslips.reduce((s: number, p: any) => s + p.netPay, 0),
+        totalDisbursement: roundMoney(payslips.reduce((s: number, p: any) => s + p.netPay, 0)),
         payslips,
       },
     });
@@ -561,6 +621,702 @@ router.get('/payroll/periods', requirePermission('hr.employees.manage'), async (
     });
 
     res.json({ success: true, data: mapped });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// =========================================================================
+// 6. EMPLOYEE UPDATES, STATUS SYNC, SALARY STRUCTURE, SHIFTS & ROSTERS
+// =========================================================================
+
+// PUT /api/v1/hr/employees/:id (Update Employee Department, Designation, Manager, Employment Type)
+router.put('/employees/:id', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { departmentId, designation, employmentType, reportingManagerId } = req.body;
+
+    const existing = await req.prismaTenant.employee.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!existing) throw AppError.notFound('Employee not found');
+
+    if (departmentId) {
+      await assertTenantOwnership(tenantId, { departmentId });
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const emp = await tx.employee.update({
+        where: { id: existing.id },
+        data: {
+          ...(departmentId !== undefined ? { departmentId: departmentId || null } : {}),
+          ...(designation !== undefined ? { designation: sanitizeText(String(designation)) } : {}),
+          ...(employmentType !== undefined ? { employmentType } : {}),
+          ...(reportingManagerId !== undefined ? { reportingManagerId: reportingManagerId || null } : {}),
+        },
+        include: { user: true, department: true },
+      });
+
+      // Keep Staff record synchronized if linked
+      await tx.staff.updateMany({
+        where: { userId: existing.userId },
+        data: {
+          ...(departmentId !== undefined ? { departmentId: departmentId || null } : {}),
+          ...(designation !== undefined ? { designation: sanitizeText(String(designation)) } : {}),
+        },
+      });
+
+      return emp;
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/hr/employees/:id/status (Deactivate / Separate / Rejoin — Syncs User.isActive)
+router.patch('/employees/:id/status', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { status, reason } = req.body;
+
+    if (!['ACTIVE', 'NOTICE_PERIOD', 'TERMINATED', 'RESIGNED'].includes(String(status))) {
+      throw AppError.badRequest('Invalid employee status');
+    }
+
+    const existing = await req.prismaTenant.employee.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!existing) throw AppError.notFound('Employee not found');
+
+    const isDeactivating = status === 'TERMINATED' || status === 'RESIGNED';
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const emp = await tx.employee.update({
+        where: { id: existing.id },
+        data: { status },
+      });
+
+      await tx.user.update({
+        where: { id: existing.userId },
+        data: { isActive: !isDeactivating },
+      });
+
+      await tx.staff.updateMany({
+        where: { userId: existing.userId },
+        data: { isActive: !isDeactivating },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'EMPLOYEE_STATUS_CHANGED',
+          entity: 'Employee',
+          entityId: existing.id,
+          before: { status: existing.status },
+          after: { status, reason: reason || null, userIsActive: !isDeactivating },
+        },
+      });
+
+      return emp;
+    });
+
+    res.json({ success: true, message: `Employee status updated to ${status}`, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/employees/:id/salary-structure
+router.get('/employees/:id/salary-structure', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const emp = await req.prismaTenant.employee.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const structure = await req.prismaTenant.salaryStructure.findFirst({
+      where: { employeeId: emp.id },
+    });
+    res.json({ success: true, data: structure });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/hr/employees/:id/salary-structure
+router.put('/employees/:id/salary-structure', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { basicSalary, allowances, deductions, effectiveFrom } = req.body;
+    const emp = await req.prismaTenant.employee.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const safeBasic = roundMoney(Number(basicSalary || 0));
+    if (safeBasic <= 0) throw AppError.badRequest('Basic salary must be greater than 0');
+
+    const structure = await req.prismaTenant.salaryStructure.upsert({
+      where: { employeeId: emp.id },
+      update: {
+        basicSalary: safeBasic,
+        allowances: allowances || {},
+        deductions: deductions || {},
+        effectiveFrom: effectiveFrom ? new Date(effectiveFrom) : new Date(),
+        status: 'ACTIVE',
+      },
+      create: {
+        employeeId: emp.id,
+        basicSalary: safeBasic,
+        allowances: allowances || {},
+        deductions: deductions || {},
+        effectiveFrom: effectiveFrom ? new Date(effectiveFrom) : new Date(),
+        status: 'ACTIVE',
+      },
+    });
+
+    res.json({ success: true, data: structure });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/payroll/periods/:id/approve (Lock Approved Payroll Against Silent Edits)
+router.post('/payroll/periods/:id/approve', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+
+    const period = await req.prismaTenant.payrollPeriod.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!period) throw AppError.notFound('Payroll period not found');
+    if (period.status === 'PAID') {
+      throw AppError.badRequest('Payroll period is already PAID');
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const p = await tx.payrollPeriod.update({
+        where: { id: period.id },
+        data: { status: 'APPROVED' },
+      });
+      await tx.payslip.updateMany({
+        where: { payrollPeriodId: period.id },
+        data: { status: 'APPROVED' },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYROLL_APPROVED',
+          entity: 'PayrollPeriod',
+          entityId: period.id,
+          after: { month: period.month, year: period.year, status: 'APPROVED' },
+        },
+      });
+      return p;
+    });
+
+    res.json({ success: true, message: 'Payroll period approved and locked', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/payroll/periods/:id/pay (Disburse Approved Payroll + Optional Accounting Journal)
+router.post('/payroll/periods/:id/pay', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { paymentRef } = req.body;
+
+    const period = await req.prismaTenant.payrollPeriod.findFirst({
+      where: { id: req.params.id, tenantId },
+      include: { payslips: true },
+    });
+    if (!period) throw AppError.notFound('Payroll period not found');
+    if (period.status !== 'APPROVED') {
+      throw AppError.badRequest('Payroll period must be APPROVED before disbursement', 'PAYROLL_NOT_APPROVED');
+    }
+
+    const totalNet = roundMoney(period.payslips.reduce((s: number, p: any) => s + (p.netPay || 0), 0));
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const p = await tx.payrollPeriod.update({
+        where: { id: period.id },
+        data: { status: 'PAID' },
+      });
+      await tx.payslip.updateMany({
+        where: { payrollPeriodId: period.id },
+        data: { status: 'PAID' },
+      });
+
+      // Post balanced GL journal if tenant has Expense & Cash/Bank accounts
+      const accounts = await tx.chartOfAccount.findMany({ where: { tenantId } });
+      const expAcct = accounts.find((a: any) => a.accountType === 'EXPENSE');
+      const cashAcct = accounts.find((a: any) => a.accountType === 'ASSET');
+      if (expAcct && cashAcct && totalNet > 0) {
+        await tx.journal.create({
+          data: {
+            tenantId,
+            journalNumber: `JRN-PAY-${period.year}${String(period.month).padStart(2, '0')}-${crypto.randomInt(1000, 10000)}`,
+            date: new Date(),
+            reference: paymentRef || `PAYROLL-${period.year}-${period.month}`,
+            description: `Payroll disbursement for ${period.month}/${period.year}`,
+            createdById: userId,
+            lines: {
+              create: [
+                { accountId: expAcct.id, debit: totalNet, credit: 0 },
+                { accountId: cashAcct.id, debit: 0, credit: totalNet },
+              ],
+            },
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYROLL_PAID',
+          entity: 'PayrollPeriod',
+          entityId: period.id,
+          after: { status: 'PAID', totalNet, paymentRef: paymentRef || null },
+        },
+      });
+
+      return p;
+    });
+
+    res.json({ success: true, message: 'Payroll marked as PAID', data: { ...updated, totalDisbursed: totalNet } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/attendance/check-in (Prevent Duplicate Check-in)
+router.post('/attendance/check-in', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { employeeId, checkInTime } = req.body;
+    if (!employeeId) throw AppError.badRequest('employeeId is required');
+
+    const emp = await req.prismaTenant.employee.findFirst({ where: { id: employeeId, tenantId } });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const now = checkInTime ? new Date(checkInTime) : new Date();
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+
+    const existing = await req.prismaTenant.attendance.findFirst({
+      where: { employeeId, date: day },
+    });
+    if (existing?.checkIn) {
+      throw AppError.conflict('Employee has already checked in for this date', 'ALREADY_CHECKED_IN');
+    }
+
+    const record = await req.prismaTenant.attendance.create({
+      data: {
+        employeeId,
+        date: day,
+        checkIn: now,
+        status: 'PRESENT',
+      },
+    });
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/attendance/check-out (Supports Overnight Shifts, Blocks Invalid Check-out)
+router.post('/attendance/check-out', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { employeeId, checkOutTime } = req.body;
+    if (!employeeId) throw AppError.badRequest('employeeId is required');
+
+    const emp = await req.prismaTenant.employee.findFirst({ where: { id: employeeId, tenantId } });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const now = checkOutTime ? new Date(checkOutTime) : new Date();
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const yesterday = new Date(today.getTime() - 86400000);
+
+    const openRecord = await req.prismaTenant.attendance.findFirst({
+      where: {
+        employeeId,
+        date: { in: [today, yesterday] },
+        checkIn: { not: null },
+        checkOut: null,
+      },
+      orderBy: { date: 'desc' },
+    });
+
+    if (!openRecord || !openRecord.checkIn) {
+      throw AppError.badRequest('No open check-in found for employee', 'NO_OPEN_CHECK_IN');
+    }
+
+    const hours = (now.getTime() - new Date(openRecord.checkIn).getTime()) / 3600000;
+    const overtimeHours = hours > 8 ? roundMoney(hours - 8) : 0;
+
+    const updated = await req.prismaTenant.attendance.update({
+      where: { id: openRecord.id },
+      data: { checkOut: now, overtimeHours },
+    });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/hr/attendance/:id/correct (Manual Attendance Correction with Audit Log)
+router.patch('/attendance/:id/correct', requirePermission('hr.roster.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { checkIn, checkOut, status, overtimeHours, reason } = req.body;
+    if (!reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Correction reason is required');
+    }
+
+    const existing = await req.prismaTenant.attendance.findFirst({
+      where: { id: req.params.id, employee: { tenantId } },
+    });
+    if (!existing) throw AppError.notFound('Attendance record not found');
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const rec = await tx.attendance.update({
+        where: { id: existing.id },
+        data: {
+          ...(checkIn ? { checkIn: new Date(checkIn) } : {}),
+          ...(checkOut ? { checkOut: new Date(checkOut) } : {}),
+          ...(status ? { status } : {}),
+          ...(overtimeHours !== undefined ? { overtimeHours: Number(overtimeHours) } : {}),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'ATTENDANCE_CORRECTED',
+          entity: 'Attendance',
+          entityId: existing.id,
+          before: existing,
+          after: { ...rec, reason },
+        },
+      });
+
+      return rec;
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/leaves/:id/cancel
+router.post(['/leaves/:id/cancel', '/leave/:id/cancel'], requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+
+    const existing = await req.prismaTenant.leaveRequest.findFirst({
+      where: { id: req.params.id, employee: { tenantId } },
+    });
+    if (!existing) throw AppError.notFound('Leave request not found');
+    if (existing.status === 'CANCELLED' || existing.status === 'REJECTED') {
+      throw AppError.badRequest(`Leave is already ${existing.status}`);
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const rec = await tx.leaveRequest.update({
+        where: { id: existing.id },
+        data: { status: 'CANCELLED' },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'LEAVE_CANCELLED',
+          entity: 'LeaveRequest',
+          entityId: existing.id,
+          before: { status: existing.status },
+          after: { status: 'CANCELLED' },
+        },
+      });
+      return rec;
+    });
+
+    res.json({ success: true, message: 'Leave request cancelled', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/leaves/balances (Leave Balance Summary)
+router.get('/leaves/balances', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { employeeId } = req.query;
+    const leaves = await req.prismaTenant.leaveRequest.findMany({
+      where: {
+        employee: { tenantId },
+        status: 'APPROVED',
+        ...(employeeId ? { employeeId: String(employeeId) } : {}),
+      },
+    });
+
+    const usedByType: Record<string, number> = { CASUAL: 0, SICK: 0, EARNED: 0, MATERNITY: 0, COMPENSATORY: 0 };
+    for (const l of leaves) {
+      const days = Math.max(1, Math.ceil((new Date(l.endDate).getTime() - new Date(l.startDate).getTime()) / 86400000) + 1);
+      usedByType[l.leaveType] = (usedByType[l.leaveType] || 0) + days;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        entitlements: { CASUAL: 12, SICK: 10, EARNED: 15, MATERNITY: 180, COMPENSATORY: 5 },
+        used: usedByType,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/shifts & POST /api/v1/hr/shifts (Shift Master with Overnight Support)
+router.get('/shifts', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'hr_shift_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const shifts = settings.map((s: any) => JSON.parse(s.value));
+    res.json({ success: true, data: shifts });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/shifts', requirePermission('hr.roster.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { code, name, startTime, endTime, breakMinutes = 30, isOvernight = false, departmentId } = req.body;
+    if (!code || !name || !startTime || !endTime) {
+      throw AppError.badRequest('code, name, startTime, and endTime are required');
+    }
+
+    const shiftCode = String(code).toUpperCase();
+    const shift = {
+      code: shiftCode,
+      name,
+      startTime,
+      endTime,
+      breakMinutes: Number(breakMinutes),
+      isOvernight: Boolean(isOvernight),
+      departmentId: departmentId || null,
+    };
+
+    const key = `hr_shift_${shiftCode}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({ where: { tenantId, key } });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({ where: { id: existing.id }, data: { value: JSON.stringify(shift) } });
+    } else {
+      await req.prismaTenant.systemSetting.create({ data: { tenantId, key, value: JSON.stringify(shift) } });
+    }
+
+    res.status(201).json({ success: true, data: shift });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/rosters & POST /api/v1/hr/rosters (Conflict-Checked Duty Roster)
+router.get('/rosters', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'hr_roster_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const rosters = settings.map((s: any) => JSON.parse(s.value));
+    res.json({ success: true, data: rosters });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/rosters', requirePermission('hr.roster.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { employeeId, shiftCode, rosterDate, departmentId, notes } = req.body;
+    if (!employeeId || !shiftCode || !rosterDate) {
+      throw AppError.badRequest('employeeId, shiftCode, and rosterDate are required');
+    }
+
+    const emp = await req.prismaTenant.employee.findFirst({ where: { id: employeeId, tenantId } });
+    if (!emp) throw AppError.notFound('Employee not found');
+    if (emp.status !== 'ACTIVE') {
+      throw AppError.badRequest('Cannot schedule inactive employee', 'EMPLOYEE_INACTIVE');
+    }
+
+    const dateKey = new Date(rosterDate).toISOString().slice(0, 10);
+    const existingRosters = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'hr_roster_' } },
+    });
+    const conflict = existingRosters
+      .map((s: any) => JSON.parse(s.value))
+      .find((r: any) => r.employeeId === employeeId && r.rosterDate === dateKey && r.status !== 'CANCELLED');
+
+    if (conflict) {
+      throw AppError.conflict(`Employee already has shift ${conflict.shiftCode} on ${dateKey}`, 'SHIFT_CONFLICT');
+    }
+
+    const id = `RST-${Date.now()}-${crypto.randomInt(100, 1000)}`;
+    const roster = {
+      id,
+      employeeId,
+      shiftCode: String(shiftCode).toUpperCase(),
+      rosterDate: dateKey,
+      departmentId: departmentId || emp.departmentId || null,
+      status: 'SCHEDULED',
+      notes: notes || null,
+      createdById: userId,
+      createdAt: new Date().toISOString(),
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `hr_roster_${id}`, value: JSON.stringify(roster) },
+    });
+
+    res.status(201).json({ success: true, data: roster });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/advances-reimbursements & POST & PATCH approve
+router.get('/advances-reimbursements', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'hr_fin_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    res.json({ success: true, data: settings.map((s: any) => JSON.parse(s.value)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/advances-reimbursements', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { employeeId, type = 'ADVANCE', amount, category, reason } = req.body;
+    if (!employeeId || !amount || Number(amount) <= 0) {
+      throw AppError.badRequest('Valid employeeId and positive amount are required');
+    }
+
+    const emp = await req.prismaTenant.employee.findFirst({ where: { id: employeeId, tenantId } });
+    if (!emp) throw AppError.notFound('Employee not found');
+
+    const id = `HRFIN-${Date.now()}-${crypto.randomInt(100, 1000)}`;
+    const record = {
+      id,
+      employeeId,
+      type,
+      amount: roundMoney(Number(amount)),
+      category: category || 'GENERAL',
+      reason: reason || null,
+      status: 'PENDING',
+      createdById: userId,
+      createdAt: new Date().toISOString(),
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `hr_fin_${id}`, value: JSON.stringify(record) },
+    });
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch('/advances-reimbursements/:id/approve', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { status = 'APPROVED' } = req.body;
+    const key = `hr_fin_${req.params.id}`;
+
+    const setting = await req.prismaTenant.systemSetting.findFirst({ where: { tenantId, key } });
+    if (!setting) throw AppError.notFound('HR financial request not found');
+
+    const existing = JSON.parse(setting.value);
+    const updated = { ...existing, status, approvedById: userId, approvedAt: new Date().toISOString() };
+    await req.prismaTenant.systemSetting.update({ where: { id: setting.id }, data: { value: JSON.stringify(updated) } });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/hr/dashboard (Persisted HR & Workforce Analytics Summary)
+router.get('/dashboard', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const in90Days = new Date(Date.now() + 90 * 86400000);
+
+    const [employees, pendingLeaves, todayAttendance, expiringCredentials, payrollPeriods] = await Promise.all([
+      req.prismaTenant.employee.findMany({
+        where: { tenantId },
+        include: { department: { select: { name: true } } },
+      }),
+      req.prismaTenant.leaveRequest.count({
+        where: { employee: { tenantId }, status: 'PENDING' },
+      }),
+      req.prismaTenant.attendance.count({
+        where: { employee: { tenantId }, date: today },
+      }),
+      req.prismaTenant.employeeCredential.count({
+        where: { employee: { tenantId }, expiryDate: { lte: in90Days } },
+      }),
+      req.prismaTenant.payrollPeriod.count({ where: { tenantId } }),
+    ]);
+
+    const activeEmployees = employees.filter((e: any) => e.status === 'ACTIVE').length;
+    const byDepartment: Record<string, number> = {};
+    for (const e of employees) {
+      const dept = e.department?.name || 'Unassigned';
+      byDepartment[dept] = (byDepartment[dept] || 0) + 1;
+    }
+
+    res.json({
+      success: true,
+      data: {
+        totalEmployees: employees.length,
+        activeEmployees,
+        inactiveEmployees: employees.length - activeEmployees,
+        pendingLeavesCount: pendingLeaves,
+        todayAttendanceCount: todayAttendance,
+        expiringCredentialsCount: expiringCredentials,
+        payrollPeriodsCount: payrollPeriods,
+        byDepartment,
+      },
+    });
   } catch (error) {
     next(error);
   }
