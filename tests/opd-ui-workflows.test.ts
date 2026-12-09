@@ -206,7 +206,9 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
   });
 
   it('creates appointment, lists with filters, checks in, and blocks duplicate check-in', async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const start = new Date(Date.now() + 60 * 60 * 1000);
+    const end = new Date(start.getTime() + 15 * 60 * 1000);
+    const apptDate = start.toISOString().slice(0, 10);
     const createRes = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${tokenA}`)
@@ -215,9 +217,9 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
         doctorId: doctorAId,
         departmentId: deptAId,
         branchId: branchAId,
-        appointmentDate: today,
-        startTime: `${today}T10:00:00.000Z`,
-        endTime: `${today}T10:15:00.000Z`,
+        appointmentDate: apptDate,
+        startTime: start.toISOString(),
+        endTime: end.toISOString(),
         type: 'NEW',
         reason: 'Fever and cough',
       });
