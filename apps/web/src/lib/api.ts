@@ -1250,6 +1250,21 @@ export const laboratoryApi = {
       true
     );
   },
+  rejectSample: async (sampleId: string, reason: string) => {
+    return request(`/laboratory/samples/${sampleId}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+  amendResult: async (sampleId: string, resultId: string, data: { value: string; flag?: string; reason: string }) => {
+    return request(`/laboratory/samples/${sampleId}/results/${resultId}/amend`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+  getQcRecords: async () => request('/laboratory/qc-records'),
+  createQcRecord: async (data: any) =>
+    request('/laboratory/qc-records', { method: 'POST', body: JSON.stringify(data) }),
 };
 
 // ==========================================
@@ -1334,6 +1349,13 @@ export const radiologyApi = {
       body: JSON.stringify({ notes }),
     });
   },
+  amendReport: async (studyId: string, data: { findings: string; impression: string; reason: string }) => {
+    return request(`/radiology/studies/${studyId}/report/amend`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  getStats: async () => request('/radiology/stats'),
 };
 
 // ==========================================
@@ -1505,10 +1527,15 @@ export const bloodBankApi = {
     request('/bloodbank/crossmatch-check', { method: 'POST', body: JSON.stringify(data) }),
   issueBlood: async (data: any) =>
     request('/bloodbank/issues', { method: 'POST', body: JSON.stringify(data) }),
-  updateTransfusion: async (issueId: string, transfusionStatus: string) =>
+  updateTransfusion: async (issueId: string, transfusionStatus: string, reactionNotes?: string) =>
     request('/bloodbank/issues/' + issueId + '/transfusion', {
       method: 'PATCH',
-      body: JSON.stringify({ transfusionStatus }),
+      body: JSON.stringify({ transfusionStatus, reactionNotes }),
+    }),
+  updateComponentStatus: async (componentId: string, status: string, reason: string) =>
+    request(`/bloodbank/components/${componentId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, reason }),
     }),
   getIssues: async (params?: any) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
@@ -1531,6 +1558,46 @@ export const cssdApi = {
   completeCycle: async (id: string, data: any) =>
     request('/cssd/cycles/' + id + '/complete', { method: 'POST', body: JSON.stringify(data) }),
   getStats: async () => request('/cssd/stats'),
+  getTrays: async () => request('/cssd/trays'),
+  saveTray: async (data: any) => request('/cssd/trays', { method: 'POST', body: JSON.stringify(data) }),
+  issueTrayFromCycle: async (cycleId: string, data: { trayCode: string; departmentId?: string; notes?: string }) =>
+    request(`/cssd/cycles/${cycleId}/issue-tray`, { method: 'POST', body: JSON.stringify(data) }),
+  returnTray: async (code: string) => request(`/cssd/trays/${code}/return`, { method: 'POST' }),
+};
+
+// ==========================================
+// DIALYSIS & PHYSIOTHERAPY APIS
+// ==========================================
+
+export const dialysisApi = {
+  getSessions: async (params?: { patientId?: string; status?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/dialysis/sessions' + (qs ? '?' + qs : ''));
+  },
+  createSession: async (data: any) =>
+    request('/dialysis/sessions', { method: 'POST', body: JSON.stringify(data) }),
+  startSession: async (id: string, data?: any) =>
+    request(`/dialysis/sessions/${id}/start`, { method: 'POST', body: JSON.stringify(data || {}) }),
+  completeSession: async (id: string, data?: any) =>
+    request(`/dialysis/sessions/${id}/complete`, { method: 'POST', body: JSON.stringify(data || {}) }),
+  interruptSession: async (id: string, reason: string) =>
+    request(`/dialysis/sessions/${id}/interrupt`, { method: 'POST', body: JSON.stringify({ reason }) }),
+};
+
+export const physiotherapyApi = {
+  getPlans: async (params?: { patientId?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/physiotherapy/plans' + (qs ? '?' + qs : ''));
+  },
+  createPlan: async (data: any) =>
+    request('/physiotherapy/plans', { method: 'POST', body: JSON.stringify(data) }),
+  logSession: async (planId: string, data: any) =>
+    request(`/physiotherapy/plans/${planId}/sessions`, { method: 'POST', body: JSON.stringify(data) }),
+  dischargePlan: async (planId: string, dischargeSummary?: string) =>
+    request(`/physiotherapy/plans/${planId}/discharge`, {
+      method: 'POST',
+      body: JSON.stringify({ dischargeSummary }),
+    }),
 };
 
 // ==========================================

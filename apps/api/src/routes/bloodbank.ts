@@ -440,7 +440,7 @@ router.post('/issues', requirePermission('bloodbank.issue.create'), async (req, 
 // PATCH /api/v1/bloodbank/issues/:id/transfusion
 router.patch('/issues/:id/transfusion', requirePermission('bloodbank.issue.update'), async (req, res, next) => {
   try {
-    const { transfusionStatus } = req.body;
+    const { transfusionStatus, reactionNotes } = req.body;
     if (!['PENDING', 'COMPLETED', 'REACTION', 'RETURNED'].includes(transfusionStatus)) {
       throw AppError.badRequest('Invalid transfusion status. Must be PENDING, COMPLETED, REACTION, or RETURNED');
     }
@@ -450,6 +450,23 @@ router.patch('/issues/:id/transfusion', requirePermission('bloodbank.issue.updat
       data: { transfusionStatus },
       include: { component: true, patient: true },
     });
+
+    if (transfusionStatus === 'REACTION') {
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'TRANSFUSION_REACTION_REPORTED',
+          entity: 'BloodIssue',
+          entityId: issue.id,
+          after: {
+            componentId: issue.componentId,
+            patientId: issue.patientId,
+            reactionNotes: reactionNotes || 'Adverse transfusion reaction reported',
+          },
+        },
+      });
+    }
 
     // If RETURNED, restore component to AVAILABLE
     if (transfusionStatus === 'RETURNED') {
@@ -490,6 +507,49 @@ router.get('/issues', requirePermission('bloodbank.issue.read'), async (req, res
     });
 
     res.json({ success: true, data: issues });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/bloodbank/components/:id/status (Quarantine, Recall, Discard, or Release Component)
+router.patch('/components/:id/status', requirePermission('bloodbank.donations.update'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { status, reason } = req.body;
+    if (!['AVAILABLE', 'QUARANTINED', 'DISCARDED', 'RECALLED'].includes(String(status))) {
+      throw AppError.badRequest('Status must be AVAILABLE, QUARANTINED, DISCARDED, or RECALLED');
+    }
+    if (!reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Reason for blood component status change is required');
+    }
+
+    const existing = await req.prismaTenant.bloodComponent.findFirst({
+      where: { id: req.params.id },
+    });
+    if (!existing) throw AppError.notFound('Blood component not found');
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const comp = await tx.bloodComponent.update({
+        where: { id: existing.id },
+        data: { status },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'BLOOD_COMPONENT_STATUS_CHANGED',
+          entity: 'BloodComponent',
+          entityId: existing.id,
+          before: { status: existing.status, unitId: existing.unitId },
+          after: { status, reason },
+        },
+      });
+      return comp;
+    });
+
+    res.json({ success: true, message: `Component status updated to ${status}`, data: updated });
   } catch (error) {
     next(error);
   }

@@ -731,4 +731,68 @@ router.post(
   }
 );
 
+// POST /api/v1/radiology/studies/:id/report/amend (Amend Verified Report Preserving Prior Version in AuditLog)
+router.post('/studies/:id/report/amend', requirePermission('radiology.report.verify'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { findings, impression, reason } = req.body;
+    if (!findings || !impression || !reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('findings, impression, and amendment reason are required');
+    }
+
+    const study = await req.prismaTenant.radiologyStudy.findFirst({
+      where: { id: req.params.id, tenantId },
+      include: { report: true },
+    });
+    if (!study) throw AppError.notFound('Radiology study not found');
+    if (!study.report) throw AppError.badRequest('No radiology report exists to amend');
+
+    const updatedReport = await req.prismaTenant.$transaction(async (tx: any) => {
+      const rep = await tx.radiologyReport.update({
+        where: { id: study.report.id },
+        data: { findings: String(findings), impression: String(impression) },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'RADIOLOGY_REPORT_AMENDED',
+          entity: 'RadiologyReport',
+          entityId: rep.id,
+          before: { findings: study.report.findings, impression: study.report.impression },
+          after: { findings: rep.findings, impression: rep.impression, reason },
+        },
+      });
+      return rep;
+    });
+
+    res.json({ success: true, message: 'Radiology report amended with audit history', data: updatedReport });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/radiology/stats (Persisted Radiology Operational Metrics)
+router.get('/stats', requirePermission('radiology.worklist.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const studies = await req.prismaTenant.radiologyStudy.findMany({
+      where: { tenantId },
+      select: { status: true },
+    });
+    const counts = {
+      total: studies.length,
+      ordered: studies.filter((s: any) => s.status === 'ORDERED').length,
+      scheduled: studies.filter((s: any) => s.status === 'SCHEDULED').length,
+      inProgress: studies.filter((s: any) => s.status === 'IN_PROGRESS' || s.status === 'PERFORMED').length,
+      reported: studies.filter((s: any) => s.status === 'REPORTED').length,
+      verified: studies.filter((s: any) => s.status === 'VERIFIED').length,
+    };
+    res.json({ success: true, data: counts });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

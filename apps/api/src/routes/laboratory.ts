@@ -1183,4 +1183,139 @@ router.post(
   }
 );
 
+// POST /api/v1/laboratory/samples/:id/reject (Reject Specimen & Allow Recollection)
+router.post('/samples/:id/reject', requirePermission('laboratory.samples.collect'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { reason } = req.body;
+    if (!reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Specimen rejection reason is required');
+    }
+
+    const sample = await req.prismaTenant.labSample.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!sample) throw AppError.notFound('Lab sample not found');
+    if (sample.status === 'VERIFIED') {
+      throw AppError.badRequest('Cannot reject an already verified sample', 'INVALID_STATUS_TRANSITION');
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const s = await tx.labSample.update({
+        where: { id: sample.id },
+        data: { status: 'REJECTED' },
+      });
+      await tx.investigationOrderItem.update({
+        where: { id: sample.orderItemId },
+        data: { status: 'ORDERED' },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'LAB_SAMPLE_REJECTED',
+          entity: 'LabSample',
+          entityId: sample.id,
+          before: { status: sample.status },
+          after: { status: 'REJECTED', reason },
+        },
+      });
+      return s;
+    });
+
+    res.json({ success: true, message: 'Sample rejected and queued for recollection', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/laboratory/samples/:id/results/:resultId/amend (Amend Result with Immutable Audit History)
+router.patch('/samples/:id/results/:resultId/amend', requirePermission('laboratory.validate'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { value, flag, reason } = req.body;
+    if (!value || !reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Amended value and reason are required');
+    }
+
+    const result = await req.prismaTenant.labResult.findFirst({
+      where: { id: req.params.resultId, sampleId: req.params.id, sample: { tenantId } },
+    });
+    if (!result) throw AppError.notFound('Lab result not found');
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const r = await tx.labResult.update({
+        where: { id: result.id },
+        data: {
+          value: String(value),
+          ...(flag ? { flag: String(flag) } : {}),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'LAB_RESULT_AMENDED',
+          entity: 'LabResult',
+          entityId: result.id,
+          before: { value: result.value, flag: result.flag },
+          after: { value: r.value, flag: r.flag, reason },
+        },
+      });
+      return r;
+    });
+
+    res.json({ success: true, message: 'Lab result amended with audit history', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET & POST /api/v1/laboratory/qc-records (Laboratory Quality Control Runs)
+router.get('/qc-records', requirePermission('laboratory.results.enter'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'lab_qc_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    res.json({ success: true, data: settings.map((s: any) => JSON.parse(s.value)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/qc-records', requirePermission('laboratory.results.enter'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { analyzerId, testName, controlLevel, expectedRange, measuredValue, status = 'PASS' } = req.body;
+    if (!testName || !measuredValue || !['PASS', 'FAIL'].includes(String(status))) {
+      throw AppError.badRequest('testName, measuredValue, and status (PASS|FAIL) are required');
+    }
+
+    const id = `QC-${Date.now()}-${crypto.randomInt(100, 1000)}`;
+    const record = {
+      id,
+      analyzerId: analyzerId || 'DEFAULT',
+      testName,
+      controlLevel: controlLevel || 'NORMAL',
+      expectedRange: expectedRange || null,
+      measuredValue: String(measuredValue),
+      status,
+      recordedById: userId,
+      recordedAt: new Date().toISOString(),
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `lab_qc_${id}`, value: JSON.stringify(record) },
+    });
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

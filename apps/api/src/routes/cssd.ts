@@ -188,4 +188,132 @@ router.get('/stats', requirePermission('cssd.cycles.read'), async (req, res, nex
   }
 });
 
+// GET & POST /api/v1/cssd/trays (Instrument & Surgical Tray Master)
+router.get('/trays', requirePermission('cssd.cycles.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'cssd_tray_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    res.json({ success: true, data: settings.map((s: any) => JSON.parse(s.value)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/trays', requirePermission('cssd.cycles.create'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { code, name, departmentId, instruments = [] } = req.body;
+    if (!code || !name) throw AppError.badRequest('Tray code and name are required');
+
+    const trayCode = String(code).toUpperCase();
+    const tray = {
+      code: trayCode,
+      name,
+      departmentId: departmentId || null,
+      instruments: Array.isArray(instruments) ? instruments : [],
+      status: 'READY',
+      lastCycleId: null,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const key = `cssd_tray_${trayCode}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({ where: { tenantId, key } });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({ where: { id: existing.id }, data: { value: JSON.stringify(tray) } });
+    } else {
+      await req.prismaTenant.systemSetting.create({ data: { tenantId, key, value: JSON.stringify(tray) } });
+    }
+    res.status(201).json({ success: true, data: tray });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/cssd/cycles/:id/issue-tray (Only PASSED Sterilization Cycles Can Issue Trays)
+router.post('/cycles/:id/issue-tray', requirePermission('cssd.cycles.update'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { trayCode, departmentId, notes } = req.body;
+    if (!trayCode) throw AppError.badRequest('trayCode is required');
+
+    const cycle = await req.prismaTenant.sterilizationCycle.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!cycle) throw AppError.notFound('Sterilization cycle not found');
+    if (cycle.result !== 'PASSED') {
+      throw AppError.badRequest(
+        `Cannot issue tray from cycle with result ${cycle.result}; sterilization must be PASSED`,
+        'STERILIZATION_NOT_CERTIFIED'
+      );
+    }
+
+    const key = `cssd_tray_${String(trayCode).toUpperCase()}`;
+    const setting = await req.prismaTenant.systemSetting.findFirst({ where: { tenantId, key } });
+    if (!setting) throw AppError.notFound('CSSD tray not found');
+
+    const tray = JSON.parse(setting.value);
+    if (tray.status === 'ISSUED') {
+      throw AppError.conflict(`Tray ${tray.code} is already ISSUED and must be returned first`, 'TRAY_ALREADY_ISSUED');
+    }
+
+    const updated = {
+      ...tray,
+      status: 'ISSUED',
+      lastCycleId: cycle.id,
+      issuedToDepartmentId: departmentId || null,
+      issuedAt: new Date().toISOString(),
+      issuedById: userId,
+      notes: notes || null,
+    };
+
+    await req.prismaTenant.systemSetting.update({ where: { id: setting.id }, data: { value: JSON.stringify(updated) } });
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'CSSD_TRAY_ISSUED',
+        entity: 'CssdTray',
+        entityId: tray.code,
+        after: updated,
+      },
+    });
+
+    res.json({ success: true, message: `Tray ${tray.code} issued from certified cycle ${cycle.loadNumber}`, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/cssd/trays/:code/return (Return Tray for Reprocessing)
+router.post('/trays/:code/return', requirePermission('cssd.cycles.update'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const key = `cssd_tray_${String(req.params.code).toUpperCase()}`;
+    const setting = await req.prismaTenant.systemSetting.findFirst({ where: { tenantId, key } });
+    if (!setting) throw AppError.notFound('CSSD tray not found');
+
+    const tray = JSON.parse(setting.value);
+    const updated = { ...tray, status: 'RETURNED', returnedAt: new Date().toISOString(), returnedById: userId };
+    await req.prismaTenant.systemSetting.update({ where: { id: setting.id }, data: { value: JSON.stringify(updated) } });
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'CSSD_TRAY_RETURNED',
+        entity: 'CssdTray',
+        entityId: tray.code,
+        after: updated,
+      },
+    });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;
