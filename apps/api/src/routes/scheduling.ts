@@ -512,7 +512,7 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
 
     if (overlappingCount >= 1 + maxOverbooking) {
       throw AppError.badRequest(
-        `Time slot is completely full (maximum overbooking limit of \${maxOverbooking} exceeded)`
+        `Time slot is completely full (maximum overbooking limit of ${maxOverbooking} exceeded)`
       );
     }
 
@@ -775,19 +775,47 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
   }
 });
 
+export function normalizeQueueDate(dateStr?: string): Date {
+  if (!dateStr || dateStr === 'undefined' || dateStr.trim() === '') {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  }
+  const ymdMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]) - 1;
+    const day = Number(ymdMatch[3]);
+    const utcDate = new Date(Date.UTC(year, month, day));
+    if (
+      utcDate.getUTCFullYear() !== year ||
+      utcDate.getUTCMonth() !== month ||
+      utcDate.getUTCDate() !== day
+    ) {
+      throw AppError.badRequest('Invalid queue date');
+    }
+    return utcDate;
+  }
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) {
+    throw AppError.badRequest('Invalid date format. Expected YYYY-MM-DD');
+  }
+  return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
+}
+
 // GET /api/v1/scheduling/queue
 router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res, next) => {
   try {
     const { branchId, doctorId, status, date } = req.query as Record<string, string>;
-    const targetDate = date ? new Date(date) : new Date();
-    targetDate.setUTCHours(0, 0, 0, 0);
+    const startOfDay = normalizeQueueDate(date);
+    const endOfDay = new Date(startOfDay);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
     const where: any = {
-      queueDate: targetDate,
+      queueDate: { gte: startOfDay, lte: endOfDay },
     };
-    if (branchId) where.branchId = branchId;
-    if (doctorId) where.doctorId = doctorId;
-    if (status) where.status = status;
+    if (branchId && branchId !== 'undefined') where.branchId = branchId;
+    if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
+    if (status && status !== 'undefined') where.status = status;
 
     const queueItems = await req.prismaTenant.queue.findMany({
       where,

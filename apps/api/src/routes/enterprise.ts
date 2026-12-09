@@ -192,7 +192,7 @@ router.put('/modules/:id', requirePlatformTenant, requirePermission('enterprise.
 
     res.json({
       success: true,
-      message: `Module "${targetManifest.name}" \${enabled ? 'enabled' : 'disabled'} successfully`,
+      message: `Module "${targetManifest.name}" ${enabled ? 'enabled' : 'disabled'} successfully`,
       data: {
         moduleId,
         enabled,

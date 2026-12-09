@@ -696,7 +696,7 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
     });
 
     if (!patient) {
-      throw AppError.notFound(`Patient "\${req.params.id}" not found`);
+      throw AppError.notFound(`Patient "${req.params.id}" not found`);
     }
 
     res.json({
@@ -1181,7 +1181,7 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
         type: 'ENCOUNTER',
         id: e.id,
         date: e.startTime,
-        title: `\${e.type} Consultation with Dr. \${e.doctor.user.firstName} \${e.doctor.user.lastName}`,
+        title: `${e.type} Consultation with Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}`,
         status: e.status,
         details: {
           diagnoses: e.diagnoses.map((d: any) => d.description),
@@ -1193,7 +1193,7 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
         type: 'APPOINTMENT',
         id: a.id,
         date: a.appointmentDate,
-        title: `Appointment with Dr. \${a.doctor.user.firstName} \${a.doctor.user.lastName} (\${a.department.name})`,
+        title: `Appointment with Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName} (${a.department.name})`,
         status: a.status,
         details: {
           reason: a.reason,

@@ -287,6 +287,9 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
       .get(`/api/v1/opd/encounters/${encounterId}`)
       .set('Authorization', `Bearer ${tokenA}`);
     expect(getRes.status).toBe(200);
+    // Regression check (Finding A): patientBanner.name must be interpolated, not literal ${...}
+    expect(getRes.body.data.patientBanner.name).toBe('Priya Sharma');
+    expect(getRes.body.data.patientBanner.name).not.toContain('${');
 
     const vitalsRes = await request(app)
       .post(`/api/v1/opd/encounters/${encounterId}/vitals`)
@@ -332,6 +335,19 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
       .send({});
     expect(closeRes.status).toBe(200);
     expect(closeRes.body.data.status).toBe('COMPLETED');
+    // Regression check (Finding B): chargeAmount matches unitPrice (150.0) * quantity (1)
+    expect(closeRes.body.data.chargeAmount).toBe(150);
+
+    // Verify DB state after close: encounter, appointment, and queue are COMPLETED
+    const [dbEncounter, dbAppointment, dbQueue] = await Promise.all([
+      prisma.encounter.findUnique({ where: { id: encounterId } }),
+      prisma.appointment.findUnique({ where: { id: appointmentId } }),
+      prisma.queue.findUnique({ where: { id: queueItemId } }),
+    ]);
+    expect(dbEncounter?.status).toBe('COMPLETED');
+    expect(dbEncounter?.endTime).toBeTruthy();
+    expect(dbAppointment?.status).toBe('COMPLETED');
+    expect(dbQueue?.status).toBe('COMPLETED');
 
     const dupClose = await request(app)
       .post(`/api/v1/opd/encounters/${encounterId}/close`)
@@ -346,6 +362,39 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
       .send({ pulse: 80 });
     expect(editClosedVitals.status).toBe(400);
     expect(editClosedVitals.body.error.code).toBe('ENCOUNTER_CLOSED');
+  });
+
+  it('normalizes queue date safely for YYYY-MM-DD, IST offset, undefined, and rejects invalid dates', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+
+    const ymdRes = await request(app)
+      .get(`/api/v1/scheduling/queue?date=${today}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(ymdRes.status).toBe(200);
+    expect(ymdRes.body.data.some((q: any) => q.id === queueItemId)).toBe(true);
+
+    const istRes = await request(app)
+      .get(`/api/v1/scheduling/queue?date=${encodeURIComponent(`${today}T08:30:00+05:30`)}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(istRes.status).toBe(200);
+    expect(istRes.body.data.some((q: any) => q.id === queueItemId)).toBe(true);
+
+    // Crossing UTC calendar-day boundary: 01:30 +05:30 is 20:00 UTC of the previous day
+    const istCrossRes = await request(app)
+      .get(`/api/v1/scheduling/queue?date=${encodeURIComponent(`${today}T01:30:00+05:30`)}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(istCrossRes.status).toBe(200);
+    expect(istCrossRes.body.data.some((q: any) => q.id === queueItemId)).toBe(false);
+
+    const undefRes = await request(app)
+      .get('/api/v1/scheduling/queue?date=undefined')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(undefRes.status).toBe(200);
+
+    const badRes = await request(app)
+      .get('/api/v1/scheduling/queue?date=not-a-date')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(badRes.status).toBe(400);
   });
 
   it('blocks cross-tenant access and cross-tenant x-branch-id spoofing', async () => {

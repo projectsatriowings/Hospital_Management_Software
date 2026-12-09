@@ -75,6 +75,11 @@ interface SlotItem {
   isAvailable?: boolean;
 }
 
+function toLocalIso(dateStr: string, hm: string): string {
+  const d = new Date(`${dateStr}T${hm}:00`);
+  return Number.isNaN(d.getTime()) ? `${dateStr}T${hm}:00.000Z` : d.toISOString();
+}
+
 function hasPerm(perms: string[], roles: string[], target: string): boolean {
   if (
     roles.includes('System Administrator') ||
@@ -227,12 +232,6 @@ function AppointmentsContent() {
             startTime: firstAvailable.startTime,
             endTime: firstAvailable.endTime,
           }));
-        } else {
-          setBookForm((prev) => ({
-            ...prev,
-            startTime: `${prev.appointmentDate}T${bookStartHm}:00.000Z`,
-            endTime: `${prev.appointmentDate}T${bookEndHm}:00.000Z`,
-          }));
         }
       })
       .catch(() => {
@@ -244,7 +243,7 @@ function AppointmentsContent() {
     return () => {
       active = false;
     };
-  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId, bookStartHm, bookEndHm]);
+  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId]);
 
   // Fetch slots for reschedule modal
   useEffect(() => {
@@ -265,9 +264,6 @@ function AppointmentsContent() {
         if (firstAvail) {
           setRescheduleStartTime(firstAvail.startTime);
           setRescheduleEndTime(firstAvail.endTime);
-        } else {
-          setRescheduleStartTime(`${rescheduleDate}T${rescheduleStartHm}:00.000Z`);
-          setRescheduleEndTime(`${rescheduleDate}T${rescheduleEndHm}:00.000Z`);
         }
       })
       .catch(() => {
@@ -279,7 +275,7 @@ function AppointmentsContent() {
     return () => {
       active = false;
     };
-  }, [isRescheduleOpen, selectedAppointment, rescheduleDate, rescheduleStartHm, rescheduleEndHm]);
+  }, [isRescheduleOpen, selectedAppointment, rescheduleDate]);
 
   const loadAppointments = useCallback(async () => {
     try {
@@ -318,14 +314,22 @@ function AppointmentsContent() {
       return;
     }
 
+    if (bookSlots.length > 0) {
+      const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
+      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+        setModalError('Please select an available consultation slot.');
+        return;
+      }
+    }
+
     const startIso =
       bookSlots.length > 0
         ? bookForm.startTime
-        : `${bookForm.appointmentDate}T${bookStartHm}:00.000Z`;
+        : toLocalIso(bookForm.appointmentDate, bookStartHm);
     const endIso =
       bookSlots.length > 0
         ? bookForm.endTime
-        : `${bookForm.appointmentDate}T${bookEndHm}:00.000Z`;
+        : toLocalIso(bookForm.appointmentDate, bookEndHm);
 
     const rangeErr = validateDateRange(startIso, endIso);
     if (rangeErr) {
@@ -405,18 +409,30 @@ function AppointmentsContent() {
     if (!selectedAppointment || isSubmitting) return;
     setModalError(null);
 
+    if (rescheduleSlots.length > 0) {
+      const chosenSlot = rescheduleSlots.find((s) => s.startTime === rescheduleStartTime);
+      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+        setModalError('Please select an available consultation slot.');
+        return;
+      }
+    }
+
     const newStart =
       rescheduleSlots.length > 0
         ? rescheduleStartTime
-        : `${rescheduleDate}T${rescheduleStartHm}:00.000Z`;
+        : toLocalIso(rescheduleDate, rescheduleStartHm);
     const newEnd =
       rescheduleSlots.length > 0
         ? rescheduleEndTime
-        : `${rescheduleDate}T${rescheduleEndHm}:00.000Z`;
+        : toLocalIso(rescheduleDate, rescheduleEndHm);
 
     const rangeErr = validateDateRange(newStart, newEnd);
     if (rangeErr) {
       setModalError(rangeErr);
+      return;
+    }
+    if (new Date(newStart).getTime() < Date.now() - 5 * 60 * 1000) {
+      setModalError('Rescheduled date/time cannot be in the past.');
       return;
     }
 

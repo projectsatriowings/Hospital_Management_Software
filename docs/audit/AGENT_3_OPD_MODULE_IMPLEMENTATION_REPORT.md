@@ -76,28 +76,31 @@
 
 ## 6. Tests Executed and Results
 1. `npm run typecheck --workspace=@enterprise-hms/api` → **Passed (0 errors)**
-2. `npm run typecheck --workspace=web` → **0 errors in all OPD/Scheduling/Queue files**; 1 pre-existing error in peer agent's unstaged `apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx(137,10)` (`authApi.me` instead of `authApi.getMe`).
-3. `npx vitest run tests/rx-parser.test.ts` → **Passed (10/10 tests)**
-4. `npx vitest run tests/opd-ui-workflows.test.ts` → **Passed (6/6 tests)**
-5. `npx vitest run tests/scheduling.test.ts tests/opd.test.ts` → `tests/scheduling.test.ts` **Passed (7/7 tests)**; `tests/opd.test.ts` **11/12 passed** (pre-existing test #11 failed with `ENCOUNTER_CLOSED` because test #8 closed the shared `encounterId`).
+2. `npm run build --workspace=@enterprise-hms/api` → **Passed (0 errors)**
+3. `npm run typecheck --workspace=web` → **Passed (0 errors)**
+4. `npm run lint --workspace=web` → **Passed (0 errors, 5 warnings in unrelated files)**
+5. `npx vitest run tests/scheduling.test.ts tests/opd.test.ts tests/opd-ui-workflows.test.ts tests/rx-parser.test.ts` → **4 test files passed, 35/35 tests passed**:
+   - `tests/scheduling.test.ts`: **7/7 passed**
+   - `tests/opd.test.ts`: **12/12 passed** (Test #11 isolated with its own open encounter)
+   - `tests/opd-ui-workflows.test.ts`: **6/6 passed**
+   - `tests/rx-parser.test.ts`: **10/10 passed**
 
 ---
 
 ## 7. Remaining Gaps
-- **Backend defects documented (not modified per ownership rules):**
+- **Backend defects documented (not modified per ownership rules — coordinate with Agent 1 / Billing owner):**
   1. `apps/api/src/routes/opd.ts:420`: escaped template literal `` `\${p.firstName} \${p.lastName}` `` in `patientBanner.name` (frontend falls back to `encounter.patient`).
-  2. `apps/api/src/routes/opd.ts:930`: `POST /encounters/:id/close` posts `unitPrice: 50.0` while returning `chargeAmount: 150.0`.
+  2. `apps/api/src/routes/opd.ts:930`: `POST /encounters/:id/close` posts `unitPrice: 50.0` while returning `chargeAmount: 150.0` (review with billing owner before changing).
   3. `apps/api/src/routes/scheduling.ts:782`: `GET /queue` UTC date normalization assumes `YYYY-MM-DD`.
-- **Pre-existing test quirk:** `tests/opd.test.ts` test #11 runs after test #8 closes the encounter.
 
 ---
 
 ## 8. Dependencies on Other Agents
-- **Primary Developer A / Backend:** Fix `opd.ts:420` (`patientBanner.name`), `opd.ts:930` (`chargeAmount`), and `tests/opd.test.ts` test #11 ordering.
-- **IPD Care-Plan Agent:** Update `authApi.me()` → `authApi.getMe()` in `apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx` line 137 so `web` typecheck passes with 0 errors workspace-wide.
+- **Primary Developer A / Backend & Billing Owner:** Review `opd.ts:420` (`patientBanner.name`), `opd.ts:930` (`chargeAmount` vs `unitPrice`), and `scheduling.ts:782` (`GET /queue` date normalization).
+- **Integration Owner:** Review and stage Agent 3's `apps/web/src/app/(dashboard)/appointments/page.tsx` and `docs/audit/AGENT_3_OPD_MODULE_IMPLEMENTATION_REPORT.md` separately from peer-agent changes in the shared working tree.
 
 ---
 
 ## 9. Exact Starting and Final Commit SHA
 - **Starting Baseline SHA:** `1f88701071ef2d9890a53270fbc28858cdb0bb6`
-- **Current HEAD SHA:** `1f88701071ef2d9890a53270fbc28858cdb0bb6` (changes left in working tree on `padhma-priya` alongside peer agent's unstaged edits)
+- **Current HEAD SHA on `padhma-priya`:** `de326ea` (plus Agent 3's uncommitted final-review fixes in `apps/web/src/app/(dashboard)/appointments/page.tsx` and this report)

@@ -3,103 +3,84 @@
 **Repository:** `https://github.com/projectsatriowings/Hospital_Management_Software.git`  
 **Integration Branch:** `padhma-priya`  
 **Starting Baseline SHA:** `1f88701071ef2d9890a53270fbcf28858cdb0bb6`  
-**Final Commit SHA:** `1f88701071ef2d9890a53270fbcf28858cdb0bb6` *(uncommitted working-tree changes ready for commit/push)*
+**Current HEAD SHA:** `de326eaed0901ae32ee188bb5746076173446c2f`
 
 ---
 
-## 1. Existing Features Reviewed
-- `apps/web/src/app/(dashboard)/patients/page.tsx`: Master Patient Index and Patient Registration modal.
-- `apps/web/src/app/(dashboard)/patients/[id]/page.tsx`: Patient 360 profile, Edit Patient modal, Merge Record modal, Allergies/Alerts/NKDA, and Document upload/soft-delete.
-- `apps/web/src/components/PatientPicker.tsx`: Shared patient search & quick-register picker.
-- `apps/api/src/routes/patients.ts`: Patient CRUD, `/duplicates`, `/merge`, `/timeline`, `/allergies`, `/alerts`, `/documents`, `/consents`, `/nkda`.
-- `apps/web/src/lib/api.ts`: `patientsApi` and `ipdApi`.
-- `tests/patients.test.ts`: Existing MPI integration test suite.
-- `docs/audit/DEVELOPER_A_CORE_WORKFLOW_AUDIT.md` and `docs/audit/DEVELOPER_A_IMPLEMENTATION_REPORT.md`.
+## 1. Completed Frontend Functionality
+- **Master Patient Index & Registration (`apps/web/src/app/(dashboard)/patients/page.tsx`)**:
+  - Debounced server-backed search (`q` across MRN, name, mobile, email, ABHA), `gender` and `status` filters, `Clear Filters` control, server-backed pagination (`Previous` / `Next`, `Showing X–Y of Z patients`), and distinct `"No Matching Patients Found"` vs `"No Patients Registered"` empty states.
+  - Registration modal supports required demographics, DOB/Age toggle, contact & address details, emergency contact, minor guardian rules, known allergy screening, optional existing identifiers (`mrn`, `abhaNumber`, `abhaAddress`, `alternatePhone`), `View Record` links on duplicate warnings, and success toast feedback.
+- **Patient 360 Profile, Editing & Merge (`apps/web/src/app/(dashboard)/patients/[id]/page.tsx`)**:
+  - Added **Demographics & IDs**, **IPD Admissions**, and **Prescriptions** tabs; rendered signed consent records (`patient.consents`) in **Documents & Consent**; fixed age calculation via `calculateAgeFromDob`; replaced native `confirm()` NKDA prompt with an in-app confirmation modal.
+  - Edit Patient modal supports primary demographics, `alternatePhone`, `address`, `city`, `postalCode`, `abhaNumber`, `abhaAddress`, `insuranceProvider`, `insurancePolicyNumber`, `status`, **Emergency Contacts** (add/edit/remove), and **Additional Identifiers** (add/edit/remove) with client-side validation and aligned `BLOOD_GROUPS`.
+  - Merge Record modal provides live target-patient search (excluding source and already-merged records), side-by-side **Source vs Target** comparison, explicit confirmation checkbox, `isMerging` duplicate-submission guard, inline error handling, and post-merge navigation to the target record.
 
 ---
 
-## 2. Features Implemented
-1. **Patient Registration (`apps/web/src/app/(dashboard)/patients/page.tsx`)**:
-   - Added optional existing identifier & contact fields (`mrn`, `abhaNumber` with 14-digit validation, `abhaAddress`, `alternatePhone` with 10-digit Indian mobile validation).
-   - Added direct `View Record` links on duplicate patient warnings so intake staff can inspect existing records before confirming.
-   - Added `ToastContainer` success feedback on registration completion.
-2. **Patient Search, Filtering & Pagination (`apps/web/src/app/(dashboard)/patients/page.tsx`)**:
-   - Replaced static `searchQuery` with debounced server-backed search (`q` across MRN, name, mobile, email, ABHA).
-   - Added `Gender` and `Status` filters, `Clear Filters` button, and server-backed pagination (`Previous` / `Next`, `Showing X–Y of Z patients`).
-   - Added distinct `"No Matching Patients Found"` empty state when filters/search return 0 rows.
-3. **Patient 360 Profile (`apps/web/src/app/(dashboard)/patients/[id]/page.tsx`)**:
-   - Added **`Demographics & IDs`** tab displaying full name, MRN, DOB/approximate DOB, gender, blood group, ABHA number/address, masked Aadhaar, insurance, additional identifiers, primary/alternate phone, email, address, emergency contacts, and guardian details.
-   - Added **`IPD Admissions`** tab backed by existing `ipdApi.getAdmissions({ patientId })` (gracefully falling back to `[]` if IPD permission/module is unavailable).
-   - Added **`Prescriptions`** tab surfacing encounter prescriptions already returned by `patientsApi.get`.
-   - Rendered signed consent records (`patient.consents`) inside the **Documents & Consent** tab.
-   - Fixed age calculation to use `calculateAgeFromDob` and replaced native `confirm()` NKDA prompt with an in-app confirmation modal.
-4. **Patient Editing (`apps/web/src/app/(dashboard)/patients/[id]/page.tsx`)**:
-   - Added client-side validation (`@/lib/validation`) with inline field errors and modal error banner.
-   - Fixed `bloodGroup` options to use `BLOOD_GROUPS` (`A+`, `O+`, etc.) matching the backend Zod enum.
-   - Added editable fields for `alternatePhone`, `address`, `city`, `postalCode`, `abhaNumber`, `abhaAddress`, `insuranceProvider`, `insurancePolicyNumber`, and `status`.
-5. **Duplicate Management & Merge UI (`apps/web/src/app/(dashboard)/patients/[id]/page.tsx`)**:
-   - Replaced native `alert()` calls with inline error/success banners and toasts.
-   - Added live target-patient search (`patientsApi.list`), excluding the source patient and already-merged records.
-   - Added side-by-side **Source Record (Will Be Archived)** vs **Target Primary Record (Remains Active)** comparison, explicit confirmation checkbox, `isMerging` duplicate-submission guard, and post-merge result view with navigation to the target record.
-   - Hidden `Merge Record` action when `patient.mergedIntoPatientId` is already set.
+## 2. Backend Persistence Integration (`apps/api/src/routes/patients.ts`)
+- Extended `UpdatePatientSchema` with `status`, `emergencyContacts`, `removeEmergencyContactIds`, `identifiers`, and `removeIdentifierIds` (all optional; omitted fields preserve existing child records).
+- Wrapped `PUT /api/v1/patients/:id` in `req.prismaTenant.$transaction` to atomically update parent fields, remove/update/create `EmergencyContact` and `PatientIdentifier` child records, and create an `AuditLog` (`action: 'PATIENT_UPDATE'`) entry.
+- Verified child-record ownership (`findFirst({ where: { id, patientId: existing.id } })` via `req.prismaTenant`), returning `404` on cross-patient or cross-tenant IDs.
+- Enforced duplicate checks for emergency contacts (`409 DUPLICATE_EMERGENCY_CONTACT`) and identifiers (`409 DUPLICATE_IDENTIFIER`).
+- Preserved Developer A's `POST /api/v1/patients/merge` transactional implementation (including `queue`, `followUp`, and `patientConsent` transfers).
 
 ---
 
-## 3. Files Created and Modified
-- **Created:**
-  - `docs/audit/AGENT_2_PATIENT_MODULE_AUDIT.md`
-  - `docs/audit/AGENT_2_PATIENT_MODULE_IMPLEMENTATION_REPORT.md`
-  - `tests/patient-module-agent2.test.ts`
-- **Modified:**
-  - `apps/web/src/app/(dashboard)/patients/page.tsx`
-  - `apps/web/src/app/(dashboard)/patients/[id]/page.tsx`
-
-*(No OPD follow-up UI, IPD care-plan UI, staff/department/doctor permissions, billing/pharmacy/lab/radiology modules, Prisma schema, or shared auth/tenancy files were modified.)*
+### 3. API Contract Verification
+Verified frontend requests and types against backend routes and schemas:
+- `GET /api/v1/patients`: `q`, `gender`, `status`, `page`, `limit` -> `data` + `meta.total`.
+- `GET /api/v1/patients/duplicates`: `firstName`, `lastName`, `mobile`, `dateOfBirth`.
+- `POST /api/v1/patients`: `CreatePatientSchema`, `409 DUPLICATE_PATIENT`, `confirmDuplicate`.
+- `GET /api/v1/patients/:id` & `PUT /api/v1/patients/:id`: `BLOOD_GROUPS` (`A+`..`O-`), `status`, masked `aadhaarNumber`, `emergencyContacts`, `identifiers`.
+- `POST /api/v1/patients/merge`: `sourcePatientId`, `targetPatientId`, `reason`.
+- `GET /api/v1/patients/:id/timeline`, `/nkda`, `/allergies`, `/alerts`, `/documents`, `/consents`, and `GET /api/v1/ipd/admissions?patientId=...`.
 
 ---
 
-## 4. APIs Integrated
-- `GET /api/v1/patients` (`q`, `gender`, `status`, `page`, `limit`)
-- `GET /api/v1/patients/duplicates`
-- `POST /api/v1/patients`
-- `GET /api/v1/patients/:id`
-- `PUT /api/v1/patients/:id`
-- `POST /api/v1/patients/merge`
-- `GET /api/v1/patients/:id/timeline`
-- `POST /api/v1/patients/:id/nkda`, `/allergies`, `/alerts`, `/documents`, `DELETE /documents/:documentId`
-- `GET /api/v1/ipd/admissions?patientId=...`
+## 4. Patient Profile Error Handling
+`loadPatientData` in `apps/web/src/app/(dashboard)/patients/[id]/page.tsx` uses `Promise.allSettled` so failures are never silently converted to empty arrays:
+- **Loading:** Page skeleton displayed while fetching.
+- **Admissions Loaded (non-empty):** Renders IPD admissions list with links to `/ipd/chart/[id]`.
+- **Admissions Loaded (empty):** Renders `"No Inpatient Admissions"` empty state.
+- **Permission Denied (`403`):** Renders a dedicated `"Permission Required"` warning banner explaining access is restricted.
+- **Network / Server Error (`500` / `0`):** Renders `<ErrorState title="Failed to Load IPD Admissions" onRetry={loadPatientData} />`.
+- **Timeline Error:** Renders `<ErrorState title="Clinical Timeline Unavailable" onRetry={loadPatientData} />`.
 
 ---
 
-## 5. Security Checks
-- Preserved backend `authenticateToken`, `requireModule('patients')`, and `requirePermission('patients.read' | 'patients.create' | 'patients.update' | 'patients.merge')`.
-- Preserved `createTenantClient` tenant isolation and `x-branch-id` branch validation.
-- No `localStorage` usage for authentication tokens.
-- No unscoped Prisma queries or second merge implementations introduced.
-
----
-
-## 6. Tests Executed and Results
-- `npx vitest run tests/patient-module-agent2.test.ts`: **11 / 11 tests passed** (exit code `0`) — covers registration/field validation, age calculation, search/filter/pagination params, 409 duplicate handling, profile/edit/merge API flows, 500 error handling, 401 unauthenticated, 403 missing permissions, cross-tenant `TenantViolationError`, and 403 cross-branch/inactive branch rejection.
-- `npm --workspace=apps/web run lint -- --quiet`: **Passed** (exit code `0`, 0 errors).
+## 5. Tests & Exact Results
+- `npx vitest run tests/patient-module-agent2.test.ts`: **15 / 15 passed** (exit code `0`).
+- `npm --workspace=apps/web run typecheck`: **Passed** (exit code `0`).
+- `npm --workspace=apps/web run lint -- --quiet`: **Passed** (exit code `0`).
+- `npm --workspace=apps/api run typecheck`: **Passed** (exit code `0`).
+- `npm --workspace=apps/api run build`: **Passed** (exit code `0`).
 - `npm run check:no-hardcoded-colors`: **Passed** (exit code `0`, `ZERO hardcoded colors found!`).
-- `npm --workspace=apps/web run typecheck`: Exited `2` solely due to 4 pre-existing `Property 'me' does not exist` errors in unowned files (`appointments/page.tsx`, `ipd/chart/[id]/page.tsx`, `opd/consultation/[id]/page.tsx`, `queue/page.tsx`); **0 errors in all patient-module files**.
-- `npx vitest run tests/patients.test.ts` (live DB integration suite): **Failed / skipped** in sandbox because Neon PostgreSQL (`ep-ancient-sound-biptwtht-pooler.c-5.ap-southeast-1.aws.neon.tech:5432`) is unreachable without external network access.
+- `npx vitest run tests/patients.test.ts`: **Environment-blocked** (`10 skipped` in `beforeAll` due to `PrismaClientInitializationError`: Neon PostgreSQL at `ep-ancient-sound-biptwtht-pooler.c-5.ap-southeast-1.aws.neon.tech:5432` is unreachable in the offline sandbox).
 
 ---
 
-## 7. Remaining Issues
-1. **Pre-existing `authApi.me` TypeScript errors** in `appointments/page.tsx`, `ipd/chart/[id]/page.tsx`, `opd/consultation/[id]/page.tsx`, and `queue/page.tsx` (owned by other modules/agents).
-2. **Backend `PUT /api/v1/patients/:id`** (`apps/api/src/routes/patients.ts`): does not yet persist updates to `emergencyContacts` or `identifiers` child records.
-3. **Backend `GET /api/v1/patients/:id`** (`apps/api/src/routes/patients.ts`): does not include `admissions` directly (handled on the frontend via `ipdApi.getAdmissions({ patientId })`).
+## 6. Remaining Blockers
+- Live Neon PostgreSQL connectivity is required to execute `tests/patients.test.ts` end-to-end against a real database.
+- Working tree has two post-`de326ea` edits: `apps/web/src/app/(dashboard)/patients/[id]/page.tsx` (refined `403` vs network error UI state), `docs/audit/AGENT_2_PATIENT_MODULE_IMPLEMENTATION_REPORT.md` (this report), and an unrelated `apps/web/src/app/(dashboard)/appointments/page.tsx` modification by another agent (not touched).
 
 ---
 
-## 8. Dependencies on Other Agents
-- Integration owner / backend owner to coordinate any future `apps/api/src/routes/patients.ts` enhancements (`PUT` emergency contact updates, template string cleanup) and `authApi.me` vs `authApi.getMe` alignment in other dashboard pages.
+## 7. Exact Modified & Created Files (Agent 2)
+- `apps/api/src/routes/patients.ts` (committed in `de326ea`)
+- `apps/web/src/app/(dashboard)/patients/page.tsx` (committed in `de326ea`)
+- `apps/web/src/app/(dashboard)/patients/[id]/page.tsx` (committed in `de326ea` + refined `403`/network error state in working tree)
+- `tests/patient-module-agent2.test.ts` (committed in `de326ea`)
+- `docs/audit/AGENT_2_PATIENT_MODULE_AUDIT.md` (committed in `de326ea`)
+- `docs/audit/AGENT_2_PATIENT_MODULE_IMPLEMENTATION_REPORT.md` (committed in `de326ea` + updated in working tree)
 
 ---
 
-## 9. Exact Starting and Final Commit SHA
-- **Starting Baseline SHA:** `1f88701071ef2d9890a53270fbcf28858cdb0bb6`
-- **Final HEAD SHA:** `1f88701071ef2d9890a53270fbcf28858cdb0bb6`
+## 8. Git Status & Current HEAD SHA
+- **Current HEAD SHA:** `de326eaed0901ae32ee188bb5746076173446c2f` (`padhma-priya`, up to date with `origin/padhma-priya`).
+- **Working Tree:** Modified `apps/web/src/app/(dashboard)/patients/[id]/page.tsx`, `docs/audit/AGENT_2_PATIENT_MODULE_IMPLEMENTATION_REPORT.md`, and unrelated `apps/web/src/app/(dashboard)/appointments/page.tsx`.
+
+---
+
+## 9. Confirmation of Preserving Developer A's Changes
+- Confirmed Developer A's `POST /api/v1/patients/merge` (transactional transfer of encounters, appointments, prescriptions, admissions, allergies, alerts, documents, queues, follow-ups, consents, and `AuditLog`) and all Stage 1 security controls (`authenticateToken`, `requireModule`, `requirePermission`, `createTenantClient`) remain intact and unmodified.

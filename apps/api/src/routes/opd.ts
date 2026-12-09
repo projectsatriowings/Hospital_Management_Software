@@ -417,7 +417,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
     const patientBanner = {
       patientId: p.id,
       mrn: p.mrn,
-      name: `\${p.firstName} \${p.lastName}`,
+      name: `${p.firstName} ${p.lastName}`,
       age,
       gender: p.gender,
       bloodGroup: p.bloodGroup || 'Unknown',
@@ -871,13 +871,26 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
 
     const now = new Date();
 
-    // 1. Update encounter status to COMPLETED
-    const closedEncounter = await req.prismaTenant.encounter.update({
-      where: { id: encounter.id },
+    // 1. Atomically transition encounter to COMPLETED so concurrent close calls cannot duplicate charges
+    const closeClaim = await req.prismaTenant.encounter.updateMany({
+      where: {
+        id: encounter.id,
+        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      },
       data: {
         status: 'COMPLETED',
         endTime: now,
       },
+    });
+    if (closeClaim.count === 0) {
+      throw AppError.badRequest(
+        'Encounter is already COMPLETED or CANCELLED and cannot be closed again',
+        'ENCOUNTER_ALREADY_CLOSED'
+      );
+    }
+
+    const closedEncounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: encounter.id },
     });
 
     // 2. Complete appointment & queue if linked
@@ -901,7 +914,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       chargeCode: 'CONSULT-OPD',
       description: `Outpatient Consultation - Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
       quantity: 1,
-      unitPrice: 50.0,
+      unitPrice: 150.0,
       sourceModule: 'opd',
       sourceReferenceId: encounter.id,
     });
@@ -967,13 +980,13 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           department: encounter.department.name,
         },
         doctor: {
-          name: `Dr. \${encounter.doctor.user.firstName} \${encounter.doctor.user.lastName}`,
+          name: `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
           specialization: encounter.doctor.specialization,
           licenseNumber: encounter.doctor.licenseNumber,
         },
         patient: {
           mrn: encounter.patient.mrn,
-          name: `\${encounter.patient.firstName} \${encounter.patient.lastName}`,
+          name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
           gender: encounter.patient.gender,
           mobile: encounter.patient.mobile,
           bloodGroup: encounter.patient.bloodGroup,

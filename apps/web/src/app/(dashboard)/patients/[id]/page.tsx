@@ -73,6 +73,7 @@ export default function PatientDetailPage({
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [admissions, setAdmissions] = useState<any[]>([]);
   const [admissionsError, setAdmissionsError] = useState<string | null>(null);
+  const [admissionsErrorKind, setAdmissionsErrorKind] = useState<'forbidden' | 'error' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -365,6 +366,7 @@ export default function PatientDetailPage({
       setError(null);
       setTimelineError(null);
       setAdmissionsError(null);
+      setAdmissionsErrorKind(null);
 
       const [pSettled, tSettled, admSettled] = await Promise.allSettled([
         patientsApi.get(patientId),
@@ -386,14 +388,19 @@ export default function PatientDetailPage({
 
       if (admSettled.status === 'fulfilled') {
         setAdmissions(admSettled.value?.data || []);
+        setAdmissionsErrorKind(null);
       } else {
         setAdmissions([]);
         const err = admSettled.reason;
-        setAdmissionsError(
-          err?.status === 403 || err?.status === 404
-            ? 'IPD admissions are unavailable for your role or enabled modules.'
-            : err?.message || 'Unable to load IPD admissions.'
-        );
+        if (err?.status === 403) {
+          setAdmissionsErrorKind('forbidden');
+          setAdmissionsError(
+            err?.message || 'You do not have permission to view IPD admissions for this patient.'
+          );
+        } else {
+          setAdmissionsErrorKind('error');
+          setAdmissionsError(err?.message || 'Unable to load IPD admissions.');
+        }
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load patient record');
@@ -1025,11 +1032,21 @@ export default function PatientDetailPage({
         {activeTab === 'admissions' && (
           <div className="space-y-3">
             {admissionsError ? (
-              <ErrorState
-                title="IPD Admissions Unavailable"
-                message={admissionsError}
-                onRetry={loadPatientData}
-              />
+              admissionsErrorKind === 'forbidden' ? (
+                <div className="p-4 rounded-xl border border-warning-border bg-warning-bg text-warning-text text-sm flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Permission Required</p>
+                    <p className="text-xs mt-1">{admissionsError}</p>
+                  </div>
+                </div>
+              ) : (
+                <ErrorState
+                  title="Failed to Load IPD Admissions"
+                  message={admissionsError}
+                  onRetry={loadPatientData}
+                />
+              )
             ) : admissions.length === 0 ? (
               <EmptyState
                 icon={<BedDouble className="w-6 h-6" />}
