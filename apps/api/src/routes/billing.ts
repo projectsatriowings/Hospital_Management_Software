@@ -166,6 +166,57 @@ const ApplyAdvanceSchema = z.object({
   }).optional(),
 });
 
+const ReverseBillItemSchema = z.object({
+  reason: z.string().min(3, 'Reversal reason is required'),
+});
+
+const CreditNoteSchema = z.object({
+  amount: moneySchema('Credit note amount').refine((v) => v > 0, {
+    message: 'Credit note amount must be greater than 0',
+  }),
+  reason: z.string().min(3, 'Credit note reason is required'),
+  category: z.string().default('BILLING_ADJUSTMENT'),
+});
+
+const ApplyDiscountSchema = z.object({
+  discountType: z.enum(['FIXED', 'PERCENTAGE']),
+  value: z.number().positive('Discount value must be greater than 0'),
+  category: z.string().min(2, 'Discount category is required'),
+  reason: z.string().min(3, 'Discount reason is required'),
+  approvedBy: z.string().optional(),
+});
+
+const AllocatePaymentSchema = z.object({
+  patientId: z.string().min(1, 'Patient ID is required'),
+  amount: moneySchema('Total payment amount').refine((v) => v > 0, {
+    message: 'Payment amount must be greater than 0',
+  }),
+  paymentMethod: z.enum(['CASH', 'CARD', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'ADVANCE']),
+  transactionRef: z.string().optional(),
+  allocations: z
+    .array(
+      z.object({
+        billId: z.string().min(1),
+        amount: moneySchema('Allocation amount').refine((v) => v > 0, {
+          message: 'Allocation amount must be greater than 0',
+        }),
+      })
+    )
+    .min(1, 'At least one bill allocation is required'),
+});
+
+const PackageSchema = z.object({
+  code: z.string().min(2, 'Package code is required'),
+  name: z.string().min(2, 'Package name is required'),
+  category: z.string().default('PACKAGE'),
+  packagePrice: moneySchema('Package price').refine((v) => v >= 0),
+  inclusions: z.array(z.string()).default([]),
+  exclusions: z.array(z.string()).default([]),
+  validFrom: z.string().optional(),
+  validTo: z.string().optional(),
+  isActive: z.boolean().default(true),
+});
+
 function generateBillNumber(prefix: string = 'BL'): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = crypto.randomInt(1000, 10000);
@@ -187,18 +238,14 @@ async function getOrCreateDefaultChargeMaster(client: any, tenantId: string, cod
   charge = await client.chargeMaster.findFirst({ where: { tenantId } });
   if (charge) return charge;
 
-  try {
-    return await client.chargeMaster.create({
-      data: { tenantId, code, name, category, taxRate: 0 },
-    });
-  } catch (err: any) {
-    if (err?.code === 'P2002') {
-      return client.chargeMaster.create({
-        data: { tenantId, code: scopedCode, name, category, taxRate: 0 },
-      });
-    }
-    throw err;
-  }
+  const globalMatch = await prisma.chargeMaster.findFirst({
+    where: { code },
+    select: { id: true, tenantId: true },
+  });
+  const targetCode = globalMatch && globalMatch.tenantId !== tenantId ? scopedCode : code;
+  return client.chargeMaster.create({
+    data: { tenantId, code: targetCode, name, category, taxRate: 0 },
+  });
 }
 
 const withOutstanding = (bill: any) => ({
@@ -645,7 +692,18 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
         throw AppError.badRequest('Cannot finalize a bill with 0 items');
       }
 
-      const totals = computeBillTotals(bill.items, bill.paidAmount || 0, bill.payerExpected || 0);
+      const itemTotals = computeBillTotals(bill.items, bill.paidAmount || 0, bill.payerExpected || 0);
+      const effectiveDiscount = Math.max(itemTotals.totalDiscount, roundMoney(bill.totalDiscount || 0));
+      const effectiveGross = Math.max(0, roundMoney(itemTotals.subTotal - effectiveDiscount + itemTotals.totalTax));
+      const effectiveOutstanding = Math.max(0, roundMoney(effectiveGross - (bill.paidAmount || 0)));
+      const effectivePatientPayable = Math.max(0, roundMoney(effectiveOutstanding - (bill.payerExpected || 0)));
+      const totals = {
+        ...itemTotals,
+        totalDiscount: effectiveDiscount,
+        grossTotal: effectiveGross,
+        outstandingAmount: effectiveOutstanding,
+        patientPayable: effectivePatientPayable,
+      };
       const invoiceNumber = bill.billNumber.startsWith('INV-')
         ? bill.billNumber
         : generateBillNumber('INV');
@@ -1696,6 +1754,804 @@ router.get('/payments/:id/receipt-pdf', requirePermission('billing.payments.read
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Receipt-${payment.receiptNumber}.pdf"`);
     res.send(pdfBuffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// =========================================================================
+// 6. ADJUSTMENTS, REVERSALS, CREDIT NOTES, PATIENT ACCOUNTS & PACKAGES
+// =========================================================================
+
+// POST /api/v1/billing/bills/:id/items/:itemId/reverse (Controlled Charge Reversal)
+router.post('/bills/:id/items/:itemId/reverse', requirePermission('billing.bills.edit'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = ReverseBillItemSchema.parse(req.body);
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { items: true },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot reverse items on a cancelled bill', 'BILL_CANCELLED');
+      }
+
+      const targetItem = bill.items.find((i: any) => i.id === req.params.itemId);
+      if (!targetItem) throw AppError.notFound('Bill item not found');
+      if (targetItem.sourceModule === 'REVERSAL' || targetItem.lineTotal <= 0) {
+        throw AppError.badRequest('Cannot reverse a reversal or non-positive line item', 'INVALID_REVERSAL');
+      }
+
+      const alreadyReversed = bill.items.some(
+        (i: any) => i.sourceModule === 'REVERSAL' && i.sourceRefId === targetItem.id
+      );
+      if (alreadyReversed) {
+        throw AppError.conflict('Bill item has already been reversed', 'ALREADY_REVERSED');
+      }
+
+      const reversalItem = await tx.billItem.create({
+        data: {
+          billId: bill.id,
+          chargeMasterId: targetItem.chargeMasterId,
+          serviceName: `REVERSAL: ${targetItem.serviceName}`,
+          quantity: targetItem.quantity,
+          unitPrice: -Math.abs(roundMoney(targetItem.unitPrice)),
+          discountAmount: -Math.abs(roundMoney(targetItem.discountAmount || 0)),
+          taxAmount: -Math.abs(roundMoney(targetItem.taxAmount || 0)),
+          lineTotal: -Math.abs(roundMoney(targetItem.lineTotal)),
+          sourceModule: 'REVERSAL',
+          sourceRefId: targetItem.id,
+        },
+      });
+
+      const allItems = [...bill.items, reversalItem];
+      const subTotal = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + i.quantity * i.unitPrice, 0)));
+      const totalDiscount = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)));
+      const totalTax = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0)));
+      const grossTotal = Math.max(0, roundMoney(subTotal - totalDiscount + totalTax));
+      const paidAmount = roundMoney(bill.paidAmount || 0);
+
+      if (grossTotal < paidAmount - 0.01) {
+        throw AppError.badRequest(
+          `Reversal would reduce gross total (${grossTotal.toFixed(2)}) below already paid amount (${paidAmount.toFixed(2)}). Issue a refund first.`,
+          'REVERSAL_BELOW_PAID'
+        );
+      }
+
+      const outstandingAmount = Math.max(0, roundMoney(grossTotal - paidAmount));
+      const patientPayable = Math.max(0, roundMoney(grossTotal - paidAmount - (bill.payerExpected || 0)));
+      const nextStatus =
+        outstandingAmount === 0 && paidAmount > 0 ? 'PAID' : bill.status;
+
+      const updatedBill = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          subTotal,
+          totalDiscount,
+          totalTax,
+          grossTotal,
+          outstandingAmount,
+          patientPayable,
+          status: nextStatus,
+        },
+        include: { items: true, payments: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'BILL_ITEM_REVERSED',
+          entity: 'BillItem',
+          entityId: targetItem.id,
+          after: {
+            billId: bill.id,
+            reversedItemId: targetItem.id,
+            reversalItemId: reversalItem.id,
+            reason: body.reason,
+            resultingGrossTotal: grossTotal,
+            resultingOutstanding: outstandingAmount,
+          },
+        },
+      });
+
+      return updatedBill;
+    });
+
+    res.json({ success: true, message: 'Bill item reversed successfully', data: withOutstanding(updated) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/bills/:id/apply-discount (Controlled Discount with Limit & Approval)
+router.post('/bills/:id/apply-discount', requirePermission('billing.bills.edit'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = ApplyDiscountSchema.parse(req.body);
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot apply discount to a cancelled bill', 'BILL_CANCELLED');
+      }
+
+      const baseAmount = roundMoney(bill.subTotal || bill.grossTotal || 0);
+      if (baseAmount <= 0) {
+        throw AppError.badRequest('Bill has no billable subtotal for discount');
+      }
+
+      const discountAmount =
+        body.discountType === 'PERCENTAGE'
+          ? roundMoney((baseAmount * Math.min(100, body.value)) / 100)
+          : roundMoney(body.value);
+
+      const discountPercent = baseAmount > 0 ? (discountAmount / baseAmount) * 100 : 0;
+      if (discountPercent > 25 && !body.approvedBy) {
+        throw AppError.forbidden(
+          'Discounts exceeding 25% require supervisor approval (approvedBy)',
+          'DISCOUNT_APPROVAL_REQUIRED'
+        );
+      }
+
+      const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + discountAmount);
+      const newGrossTotal = Math.max(0, roundMoney((bill.subTotal || 0) - newTotalDiscount + (bill.totalTax || 0)));
+      const paidAmount = roundMoney(bill.paidAmount || 0);
+
+      if (newGrossTotal < paidAmount - 0.01) {
+        throw AppError.badRequest(
+          `Discount would reduce gross total (${newGrossTotal.toFixed(2)}) below paid amount (${paidAmount.toFixed(2)})`,
+          'DISCOUNT_EXCEEDS_BALANCE'
+        );
+      }
+
+      const outstandingAmount = Math.max(0, roundMoney(newGrossTotal - paidAmount));
+      const patientPayable = Math.max(0, roundMoney(newGrossTotal - paidAmount - (bill.payerExpected || 0)));
+      const nextStatus = outstandingAmount === 0 && paidAmount > 0 ? 'PAID' : bill.status;
+
+      const updatedBill = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          totalDiscount: newTotalDiscount,
+          grossTotal: newGrossTotal,
+          outstandingAmount,
+          patientPayable,
+          status: nextStatus,
+        },
+        include: { items: true, payments: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'BILL_DISCOUNT_APPLIED',
+          entity: 'Bill',
+          entityId: bill.id,
+          after: {
+            discountType: body.discountType,
+            value: body.value,
+            discountAmount,
+            category: body.category,
+            reason: body.reason,
+            approvedBy: body.approvedBy || null,
+            resultingGrossTotal: newGrossTotal,
+            resultingOutstanding: outstandingAmount,
+          },
+        },
+      });
+
+      return updatedBill;
+    });
+
+    res.json({ success: true, message: 'Discount applied successfully', data: withOutstanding(updated) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/bills/:id/credit-notes (Issue Controlled Credit Note on Finalized Invoice)
+router.post('/bills/:id/credit-notes', requirePermission('billing.bills.edit'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreditNoteSchema.parse(req.body);
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const bill = await tx.bill.findFirst({
+        where: { tenantId, id: req.params.id },
+      });
+      if (!bill) throw AppError.notFound('Bill invoice not found');
+      if (bill.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot issue credit note on a cancelled bill', 'BILL_CANCELLED');
+      }
+      if (bill.status === 'DRAFT') {
+        throw AppError.badRequest('Edit draft bills directly instead of issuing a credit note', 'BILL_IS_DRAFT');
+      }
+
+      const paidAmount = roundMoney(bill.paidAmount || 0);
+      const currentOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - paidAmount));
+      const creditAmount = roundMoney(body.amount);
+
+      if (creditAmount > currentOutstanding + 0.01) {
+        throw AppError.badRequest(
+          `Credit note amount (${creditAmount.toFixed(2)}) exceeds outstanding balance (${currentOutstanding.toFixed(2)})`,
+          'CREDIT_EXCEEDS_OUTSTANDING'
+        );
+      }
+
+      const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + creditAmount);
+      const newGrossTotal = Math.max(0, roundMoney((bill.grossTotal || 0) - creditAmount));
+      const newOutstanding = Math.max(0, roundMoney(newGrossTotal - paidAmount));
+      const newPatientPayable = Math.max(0, roundMoney(newGrossTotal - paidAmount - (bill.payerExpected || 0)));
+      const nextStatus = newOutstanding === 0 && paidAmount > 0 ? 'PAID' : bill.status;
+
+      const updatedBill = await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          totalDiscount: newTotalDiscount,
+          grossTotal: newGrossTotal,
+          outstandingAmount: newOutstanding,
+          patientPayable: newPatientPayable,
+          status: nextStatus,
+        },
+      });
+
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const creditNoteNumber = `CN-${dateStr}-${crypto.randomInt(1000, 10000)}`;
+      const creditNote = {
+        creditNoteNumber,
+        billId: bill.id,
+        billNumber: bill.billNumber,
+        patientId: bill.patientId,
+        amount: creditAmount,
+        category: body.category,
+        reason: body.reason,
+        issuedById: userId,
+        issuedAt: new Date().toISOString(),
+        resultingBalance: newOutstanding,
+      };
+
+      await tx.systemSetting.create({
+        data: {
+          tenantId,
+          key: `credit_note_${creditNoteNumber}`,
+          value: JSON.stringify(creditNote),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CREDIT_NOTE_ISSUED',
+          entity: 'Bill',
+          entityId: bill.id,
+          after: creditNote,
+        },
+      });
+
+      return { creditNote, bill: withOutstanding(updatedBill) };
+    });
+
+    res.status(201).json({ success: true, message: 'Credit note issued successfully', data: result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/credit-notes (List Credit Notes)
+router.get('/credit-notes', requirePermission('billing.bills.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { billId, patientId } = req.query;
+
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'credit_note_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    let notes = settings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+
+    if (billId && billId !== 'undefined') {
+      notes = notes.filter((n: any) => n.billId === String(billId));
+    }
+    if (patientId && patientId !== 'undefined') {
+      notes = notes.filter((n: any) => n.patientId === String(patientId));
+    }
+
+    res.json({ success: true, data: notes });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/bills/consolidate-admission/:admissionId (Consolidate Draft IPD Bills)
+router.post('/bills/consolidate-admission/:admissionId', requirePermission('billing.bills.edit'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+
+    const consolidated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const admission = await tx.admission.findFirst({
+        where: { tenantId, id: req.params.admissionId },
+        select: { id: true, encounterId: true, patientId: true },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+
+      const draftBills = await tx.bill.findMany({
+        where: {
+          tenantId,
+          patientId: admission.patientId,
+          status: 'DRAFT',
+          ...(admission.encounterId ? { encounterId: admission.encounterId } : { billType: 'IPD' }),
+        },
+        include: { items: true },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      if (draftBills.length === 0) {
+        throw AppError.notFound('No draft bills found for this admission');
+      }
+
+      const primary = draftBills[0];
+      if (draftBills.length === 1) {
+        return primary;
+      }
+
+      const mergedIds: string[] = [];
+      for (const secondary of draftBills.slice(1)) {
+        for (const item of secondary.items) {
+          await tx.billItem.update({
+            where: { id: item.id },
+            data: { billId: primary.id },
+          });
+        }
+        await tx.bill.update({
+          where: { id: secondary.id },
+          data: {
+            status: 'CANCELLED',
+            subTotal: 0,
+            totalDiscount: 0,
+            totalTax: 0,
+            grossTotal: 0,
+            outstandingAmount: 0,
+            patientPayable: 0,
+          },
+        });
+        mergedIds.push(secondary.id);
+      }
+
+      const allItems = await tx.billItem.findMany({ where: { billId: primary.id } });
+      const totals = computeBillTotals(allItems, primary.paidAmount || 0, primary.payerExpected || 0);
+
+      const updatedPrimary = await tx.bill.update({
+        where: { id: primary.id },
+        data: {
+          billType: 'IPD',
+          subTotal: totals.subTotal,
+          totalDiscount: totals.totalDiscount,
+          totalTax: totals.totalTax,
+          grossTotal: totals.grossTotal,
+          outstandingAmount: totals.outstandingAmount,
+          patientPayable: totals.patientPayable,
+        },
+        include: { items: true, payments: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'IPD_BILLS_CONSOLIDATED',
+          entity: 'Bill',
+          entityId: primary.id,
+          after: { admissionId: admission.id, primaryBillId: primary.id, mergedBillIds: mergedIds },
+        },
+      });
+
+      return updatedPrimary;
+    });
+
+    res.json({ success: true, message: 'Admission bills consolidated', data: withOutstanding(consolidated) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/payments/allocate (Allocate Payment or Advance Across Multiple Bills)
+router.post('/payments/allocate', requirePermission('billing.payments.create'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = AllocatePaymentSchema.parse(req.body);
+
+    const allocSum = roundMoney(body.allocations.reduce((s, a) => s + a.amount, 0));
+    if (Math.abs(allocSum - roundMoney(body.amount)) > 0.01) {
+      throw AppError.badRequest(
+        `Sum of bill allocations (${allocSum.toFixed(2)}) must match total payment amount (${body.amount.toFixed(2)})`,
+        'ALLOCATION_MISMATCH'
+      );
+    }
+
+    await assertTenantOwnership(tenantId, { patientId: body.patientId });
+
+    const createdPayments = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (body.paymentMethod === 'ADVANCE') {
+        const advPayments = await tx.payment.findMany({
+          where: {
+            tenantId,
+            patientId: body.patientId,
+            status: 'SUCCESS',
+            paymentType: { in: ['ADVANCE', 'ADVANCE_APPLICATION'] },
+          },
+          select: { amount: true, paymentType: true },
+        });
+        const available = roundMoney(
+          advPayments.reduce(
+            (s: number, p: any) => s + (p.paymentType === 'ADVANCE' ? p.amount : -p.amount),
+            0
+          )
+        );
+        if (body.amount > available + 0.001) {
+          throw AppError.badRequest(
+            `Requested advance allocation (${body.amount.toFixed(2)}) exceeds available deposit (${available.toFixed(2)})`,
+            'INSUFFICIENT_ADVANCE'
+          );
+        }
+      }
+
+      const payments: any[] = [];
+      for (const alloc of body.allocations) {
+        const bill = await tx.bill.findFirst({
+          where: { tenantId, id: alloc.billId, patientId: body.patientId },
+        });
+        if (!bill) throw AppError.notFound(`Bill ${alloc.billId} not found for patient`);
+        if (bill.status === 'CANCELLED') {
+          throw AppError.badRequest(`Cannot allocate payment to cancelled bill ${bill.billNumber}`);
+        }
+
+        const currentOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - (bill.paidAmount || 0)));
+        if (alloc.amount > currentOutstanding + 0.01) {
+          throw AppError.badRequest(
+            `Allocation (${alloc.amount.toFixed(2)}) exceeds outstanding (${currentOutstanding.toFixed(2)}) on bill ${bill.billNumber}`
+          );
+        }
+
+        const receiptNumber = generateReceiptNumber();
+        const payment = await tx.payment.create({
+          data: {
+            tenantId,
+            billId: bill.id,
+            patientId: body.patientId,
+            receiptNumber,
+            paymentMethod: body.paymentMethod,
+            amount: roundMoney(alloc.amount),
+            transactionRef: body.transactionRef || null,
+            status: 'SUCCESS',
+            paymentType: body.paymentMethod === 'ADVANCE' ? 'ADVANCE_APPLICATION' : 'BILL_PAYMENT',
+            receivedById: userId,
+          },
+        });
+
+        const newPaid = roundMoney((bill.paidAmount || 0) + alloc.amount);
+        const newOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - newPaid));
+        const nextStatus = newOutstanding <= 0.009 ? 'PAID' : 'PARTIALLY_PAID';
+
+        await tx.bill.update({
+          where: { id: bill.id },
+          data: {
+            paidAmount: newPaid,
+            outstandingAmount: newOutstanding,
+            patientPayable: Math.max(0, roundMoney(newOutstanding - (bill.payerExpected || 0))),
+            status: nextStatus,
+          },
+        });
+
+        payments.push(payment);
+      }
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYMENT_ALLOCATED',
+          entity: 'Patient',
+          entityId: body.patientId,
+          after: {
+            totalAmount: body.amount,
+            paymentMethod: body.paymentMethod,
+            allocations: body.allocations,
+            receiptNumbers: payments.map((p) => p.receiptNumber),
+          },
+        },
+      });
+
+      return payments;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: 'Payment allocated across bills successfully',
+      data: createdPayments,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/patients/:patientId/account (Authoritative Patient Account Statement & Ageing)
+router.get('/patients/:patientId/account', requirePermission('billing.bills.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { patientId } = req.params;
+
+    const patient = await req.prismaTenant.patient.findFirst({
+      where: { tenantId, id: patientId },
+      select: { id: true, mrn: true, firstName: true, lastName: true, mobile: true },
+    });
+    if (!patient) throw AppError.notFound('Patient not found');
+
+    const [bills, payments, refunds, creditNoteSettings] = await Promise.all([
+      req.prismaTenant.bill.findMany({
+        where: { tenantId, patientId },
+        include: { items: true, encounter: { select: { id: true, type: true, startTime: true } } },
+        orderBy: { billDate: 'desc' },
+      }),
+      req.prismaTenant.payment.findMany({
+        where: { tenantId, patientId },
+        include: { bill: { select: { id: true, billNumber: true } } },
+        orderBy: { paymentDate: 'desc' },
+      }),
+      req.prismaTenant.refund.findMany({
+        where: { tenantId, payment: { patientId }, status: 'COMPLETED' },
+        include: { payment: { select: { id: true, receiptNumber: true, billId: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      req.prismaTenant.systemSetting.findMany({
+        where: { tenantId, key: { startsWith: 'credit_note_' } },
+      }),
+    ]);
+
+    const activeBills = bills.filter((b: any) => b.status !== 'CANCELLED').map(withOutstanding);
+    const totalBilled = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.grossTotal || 0), 0));
+    const totalDiscounts = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.totalDiscount || 0), 0));
+    const totalTax = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.totalTax || 0), 0));
+    const totalPaidOnBills = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.paidAmount || 0), 0));
+    const outstandingAmount = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.outstandingAmount || 0), 0));
+
+    let totalAdvancesCollected = 0;
+    let totalAdvancesApplied = 0;
+    for (const p of payments) {
+      if (p.status !== 'SUCCESS') continue;
+      if (p.paymentType === 'ADVANCE') totalAdvancesCollected = roundMoney(totalAdvancesCollected + p.amount);
+      if (p.paymentType === 'ADVANCE_APPLICATION') totalAdvancesApplied = roundMoney(totalAdvancesApplied + p.amount);
+    }
+    const availableDepositBalance = Math.max(0, roundMoney(totalAdvancesCollected - totalAdvancesApplied));
+    const totalRefunded = roundMoney(refunds.reduce((s: number, r: any) => s + (r.amount || 0), 0));
+
+    const creditNotes = creditNoteSettings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter((cn: any) => cn && cn.patientId === patientId);
+    const totalCreditNotes = roundMoney(creditNotes.reduce((s: number, cn: any) => s + (cn.amount || 0), 0));
+
+    const nowMs = Date.now();
+    const ageing = { current_0_30: 0, days_31_60: 0, days_61_90: 0, over_90: 0 };
+    for (const b of activeBills) {
+      if ((b.outstandingAmount || 0) <= 0) continue;
+      const ageDays = Math.floor((nowMs - new Date(b.billDate).getTime()) / 86400000);
+      if (ageDays <= 30) ageing.current_0_30 = roundMoney(ageing.current_0_30 + b.outstandingAmount);
+      else if (ageDays <= 60) ageing.days_31_60 = roundMoney(ageing.days_31_60 + b.outstandingAmount);
+      else if (ageDays <= 90) ageing.days_61_90 = roundMoney(ageing.days_61_90 + b.outstandingAmount);
+      else ageing.over_90 = roundMoney(ageing.over_90 + b.outstandingAmount);
+    }
+
+    const transactions = [
+      ...activeBills.map((b: any) => ({
+        id: b.id,
+        type: 'BILL',
+        reference: b.billNumber,
+        date: b.billDate,
+        debit: roundMoney(b.grossTotal || 0),
+        credit: 0,
+        status: b.status,
+      })),
+      ...payments
+        .filter((p: any) => p.status === 'SUCCESS')
+        .map((p: any) => ({
+          id: p.id,
+          type: p.paymentType,
+          reference: p.receiptNumber,
+          date: p.paymentDate,
+          debit: 0,
+          credit: roundMoney(p.amount || 0),
+          status: p.status,
+          method: p.paymentMethod,
+        })),
+      ...refunds.map((r: any) => ({
+        id: r.id,
+        type: 'REFUND',
+        reference: r.payment?.receiptNumber || r.id,
+        date: r.createdAt,
+        debit: roundMoney(r.amount || 0),
+        credit: 0,
+        status: r.status,
+        reason: r.reason,
+      })),
+      ...creditNotes.map((cn: any) => ({
+        id: cn.creditNoteNumber,
+        type: 'CREDIT_NOTE',
+        reference: cn.creditNoteNumber,
+        date: cn.issuedAt,
+        debit: 0,
+        credit: roundMoney(cn.amount || 0),
+        status: 'ISSUED',
+        reason: cn.reason,
+      })),
+    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    res.json({
+      success: true,
+      data: {
+        patient,
+        summary: {
+          totalBilled,
+          totalDiscounts,
+          totalTax,
+          totalPaidOnBills,
+          outstandingAmount,
+          totalAdvancesCollected,
+          totalAdvancesApplied,
+          availableDepositBalance,
+          totalRefunded,
+          totalCreditNotes,
+          netCreditBalance: availableDepositBalance,
+        },
+        ageing,
+        bills: activeBills,
+        creditNotes,
+        transactions,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/billing/tariffs/:id (Update Tariff & Items without Mutating Historical Bills)
+router.patch('/tariffs/:id', requirePermission('billing.tariffs.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { name, validTo, isActive, items } = req.body;
+
+    const existing = await req.prismaTenant.tariff.findFirst({
+      where: { tenantId, id: req.params.id },
+    });
+    if (!existing) throw AppError.notFound('Tariff not found');
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      await tx.tariff.update({
+        where: { id: existing.id },
+        data: {
+          ...(name !== undefined ? { name: String(name) } : {}),
+          ...(validTo !== undefined ? { validTo: validTo ? new Date(validTo) : null } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+        },
+      });
+
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item.chargeMasterId) continue;
+          const price = roundMoney(Number(item.price || 0));
+          const discount = roundMoney(Number(item.discount || 0));
+          await tx.tariffItem.upsert({
+            where: {
+              tariffId_chargeMasterId: {
+                tariffId: existing.id,
+                chargeMasterId: item.chargeMasterId,
+              },
+            },
+            update: { price, discount, isActive: item.isActive !== false },
+            create: {
+              tariffId: existing.id,
+              chargeMasterId: item.chargeMasterId,
+              price,
+              discount,
+              isActive: item.isActive !== false,
+            },
+          });
+        }
+      }
+
+      return tx.tariff.findFirst({
+        where: { id: existing.id },
+        include: { items: { include: { chargeMaster: true } } },
+      });
+    });
+
+    res.json({ success: true, message: 'Tariff updated (historical invoices preserved)', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/billing/packages (List Configurable Hospital Packages)
+router.get('/packages', requirePermission('billing.tariffs.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'pkg_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const packages = settings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    res.json({ success: true, data: packages });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/packages (Create or Update Hospital Package)
+router.post('/packages', requirePermission('billing.tariffs.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = PackageSchema.parse(req.body);
+
+    const key = `pkg_${body.code.toUpperCase()}`;
+    const pkg = {
+      ...body,
+      code: body.code.toUpperCase(),
+      packagePrice: roundMoney(body.packagePrice),
+      updatedAt: new Date().toISOString(),
+      updatedById: userId,
+    };
+
+    const existing = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({
+        where: { id: existing.id },
+        data: { value: JSON.stringify(pkg) },
+      });
+    } else {
+      await req.prismaTenant.systemSetting.create({
+        data: { tenantId, key, value: JSON.stringify(pkg) },
+      });
+    }
+
+    res.status(existing ? 200 : 201).json({ success: true, data: pkg });
   } catch (error) {
     next(error);
   }

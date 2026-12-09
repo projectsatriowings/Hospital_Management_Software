@@ -522,4 +522,173 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
   }
 });
 
+// GET /api/v1/finance/reports/summary (Comprehensive Financial Reports: Revenue, Collections, Ageing, Branch & Cashier)
+router.get('/reports/summary', requirePermission('finance.ledger.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { from, to, branchId, category } = req.query;
+
+    const dateFilter: any = {};
+    if (from && from !== 'undefined') dateFilter.gte = new Date(String(from));
+    if (to && to !== 'undefined') dateFilter.lte = new Date(String(to));
+    const hasDate = Object.keys(dateFilter).length > 0;
+    const validBranchId = branchId && branchId !== 'undefined' ? String(branchId) : undefined;
+    const validCategory = category && category !== 'undefined' ? String(category) : undefined;
+
+    const [bills, payments, pendingOnlinePayments, refunds, claims] = await Promise.all([
+      req.prismaTenant.bill.findMany({
+        where: {
+          tenantId,
+          status: { not: 'CANCELLED' },
+          ...(hasDate ? { billDate: dateFilter } : {}),
+          ...(validBranchId ? { branchId: validBranchId } : {}),
+          ...(validCategory ? { billType: validCategory } : {}),
+        },
+        include: {
+          branch: { select: { id: true, name: true } },
+          items: { select: { sourceModule: true, lineTotal: true } },
+        },
+      }),
+      req.prismaTenant.payment.findMany({
+        where: {
+          tenantId,
+          status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
+          ...(hasDate ? { paymentDate: dateFilter } : {}),
+          ...(validBranchId ? { bill: { branchId: validBranchId } } : {}),
+        },
+        include: {
+          receivedBy: { select: { id: true, firstName: true, lastName: true } },
+          bill: { select: { branchId: true } },
+        },
+      }),
+      req.prismaTenant.payment.findMany({
+        where: {
+          tenantId,
+          status: 'PENDING',
+          paymentMethod: 'ONLINE',
+        },
+        select: { id: true, receiptNumber: true, amount: true, paymentDate: true, billId: true, patientId: true },
+        orderBy: { paymentDate: 'desc' },
+      }),
+      req.prismaTenant.refund.findMany({
+        where: {
+          tenantId,
+          status: 'COMPLETED',
+          ...(hasDate ? { createdAt: dateFilter } : {}),
+        },
+        select: { amount: true, refundMethod: true },
+      }),
+      req.prismaTenant.claim.findMany({
+        where: {
+          tenantId,
+          ...(hasDate ? { submissionDate: dateFilter } : {}),
+        },
+        select: { status: true, claimedAmount: true, approvedAmount: true },
+      }),
+    ]);
+
+    const billedRevenue = roundMoney(bills.reduce((s: number, b: any) => s + (b.grossTotal || 0), 0));
+    const totalDiscounts = roundMoney(bills.reduce((s: number, b: any) => s + (b.totalDiscount || 0), 0));
+    const outstandingBalance = roundMoney(
+      bills.reduce((s: number, b: any) => s + Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)), 0)
+    );
+
+    const byBillType: Record<string, { billed: number; collected: number; outstanding: number }> = {};
+    const byServiceCategory: Record<string, number> = {};
+    const byBranch: Record<string, { branchName: string; billed: number; outstanding: number }> = {};
+    const ageing = { current_0_30: 0, days_31_60: 0, days_61_90: 0, over_90: 0 };
+    const nowMs = Date.now();
+
+    for (const b of bills) {
+      const gross = roundMoney(b.grossTotal || 0);
+      const paid = roundMoney(b.paidAmount || 0);
+      const out = Math.max(0, roundMoney(gross - paid));
+      const bType = b.billType || 'OPD';
+
+      if (!byBillType[bType]) byBillType[bType] = { billed: 0, collected: 0, outstanding: 0 };
+      byBillType[bType].billed = roundMoney(byBillType[bType].billed + gross);
+      byBillType[bType].collected = roundMoney(byBillType[bType].collected + paid);
+      byBillType[bType].outstanding = roundMoney(byBillType[bType].outstanding + out);
+
+      const bId = b.branchId;
+      if (!byBranch[bId]) byBranch[bId] = { branchName: b.branch?.name || bId, billed: 0, outstanding: 0 };
+      byBranch[bId].billed = roundMoney(byBranch[bId].billed + gross);
+      byBranch[bId].outstanding = roundMoney(byBranch[bId].outstanding + out);
+
+      for (const item of b.items || []) {
+        const mod = item.sourceModule || bType;
+        byServiceCategory[mod] = roundMoney((byServiceCategory[mod] || 0) + (item.lineTotal || 0));
+      }
+
+      if (out > 0) {
+        const ageDays = Math.floor((nowMs - new Date(b.billDate).getTime()) / 86400000);
+        if (ageDays <= 30) ageing.current_0_30 = roundMoney(ageing.current_0_30 + out);
+        else if (ageDays <= 60) ageing.days_31_60 = roundMoney(ageing.days_31_60 + out);
+        else if (ageDays <= 90) ageing.days_61_90 = roundMoney(ageing.days_61_90 + out);
+        else ageing.over_90 = roundMoney(ageing.over_90 + out);
+      }
+    }
+
+    let collectedRevenue = 0;
+    let advancesCollected = 0;
+    const byPaymentMethod: Record<string, number> = {};
+    const byCashier: Record<string, { cashierName: string; collected: number; receiptCount: number }> = {};
+
+    for (const p of payments) {
+      const amt = roundMoney(p.amount || 0);
+      if (p.paymentType === 'ADVANCE') {
+        advancesCollected = roundMoney(advancesCollected + amt);
+      } else {
+        collectedRevenue = roundMoney(collectedRevenue + amt);
+        byPaymentMethod[p.paymentMethod] = roundMoney((byPaymentMethod[p.paymentMethod] || 0) + amt);
+        const cId = p.receivedById;
+        const cName = p.receivedBy ? `${p.receivedBy.firstName} ${p.receivedBy.lastName}` : cId;
+        if (!byCashier[cId]) byCashier[cId] = { cashierName: cName, collected: 0, receiptCount: 0 };
+        byCashier[cId].collected = roundMoney(byCashier[cId].collected + amt);
+        byCashier[cId].receiptCount += 1;
+      }
+    }
+
+    const totalRefunds = roundMoney(refunds.reduce((s: number, r: any) => s + (r.amount || 0), 0));
+    const netCollectedRevenue = roundMoney(collectedRevenue - totalRefunds);
+
+    const insuranceSummary = {
+      totalClaims: claims.length,
+      totalClaimed: roundMoney(claims.reduce((s: number, c: any) => s + (c.claimedAmount || 0), 0)),
+      totalApproved: roundMoney(claims.reduce((s: number, c: any) => s + (c.approvedAmount || 0), 0)),
+      pendingReceivables: roundMoney(
+        claims
+          .filter((c: any) => ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'PARTIALLY_APPROVED'].includes(c.status))
+          .reduce((s: number, c: any) => s + (c.approvedAmount ?? c.claimedAmount ?? 0), 0)
+      ),
+    };
+
+    res.json({
+      success: true,
+      data: {
+        totals: {
+          billedRevenue,
+          collectedRevenue,
+          netCollectedRevenue,
+          outstandingBalance,
+          totalRefunds,
+          totalDiscounts,
+          advancesCollected,
+          insuranceReceivables: insuranceSummary.pendingReceivables,
+        },
+        byBillType,
+        byServiceCategory,
+        byPaymentMethod,
+        byBranch: Object.values(byBranch),
+        byCashier: Object.values(byCashier),
+        ageing,
+        insuranceSummary,
+        pendingOnlinePayments,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

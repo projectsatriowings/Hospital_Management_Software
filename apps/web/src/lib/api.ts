@@ -974,6 +974,64 @@ export const billingApi = {
       body: JSON.stringify(data),
     });
   },
+  reverseBillItem: async (billId: string, itemId: string, reason: string) => {
+    return request(`/billing/bills/${billId}/items/${itemId}/reverse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
+  applyDiscount: async (
+    billId: string,
+    data: { discountType: 'FIXED' | 'PERCENTAGE'; value: number; category: string; reason: string; approvedBy?: string }
+  ) => {
+    return request(`/billing/bills/${billId}/apply-discount`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  issueCreditNote: async (billId: string, data: { amount: number; reason: string; category?: string }) => {
+    return request(`/billing/bills/${billId}/credit-notes`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  getCreditNotes: async (params?: { billId?: string; patientId?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/billing/credit-notes' + (qs ? '?' + qs : ''));
+  },
+  consolidateAdmissionBills: async (admissionId: string) => {
+    return request(`/billing/bills/consolidate-admission/${admissionId}`, { method: 'POST' });
+  },
+  allocatePayment: async (data: {
+    patientId: string;
+    amount: number;
+    paymentMethod: string;
+    transactionRef?: string;
+    allocations: Array<{ billId: string; amount: number }>;
+  }) => {
+    return request('/billing/payments/allocate', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  getPatientAccount: async (patientId: string) => {
+    return request(`/billing/patients/${patientId}/account`);
+  },
+  updateTariff: async (tariffId: string, data: any) => {
+    return request(`/billing/tariffs/${tariffId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+  getPackages: async () => {
+    return request('/billing/packages');
+  },
+  savePackage: async (data: any) => {
+    return request('/billing/packages', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
 };
 
 // ==========================================
@@ -1014,6 +1072,16 @@ export const insuranceApi = {
       body: JSON.stringify(data),
     });
   },
+  getPreAuths: async (params?: { patientId?: string; status?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/insurance/pre-auth' + (qs ? '?' + qs : ''));
+  },
+  updatePreAuthStatus: async (id: string, data: { status: string; approvedAmount?: number; remarks?: string }) => {
+    return request(`/insurance/pre-auth/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
   getClaims: async (params?: { status?: string; providerId?: string }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
@@ -1025,6 +1093,15 @@ export const insuranceApi = {
   createClaim: async (data: any) => {
     return request('/insurance/claims', {
       method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  adjudicateClaim: async (
+    claimId: string,
+    data: { status: string; approvedAmount?: number; patientResponsibility?: number; remarks?: string }
+  ) => {
+    return request(`/insurance/claims/${claimId}/adjudicate`, {
+      method: 'PATCH',
       body: JSON.stringify(data),
     });
   },
@@ -1559,6 +1636,10 @@ export const financeApi = {
   getReconciliation: async (params?: { from?: string; to?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/finance/reconciliation' + (qs === '?' ? '' : qs));
+  },
+  getReportsSummary: async (params?: { from?: string; to?: string; branchId?: string; category?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/finance/reports/summary' + (qs === '?' ? '' : qs));
   },
 };
 

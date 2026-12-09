@@ -325,28 +325,141 @@ router.post('/pre-auth', requirePermission('insurance.claims.create'), async (re
       await assertTenantOwnership(req.tenantId!, { patientId });
     }
 
-    const id = preAuthNumber || `PA-${Date.now()}`;
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const id = preAuthNumber || `PA-${Date.now()}-${crypto.randomInt(100, 1000)}`;
     const amountRequested = roundMoney(Number(requestedAmount ?? estimatedAmount ?? 0));
-    const amountApproved = roundMoney(Number(approvedAmount ?? amountRequested));
+    const amountApproved = roundMoney(
+      status === 'REJECTED' ? 0 : Number(approvedAmount ?? amountRequested)
+    );
+
+    const record = {
+      id,
+      preAuthId: id,
+      preAuthNumber: id,
+      patientId: patientId || null,
+      providerId: providerId || null,
+      policyId: policyId || null,
+      requestedAmount: amountRequested,
+      approvedAmount: amountApproved,
+      treatmentDetails: treatmentDetails || plannedProcedure || diagnosis || 'Clinical diagnostics and therapy',
+      status,
+      submittedAt: new Date().toISOString(),
+      submittedById: userId,
+      validityDays: 30,
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: {
+        tenantId,
+        key: `preauth_${id}`,
+        value: JSON.stringify(record),
+      },
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'PREAUTH_RECORDED',
+        entity: 'PreAuthorization',
+        entityId: id,
+        after: record,
+      },
+    });
 
     res.status(201).json({
       success: true,
       message: 'Pre-authorization request processed',
+      data: record,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/insurance/pre-auth (List Persisted Pre-Authorizations)
+router.get('/pre-auth', requirePermission('insurance.claims.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { patientId, status } = req.query;
+
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'preauth_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    let list = settings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+
+    if (patientId && patientId !== 'undefined') {
+      list = list.filter((p: any) => p.patientId === String(patientId));
+    }
+    if (status && status !== 'undefined') {
+      list = list.filter((p: any) => p.status === String(status));
+    }
+
+    res.json({ success: true, data: list });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/insurance/pre-auth/:id/status (Approve or Reject Pre-Authorization)
+router.patch('/pre-auth/:id/status', requirePermission('insurance.claims.settle'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { status, approvedAmount, remarks } = req.body;
+
+    if (!['APPROVED', 'REJECTED', 'UNDER_REVIEW'].includes(String(status))) {
+      throw AppError.badRequest('Status must be APPROVED, REJECTED, or UNDER_REVIEW');
+    }
+
+    const key = `preauth_${req.params.id}`;
+    const setting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+    if (!setting) throw AppError.notFound('Pre-authorization record not found');
+
+    const existing = JSON.parse(setting.value);
+    const updated = {
+      ...existing,
+      status,
+      approvedAmount:
+        status === 'REJECTED'
+          ? 0
+          : roundMoney(Number(approvedAmount ?? existing.approvedAmount ?? existing.requestedAmount ?? 0)),
+      remarks: remarks || existing.remarks || null,
+      reviewedAt: new Date().toISOString(),
+      reviewedById: userId,
+    };
+
+    await req.prismaTenant.systemSetting.update({
+      where: { id: setting.id },
+      data: { value: JSON.stringify(updated) },
+    });
+
+    await req.prismaTenant.auditLog.create({
       data: {
-        id,
-        preAuthId: id,
-        preAuthNumber: id,
-        patientId,
-        providerId,
-        policyId,
-        requestedAmount: amountRequested,
-        approvedAmount: amountApproved,
-        treatmentDetails: treatmentDetails || plannedProcedure || diagnosis || 'Clinical diagnostics and therapy',
-        status,
-        submittedAt: new Date(),
-        validityDays: 30,
+        tenantId,
+        userId,
+        action: 'PREAUTH_ADJUDICATED',
+        entity: 'PreAuthorization',
+        entityId: req.params.id,
+        before: existing,
+        after: updated,
       },
     });
+
+    res.json({ success: true, message: `Pre-authorization ${status}`, data: updated });
   } catch (error) {
     next(error);
   }
@@ -576,6 +689,81 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         },
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/insurance/claims/:id/adjudicate (Approve / Partially Approve / Reject Claim BEFORE Settlement)
+router.patch('/claims/:id/adjudicate', requirePermission('insurance.claims.settle'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { status, approvedAmount, patientResponsibility, remarks } = req.body;
+
+    if (!['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED', 'UNDER_REVIEW'].includes(String(status))) {
+      throw AppError.badRequest('Status must be UNDER_REVIEW, APPROVED, PARTIALLY_APPROVED, or REJECTED');
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const claim = await tx.claim.findFirst({
+        where: { tenantId, id: req.params.id },
+        include: { bill: true },
+      });
+      if (!claim) throw AppError.notFound('Claim record not found');
+      if (claim.status === 'SETTLED') {
+        throw AppError.badRequest('Cannot adjudicate an already settled claim', 'INVALID_STATUS_TRANSITION');
+      }
+
+      const approved =
+        status === 'REJECTED'
+          ? 0
+          : roundMoney(Number(approvedAmount ?? claim.claimedAmount));
+      if (approved > roundMoney(claim.claimedAmount) + 0.01) {
+        throw AppError.badRequest('Approved amount cannot exceed claimed amount');
+      }
+
+      const billOutstanding = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
+      const resp =
+        patientResponsibility !== undefined
+          ? roundMoney(Number(patientResponsibility))
+          : Math.max(0, roundMoney(billOutstanding - approved));
+
+      const updatedClaim = await tx.claim.update({
+        where: { id: claim.id },
+        data: {
+          status,
+          approvedAmount: approved,
+          patientResponsibility: resp,
+          ...(remarks ? { remarks: String(remarks) } : {}),
+        },
+        include: { provider: true, tpa: true, bill: true, settlements: true },
+      });
+
+      // Do NOT mark unsettled claim as paidAmount; only update expected insurer vs patient responsibility
+      await tx.bill.update({
+        where: { id: claim.billId },
+        data: {
+          payerExpected: approved,
+          patientPayable: Math.max(0, roundMoney(billOutstanding - approved)),
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CLAIM_ADJUDICATED',
+          entity: 'Claim',
+          entityId: claim.id,
+          after: { status, approvedAmount: approved, patientResponsibility: resp, remarks },
+        },
+      });
+
+      return updatedClaim;
+    });
+
+    res.json({ success: true, message: `Claim marked as ${status}`, data: updated });
   } catch (error) {
     next(error);
   }

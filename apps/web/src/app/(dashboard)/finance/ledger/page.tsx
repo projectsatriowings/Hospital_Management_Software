@@ -30,6 +30,7 @@ export default function GeneralLedgerPage() {
   const [journals, setJournals] = useState<any[]>([]);
   const [trialBalance, setTrialBalance] = useState<any | null>(null);
   const [agingSummary, setAgingSummary] = useState<any | null>(null);
+  const [reportSummary, setReportSummary] = useState<any | null>(null);
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -62,17 +63,19 @@ export default function GeneralLedgerPage() {
       setLoading(true);
       setError(null);
 
-      const [accRes, jrnRes, tbRes, ageRes] = await Promise.all([
+      const [accRes, jrnRes, tbRes, ageRes, repRes] = await Promise.all([
         financeApi.getAccounts(),
         financeApi.getJournals(),
         financeApi.getTrialBalance(),
         financeApi.getAgingSummary(),
+        financeApi.getReportsSummary().catch(() => ({ data: null })),
       ]);
 
       setAccounts(accRes.data || []);
       setJournals(jrnRes.data || []);
       setTrialBalance(tbRes.data || null);
       setAgingSummary(ageRes.data || null);
+      setReportSummary(repRes?.data || null);
     } catch (err: any) {
       console.error('Failed to load finance data:', err);
       setError(err?.message || 'Failed to load General Ledger data.');
@@ -512,9 +515,29 @@ export default function GeneralLedgerPage() {
         </div>
       )}
 
-      {/* TAB 4: AGING ANALYSIS */}
+      {/* TAB 4: AGING ANALYSIS & FINANCIAL REPORTS */}
       {activeTab === 'aging' && (
         <div className="space-y-6">
+          {reportSummary?.totals && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="bg-surface border border-border rounded-xl p-4">
+                <div className="text-xs text-text-muted">Billed Revenue</div>
+                <div className="text-lg font-bold font-mono text-text">₹{Number(reportSummary.totals.billedRevenue || 0).toFixed(2)}</div>
+              </div>
+              <div className="bg-surface border border-border rounded-xl p-4">
+                <div className="text-xs text-text-muted">Cash Collected (Net)</div>
+                <div className="text-lg font-bold font-mono text-stable">₹{Number(reportSummary.totals.netCollectedRevenue || 0).toFixed(2)}</div>
+              </div>
+              <div className="bg-surface border border-border rounded-xl p-4">
+                <div className="text-xs text-text-muted">Outstanding Balance</div>
+                <div className="text-lg font-bold font-mono text-critical">₹{Number(reportSummary.totals.outstandingBalance || 0).toFixed(2)}</div>
+              </div>
+              <div className="bg-surface border border-border rounded-xl p-4">
+                <div className="text-xs text-text-muted">Insurance Receivables</div>
+                <div className="text-lg font-bold font-mono text-info">₹{Number(reportSummary.totals.insuranceReceivables || 0).toFixed(2)}</div>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* AR Aging */}
             <div className="bg-surface border border-border rounded-xl shadow-sm p-6 space-y-4">

@@ -9,7 +9,16 @@ export default function InsuranceDashboard() {
   const [providers, setProviders] = useState<any[]>([]);
   const [claims, setClaims] = useState<any[]>([]);
   const [bills, setBills] = useState<any[]>([]);
+  const [preAuths, setPreAuths] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Adjudicate Claim Modal
+  const [isAdjOpen, setIsAdjOpen] = useState(false);
+  const [adjStatus, setAdjStatus] = useState('APPROVED');
+  const [adjApproved, setAdjApproved] = useState('');
+  const [adjResp, setAdjResp] = useState('0');
+  const [adjRemarks, setAdjRemarks] = useState('');
+  const [isSubmittingAdj, setIsSubmittingAdj] = useState(false);
 
   // Submit Claim Modal
   const [isSubmitOpen, setIsSubmitOpen] = useState(false);
@@ -30,14 +39,16 @@ export default function InsuranceDashboard() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [pRes, cRes, bRes] = await Promise.all([
+      const [pRes, cRes, bRes, paRes] = await Promise.all([
         insuranceApi.getProviders(),
         insuranceApi.getClaims(),
         billingApi.getBills({ limit: 50 }),
+        insuranceApi.getPreAuths().catch(() => ({ data: [] })),
       ]);
       if (pRes.data) setProviders(pRes.data);
       if (cRes.data) setClaims(cRes.data);
       if (bRes.data) setBills(bRes.data);
+      if (paRes.data) setPreAuths(paRes.data);
     } catch (err: any) {
       console.error(err);
     } finally {
@@ -193,7 +204,23 @@ export default function InsuranceDashboard() {
                       {c.status}
                     </Badge>
                   </td>
-                  <td className="px-5 py-3.5 text-right">
+                  <td className="px-5 py-3.5 text-right space-x-2">
+                    {['SUBMITTED', 'UNDER_REVIEW'].includes(c.status) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setActiveClaim(c);
+                          setAdjStatus('APPROVED');
+                          setAdjApproved(String(c.claimedAmount));
+                          setAdjResp('0');
+                          setAdjRemarks('');
+                          setIsAdjOpen(true);
+                        }}
+                      >
+                        Adjudicate
+                      </Button>
+                    )}
                     {c.status !== 'SETTLED' && c.status !== 'REJECTED' && (
                       <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
                         Settle
@@ -340,6 +367,85 @@ export default function InsuranceDashboard() {
           </div>
         </form>
       </Dialog>
+
+      {/* Adjudicate Claim Modal */}
+      <Dialog isOpen={isAdjOpen} onClose={() => setIsAdjOpen(false)} title={`Adjudicate Claim ${activeClaim?.claimNumber || ''}`}>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeClaim) return;
+            setIsSubmittingAdj(true);
+            try {
+              await insuranceApi.adjudicateClaim(activeClaim.id, {
+                status: adjStatus,
+                approvedAmount: adjStatus === 'REJECTED' ? 0 : parseFloat(adjApproved || '0'),
+                patientResponsibility: parseFloat(adjResp || '0'),
+                remarks: adjRemarks || undefined,
+              });
+              setIsAdjOpen(false);
+              loadData();
+            } catch (err: any) {
+              alert(err.message || 'Failed to adjudicate claim');
+            } finally {
+              setIsSubmittingAdj(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Adjudication Decision</label>
+            <Select value={adjStatus} onChange={(e: any) => setAdjStatus(e.target.value)}>
+              <option value="APPROVED">Approved</option>
+              <option value="PARTIALLY_APPROVED">Partially Approved</option>
+              <option value="UNDER_REVIEW">Under Review</option>
+              <option value="REJECTED">Rejected</option>
+            </Select>
+          </div>
+          {adjStatus !== 'REJECTED' && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Insurer Approved (₹)</label>
+                <Input type="number" step="0.01" value={adjApproved} onChange={(e) => setAdjApproved(e.target.value)} required />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Patient Responsibility (₹)</label>
+                <Input type="number" step="0.01" value={adjResp} onChange={(e) => setAdjResp(e.target.value)} />
+              </div>
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Remarks</label>
+            <Input value={adjRemarks} onChange={(e) => setAdjRemarks(e.target.value)} placeholder="TPA / insurer adjudication notes" />
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsAdjOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={isSubmittingAdj}>
+              {isSubmittingAdj ? 'Saving...' : 'Save Decision'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {preAuths.length > 0 && (
+        <div className="bg-surface border border-border rounded-xl p-4 shadow-xs">
+          <h2 className="text-sm font-bold text-text mb-2">Recent Pre-Authorizations ({preAuths.length})</h2>
+          <div className="divide-y divide-border text-xs">
+            {preAuths.slice(0, 5).map((pa: any) => (
+              <div key={pa.id} className="py-2 flex items-center justify-between">
+                <div>
+                  <span className="font-mono font-semibold">{pa.preAuthNumber}</span> — {pa.treatmentDetails}
+                </div>
+                <div className="flex items-center space-x-3">
+                  <span className="font-mono">₹{(pa.approvedAmount || 0).toFixed(2)}</span>
+                  <Badge variant={pa.status === 'APPROVED' ? 'stable' : pa.status === 'REJECTED' ? 'critical' : 'warning'} size="sm">
+                    {pa.status}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

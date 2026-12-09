@@ -30,6 +30,94 @@ export default function InvoicesList() {
   const [patientBalances, setPatientBalances] = useState<Record<string, number>>({});
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Credit Note Modal
+  const [isCnOpen, setIsCnOpen] = useState(false);
+  const [cnAmount, setCnAmount] = useState('');
+  const [cnReason, setCnReason] = useState('');
+  const [isSubmittingCn, setIsSubmittingCn] = useState(false);
+
+  // Discount Modal
+  const [isDiscOpen, setIsDiscOpen] = useState(false);
+  const [discType, setDiscType] = useState<'FIXED' | 'PERCENTAGE'>('FIXED');
+  const [discValue, setDiscValue] = useState('');
+  const [discCategory, setDiscCategory] = useState('BILLING_DISCOUNT');
+  const [discReason, setDiscReason] = useState('');
+  const [isSubmittingDisc, setIsSubmittingDisc] = useState(false);
+
+  // Patient Account Statement Modal
+  const [isAcctOpen, setIsAcctOpen] = useState(false);
+  const [acctData, setAcctData] = useState<any | null>(null);
+  const [acctLoading, setAcctLoading] = useState(false);
+
+  const handleOpenCreditNote = (bill: any) => {
+    setSelectedBill(bill);
+    setCnAmount('');
+    setCnReason('');
+    setIsCnOpen(true);
+  };
+
+  const handleSubmitCreditNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBill) return;
+    setIsSubmittingCn(true);
+    try {
+      await billingApi.issueCreditNote(selectedBill.id, {
+        amount: parseFloat(cnAmount),
+        reason: cnReason,
+      });
+      setIsCnOpen(false);
+      setActionMsg({ type: 'success', text: `Credit note issued for ${selectedBill.billNumber}` });
+      loadBills();
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to issue credit note' });
+    } finally {
+      setIsSubmittingCn(false);
+    }
+  };
+
+  const handleOpenDiscount = (bill: any) => {
+    setSelectedBill(bill);
+    setDiscType('FIXED');
+    setDiscValue('');
+    setDiscReason('');
+    setIsDiscOpen(true);
+  };
+
+  const handleSubmitDiscount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBill) return;
+    setIsSubmittingDisc(true);
+    try {
+      await billingApi.applyDiscount(selectedBill.id, {
+        discountType: discType,
+        value: parseFloat(discValue),
+        category: discCategory,
+        reason: discReason,
+      });
+      setIsDiscOpen(false);
+      setActionMsg({ type: 'success', text: `Discount applied to ${selectedBill.billNumber}` });
+      loadBills();
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to apply discount' });
+    } finally {
+      setIsSubmittingDisc(false);
+    }
+  };
+
+  const handleOpenPatientAccount = async (patientId: string) => {
+    setIsAcctOpen(true);
+    setAcctLoading(true);
+    try {
+      const res = await billingApi.getPatientAccount(patientId);
+      setAcctData(res.data || null);
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to load patient account' });
+      setIsAcctOpen(false);
+    } finally {
+      setAcctLoading(false);
+    }
+  };
+
   const loadBills = async () => {
     setLoading(true);
     try {
@@ -351,8 +439,19 @@ export default function InvoicesList() {
                           <IndianRupee className="w-3.5 h-3.5 mr-1" />
                           Pay
                         </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleOpenDiscount(b)}>
+                          Discount
+                        </Button>
+                        {b.status !== 'DRAFT' && (
+                          <Button size="sm" variant="outline" onClick={() => handleOpenCreditNote(b)}>
+                            Credit Note
+                          </Button>
+                        )}
                       </>
                     )}
+                    <Button size="sm" variant="ghost" onClick={() => handleOpenPatientAccount(b.patientId)}>
+                      Account
+                    </Button>
                     <button
                       type="button"
                       onClick={() => billingApi.downloadInvoicePdf(b.id, `Invoice-${b.billNumber}.pdf`)}
@@ -506,6 +605,110 @@ export default function InvoicesList() {
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* Credit Note Modal */}
+      <Dialog isOpen={isCnOpen} onClose={() => setIsCnOpen(false)} title={`Issue Credit Note — ${selectedBill?.billNumber || ''}`}>
+        <form onSubmit={handleSubmitCreditNote} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Credit Amount (INR) *</label>
+            <Input
+              type="number"
+              step="0.01"
+              min="0.01"
+              max={selectedBill?.outstandingAmount}
+              value={cnAmount}
+              onChange={(e) => setCnAmount(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Adjustment Reason *</label>
+            <Input
+              value={cnReason}
+              onChange={(e) => setCnReason(e.target.value)}
+              placeholder="e.g. Tariff correction or service adjustment"
+              required
+            />
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsCnOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={isSubmittingCn || !cnAmount || !cnReason}>
+              {isSubmittingCn ? 'Issuing...' : 'Issue Credit Note'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Apply Discount Modal */}
+      <Dialog isOpen={isDiscOpen} onClose={() => setIsDiscOpen(false)} title={`Apply Discount — ${selectedBill?.billNumber || ''}`}>
+        <form onSubmit={handleSubmitDiscount} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">Discount Type</label>
+              <Select value={discType} onChange={(e: any) => setDiscType(e.target.value)}>
+                <option value="FIXED">Fixed (INR)</option>
+                <option value="PERCENTAGE">Percentage (%)</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">Value *</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={discValue}
+                onChange={(e) => setDiscValue(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Category *</label>
+            <Input value={discCategory} onChange={(e) => setDiscCategory(e.target.value)} required />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Reason *</label>
+            <Input value={discReason} onChange={(e) => setDiscReason(e.target.value)} required />
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsDiscOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={isSubmittingDisc || !discValue || !discReason}>
+              {isSubmittingDisc ? 'Applying...' : 'Apply Discount'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Patient Account Statement Modal */}
+      <Dialog isOpen={isAcctOpen} onClose={() => setIsAcctOpen(false)} title="Patient Financial Account Statement">
+        {acctLoading ? (
+          <div className="py-8 text-center text-sm text-text-muted">Loading patient account...</div>
+        ) : acctData ? (
+          <div className="space-y-4 text-sm">
+            <div className="font-semibold text-text">
+              {acctData.patient?.firstName} {acctData.patient?.lastName} ({acctData.patient?.mrn})
+            </div>
+            <div className="grid grid-cols-2 gap-3 bg-surface-subtle p-3 rounded-lg border border-border">
+              <div>Billed: <span className="font-bold">₹{(acctData.summary?.totalBilled || 0).toFixed(2)}</span></div>
+              <div>Paid: <span className="font-bold text-stable">₹{(acctData.summary?.totalPaidOnBills || 0).toFixed(2)}</span></div>
+              <div>Outstanding: <span className="font-bold text-critical">₹{(acctData.summary?.outstandingAmount || 0).toFixed(2)}</span></div>
+              <div>Deposit Balance: <span className="font-bold">₹{(acctData.summary?.availableDepositBalance || 0).toFixed(2)}</span></div>
+            </div>
+            <div className="max-h-56 overflow-y-auto border border-border rounded-lg divide-y divide-border">
+              {(acctData.transactions || []).slice(0, 15).map((tx: any) => (
+                <div key={tx.id} className="px-3 py-2 flex justify-between items-center text-xs">
+                  <div>
+                    <span className="font-semibold">{tx.type}</span> · <span className="font-mono">{tx.reference}</span>
+                  </div>
+                  <div className="font-mono">
+                    {tx.debit > 0 ? `+₹${tx.debit.toFixed(2)}` : `-₹${tx.credit.toFixed(2)}`}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Dialog>
     </div>
   );
