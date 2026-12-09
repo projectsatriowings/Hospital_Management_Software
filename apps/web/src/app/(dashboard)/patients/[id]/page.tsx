@@ -1240,10 +1240,35 @@ export default function PatientDetailPage({
               ) : (
                 <div className="space-y-2">
                   {patient.alerts.map((alt: any) => (
-                    <div key={alt.id} className="bg-surface p-2.5 rounded-lg border border-critical-border text-xs">
-                      <div className="flex items-center justify-between">
+                    <div
+                      key={alt.id}
+                      className={`bg-surface p-2.5 rounded-lg border text-xs ${
+                        alt.isActive ? 'border-critical-border' : 'border-border opacity-70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-text">{alt.description}</span>
-                        <Badge variant="critical">{alt.severity}</Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant={alt.isActive ? 'critical' : 'neutral'}>
+                            {alt.isActive ? alt.severity : 'RESOLVED'}
+                          </Badge>
+                          {alt.isActive && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={async () => {
+                                try {
+                                  await patientsApi.resolveAlert(patientId, alt.id);
+                                  await loadPatientData();
+                                } catch (err: any) {
+                                  alert(err?.message || 'Failed to resolve alert');
+                                }
+                              }}
+                            >
+                              Resolve
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       <p className="text-text-muted mt-0.5">{alt.alertType} Alert</p>
                     </div>

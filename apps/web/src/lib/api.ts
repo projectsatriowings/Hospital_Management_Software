@@ -285,6 +285,17 @@ export const patientsApi = {
     });
   },
 
+  resolveAlert: async (patientId: string, alertId: string, resolutionNote?: string) => {
+    return request('/patients/' + patientId + '/alerts/' + alertId + '/resolve', {
+      method: 'PATCH',
+      body: JSON.stringify({ resolutionNote }),
+    });
+  },
+
+  getClinicalRecord: async (patientId: string) => {
+    return request('/patients/' + patientId + '/clinical-record');
+  },
+
   addDocument: async (patientId: string, data: { title: string; documentType: string; fileUrl: string; fileSize?: number; mimeType?: string }) => {
     return request('/patients/' + patientId + '/documents', {
       method: 'POST',
@@ -526,6 +537,7 @@ export const opdApi = {
       items: any[];
       notes?: string;
       overrideAllergyAlerts?: boolean;
+      overrideDuplicateAlerts?: boolean;
       overrideRationale?: string;
     }
   ) => {
@@ -559,6 +571,16 @@ export const opdApi = {
   closeEncounter: async (encounterId: string) => {
     return request('/opd/encounters/' + encounterId + '/close', {
       method: 'POST',
+    });
+  },
+
+  addAmendment: async (
+    encounterId: string,
+    data: { section: 'SOAP' | 'VITALS' | 'DIAGNOSIS' | 'PRESCRIPTION' | 'GENERAL'; reason: string; content: string }
+  ) => {
+    return request('/opd/encounters/' + encounterId + '/amendments', {
+      method: 'POST',
+      body: JSON.stringify(data),
     });
   },
 
@@ -1081,6 +1103,12 @@ export const laboratoryApi = {
       body: JSON.stringify(data),
     });
   },
+  reviewSample: async (sampleId: string, notes?: string) => {
+    return request('/laboratory/samples/' + sampleId + '/review', {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    });
+  },
   getReportPdfUrl: (sampleId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
     return `${base}/laboratory/samples/${sampleId}/report-pdf`;
@@ -1170,6 +1198,12 @@ export const radiologyApi = {
     const blob = await res.blob();
     return URL.createObjectURL(blob);
   },
+  reviewStudy: async (studyId: string, notes?: string) => {
+    return request('/radiology/studies/' + studyId + '/review', {
+      method: 'POST',
+      body: JSON.stringify({ notes }),
+    });
+  },
 };
 
 // ==========================================
@@ -1256,6 +1290,20 @@ export const ipdApi = {
     request('/ipd/care-plans/' + planId + '/items/' + itemId, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
+    }),
+  getDischargePlan: async (admissionId: string) =>
+    request('/ipd/admissions/' + admissionId + '/discharge-plan'),
+  saveDischargePlan: async (admissionId: string, data: any) =>
+    request('/ipd/admissions/' + admissionId + '/discharge-plan', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getNurseAssignments: async (admissionId: string) =>
+    request('/ipd/admissions/' + admissionId + '/nurse-assignments'),
+  assignNurse: async (admissionId: string, data: any) =>
+    request('/ipd/admissions/' + admissionId + '/nurse-assignments', {
+      method: 'POST',
+      body: JSON.stringify(data),
     }),
 };
 

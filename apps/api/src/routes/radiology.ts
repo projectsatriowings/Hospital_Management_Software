@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
@@ -688,5 +688,47 @@ router.get('/studies/:id/pacs-url', requirePermission('radiology.worklist.read')
     next(error);
   }
 });
+
+// POST /api/v1/radiology/studies/:id/review (Doctor clinical review acknowledgement)
+router.post(
+  '/studies/:id/review',
+  requireAnyPermission(['opd.consultation.create', 'ipd.rounds.create', 'radiology.report.verify']),
+  async (req, res, next) => {
+    try {
+      const study = await req.prismaTenant.radiologyStudy.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+      });
+      if (!study) throw AppError.notFound('Radiology study not found');
+      if (study.status !== 'VERIFIED') {
+        throw AppError.badRequest(
+          'Only VERIFIED radiology reports can be clinically reviewed',
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const log = await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'RADIOLOGY_REPORT_REVIEWED',
+          entity: 'RadiologyStudy',
+          entityId: study.id,
+          after: {
+            studyNumber: study.studyNumber,
+            reviewedById: req.user?.userId,
+            notes: req.body?.notes || null,
+          },
+        },
+      });
+
+      res.json({
+        success: true,
+        data: { studyId: study.id, reviewedAt: log.createdAt, reviewedById: req.user?.userId },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 export default router;

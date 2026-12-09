@@ -103,6 +103,12 @@ export default function ConsultationWorkspacePage({
 
   const [overrideAllergyAlerts, setOverrideAllergyAlerts] = useState(false);
   const [allergyConflictWarning, setAllergyConflictWarning] = useState<string | null>(null);
+  const [overrideDuplicateAlerts, setOverrideDuplicateAlerts] = useState(false);
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const [amendmentSection, setAmendmentSection] = useState<'SOAP' | 'VITALS' | 'DIAGNOSIS' | 'PRESCRIPTION' | 'GENERAL'>('GENERAL');
+  const [amendmentReason, setAmendmentReason] = useState('');
+  const [amendmentContent, setAmendmentContent] = useState('');
+  const [savingAmendment, setSavingAmendment] = useState(false);
 
   // Saving states
   const [savingVitals, setSavingVitals] = useState(false);
@@ -338,16 +344,17 @@ export default function ConsultationWorkspacePage({
       });
       return;
     }
-    if (overrideAllergyAlerts && overrideRationale.trim().length < 5) {
+    if ((overrideAllergyAlerts || overrideDuplicateAlerts) && overrideRationale.trim().length < 5) {
       setFeedback({
         type: 'error',
-        message: 'Please enter a clinical benefit/risk rationale (at least 5 characters) for the allergy override.',
+        message: 'Please enter a clinical benefit/risk rationale (at least 5 characters) for the safety override.',
       });
       return;
     }
     try {
       setSavingPrescription(true);
       setAllergyConflictWarning(null);
+      setDuplicateWarning(null);
       await opdApi.createPrescription(encounterId, {
         items: prescriptionItems.map((item) => ({
           medicationName: item.medicationName,
@@ -362,22 +369,57 @@ export default function ConsultationWorkspacePage({
           instructions: item.instructions || undefined,
         })),
         overrideAllergyAlerts,
-        overrideRationale: overrideAllergyAlerts ? overrideRationale.trim() : undefined,
+        overrideDuplicateAlerts,
+        overrideRationale:
+          overrideAllergyAlerts || overrideDuplicateAlerts ? overrideRationale.trim() : undefined,
       });
       setOverrideAllergyAlerts(false);
+      setOverrideDuplicateAlerts(false);
       setOverrideRationale('');
       setAllergyConflictWarning(null);
+      setDuplicateWarning(null);
       setPrescriptionItems([]);
       setFeedback({ type: 'success', message: 'Prescription signed and sent to pharmacy queue.' });
       await loadEncounter();
     } catch (err: any) {
       if (err?.code === 'DRUG_ALLERGY_CONFLICT') {
         setAllergyConflictWarning(err.message);
+      } else if (err?.code === 'DUPLICATE_MEDICATION_CONFLICT') {
+        setDuplicateWarning(err.message);
       } else {
         setFeedback({ type: 'error', message: `Prescription failed: ${err.message}` });
       }
     } finally {
       setSavingPrescription(false);
+    }
+  };
+
+  const handleAddAmendment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingAmendment || encounter?.status !== 'COMPLETED') return;
+    setFeedback(null);
+    if (amendmentReason.trim().length < 5 || amendmentContent.trim().length < 3) {
+      setFeedback({
+        type: 'error',
+        message: 'Amendment reason (min 5 chars) and content (min 3 chars) are required.',
+      });
+      return;
+    }
+    try {
+      setSavingAmendment(true);
+      await opdApi.addAmendment(encounterId, {
+        section: amendmentSection,
+        reason: amendmentReason.trim(),
+        content: amendmentContent.trim(),
+      });
+      setAmendmentReason('');
+      setAmendmentContent('');
+      setFeedback({ type: 'success', message: 'Clinical amendment recorded with audit trail.' });
+      await loadEncounter();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Amendment failed: ${err.message}` });
+    } finally {
+      setSavingAmendment(false);
     }
   };
 
@@ -848,6 +890,34 @@ export default function ConsultationWorkspacePage({
               </div>
             )}
 
+            {/* Duplicate Medication Alert Box */}
+            {duplicateWarning && (
+              <div className="p-3 bg-warning-bg border border-warning-border rounded-xl space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+                  <p className="text-xs font-semibold text-warning-text">{duplicateWarning}</p>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-warning-text cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={overrideDuplicateAlerts}
+                    onChange={(e) => setOverrideDuplicateAlerts(e.target.checked)}
+                    className="rounded border-warning-border text-warning focus:ring-warning"
+                  />
+                  <span>Clinician override duplicate medication warning with rationale</span>
+                </label>
+                {overrideDuplicateAlerts && !allergyConflictWarning && (
+                  <Textarea
+                    label="Clinical Override Rationale *"
+                    placeholder="Document why duplicate therapy is clinically required..."
+                    value={overrideRationale}
+                    onChange={(e) => setOverrideRationale(e.target.value)}
+                    rows={2}
+                  />
+                )}
+              </div>
+            )}
+
             {/* AI Prescription Assistant (voice dictation + photo to Rx) */}
             <AiPrescriptionPanel
               onItemsParsed={(parsed: ParsedRxItem[]) => {
@@ -1030,8 +1100,8 @@ export default function ConsultationWorkspacePage({
                   savingPrescription ||
                   prescriptionItems.length === 0 ||
                   hasIncompleteRx ||
-                  (Boolean(allergyConflictWarning) &&
-                    overrideAllergyAlerts &&
+                  ((Boolean(allergyConflictWarning) || Boolean(duplicateWarning)) &&
+                    (overrideAllergyAlerts || overrideDuplicateAlerts) &&
                     overrideRationale.trim().length < 5)
                 }
               >
@@ -1093,6 +1163,63 @@ export default function ConsultationWorkspacePage({
             </div>
 
             {/* Follow-up Scheduling & History */}
+          {encounter.status === 'COMPLETED' && (
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <h3 className="text-sm font-semibold text-text">Clinical Amendments &amp; Addenda</h3>
+                <Badge variant="neutral">
+                  {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length}
+                </Badge>
+              </div>
+              {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length > 0 && (
+                <div className="space-y-2 max-h-40 overflow-y-auto">
+                  {(encounter.notes || [])
+                    .filter((n: any) => n.noteType === 'AMENDMENT')
+                    .map((n: any) => (
+                      <div key={n.id} className="p-2.5 rounded-lg border border-border bg-surface-subtle text-xs space-y-1">
+                        <div className="text-text">{n.content}</div>
+                        <div className="text-[11px] text-text-muted">
+                          {new Date(n.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+              <form onSubmit={handleAddAmendment} className="space-y-2.5">
+                <Select
+                  label="Section"
+                  value={amendmentSection}
+                  onChange={(e) => setAmendmentSection(e.target.value as any)}
+                  options={[
+                    { value: 'GENERAL', label: 'General' },
+                    { value: 'SOAP', label: 'SOAP Notes' },
+                    { value: 'VITALS', label: 'Vitals' },
+                    { value: 'DIAGNOSIS', label: 'Diagnosis' },
+                    { value: 'PRESCRIPTION', label: 'Prescription' },
+                  ]}
+                />
+                <Input
+                  label="Amendment Reason *"
+                  placeholder="e.g. Clarifying allergy history after family call"
+                  value={amendmentReason}
+                  onChange={(e) => setAmendmentReason(e.target.value)}
+                  required
+                />
+                <Textarea
+                  label="Addendum Content *"
+                  placeholder="Enter clinical addendum (original signed record remains immutable)..."
+                  value={amendmentContent}
+                  onChange={(e) => setAmendmentContent(e.target.value)}
+                  rows={2}
+                />
+                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment}>
+                  Append Clinical Amendment
+                </Button>
+              </form>
+            </div>
+          )}
+
+          {/* Follow-up Scheduling & History */}
             <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <h3 className="text-sm font-semibold text-text">OPD Follow-Up Plan &amp; History</h3>

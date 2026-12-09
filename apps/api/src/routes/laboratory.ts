@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
@@ -1140,5 +1140,47 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
     next(error);
   }
 });
+
+// POST /api/v1/laboratory/samples/:id/review (Doctor clinical review acknowledgement)
+router.post(
+  '/samples/:id/review',
+  requireAnyPermission(['opd.consultation.create', 'ipd.rounds.create', 'laboratory.validate']),
+  async (req, res, next) => {
+    try {
+      const sample = await req.prismaTenant.labSample.findFirst({
+        where: { id: req.params.id },
+      });
+      if (!sample) throw AppError.notFound('Lab sample not found');
+      if (sample.status !== 'VERIFIED') {
+        throw AppError.badRequest(
+          'Only VERIFIED laboratory results can be clinically reviewed',
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const log = await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'LAB_RESULT_REVIEWED',
+          entity: 'LabSample',
+          entityId: sample.id,
+          after: {
+            sampleId: sample.sampleId,
+            reviewedById: req.user?.userId,
+            notes: req.body?.notes || null,
+          },
+        },
+      });
+
+      res.json({
+        success: true,
+        data: { sampleId: sample.id, reviewedAt: log.createdAt, reviewedById: req.user?.userId },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 export default router;

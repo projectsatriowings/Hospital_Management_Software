@@ -1038,6 +1038,104 @@ router.post('/:id/alerts', requirePermission('patients.update'), async (req, res
   }
 });
 
+// PATCH /api/v1/patients/:id/alerts/:alertId/resolve (Acknowledge / resolve patient safety alert)
+router.patch('/:id/alerts/:alertId/resolve', requirePermission('patients.update'), async (req, res, next) => {
+  try {
+    const existing = await req.prismaTenant.patientAlert.findFirst({
+      where: { id: req.params.alertId, patientId: req.params.id },
+    });
+    if (!existing) throw AppError.notFound('Patient alert not found');
+
+    const updated = await req.prismaTenant.patientAlert.update({
+      where: { id: existing.id },
+      data: { isActive: false },
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId,
+        action: 'PATIENT_ALERT_RESOLVED',
+        entity: 'PatientAlert',
+        entityId: existing.id,
+        before: { isActive: existing.isActive },
+        after: { isActive: false, resolutionNote: req.body?.resolutionNote || null },
+      },
+    });
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patients/:id/clinical-record (Complete longitudinal clinical record across OPD & IPD)
+router.get('/:id/clinical-record', requirePermission('patients.read'), async (req, res, next) => {
+  try {
+    const patient = await req.prismaTenant.patient.findFirst({
+      where: { id: req.params.id },
+      include: {
+        allergies: { orderBy: { recordedAt: 'desc' } },
+        alerts: { orderBy: { createdAt: 'desc' } },
+        consents: { orderBy: { grantedAt: 'desc' } },
+        documents: { where: { deletedAt: null }, orderBy: { uploadedAt: 'desc' } },
+        FollowUp: { orderBy: { followUpDate: 'desc' } },
+        encounters: {
+          orderBy: { startTime: 'desc' },
+          include: {
+            doctor: { include: { user: { select: { id: true, firstName: true, lastName: true } } } },
+            department: { select: { id: true, name: true, code: true } },
+            clinicalHistory: true,
+            examinations: { orderBy: { createdAt: 'desc' } },
+            vitals: {
+              orderBy: { recordedAt: 'desc' },
+              include: { recordedBy: { select: { id: true, firstName: true, lastName: true } } },
+            },
+            diagnoses: { orderBy: { createdAt: 'desc' } },
+            notes: {
+              orderBy: { createdAt: 'desc' },
+              include: { author: { select: { id: true, firstName: true, lastName: true } } },
+            },
+            prescriptions: {
+              orderBy: { createdAt: 'desc' },
+              include: { items: true },
+            },
+            investigations: {
+              orderBy: { createdAt: 'desc' },
+              include: {
+                items: {
+                  include: {
+                    labSample: { include: { results: true } },
+                    radiologyStudy: { include: { report: true } },
+                  },
+                },
+              },
+            },
+            referrals: {
+              include: {
+                toDepartment: { select: { id: true, name: true } },
+                toDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              },
+            },
+            admission: {
+              include: {
+                dischargeSummary: true,
+                carePlans: { include: { items: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!patient) throw AppError.notFound('Patient not found');
+
+    res.json({ success: true, data: patient });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // POST /api/v1/patients/:id/documents
 router.post('/:id/documents', requirePermission('patients.update'), async (req, res, next) => {
   try {

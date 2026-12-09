@@ -844,6 +844,30 @@ async function validateNestedRelations(
   }
 }
 
+function cacheCreatedRelations(
+  model: string,
+  record: any,
+  ownedCache: Set<string>,
+  depth = 0
+) {
+  if (!record || typeof record !== 'object' || depth > 3 || ownedCache.size >= 500) return;
+  if (typeof record.id === 'string') {
+    ownedCache.add(`${model}:${record.id}`);
+  }
+  for (const [key, val] of Object.entries(record)) {
+    if (!val || typeof val !== 'object') continue;
+    const targetModel = resolveRelationTargetModel(model, key);
+    if (!targetModel) continue;
+    if (Array.isArray(val)) {
+      for (const child of val) {
+        cacheCreatedRelations(targetModel, child, ownedCache, depth + 1);
+      }
+    } else {
+      cacheCreatedRelations(targetModel, val, ownedCache, depth + 1);
+    }
+  }
+}
+
 export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
   if (!tenantId || typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     throw new TenantViolationError('Tenant context required: tenantId must be provided.');
@@ -967,9 +991,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
             data.tenantId = tenantId;
           }
           const created = await query(args);
-          if (created && typeof created.id === 'string' && ownedCache.size < 500) {
-            ownedCache.add(`${model}:${created.id}`);
-          }
+          cacheCreatedRelations(model, created, ownedCache);
           return created;
         },
 
@@ -1085,7 +1107,9 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
               await assertRecordOwnedByTenant(basePrisma, model, { id: existing.id }, tenantId, 'upsert', ownedCache);
             }
           }
-          return query(args);
+          const result = await query(args);
+          cacheCreatedRelations(model, result, ownedCache);
+          return result;
         },
       },
     },

@@ -126,6 +126,7 @@ const PrescriptionItemSchema = z
 const CreatePrescriptionSchema = z.object({
   notes: z.string().optional(),
   overrideAllergyAlerts: z.boolean().default(false),
+  overrideDuplicateAlerts: z.boolean().default(false),
   overrideRationale: z.string().trim().optional(),
   items: z.array(PrescriptionItemSchema).min(1, 'At least one medication is required'),
 });
@@ -672,11 +673,69 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
       });
     }
 
+    // Run Medication Duplication Check (within payload + active recent prescriptions in last 7 days)
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const recentRx = await req.prismaTenant.prescription.findMany({
+      where: {
+        patientId: encounter.patientId,
+        status: 'ACTIVE',
+        createdAt: { gte: sevenDaysAgo },
+      },
+      include: { items: { select: { medicationName: true } } },
+    });
+    const existingMedNames = new Set(
+      recentRx.flatMap((rx: any) =>
+        (rx.items || []).map((i: any) => String(i.medicationName || '').trim().toLowerCase())
+      )
+    );
+    const seenInPayload = new Set<string>();
+    const duplicateMeds: Array<{ medicationName: string; source: 'SAME_PRESCRIPTION' | 'RECENT_ACTIVE_RX' }> = [];
+    for (const item of validatedData.items) {
+      const normalized = item.medicationName.trim().toLowerCase();
+      if (seenInPayload.has(normalized)) {
+        duplicateMeds.push({ medicationName: item.medicationName, source: 'SAME_PRESCRIPTION' });
+      } else if (existingMedNames.has(normalized)) {
+        duplicateMeds.push({ medicationName: item.medicationName, source: 'RECENT_ACTIVE_RX' });
+      }
+      seenInPayload.add(normalized);
+    }
+
+    if (duplicateMeds.length > 0 && !validatedData.overrideDuplicateAlerts) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'DUPLICATE_MEDICATION_CONFLICT',
+          message: `Duplicate medication detected: ${duplicateMeds.map((d) => d.medicationName).join(', ')}`,
+          duplicates: duplicateMeds,
+        },
+      });
+    }
+
+    if (
+      duplicateMeds.length > 0 &&
+      validatedData.overrideDuplicateAlerts &&
+      (!validatedData.overrideRationale || validatedData.overrideRationale.length < 5)
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'OVERRIDE_RATIONALE_REQUIRED',
+          message: 'A clinical rationale (at least 5 characters) is required to override a duplicate medication warning.',
+          duplicates: duplicateMeds,
+        },
+      });
+    }
+
+    const overrideNotes: string[] = [];
+    if (conflicts.length > 0 && validatedData.overrideAllergyAlerts) {
+      overrideNotes.push(`Allergy override rationale: ${validatedData.overrideRationale}`);
+    }
+    if (duplicateMeds.length > 0 && validatedData.overrideDuplicateAlerts) {
+      overrideNotes.push(`Duplicate medication override rationale: ${validatedData.overrideRationale}`);
+    }
     const prescriptionNotes =
-      conflicts.length > 0 && validatedData.overrideAllergyAlerts
-        ? [validatedData.notes, `Allergy override rationale: ${validatedData.overrideRationale}`]
-            .filter(Boolean)
-            .join(' | ')
+      overrideNotes.length > 0
+        ? [validatedData.notes, ...overrideNotes].filter(Boolean).join(' | ')
         : validatedData.notes;
 
     const prescription = await req.prismaTenant.prescription.create({
@@ -1122,6 +1181,56 @@ router.get('/follow-ups', requirePermission('opd.consultation.read'), async (req
     });
 
     res.json({ success: true, data: followUps });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const AmendmentSchema = z.object({
+  section: z.enum(['SOAP', 'VITALS', 'DIAGNOSIS', 'PRESCRIPTION', 'GENERAL']).default('GENERAL'),
+  reason: z.string().trim().min(5, 'Amendment reason must be at least 5 characters'),
+  content: z.string().trim().min(3, 'Amendment content is required'),
+});
+
+// POST /api/v1/opd/encounters/:id/amendments (Authorized post-closure clinical addendum)
+router.post('/encounters/:id/amendments', requirePermission('opd.consultation.update'), async (req, res, next) => {
+  try {
+    const body = AmendmentSchema.parse(req.body);
+    const encounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: req.params.id },
+    });
+    if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status !== 'COMPLETED') {
+      throw AppError.badRequest(
+        'Clinical amendments are only for COMPLETED encounters; edit the open encounter directly instead.',
+        'ENCOUNTER_NOT_COMPLETED'
+      );
+    }
+
+    const note = await req.prismaTenant.encounterNote.create({
+      data: {
+        encounterId: encounter.id,
+        noteType: 'AMENDMENT',
+        content: `[${body.section}] Reason: ${body.reason} — ${body.content}`,
+        authorId: req.user!.userId,
+      },
+      include: {
+        author: { select: { id: true, firstName: true, lastName: true } },
+      },
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId,
+        action: 'ENCOUNTER_AMENDMENT',
+        entity: 'EncounterNote',
+        entityId: note.id,
+        after: { encounterId: encounter.id, section: body.section, reason: body.reason },
+      },
+    });
+
+    res.status(201).json({ success: true, data: note });
   } catch (error) {
     next(error);
   }

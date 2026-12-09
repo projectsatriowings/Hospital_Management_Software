@@ -383,6 +383,23 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       throw AppError.notFound('Surgery schedule not found');
     }
 
+    const ALLOWED_SURGERY_TRANSITIONS: Record<string, string[]> = {
+      SCHEDULED: ['PREPARING', 'IN_PROGRESS', 'CANCELLED'],
+      PREPARING: ['IN_PROGRESS', 'CANCELLED'],
+      IN_PROGRESS: ['COMPLETED', 'CANCELLED'],
+      COMPLETED: [],
+      CANCELLED: [],
+    };
+    if (
+      current.status !== status &&
+      !ALLOWED_SURGERY_TRANSITIONS[current.status]?.includes(status)
+    ) {
+      throw AppError.badRequest(
+        `Invalid surgery status transition from ${current.status} to ${status}`,
+        'INVALID_STATUS_TRANSITION'
+      );
+    }
+
     const updateData: any = { status };
     if (status === 'IN_PROGRESS' && !current.actualStart) {
       updateData.actualStart = new Date();

@@ -59,8 +59,13 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const prefix = `INV-${dateStr}-`;
 
+  const isMockClient =
+    typeof client?.$queryRaw !== 'function' && typeof client?.$executeRaw !== 'function';
+  const lookupClient = isMockClient ? client : prisma;
+
   for (let attempt = 0; attempt < MAX_BILL_CREATE_ATTEMPTS; attempt++) {
-    const latest = await client.bill.findFirst({
+    // billNumber is globally @unique across all tenants, so sequence lookup must check global max
+    const latest = await lookupClient.bill.findFirst({
       where: { billNumber: { startsWith: prefix } },
       orderBy: { billNumber: 'desc' },
       select: { billNumber: true },
@@ -124,11 +129,19 @@ async function resolveTenantChargeMaster(
 
   if (chargeMaster) return chargeMaster;
 
+  // ChargeMaster.code is globally @unique; check global ownership before insert to avoid aborting PostgreSQL $transaction on P2002
+  const globalMatch = await prisma.chargeMaster.findFirst({
+    where: { code: chargeCode },
+    select: { id: true, tenantId: true },
+  });
+  const targetCode =
+    globalMatch && globalMatch.tenantId !== tenantId ? scopedCode : chargeCode;
+
   try {
     return await client.chargeMaster.create({
       data: {
         tenantId,
-        code: chargeCode,
+        code: targetCode,
         name: description,
         category: sourceModule,
         isBillable: true,

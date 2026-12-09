@@ -10,6 +10,7 @@ import {
 } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { evaluateBillsClearance } from '../services/billingClearanceService';
 
 const router = Router();
 
@@ -168,12 +169,35 @@ const MedicationOrderSchema = z.object({
 });
 
 const AdministerMarSchema = z.object({
-  patientVerificationChecked: z.boolean().refine(val => val === true, 'Right patient must be verified'),
-  medicationVerificationChecked: z.boolean().refine(val => val === true, 'Right medication must be verified'),
-  doseVerificationChecked: z.boolean().refine(val => val === true, 'Right dose must be verified'),
-  routeVerificationChecked: z.boolean().refine(val => val === true, 'Right route must be verified'),
-  timeVerificationChecked: z.boolean().refine(val => val === true, 'Right time must be verified'),
+  status: z.enum(['GIVEN', 'MISSED', 'DELAYED', 'WITHHELD']).default('GIVEN'),
+  reason: z.string().trim().optional(),
+  patientVerificationChecked: z.boolean().optional(),
+  medicationVerificationChecked: z.boolean().optional(),
+  doseVerificationChecked: z.boolean().optional(),
+  routeVerificationChecked: z.boolean().optional(),
+  timeVerificationChecked: z.boolean().optional(),
   notes: z.string().optional(),
+}).superRefine((val, ctx) => {
+  if (val.status === 'GIVEN') {
+    const checks = [
+      ['patientVerificationChecked', 'Right patient must be verified'],
+      ['medicationVerificationChecked', 'Right medication must be verified'],
+      ['doseVerificationChecked', 'Right dose must be verified'],
+      ['routeVerificationChecked', 'Right route must be verified'],
+      ['timeVerificationChecked', 'Right time must be verified'],
+    ] as const;
+    for (const [key, msg] of checks) {
+      if (val[key] !== true) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: msg });
+      }
+    }
+  } else if (!val.reason || val.reason.length < 3) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['reason'],
+      message: `A clinical reason (at least 3 characters) is required when marking medication as ${val.status}`,
+    });
+  }
 });
 
 const TransferBedSchema = z.object({
@@ -1022,20 +1046,57 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
 
     if (!adminRecord) throw AppError.notFound('Medication administration task not found');
 
-    const updated = await req.prismaTenant.medicationAdministration.update({
-      where: { id: adminRecord.id },
-      data: {
-        status: 'GIVEN',
-        actualTime: new Date(),
-        nurseId: userId,
-        notes: body.notes || '5-Rights verified by licensed nurse (Patient, Drug, Dose, Route, Time)',
+    // Prevent duplicate administration of already completed/finalized MAR entries
+    if (['GIVEN', 'MISSED', 'WITHHELD'].includes(adminRecord.status)) {
+      throw AppError.conflict(
+        `Medication dose is already marked as ${adminRecord.status} and cannot be administered again`,
+        'ALREADY_ADMINISTERED'
+      );
+    }
+
+    const noteText =
+      body.status === 'GIVEN'
+        ? body.notes || '5-Rights verified by licensed nurse (Patient, Drug, Dose, Route, Time)'
+        : `${body.status}: ${body.reason}${body.notes ? ` | ${body.notes}` : ''}`;
+
+    const claim = await req.prismaTenant.medicationAdministration.updateMany({
+      where: {
+        id: adminRecord.id,
+        status: { in: ['SCHEDULED', 'DELAYED'] },
       },
+      data: {
+        status: body.status,
+        actualTime: body.status === 'GIVEN' ? new Date() : null,
+        nurseId: userId,
+        notes: noteText,
+      },
+    });
+    if (claim.count === 0) {
+      throw AppError.conflict('Medication administration task was already updated', 'ALREADY_ADMINISTERED');
+    }
+
+    const updated = await req.prismaTenant.medicationAdministration.findFirst({
+      where: { id: adminRecord.id },
       include: { order: true, nurse: { select: { firstName: true, lastName: true } } },
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId,
+        action: 'MAR_ADMINISTRATION',
+        entity: 'MedicationAdministration',
+        entityId: adminRecord.id,
+        after: { status: body.status, reason: body.reason || null },
+      },
     });
 
     res.status(201).json({
       success: true,
-      message: 'Medication administered successfully with verified 5-Rights check',
+      message:
+        body.status === 'GIVEN'
+          ? 'Medication administered successfully with verified 5-Rights check'
+          : `Medication administration recorded as ${body.status}`,
       data: updated,
     });
   } catch (error) {
@@ -1222,19 +1283,13 @@ router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admission
 
     if (!admission) throw AppError.notFound('Admission not found');
 
-    const outstandingBills = (admission.encounter?.bills || []).filter(
-      (b: any) => b.status === 'FINALIZED' && b.outstandingAmount > 0
-    );
-
-    const totalDue = outstandingBills.reduce((sum: number, b: any) => sum + (b.outstandingAmount || 0), 0);
+    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
 
     res.json({
       success: true,
       data: {
         admissionId: admission.id,
-        cleared: outstandingBills.length === 0,
-        outstandingAmount: totalDue,
-        outstandingBills,
+        ...clearance,
       },
     });
   } catch (error) {
@@ -1259,21 +1314,15 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
       throw AppError.badRequest('Patient is already discharged');
     }
 
-    // Check financial clearance if bills exist
-    const outstandingBills = (admission.encounter?.bills || []).filter(
-      (b: any) => b.status === 'FINALIZED' && b.outstandingAmount > 0
-    );
-    if (outstandingBills.length > 0 && req.body.requireBillingClearance !== false) {
-      const totalDue = outstandingBills.reduce((sum: number, b: any) => sum + b.outstandingAmount, 0);
+    // Check financial clearance across DRAFT / INVOICED / FINALIZED / PARTIALLY_PAID bills
+    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
+    if (!clearance.cleared && req.body.requireBillingClearance !== false) {
       return res.status(400).json({
         success: false,
         error: {
           code: 'BILLING_CLEARANCE_REQUIRED',
-          message: `Inpatient discharge requires billing clearance. Outstanding balance: $${totalDue.toFixed(2)} across ${outstandingBills.length} invoice(s).`,
-          outstandingBills: outstandingBills.map((b: any) => ({
-            billNumber: b.billNumber,
-            outstandingAmount: b.outstandingAmount,
-          })),
+          message: `Inpatient discharge requires billing clearance. Outstanding balance: $${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
+          outstandingBills: clearance.outstandingBills,
         },
       });
     }
@@ -1470,6 +1519,148 @@ router.patch(
       });
 
       res.json({ success: true, data: updated });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+const DischargePlanSchema = z.object({
+  expectedDate: z.string().optional(),
+  readiness: z.string().optional(),
+  instructions: z.string().optional(),
+  status: z.enum(['PLANNED', 'READY', 'COMPLETED']).default('PLANNED'),
+});
+
+// GET /api/v1/ipd/admissions/:id/discharge-plan
+router.get(
+  '/admissions/:id/discharge-plan',
+  requirePermission('ipd.admissions.read'),
+  async (req, res, next) => {
+    try {
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: req.params.id },
+        include: { dischargePlan: { include: { plannedBy: { select: { firstName: true, lastName: true } } } } },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+      res.json({ success: true, data: admission.dischargePlan || null });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/ipd/admissions/:id/discharge-plan
+router.post(
+  '/admissions/:id/discharge-plan',
+  requirePermission('ipd.admissions.edit'),
+  async (req, res, next) => {
+    try {
+      const body = DischargePlanSchema.parse(req.body);
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: req.params.id },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+      if (admission.status === 'DISCHARGED' || admission.status === 'CANCELLED') {
+        throw AppError.badRequest(`Cannot update discharge plan for ${admission.status} admission`);
+      }
+
+      const plan = await req.prismaTenant.dischargePlan.upsert({
+        where: { admissionId: admission.id },
+        update: {
+          expectedDate: body.expectedDate ? new Date(body.expectedDate) : undefined,
+          readiness: body.readiness,
+          instructions: body.instructions,
+          status: body.status,
+          plannedById: req.user!.userId,
+        },
+        create: {
+          admissionId: admission.id,
+          expectedDate: body.expectedDate ? new Date(body.expectedDate) : null,
+          readiness: body.readiness || null,
+          instructions: body.instructions || null,
+          status: body.status,
+          plannedById: req.user!.userId,
+        },
+      });
+
+      res.status(201).json({ success: true, data: plan });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+const NurseAssignmentSchema = z.object({
+  nurseId: z.string().min(1, 'Nurse user ID is required'),
+  wardId: z.string().optional(),
+  shiftStart: z.string().min(1),
+  shiftEnd: z.string().min(1),
+});
+
+// GET /api/v1/ipd/admissions/:id/nurse-assignments
+router.get(
+  '/admissions/:id/nurse-assignments',
+  requireAnyPermission(['ipd.nursing.read', 'ipd.admissions.read']),
+  async (req, res, next) => {
+    try {
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: req.params.id },
+        select: { id: true, patientId: true },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+
+      const assignments = await req.prismaTenant.nurseAssignment.findMany({
+        where: { patientId: admission.patientId, status: 'ACTIVE' },
+        include: { nurse: { select: { id: true, firstName: true, lastName: true, email: true } } },
+        orderBy: { shiftStart: 'desc' },
+      });
+
+      res.json({ success: true, data: assignments });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/ipd/admissions/:id/nurse-assignments
+router.post(
+  '/admissions/:id/nurse-assignments',
+  requirePermission('ipd.nursing.create'),
+  async (req, res, next) => {
+    try {
+      const body = NurseAssignmentSchema.parse(req.body);
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: req.params.id },
+        select: { id: true, patientId: true },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+
+      const nurse = await req.prismaTenant.user.findFirst({
+        where: { id: body.nurseId },
+        select: { id: true },
+      });
+      if (!nurse) throw AppError.badRequest('Nurse user not found in this organization', 'TENANT_VIOLATION');
+
+      if (body.wardId) {
+        await assertTenantOwnership(req.tenantId!, {
+          wardId: body.wardId,
+        });
+      }
+
+      const assignment = await req.prismaTenant.nurseAssignment.create({
+        data: {
+          nurseId: body.nurseId,
+          patientId: admission.patientId,
+          wardId: body.wardId || null,
+          shiftStart: new Date(body.shiftStart),
+          shiftEnd: new Date(body.shiftEnd),
+          status: 'ACTIVE',
+        },
+        include: { nurse: { select: { id: true, firstName: true, lastName: true } } },
+      });
+
+      res.status(201).json({ success: true, data: assignment });
     } catch (error) {
       next(error);
     }

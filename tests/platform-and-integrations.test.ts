@@ -152,6 +152,27 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
       },
     });
     encounterId = encounter.id;
+
+    // Seed a discharged IPD admission so ALOS KPI reflects real discharged stays (> 0)
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    await prisma.admission.create({
+      data: {
+        tenantId,
+        hospitalId,
+        branchId: branch.id,
+        patientId,
+        encounterId: encounter.id,
+        departmentId: dept.id,
+        admittingDocId: doctor.id,
+        attendingDocId: doctor.id,
+        admissionNumber: `ADM-PLT-${Date.now()}`,
+        admissionType: 'ELECTIVE',
+        admissionSource: 'OPD',
+        admissionDate: threeDaysAgo,
+        actualDischargeDate: new Date(),
+        status: 'DISCHARGED',
+      },
+    });
   }, 30000);
 
   // ==========================================
