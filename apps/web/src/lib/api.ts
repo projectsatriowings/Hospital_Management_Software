@@ -1872,10 +1872,55 @@ export const crmApi = {
 // ==========================================
 
 export const analyticsApi = {
-  getKpis: async () => request('/analytics/kpis'),
+  getKpis: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/kpis' + (qs === '?' ? '' : qs));
+  },
+  getExecutive: async (params?: { from?: string; to?: string; departmentId?: string; branchId?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/executive' + (qs === '?' ? '' : qs));
+  },
   getDashboard: async () => request('/analytics/dashboard'),
   getMisPack: async () => request('/analytics/mis-pack'),
   getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
+  getFinancial: async (params?: { from?: string; to?: string; branchId?: string; granularity?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/financial' + (qs === '?' ? '' : qs));
+  },
+  getPatients: async (params?: { from?: string; to?: string; departmentId?: string; branchId?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/patients' + (qs === '?' ? '' : qs));
+  },
+  getOpd: async (params?: { from?: string; to?: string; departmentId?: string; branchId?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/opd' + (qs === '?' ? '' : qs));
+  },
+  getIpd: async (params?: { from?: string; to?: string; departmentId?: string; branchId?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/ipd' + (qs === '?' ? '' : qs));
+  },
+  getClinicalQuality: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/clinical-quality' + (qs === '?' ? '' : qs));
+  },
+  getDiagnosticsDetailed: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/diagnostics-detailed' + (qs === '?' ? '' : qs));
+  },
+  getSpecializedDepartments: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/specialized-departments' + (qs === '?' ? '' : qs));
+  },
+  getInventoryProcurement: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/inventory-procurement' + (qs === '?' ? '' : qs));
+  },
+  getHrAssets: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/hr-assets' + (qs === '?' ? '' : qs));
+  },
+  getForecasts: async (historyDays: number = 14, forecastDays: number = 7) =>
+    request(`/analytics/forecasts?historyDays=${historyDays}&forecastDays=${forecastDays}`),
   getBillingSummaryReport: async (params?: { from?: string; to?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/reports/billing-summary' + (qs === '?' ? '' : qs));
@@ -1883,8 +1928,35 @@ export const analyticsApi = {
   getInventorySummaryReport: async () => request('/analytics/reports/inventory-summary'),
   getPharmacySummaryReport: async () => request('/analytics/reports/pharmacy-summary'),
   getDiagnosticsSummaryReport: async () => request('/analytics/reports/diagnostics-summary'),
-  exportReport: async (data: { reportType: string; format?: string; async?: boolean }) => {
-    if (data.format === 'csv' && !data.async) {
+  getCustomReportRegistry: async () => request('/analytics/custom-reports/registry'),
+  listCustomReports: async () => request('/analytics/custom-reports'),
+  createCustomReport: async (data: any) =>
+    request('/analytics/custom-reports', { method: 'POST', body: JSON.stringify(data) }),
+  runAdhocCustomReport: async (data: any) =>
+    request('/analytics/custom-reports/run', { method: 'POST', body: JSON.stringify(data) }),
+  runSavedReport: async (id: string, body?: { page?: number; limit?: number }) =>
+    request(`/analytics/custom-reports/${id}/run`, { method: 'POST', body: JSON.stringify(body || {}) }),
+  deleteCustomReport: async (id: string) =>
+    request(`/analytics/custom-reports/${id}`, { method: 'DELETE' }),
+  listSchedules: async () => request('/analytics/schedules'),
+  createSchedule: async (data: any) =>
+    request('/analytics/schedules', { method: 'POST', body: JSON.stringify(data) }),
+  runSchedule: async (id: string) =>
+    request(`/analytics/schedules/${id}/run`, { method: 'POST', body: JSON.stringify({}) }),
+  retryScheduleRun: async (runId: string) =>
+    request(`/analytics/schedules/runs/${runId}/retry`, { method: 'POST', body: JSON.stringify({}) }),
+  deleteSchedule: async (id: string) =>
+    request(`/analytics/schedules/${id}`, { method: 'DELETE' }),
+  exportReport: async (data: {
+    reportType: string;
+    format?: string;
+    async?: boolean;
+    from?: string;
+    to?: string;
+    departmentId?: string;
+    branchId?: string;
+  }) => {
+    if ((data.format === 'csv' || data.format === 'xlsx' || data.format === 'pdf') && !data.async) {
       const token = getStoredToken();
       const tenantId = getStoredTenantId();
       const branchId = getStoredBranchId();
@@ -1902,7 +1974,7 @@ export const analyticsApi = {
       });
       if (!res.ok) throw new ApiClientError('Failed to export report', 'EXPORT_ERROR', res.status);
       const blob = await res.blob();
-      return { success: true, data: { blob, filename: `${data.reportType.toLowerCase()}-${Date.now()}.csv` } };
+      return { success: true, data: { blob, filename: `${data.reportType.toLowerCase()}-${Date.now()}.${data.format}` } };
     }
     return request('/analytics/export', { method: 'POST', body: JSON.stringify(data) });
   },

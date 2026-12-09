@@ -260,6 +260,19 @@ function generateReceiptNumber(): string {
   return `RCPT-${dateStr}-${rand}`;
 }
 
+async function generateUniqueReceiptNumber(): Promise<string> {
+  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  for (let i = 0; i < 15; i++) {
+    const candidate = `RCPT-${dateStr}-${crypto.randomInt(1000, 10000)}`;
+    const existing = await prisma.payment.findFirst({
+      where: { receiptNumber: candidate },
+      select: { id: true },
+    });
+    if (!existing) return candidate;
+  }
+  return `RCPT-${dateStr}-${crypto.randomInt(10000, 100000)}`;
+}
+
 async function getOrCreateDefaultChargeMaster(client: any, tenantId: string, code: string, name: string, category: string) {
   const scopedCode = `${tenantId.slice(0, 8)}:${code}`;
   let charge = await client.chargeMaster.findFirst({
@@ -917,7 +930,7 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         );
       }
 
-      const receiptNumber = generateReceiptNumber();
+      const receiptNumber = await generateUniqueReceiptNumber();
       const payment = await tx.payment.create({
         data: {
           tenantId,
@@ -1224,7 +1237,7 @@ router.post('/advances', requirePermission('billing.payments.create'), async (re
         tenantId,
         billId: null,
         patientId: body.patientId,
-        receiptNumber: generateReceiptNumber(),
+        receiptNumber: await generateUniqueReceiptNumber(),
         paymentMethod: body.paymentMethod,
         amount,
         transactionRef: body.transactionRef || '',
@@ -1319,7 +1332,7 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
           tenantId,
           billId: bill.id,
           patientId: bill.patientId,
-          receiptNumber: generateReceiptNumber(),
+          receiptNumber: await generateUniqueReceiptNumber(),
           paymentMethod: 'ADVANCE',
           amount: applyAmount,
           transactionRef: `ADV-APPLY-${Date.now().toString().slice(-6)}`,
@@ -1426,7 +1439,7 @@ router.post('/bills/:id/pay-online', requirePermission('billing.payments.create'
         tenantId,
         billId: bill.id,
         patientId: bill.patientId,
-        receiptNumber: generateReceiptNumber(),
+        receiptNumber: await generateUniqueReceiptNumber(),
         paymentMethod: 'ONLINE',
         amount,
         transactionRef: order.orderId,
@@ -2265,7 +2278,7 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
           );
         }
 
-        const receiptNumber = generateReceiptNumber();
+        const receiptNumber = await generateUniqueReceiptNumber();
         const payment = await tx.payment.create({
           data: {
             tenantId,

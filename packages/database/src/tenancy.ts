@@ -236,6 +236,7 @@ export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
   SecurityEvent: { userId: 'User' },
   TelemedicineSession: { tenantId: 'Tenant', appointmentId: 'Appointment', encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
   IncidentNotification: { incidentId: 'SecurityIncident' },
+  ScheduledReportRun: { scheduledReportId: 'ScheduledReport' },
 };
 
 export const MODEL_RELATION_TARGETS: Record<string, Record<string, string>> = {
@@ -381,6 +382,9 @@ export const MODEL_RELATION_TARGETS: Record<string, Record<string, string>> = {
   TelemedicineSession: { tenant: 'Tenant', appointment: 'Appointment', encounter: 'Encounter', patient: 'Patient', doctor: 'Doctor' },
   SecurityIncident: { notifications: 'IncidentNotification' },
   IncidentNotification: { incident: 'SecurityIncident' },
+  SavedReport: {},
+  ScheduledReport: { runs: 'ScheduledReportRun' },
+  ScheduledReportRun: { scheduledReport: 'ScheduledReport' },
 };
 
 const RELATION_FIELD_TO_MODEL: Record<string, string> = {

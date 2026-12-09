@@ -3152,3 +3152,73 @@ model Subprocessor {
 
   @@map("subprocessors")
 }
+
+// ============================================================================
+// ANALYTICS, CUSTOM REPORTS & SCHEDULED REPORTING
+// ============================================================================
+
+model SavedReport {
+  id          String   @id @default(uuid())
+  tenantId    String
+  hospitalId  String?
+  name        String
+  description String?
+  category    String   // BILLING, PATIENTS, OPD, IPD, LABORATORY, RADIOLOGY, INVENTORY, PROCUREMENT, HR, BLOOD_BANK, CSSD, DIALYSIS, PHYSIOTHERAPY, ASSETS
+  fields      String[]
+  filtersJson String   @default("{}") @db.Text
+  groupBy     String?
+  sortBy      String?
+  sortDir     String   @default("desc")
+  createdById String
+  isShared    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([tenantId, category])
+  @@index([tenantId, createdById])
+  @@map("saved_reports")
+}
+
+model ScheduledReport {
+  id                String               @id @default(uuid())
+  tenantId          String
+  hospitalId        String?
+  name              String
+  reportType        String               // EXECUTIVE_SUMMARY, BILLING_SUMMARY, PATIENT_ANALYTICS, OPD_ANALYTICS, IPD_ANALYTICS, LAB_ANALYTICS, RADIOLOGY_ANALYTICS, INVENTORY_SUMMARY, PROCUREMENT_SUMMARY, HR_SUMMARY, CUSTOM_REPORT
+  savedReportId     String?
+  frequency         String               // DAILY, WEEKLY, MONTHLY
+  format            String               @default("pdf") // pdf, csv, xlsx, json
+  recipientUserIds  String[]
+  recipientEmails   String[]
+  filtersJson       String               @default("{}") @db.Text
+  isActive          Boolean              @default(true)
+  maxRetries        Int                  @default(3)
+  lastRunAt         DateTime?
+  nextRunAt         DateTime?
+  createdById       String
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  runs              ScheduledReportRun[]
+
+  @@index([tenantId, isActive])
+  @@map("scheduled_reports")
+}
+
+model ScheduledReportRun {
+  id                String          @id @default(uuid())
+  tenantId          String
+  scheduledReportId String
+  scheduledReport   ScheduledReport @relation(fields: [scheduledReportId], references: [id], onDelete: Cascade)
+  status            String          // PENDING, RUNNING, COMPLETED, FAILED
+  attemptCount      Int             @default(1)
+  jobId             String?
+  deliveryStatus    String          @default("NOT_CONFIGURED") // NOT_CONFIGURED, QUEUED, DELIVERED, FAILED
+  rowCount          Int             @default(0)
+  durationMs        Int?
+  errorMessage      String?
+  startedAt         DateTime        @default(now())
+  completedAt       DateTime?
+
+  @@index([tenantId, scheduledReportId])
+  @@map("scheduled_report_runs")
+}
