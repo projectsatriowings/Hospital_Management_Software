@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { moneySchema, quantitySchema, percentageSchema } from '@enterprise-hms/types';
 import { roundMoney } from '../utils/money';
+import { prisma } from '@enterprise-hms/database';
 
 const router = Router();
 
@@ -196,29 +197,48 @@ router.post('/items', requirePermission('inventory.adjust'), async (req, res, ne
         where: { tenantId, name: { in: [body.unitName, tenantUnitSuffix] } },
       });
       if (!unit) {
-        try {
-          unit = await tx.unit.create({
-            data: { tenantId, name: body.unitName },
+        const globalUnit = await prisma.unit.findFirst({
+          where: { name: body.unitName },
+          select: { id: true },
+        });
+        let unitNameToCreate = globalUnit ? tenantUnitSuffix : body.unitName;
+        if (globalUnit) {
+          const suffixTaken = await prisma.unit.findFirst({
+            where: { name: unitNameToCreate },
+            select: { id: true },
           });
-        } catch (e: any) {
-          if (e?.code === 'P2002') {
-            unit = await tx.unit.create({
-              data: { tenantId, name: `${tenantUnitSuffix}-${Date.now()}` },
-            });
-          } else {
-            throw e;
+          if (suffixTaken) {
+            unitNameToCreate = `${tenantUnitSuffix}-${Date.now()}`;
           }
         }
+        unit = await tx.unit.create({
+          data: { tenantId, name: unitNameToCreate },
+        });
       }
 
       let genericId: string | null = null;
       if (body.genericName) {
+        const tenantGenericSuffix = `${body.genericName}-${tenantId.slice(0, 6)}`;
         let generic = await tx.genericMedicine.findFirst({
-          where: { tenantId, name: body.genericName },
+          where: { tenantId, name: { in: [body.genericName, tenantGenericSuffix] } },
         });
         if (!generic) {
+          const globalGeneric = await prisma.genericMedicine.findFirst({
+            where: { name: body.genericName },
+            select: { id: true },
+          });
+          let genericNameToCreate = globalGeneric ? tenantGenericSuffix : body.genericName;
+          if (globalGeneric) {
+            const suffixTaken = await prisma.genericMedicine.findFirst({
+              where: { name: genericNameToCreate },
+              select: { id: true },
+            });
+            if (suffixTaken) {
+              genericNameToCreate = `${tenantGenericSuffix}-${Date.now()}`;
+            }
+          }
           generic = await tx.genericMedicine.create({
-            data: { tenantId, name: body.genericName },
+            data: { tenantId, name: genericNameToCreate },
           });
         }
         genericId = generic.id;

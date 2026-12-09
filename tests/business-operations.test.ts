@@ -104,10 +104,11 @@ describe('Workstream H: Procurement, HR, Finance, Assets, CRM & Section 9 Procur
       },
     });
 
+    const unitName = `Vial-${tenantId.slice(0, 6)}`;
     const unit = await prisma.unit.upsert({
-      where: { name: 'Vial' },
+      where: { name: unitName },
       update: {},
-      create: { tenantId, name: 'Vial' },
+      create: { tenantId, name: unitName },
     });
 
     const product = await prisma.product.create({
