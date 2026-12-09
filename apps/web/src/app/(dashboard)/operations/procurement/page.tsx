@@ -26,6 +26,7 @@ export default function ProcurementDashboard() {
   const [receipts, setReceipts] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
+  const [locations, setLocations] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Modals
@@ -53,6 +54,7 @@ export default function ProcurementDashboard() {
   const [grnForm, setGrnForm] = useState({
     supplierId: '',
     purchaseOrderId: '',
+    destinationLocationId: '',
     productId: '',
     batchNumber: '',
     expiryDate: '',
@@ -73,12 +75,13 @@ export default function ProcurementDashboard() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [reqRes, poRes, grnRes, supRes, prodRes] = await Promise.all([
+      const [reqRes, poRes, grnRes, supRes, prodRes, locRes] = await Promise.all([
         procurementApi.getRequests(),
         procurementApi.getOrders(),
         procurementApi.getGoodsReceipts(),
         procurementApi.getSuppliers(),
         inventoryApi.getProducts().catch(() => ({ data: [] })),
+        inventoryApi.listLocations().catch(() => ({ data: [] })),
       ]);
 
       if (reqRes?.data) setRequests(reqRes.data);
@@ -86,6 +89,7 @@ export default function ProcurementDashboard() {
       if (grnRes?.data) setReceipts(grnRes.data);
       if (supRes?.data) setSuppliers(supRes.data);
       if (prodRes?.data) setProducts(prodRes.data);
+      if (locRes?.data) setLocations(locRes.data);
     } catch (err) {
       console.error('Failed to load procurement data:', err);
     } finally {
@@ -155,6 +159,7 @@ export default function ProcurementDashboard() {
       await procurementApi.createGoodsReceipt({
         supplierId: grnForm.supplierId,
         purchaseOrderId: grnForm.purchaseOrderId || undefined,
+        destinationLocationId: grnForm.destinationLocationId || undefined,
         items: [
           {
             productId: grnForm.productId,
@@ -171,6 +176,7 @@ export default function ProcurementDashboard() {
       setGrnForm({
         supplierId: '',
         purchaseOrderId: '',
+        destinationLocationId: '',
         productId: '',
         batchNumber: '',
         expiryDate: '',
@@ -442,12 +448,13 @@ export default function ProcurementDashboard() {
                       <th className="px-6 py-4">Items Ordered</th>
                       <th className="px-6 py-4">Total Amount</th>
                       <th className="px-6 py-4">Status</th>
+                      <th className="px-6 py-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
                     {orders.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
+                        <td colSpan={6} className="px-6 py-12 text-center text-text-muted">
                           No purchase orders issued yet.
                         </td>
                       </tr>
@@ -464,11 +471,26 @@ export default function ProcurementDashboard() {
                             <span
                               className={`px-2.5 py-1 rounded-full text-xs font-medium ${ o.status ==='COMPLETED'
                                   ? 'bg-stable-bg text-stable-text'
+                                  : o.status === 'CANCELLED'
+                                  ? 'bg-critical-bg text-critical-text'
                                   : 'bg-surface-subtle text-brand'
                               }`}
                             >
                               {o.status}
                             </span>
+                          </td>
+                          <td className="px-6 py-4 text-right">
+                            {(o.status === 'SENT' || o.status === 'PARTIAL') && (
+                              <button
+                                onClick={async () => {
+                                  await procurementApi.cancelOrder(o.id);
+                                  loadData();
+                                }}
+                                className="px-2.5 py-1 text-xs font-medium text-critical-text bg-critical-bg rounded hover:opacity-80"
+                              >
+                                Cancel
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))
@@ -661,6 +683,23 @@ export default function ProcurementDashboard() {
             <form onSubmit={handleCreatePo} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
+                  Approved Purchase Request (Optional)
+                </label>
+                <Select
+                  value={poForm.requestId}
+                  onChange={(e) => setPoForm({ ...poForm, requestId: e.target.value })}
+                  className="w-full border border-border rounded-lg p-2 text-sm bg-surface"
+                >
+                  <option value="">Standalone PO (No PR)</option>
+                  {requests.filter((r) => r.status === 'APPROVED').map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.prNumber} — {r.items?.[0]?.product?.name || 'Requisition'}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
                   Select Supplier
                 </label>
                 <Select
@@ -750,6 +789,50 @@ export default function ProcurementDashboard() {
           <div className="bg-surface rounded-xl max-w-md w-full p-6 shadow-xl border border-border">
             <h3 className="text-lg font-bold text-text mb-4">Receive Shipment & Restock (GRN)</h3>
             <form onSubmit={handleCreateGrn} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
+                  Linked Purchase Order (Optional)
+                </label>
+                <Select
+                  value={grnForm.purchaseOrderId}
+                  onChange={(e) => {
+                    const po = orders.find((x) => x.id === e.target.value);
+                    setGrnForm({
+                      ...grnForm,
+                      purchaseOrderId: e.target.value,
+                      supplierId: po?.supplierId || grnForm.supplierId,
+                      productId: po?.items?.[0]?.productId || grnForm.productId,
+                      quantity: po?.items?.[0]?.quantity || grnForm.quantity,
+                      purchaseRate: po?.items?.[0]?.unitPrice || grnForm.purchaseRate,
+                    });
+                  }}
+                  className="w-full border border-border rounded-lg p-2 text-sm bg-surface"
+                >
+                  <option value="">Direct GRN (No PO)</option>
+                  {orders.filter((o) => o.status === 'SENT' || o.status === 'PARTIAL').map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.poNumber} ({o.supplier?.name})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
+                  Destination Store / Pharmacy
+                </label>
+                <Select
+                  value={grnForm.destinationLocationId}
+                  onChange={(e) => setGrnForm({ ...grnForm, destinationLocationId: e.target.value })}
+                  className="w-full border border-border rounded-lg p-2 text-sm bg-surface"
+                >
+                  <option value="">Default Pharmacy Location</option>
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} ({loc.type})
+                    </option>
+                  ))}
+                </Select>
+              </div>
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
                   Supplier

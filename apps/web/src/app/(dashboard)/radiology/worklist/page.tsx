@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { radiologyApi } from '@/lib/api';
+import { radiologyApi, patientsApi } from '@/lib/api';
 import { Badge, Button, Input, Select } from '@enterprise-hms/ui';
 
 export default function RadiologyWorklist() {
@@ -12,6 +12,20 @@ export default function RadiologyWorklist() {
   const [pacsConfigured, setPacsConfigured] = useState(true);
   const [search, setSearch] = useState('');
   const [modalityFilter, setModalityFilter] = useState('ALL');
+
+  // Order & Schedule modal state
+  const [isOrderOpen, setIsOrderOpen] = useState(false);
+  const [patients, setPatients] = useState<any[]>([]);
+  const [orderForm, setOrderForm] = useState({
+    patientId: '',
+    modality: 'X-RAY',
+    bodyPart: 'Chest',
+    priority: 'ROUTINE' as 'ROUTINE' | 'URGENT' | 'STAT',
+    clinicalIndication: '',
+    price: '120',
+  });
+  const [schedulingStudy, setSchedulingStudy] = useState<any | null>(null);
+  const [scheduleTime, setScheduleTime] = useState('');
 
   // Report modal state
   const [reportingStudy, setReportingStudy] = useState<any | null>(null);
@@ -64,11 +78,58 @@ export default function RadiologyWorklist() {
   const handleOpenReportModal = (study: any) => {
     setReportingStudy(study);
     setReportForm({
-      indication: study.report?.indication || 'Clinical evaluation',
+      indication: study.report?.clinicalIndication || study.report?.indication || 'Clinical evaluation',
       technique: study.report?.technique || `${study.modality} standard multi-planar imaging`,
       findings: study.report?.findings || '',
       impression: study.report?.impression || '',
     });
+  };
+
+  const handleOpenOrderModal = async () => {
+    setIsOrderOpen(true);
+    try {
+      const res: any = await patientsApi.list({ limit: 50 });
+      const list = res.data || [];
+      setPatients(list);
+      if (list.length > 0 && !orderForm.patientId) {
+        setOrderForm((p) => ({ ...p, patientId: list[0].id }));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderForm.patientId) return;
+    try {
+      setError(null);
+      await radiologyApi.createOrder({
+        patientId: orderForm.patientId,
+        modality: orderForm.modality,
+        bodyPart: orderForm.bodyPart,
+        priority: orderForm.priority,
+        clinicalIndication: orderForm.clinicalIndication || undefined,
+        price: parseFloat(orderForm.price) || 120,
+      });
+      setIsOrderOpen(false);
+      await loadWorklist();
+    } catch (err: any) {
+      setError(err.message || 'Failed to place radiology order.');
+    }
+  };
+
+  const handleScheduleStudy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!schedulingStudy || !scheduleTime) return;
+    try {
+      setError(null);
+      await radiologyApi.scheduleStudy(schedulingStudy.id, { scheduledTime: new Date(scheduleTime).toISOString() });
+      setSchedulingStudy(null);
+      await loadWorklist();
+    } catch (err: any) {
+      setError(err.message || 'Failed to schedule study.');
+    }
   };
 
   const handleSubmitReport = async (e: React.FormEvent) => {
@@ -164,6 +225,7 @@ export default function RadiologyWorklist() {
           <Link href="/radiology">
             <Button variant="outline">Back to Dashboard</Button>
           </Link>
+          <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
           <Button variant="primary" onClick={loadWorklist}>Refresh Worklist</Button>
         </div>
       </div>
@@ -283,13 +345,29 @@ export default function RadiologyWorklist() {
                     </td>
                     <td className="px-6 py-4 text-right space-x-2">
                       {study.status === 'SCHEDULED' && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handlePerform(study.id)}
-                        >
-                          Perform Study
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setSchedulingStudy(study);
+                              setScheduleTime(
+                                study.scheduledTime
+                                  ? new Date(study.scheduledTime).toISOString().slice(0, 16)
+                                  : new Date().toISOString().slice(0, 16)
+                              );
+                            }}
+                          >
+                            Schedule
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handlePerform(study.id)}
+                          >
+                            Perform Study
+                          </Button>
+                        </>
                       )}
                       {(study.status === 'IN_PROGRESS' || study.status === 'SCHEDULED') && (
                         <Button
@@ -445,7 +523,7 @@ export default function RadiologyWorklist() {
               </div>
               <div>
                 <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
-                <p className="text-text mt-1">{viewingStudy.report?.indication || 'None provided'}</p>
+                <p className="text-text mt-1">{viewingStudy.report?.clinicalIndication || viewingStudy.report?.indication || 'None provided'}</p>
               </div>
               <div>
                 <span className="font-semibold text-text text-xs uppercase block">Technique:</span>
@@ -489,6 +567,115 @@ export default function RadiologyWorklist() {
       )}
 
       {/* Study Images Modal (PACS-lite) */}
+      {isOrderOpen && (
+        <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl shadow-xl border border-border max-w-md w-full p-6 space-y-4">
+            <h3 className="font-semibold text-lg text-text">Place Radiology Imaging Order</h3>
+            <form onSubmit={handleCreateOrder} className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-text-muted uppercase">Patient *</label>
+                <Select
+                  value={orderForm.patientId}
+                  onChange={(e) => setOrderForm({ ...orderForm, patientId: e.target.value })}
+                  className="w-full mt-1 px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                  required
+                >
+                  <option value="">-- Select Patient --</option>
+                  {patients.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.firstName} {p.lastName} ({p.mrn})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-text-muted uppercase">Modality</label>
+                  <Select
+                    value={orderForm.modality}
+                    onChange={(e) => setOrderForm({ ...orderForm, modality: e.target.value })}
+                    className="w-full mt-1 px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                  >
+                    <option value="X-RAY">X-Ray</option>
+                    <option value="CT">CT Scan</option>
+                    <option value="MRI">MRI</option>
+                    <option value="ULTRASOUND">Ultrasound</option>
+                    <option value="MAMMOGRAPHY">Mammography</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-text-muted uppercase">Priority</label>
+                  <Select
+                    value={orderForm.priority}
+                    onChange={(e) => setOrderForm({ ...orderForm, priority: e.target.value as any })}
+                    className="w-full mt-1 px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                  >
+                    <option value="ROUTINE">Routine</option>
+                    <option value="URGENT">Urgent</option>
+                    <option value="STAT">STAT</option>
+                  </Select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-text-muted uppercase">Body Part</label>
+                  <Input
+                    value={orderForm.bodyPart}
+                    onChange={(e) => setOrderForm({ ...orderForm, bodyPart: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-text-muted uppercase">Price (₹)</label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={orderForm.price}
+                    onChange={(e) => setOrderForm({ ...orderForm, price: e.target.value })}
+                    required
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-text-muted uppercase">Clinical Indication</label>
+                <Input
+                  value={orderForm.clinicalIndication}
+                  onChange={(e) => setOrderForm({ ...orderForm, clinicalIndication: e.target.value })}
+                  placeholder="e.g. Persistent cough, rule out pneumonia"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <Button type="button" variant="outline" onClick={() => setIsOrderOpen(false)}>Cancel</Button>
+                <Button type="submit" variant="primary" disabled={!orderForm.patientId}>Place Order</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {schedulingStudy && (
+        <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl shadow-xl border border-border max-w-sm w-full p-6 space-y-4">
+            <h3 className="font-semibold text-lg text-text">Schedule Study {schedulingStudy.studyNumber}</h3>
+            <form onSubmit={handleScheduleStudy} className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-text-muted uppercase">Scheduled Date &amp; Time *</label>
+                <Input
+                  type="datetime-local"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <Button type="button" variant="outline" onClick={() => setSchedulingStudy(null)}>Cancel</Button>
+                <Button type="submit" variant="primary">Save Schedule</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {imagesStudy && (
         <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-surface rounded-xl shadow-xl max-w-3xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">

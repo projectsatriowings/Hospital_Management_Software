@@ -11,6 +11,7 @@ export default function LaboratoryDashboard() {
   const [samples, setSamples] = useState<any[]>([]);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   // Critical Acknowledgment Modal
   const [isAckOpen, setIsAckOpen] = useState(false);
@@ -21,6 +22,7 @@ export default function LaboratoryDashboard() {
 
   const loadData = async () => {
     setLoading(true);
+    setError(null);
     try {
       const [sRes, cRes] = await Promise.all([
         laboratoryApi.getSamples(),
@@ -29,7 +31,7 @@ export default function LaboratoryDashboard() {
       if (sRes.data) setSamples(sRes.data);
       if (cRes.data) setCriticalResults(cRes.data);
     } catch (err: any) {
-      console.error(err);
+      setError(err.message || 'Failed to load laboratory data');
     } finally {
       setLoading(false);
     }
@@ -89,9 +91,13 @@ export default function LaboratoryDashboard() {
   };
 
   const pendingCollection = samples.filter((s) => s.status === 'PENDING').length;
-  const processing = samples.filter((s) => s.status === 'PROCESSING' || s.status === 'COLLECTED').length;
-  const completed = samples.filter((s) => s.status === 'COMPLETED').length;
-  const pendingCritical = criticalResults.filter((c) => c.status === 'PENDING').length;
+  const processing = samples.filter((s) =>
+    ['PROCESSING', 'COLLECTED', 'TESTED', 'CRITICAL'].includes(s.status)
+  ).length;
+  const completed = samples.filter((s) => s.status === 'VERIFIED' || s.status === 'COMPLETED').length;
+  const pendingCritical = criticalResults.filter(
+    (c) => c.status === 'PENDING' || c.status === 'UNACKNOWLEDGED'
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -121,6 +127,12 @@ export default function LaboratoryDashboard() {
           </Link>
         </div>
       </div>
+
+      {error && (
+        <div className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm">
+          {error}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -173,16 +185,16 @@ export default function LaboratoryDashboard() {
               <div key={c.id} className="p-4 bg-critical-bg/20 hover:bg-critical-bg/50 transition-colors flex justify-between items-center">
                 <div>
                   <div className="font-semibold text-text text-sm">
-                    {c.patient?.firstName} {c.patient?.lastName} ({c.patient?.mrn})
+                    {c.patient?.firstName} {c.patient?.lastName} ({c.patient?.mrn || 'N/A'})
                   </div>
-                  <div className="text-xs text-critical-text font-medium mt-0.5">{c.resultValue}</div>
+                  <div className="text-xs text-critical-text font-medium mt-0.5">{c.resultValue || c.criticalMessage}</div>
                   <div className="text-xs text-text-muted mt-1 font-mono">
-                    {new Date(c.createdAt).toLocaleTimeString()}
+                    {c.sampleBarcode ? `${c.sampleBarcode} • ` : ''}{new Date(c.createdAt).toLocaleTimeString()}
                   </div>
                 </div>
 
                 <div>
-                  {c.status === 'PENDING' ? (
+                  {c.status === 'PENDING' || c.status === 'UNACKNOWLEDGED' ? (
                     <Button size="sm" variant="destructive" onClick={() => handleOpenAck(c)}>
                       Acknowledge
                     </Button>
@@ -222,7 +234,7 @@ export default function LaboratoryDashboard() {
                 </div>
 
                 <div className="flex items-center space-x-3">
-                  <Badge variant={s.status === 'COMPLETED' ? 'stable' : s.status === 'PROCESSING' ? 'info' : 'warning'} size="sm">
+                  <Badge variant={s.status === 'VERIFIED' || s.status === 'COMPLETED' ? 'stable' : s.status === 'CRITICAL' ? 'critical' : s.status === 'PROCESSING' || s.status === 'TESTED' ? 'info' : 'warning'} size="sm">
                     {s.status}
                   </Badge>
 

@@ -22,17 +22,29 @@ export default function InvoicesList() {
   const [transRef, setTransRef] = useState('');
   const [isSubmittingPay, setIsSubmittingPay] = useState(false);
 
+  // Advance Deposit Modal
+  const [isAdvOpen, setIsAdvOpen] = useState(false);
+  const [advPatientId, setAdvPatientId] = useState('');
+  const [advAmount, setAdvAmount] = useState('');
+  const [advMethod, setAdvMethod] = useState<'CASH' | 'CARD' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [patientBalances, setPatientBalances] = useState<Record<string, number>>({});
+  const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const loadBills = async () => {
     setLoading(true);
     try {
-      const res = await billingApi.getBills({
-        status: filterStatus || undefined,
-        billType: filterType || undefined,
-        limit: 100,
-      });
+      const [res, advRes] = await Promise.all([
+        billingApi.getBills({
+          status: filterStatus || undefined,
+          billType: filterType || undefined,
+          limit: 100,
+        }),
+        billingApi.getAdvances().catch(() => ({ meta: { patientBalances: {} } })),
+      ]);
       if (res.data) setBills(res.data);
+      if (advRes?.meta?.patientBalances) setPatientBalances(advRes.meta.patientBalances);
     } catch (err: any) {
-      console.error(err);
+      setActionMsg({ type: 'error', text: err.message || 'Failed to load invoices' });
     } finally {
       setLoading(false);
     }
@@ -149,10 +161,42 @@ export default function InvoicesList() {
 
   const handleFinalize = async (billId: string) => {
     try {
+      setActionMsg(null);
       await billingApi.finalizeBill(billId);
+      setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
       loadBills();
     } catch (err: any) {
-      alert(err.message || 'Finalization failed');
+      setActionMsg({ type: 'error', text: err.message || 'Finalization failed' });
+    }
+  };
+
+  const handleApplyAdvance = async (billId: string) => {
+    try {
+      setActionMsg(null);
+      await billingApi.applyAdvance(billId);
+      setActionMsg({ type: 'success', text: 'Patient advance applied to invoice' });
+      loadBills();
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to apply advance' });
+    }
+  };
+
+  const handleCreateAdvance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!advPatientId || !advAmount) return;
+    try {
+      setActionMsg(null);
+      await billingApi.createAdvance({
+        patientId: advPatientId,
+        amount: parseFloat(advAmount),
+        paymentMethod: advMethod,
+      });
+      setIsAdvOpen(false);
+      setAdvAmount('');
+      setActionMsg({ type: 'success', text: 'Advance deposit collected successfully' });
+      loadBills();
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to record advance' });
     }
   };
 
@@ -175,11 +219,28 @@ export default function InvoicesList() {
           </div>
           <p className="text-text-muted mt-1">Review finalized bills, outstanding balances, and print official tax invoices</p>
         </div>
-        <Button variant="secondary" onClick={() => loadBills()} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-          Refresh
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => setIsAdvOpen(true)}>
+            Collect Advance
+          </Button>
+          <Button variant="secondary" onClick={() => loadBills()} disabled={loading}>
+            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      {actionMsg && (
+        <div
+          className={`p-3 rounded-lg border text-sm ${
+            actionMsg.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          {actionMsg.text}
+        </div>
+      )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
         {/* Filters */}
@@ -209,9 +270,10 @@ export default function InvoicesList() {
             >
               <option value="">All Statuses</option>
               <option value="DRAFT">Draft</option>
-              <option value="FINALIZED">Finalized</option>
+              <option value="INVOICED">Finalized / Invoiced</option>
               <option value="PARTIALLY_PAID">Partially Paid</option>
               <option value="PAID">Paid in Full</option>
+              <option value="CANCELLED">Cancelled</option>
             </Select>
           </div>
         </div>
@@ -253,8 +315,10 @@ export default function InvoicesList() {
                       variant={
                         b.status === 'PAID'
                           ? 'stable'
-                          : b.status === 'FINALIZED' || b.status === 'PARTIALLY_PAID'
+                          : b.status === 'INVOICED' || b.status === 'FINALIZED' || b.status === 'PARTIALLY_PAID'
                           ? 'warning'
+                          : b.status === 'CANCELLED'
+                          ? 'critical'
                           : 'neutral'
                       }
                       size="sm"
@@ -276,21 +340,27 @@ export default function InvoicesList() {
                         Finalize
                       </Button>
                     )}
-                    {b.outstandingAmount > 0 && (
-                      <Button size="sm" onClick={() => handleOpenPay(b)}>
-                        <IndianRupee className="w-3.5 h-3.5 mr-1" />
-                        Pay
-                      </Button>
+                    {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && (
+                      <>
+                        {(patientBalances[b.patientId] || 0) > 0 && (
+                          <Button size="sm" variant="secondary" onClick={() => handleApplyAdvance(b.id)}>
+                            Apply Adv (₹{patientBalances[b.patientId].toFixed(0)})
+                          </Button>
+                        )}
+                        <Button size="sm" onClick={() => handleOpenPay(b)}>
+                          <IndianRupee className="w-3.5 h-3.5 mr-1" />
+                          Pay
+                        </Button>
+                      </>
                     )}
-                    <a
-                      href={billingApi.getInvoicePdfUrl(b.id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle"
+                    <button
+                      type="button"
+                      onClick={() => billingApi.downloadInvoicePdf(b.id, `Invoice-${b.billNumber}.pdf`)}
+                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />
                       PDF
-                    </a>
+                    </button>
                     {whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b)) && (
                       <a
                         href={whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b))!}
@@ -317,6 +387,49 @@ export default function InvoicesList() {
           </table>
         </div>
       </div>
+
+      {/* Collect Advance Deposit Modal */}
+      <Dialog isOpen={isAdvOpen} onClose={() => setIsAdvOpen(false)} title="Collect Patient Advance Deposit">
+        <form onSubmit={handleCreateAdvance} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Patient *</label>
+            <Select
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface"
+              value={advPatientId}
+              onChange={(e) => setAdvPatientId(e.target.value)}
+              required
+            >
+              <option value="">-- Choose Patient --</option>
+              {Array.from(new Map(bills.filter((b) => b.patient).map((b) => [b.patientId, b.patient])).values()).map((p: any) => (
+                <option key={p.id} value={p.id}>
+                  {p.firstName} {p.lastName} ({p.mrn})
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Advance Amount (₹) *</label>
+            <Input type="number" step="0.01" min="1" value={advAmount} onChange={(e) => setAdvAmount(e.target.value)} required />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">Payment Method *</label>
+            <Select
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface"
+              value={advMethod}
+              onChange={(e: any) => setAdvMethod(e.target.value)}
+            >
+              <option value="CASH">Cash</option>
+              <option value="CARD">Card</option>
+              <option value="UPI">UPI</option>
+              <option value="BANK_TRANSFER">Bank Transfer</option>
+            </Select>
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsAdvOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={!advPatientId || !advAmount}>Collect Advance</Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Collect Payment Modal */}
       <Dialog isOpen={isPayOpen} onClose={() => setIsPayOpen(false)} title={`Collect Payment for ${selectedBill?.billNumber}`}>

@@ -51,6 +51,9 @@ export default function PharmacyDashboard() {
   const [posItems, setPosItems] = useState<{ productId: string; quantity: number }[]>([]);
   const [currentItem, setCurrentItem] = useState({ productId: '', quantity: '1' });
   const [posSuccess, setPosSuccess] = useState<any | null>(null);
+  const [returnTarget, setReturnTarget] = useState<any | null>(null);
+  const [returnReason, setReturnReason] = useState('Patient medication return');
+  const [isReturning, setIsReturning] = useState(false);
   
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
@@ -151,6 +154,30 @@ export default function PharmacyDashboard() {
       addToast({ title: 'POS Sale Failed', description: err?.message || 'Unknown error occurred', variant: 'error' });
     } finally {
       setIsSubmittingPos(false);
+    }
+  };
+
+  const handleReturnAll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!returnTarget) return;
+    setIsReturning(true);
+    try {
+      await pharmacyApi.returnMedications({
+        dispensingId: returnTarget.id,
+        items: (returnTarget.items || []).map((it: any) => ({
+          productId: it.productId,
+          batchId: it.batchId,
+          quantity: it.quantity,
+          reason: returnReason,
+        })),
+      });
+      setReturnTarget(null);
+      addToast({ title: 'Returned', description: 'Medication stock restored to batch', variant: 'success' });
+      await loadData();
+    } catch (err: any) {
+      addToast({ title: 'Return Failed', description: err?.message || 'Return failed', variant: 'error' });
+    } finally {
+      setIsReturning(false);
     }
   };
 
@@ -267,12 +294,19 @@ export default function PharmacyDashboard() {
                   </div>
                 </div>
 
-                <div className="text-right">
-                  <Badge variant={disp.status === 'COMPLETED' ? 'stable' : 'warning'}>
-                    {disp.status}
-                  </Badge>
-                  <div className="text-sm font-bold text-text mt-1 tabular-nums">
-                    ₹{(disp.totalAmount || 0).toFixed(2)}
+                <div className="text-right flex items-center gap-3">
+                  {disp.status === 'COMPLETED' && disp.items?.length > 0 && (
+                    <Button size="sm" variant="secondary" onClick={() => setReturnTarget(disp)}>
+                      Return
+                    </Button>
+                  )}
+                  <div>
+                    <Badge variant={disp.status === 'COMPLETED' ? 'stable' : 'warning'}>
+                      {disp.status}
+                    </Badge>
+                    <div className="text-sm font-bold text-text mt-1 tabular-nums">
+                      ₹{(disp.totalAmount || 0).toFixed(2)}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -280,6 +314,35 @@ export default function PharmacyDashboard() {
           </div>
         </div>
       )}
+
+      {/* Return Medication Modal */}
+      <Dialog
+        isOpen={Boolean(returnTarget)}
+        onClose={() => setReturnTarget(null)}
+        title="Return Dispensed Medications to Stock"
+      >
+        <form onSubmit={handleReturnAll} className="space-y-4">
+          <p className="text-sm text-text-muted">
+            Restores all {returnTarget?.items?.length || 0} line item(s) from dispensing for{' '}
+            <span className="font-semibold text-text">
+              {returnTarget?.patient?.firstName} {returnTarget?.patient?.lastName}
+            </span>{' '}
+            back into batch inventory.
+          </p>
+          <Input
+            label="Return Reason"
+            value={returnReason}
+            onChange={(e) => setReturnReason(e.target.value)}
+            required
+          />
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setReturnTarget(null)}>Cancel</Button>
+            <Button variant="destructive" type="submit" disabled={isReturning}>
+              {isReturning ? 'Restoring...' : 'Confirm Return'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Walk-in POS Sale Modal */}
       <Dialog

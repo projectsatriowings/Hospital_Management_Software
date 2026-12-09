@@ -25,10 +25,14 @@ import {
 import { analyticsApi } from '@/lib/api';
 
 export default function AnalyticsDashboardPage() {
-  const [activeTab, setActiveTab] = useState<'kpis' | 'mis' | 'trends'>('kpis');
+  const [activeTab, setActiveTab] = useState<'kpis' | 'mis' | 'trends' | 'reports'>('kpis');
   const [kpiData, setKpiData] = useState<any>(null);
   const [misData, setMisData] = useState<any>(null);
   const [trends, setTrends] = useState<any[]>([]);
+  const [billingReport, setBillingReport] = useState<any>(null);
+  const [inventoryReport, setInventoryReport] = useState<any>(null);
+  const [pharmacyReport, setPharmacyReport] = useState<any>(null);
+  const [diagnosticsReport, setDiagnosticsReport] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,15 +49,23 @@ export default function AnalyticsDashboardPage() {
       setLoading(true);
       setError(null);
 
-      const [kpiRes, misRes, trendRes] = await Promise.all([
+      const [kpiRes, misRes, trendRes, billRepRes, invRepRes, pharmRepRes, diagRepRes] = await Promise.all([
         analyticsApi.getKpis(),
         analyticsApi.getMisPack(),
         analyticsApi.getTrends(7),
+        analyticsApi.getBillingSummaryReport().catch(() => ({ data: null })),
+        analyticsApi.getInventorySummaryReport().catch(() => ({ data: null })),
+        analyticsApi.getPharmacySummaryReport().catch(() => ({ data: null })),
+        analyticsApi.getDiagnosticsSummaryReport().catch(() => ({ data: null })),
       ]);
 
       setKpiData(kpiRes.data);
       setMisData(misRes.data);
       setTrends(trendRes.data || []);
+      setBillingReport(billRepRes.data);
+      setInventoryReport(invRepRes.data);
+      setPharmacyReport(pharmRepRes.data);
+      setDiagnosticsReport(diagRepRes.data);
     } catch (err: any) {
       setError(err.message || 'Failed to load hospital analytics');
     } finally {
@@ -79,7 +91,27 @@ export default function AnalyticsDashboardPage() {
       if (exportAsync) {
         setExportSuccess(`Report queued in background worker (Job ID: ${res.data?.id})`);
       } else {
-        setExportSuccess(`Export generated successfully for ${exportReportType}`);
+        if (exportFormat === 'csv' && res.data?.blob) {
+          const url = URL.createObjectURL(res.data.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = res.data.filename || `${exportReportType.toLowerCase()}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } else if (exportFormat === 'json' && res.data) {
+          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${exportReportType.toLowerCase()}-${Date.now()}.json`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        }
+        setExportSuccess(`Export downloaded for ${exportReportType}`);
       }
       setTimeout(() => {
         setExportModalOpen(false);
@@ -153,6 +185,16 @@ export default function AnalyticsDashboardPage() {
         >
           <Calendar className="w-4 h-4" />
           7-Day Operational Trends
+        </button>
+        <button
+          onClick={() => setActiveTab('reports')}
+          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${ activeTab ==='reports'
+              ? 'border-brand text-brand font-semibold'
+              : 'border-transparent text-text-muted hover:text-text'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          Operational &amp; Financial Reports
         </button>
       </div>
 
@@ -396,6 +438,101 @@ export default function AnalyticsDashboardPage() {
               </div>
             </div>
           )}
+
+          {/* TAB 4: OPERATIONAL & FINANCIAL REPORTS */}
+          {activeTab === 'reports' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+                <h3 className="font-semibold text-text text-sm">Billing &amp; Financial Summary</h3>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Total Billed</span>
+                    <p className="text-base font-bold text-text mt-1">₹{(billingReport?.totalBilled || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Net Collections</span>
+                    <p className="text-base font-bold text-stable mt-1">₹{(billingReport?.netCollections || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Total Refunds</span>
+                    <p className="text-base font-bold text-critical mt-1">₹{(billingReport?.totalRefunded || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Outstanding AR</span>
+                    <p className="text-base font-bold text-warning mt-1">₹{(billingReport?.totalOutstanding || 0).toLocaleString()}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+                <h3 className="font-semibold text-text text-sm">Inventory Valuation &amp; Alerts</h3>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Active SKUs / Units</span>
+                    <p className="text-base font-bold text-text mt-1">{inventoryReport?.totalSkus || 0} / {inventoryReport?.totalUnits || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Cost Valuation</span>
+                    <p className="text-base font-bold text-info mt-1">₹{(inventoryReport?.totalCostValue || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Low Stock Items</span>
+                    <p className="text-base font-bold text-warning mt-1">{inventoryReport?.lowStockCount || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Near Expiry / Expired</span>
+                    <p className="text-base font-bold text-critical mt-1">{inventoryReport?.nearExpiryCount || 0} / {inventoryReport?.expiredCount || 0}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+                <h3 className="font-semibold text-text text-sm">Pharmacy Dispensing Report</h3>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Total Dispensings</span>
+                    <p className="text-base font-bold text-text mt-1">{pharmacyReport?.totalDispensings || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Dispensed Value</span>
+                    <p className="text-base font-bold text-stable mt-1">₹{(pharmacyReport?.totalDispensedValue || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Returned / Partial</span>
+                    <p className="text-base font-bold text-warning mt-1">{pharmacyReport?.returnedOrPartialCount || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Controlled Rx</span>
+                    <p className="text-base font-bold text-text mt-1">{pharmacyReport?.controlledSubstanceDispensings || 0}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+                <h3 className="font-semibold text-text text-sm">Diagnostics Volume (Lab &amp; Radiology)</h3>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Lab Samples / Verified</span>
+                    <p className="text-base font-bold text-text mt-1">
+                      {diagnosticsReport?.laboratory?.totalSamples || 0} / {diagnosticsReport?.laboratory?.verifiedReports || 0}
+                    </p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Pending Critical Alerts</span>
+                    <p className="text-base font-bold text-critical mt-1">{diagnosticsReport?.laboratory?.pendingCriticalAlerts || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Radiology Studies</span>
+                    <p className="text-base font-bold text-text mt-1">{diagnosticsReport?.radiology?.totalStudies || 0}</p>
+                  </div>
+                  <div className="p-3 bg-surface-subtle rounded-lg">
+                    <span className="text-text-muted">Verified Radiology</span>
+                    <p className="text-base font-bold text-stable mt-1">{diagnosticsReport?.radiology?.verifiedStudies || 0}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -432,9 +569,11 @@ export default function AnalyticsDashboardPage() {
                   className="w-full mt-1 px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
                 >
                   <option value="MIS_PACK">Comprehensive Monthly MIS Pack</option>
-                  <option value="CENSUS_REPORT">Hospital Inpatient Census & BOR</option>
-                  <option value="FINANCIAL_SUMMARY">Revenue & Accounts Receivable</option>
-                  <option value="CLINICAL_QUALITY">Clinical Quality & Safety Metrics</option>
+                  <option value="CENSUS_REPORT">Hospital Inpatient Census &amp; BOR</option>
+                  <option value="FINANCIAL_SUMMARY">Revenue &amp; Accounts Receivable</option>
+                  <option value="CLINICAL_QUALITY">Clinical Quality &amp; Safety Metrics</option>
+                  <option value="INVENTORY_SUMMARY">Inventory Valuation &amp; Stock Summary</option>
+                  <option value="PHARMACY_SUMMARY">Pharmacy Dispensing Summary</option>
                 </Select>
               </div>
 

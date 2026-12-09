@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { roundMoney } from '../utils/money';
 
 const router = Router();
 
@@ -14,7 +15,7 @@ router.use(requireModule('pharmacy'));
 // Zod Schemas
 const DispenseItemSchema = z.object({
   productId: z.string().min(1, 'Product ID is required'),
-  batchId: z.string().optional(), // If omitted, FEFO automatically picks oldest unexpired
+  batchId: z.string().optional(),
   quantity: z.number().int().positive('Quantity must be greater than zero'),
   unitPrice: z.number().min(0).optional(),
   instructions: z.string().optional(),
@@ -48,7 +49,7 @@ const ReturnMedicationSchema = z.object({
       quantity: z.number().int().positive(),
       reason: z.string().min(1),
     })
-  ),
+  ).min(1, 'At least one returned item is required'),
 });
 
 // GET /api/v1/pharmacy/queue (Prescription Queue)
@@ -125,36 +126,41 @@ router.get('/prescriptions/:id', requirePermission('pharmacy.dispense'), async (
       throw AppError.notFound('Prescription not found');
     }
 
-    // For each item, look up available batches using FEFO
     const now = new Date();
     const itemsWithBatches = await Promise.all(
       rx.items.map(async (item: any) => {
-        // Find matching product by name or code
-        const product = await req.prismaTenant.product.findFirst({
-          where: {
-            tenantId,
-            OR: [
-              { name: { contains: item.drugName, mode: 'insensitive' } },
-              { code: item.drugName },
-            ],
-          },
-          include: {
-            batches: {
+        const medName = String(item.medicationName || item.drugName || '').trim();
+        const product = medName
+          ? await req.prismaTenant.product.findFirst({
               where: {
-                availableQty: { gt: 0 },
-                expiryDate: { gt: now },
+                tenantId,
+                isActive: true,
+                OR: [
+                  { name: { contains: medName, mode: 'insensitive' } },
+                  { code: medName },
+                ],
               },
-              orderBy: { expiryDate: 'asc' }, // FEFO!
-            },
-          },
-        });
+              include: {
+                batches: {
+                  where: {
+                    availableQty: { gt: 0 },
+                    expiryDate: { gt: now },
+                    status: 'ACTIVE',
+                  },
+                  orderBy: { expiryDate: 'asc' }, // FEFO
+                },
+              },
+            })
+          : null;
 
         return {
           ...item,
+          drugName: medName,
+          medicationName: medName,
           productId: product?.id || null,
           availableStock: product?.batches.reduce((sum: number, b: any) => sum + b.availableQty, 0) || 0,
           fefoBatches: product?.batches || [],
-          recommendedBatch: product?.batches[0] || null, // Oldest unexpired batch
+          recommendedBatch: product?.batches[0] || null,
         };
       })
     );
@@ -171,183 +177,274 @@ router.get('/prescriptions/:id', requirePermission('pharmacy.dispense'), async (
   }
 });
 
-// POST /api/v1/pharmacy/dispense (FEFO Batch Picking & Charge Capture)
+// POST /api/v1/pharmacy/dispense (Transactional FEFO Batch Picking, Concurrency Safe & Charge Capture)
 router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
-    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId || '';
-    const branchId = req.branchId || (req.user as any)?.branchId || '';
+    const idempotencyKey = (req.headers['idempotency-key'] as string | undefined)?.trim();
 
     const body = DispenseSchema.parse(req.body);
     const now = new Date();
 
-    let patientId = body.patientId;
-    if (!patientId && body.prescriptionId) {
-      const rx = await req.prismaTenant.prescription.findFirst({
-        where: { id: body.prescriptionId },
-      });
-      patientId = rx?.patientId;
-    }
-    if (!patientId) {
-      throw AppError.badRequest('Patient ID is required or must be linked via prescriptionId');
-    }
-
-    // Verify patient
-    const patient = await req.prismaTenant.patient.findFirst({
-      where: { tenantId, id: patientId },
-    });
-    if (!patient) throw AppError.notFound('Patient not found');
-
-    let totalAmount = 0;
-    const dispensedItemDetails: Array<{
-      productId: string;
-      batchId: string;
-      batchNumber: string;
-      quantity: number;
-      unitPrice: number;
-      totalPrice: number;
-    }> = [];
-
-    // Process each item using FEFO
-    for (const item of body.items) {
-      const product = await req.prismaTenant.product.findFirst({
-        where: { tenantId, id: item.productId },
-      });
-      if (!product) throw AppError.notFound(`Product with ID ${item.productId} not found`);
-
-      let targetBatch: any = null;
-
-      if (item.batchId) {
-        // Specific batch requested
-        targetBatch = await req.prismaTenant.inventoryBatch.findFirst({
-          where: { tenantId, id: item.batchId, locationId: body.locationId },
-        });
-      } else {
-        // FEFO: Pick the oldest unexpired active batch with stock
-        targetBatch = await req.prismaTenant.inventoryBatch.findFirst({
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      // Idempotency replay check
+      if (idempotencyKey) {
+        const existingLog = await tx.auditLog.findFirst({
           where: {
             tenantId,
-            productId: item.productId,
-            locationId: body.locationId,
-            availableQty: { gte: item.quantity },
-            expiryDate: { gt: now },
-            status: 'ACTIVE',
+            action: 'DISPENSE_IDEMPOTENCY',
+            entity: 'PharmacyDispensing',
+            entityId: idempotencyKey,
           },
-          orderBy: { expiryDate: 'asc' }, // FEFO
+        });
+        if (existingLog && (existingLog.after as any)?.dispensingId) {
+          const existingDisp = await tx.pharmacyDispensing.findFirst({
+            where: { id: (existingLog.after as any).dispensingId, tenantId },
+            include: { items: true },
+          });
+          if (existingDisp) {
+            return {
+              dispensing: existingDisp,
+              patientId: existingDisp.patientId,
+              totalAmount: existingDisp.totalAmount,
+              items: existingDisp.items,
+              charge: (existingLog.after as any).charge || null,
+              idempotentReplay: true,
+            };
+          }
+        }
+      }
+
+      const location = await tx.inventoryLocation.findFirst({
+        where: { tenantId, id: body.locationId, isActive: true },
+      });
+      if (!location) {
+        throw AppError.notFound('Pharmacy dispensing location not found in your organization');
+      }
+
+      const hospitalId = req.hospitalId || (req.user as any)?.hospitalId || location.hospitalId;
+      const branchId = req.branchId || (req.user as any)?.branchId || location.branchId;
+
+      let patientId = body.patientId;
+      let rxEncounterId: string | undefined;
+      if (body.prescriptionId) {
+        const rx = await tx.prescription.findFirst({
+          where: { id: body.prescriptionId, tenantId },
+        });
+        if (!rx) {
+          throw AppError.notFound('Prescription not found');
+        }
+        if (rx.status === 'DISPENSED' || rx.status === 'CANCELLED') {
+          throw AppError.conflict(
+            `Prescription is already in status "${rx.status}" and cannot be dispensed again`,
+            'PRESCRIPTION_ALREADY_DISPENSED'
+          );
+        }
+        if (patientId && rx.patientId !== patientId) {
+          throw AppError.badRequest('Prescription does not belong to the specified patient');
+        }
+        patientId = rx.patientId;
+        rxEncounterId = rx.encounterId;
+      }
+
+      if (!patientId) {
+        throw AppError.badRequest('Patient ID is required or must be linked via prescriptionId');
+      }
+
+      const patient = await tx.patient.findFirst({
+        where: { tenantId, id: patientId },
+      });
+      if (!patient) throw AppError.notFound('Patient not found');
+
+      let totalAmount = 0;
+      const dispensedItemDetails: Array<{
+        productId: string;
+        batchId: string;
+        batchNumber: string;
+        quantity: number;
+        unitPrice: number;
+        totalPrice: number;
+      }> = [];
+
+      for (const item of body.items) {
+        const product = await tx.product.findFirst({
+          where: { tenantId, id: item.productId },
+        });
+        if (!product) throw AppError.notFound(`Product with ID ${item.productId} not found`);
+
+        let targetBatch: any = null;
+        if (item.batchId) {
+          targetBatch = await tx.inventoryBatch.findFirst({
+            where: { tenantId, id: item.batchId, locationId: body.locationId, productId: item.productId },
+          });
+        } else {
+          targetBatch = await tx.inventoryBatch.findFirst({
+            where: {
+              tenantId,
+              productId: item.productId,
+              locationId: body.locationId,
+              availableQty: { gte: item.quantity },
+              expiryDate: { gt: now },
+              status: 'ACTIVE',
+            },
+            orderBy: { expiryDate: 'asc' },
+          });
+        }
+
+        if (!targetBatch) {
+          throw AppError.badRequest(
+            `Insufficient unexpired stock for "${product.name}" in location. Required: ${item.quantity}`
+          );
+        }
+
+        if (targetBatch.status !== 'ACTIVE') {
+          throw AppError.badRequest(`Batch ${targetBatch.batchNumber} is ${targetBatch.status}`);
+        }
+
+        if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
+          throw AppError.badRequest(
+            `Batch ${targetBatch.batchNumber} expired on ${new Date(targetBatch.expiryDate).toLocaleDateString()}`
+          );
+        }
+
+        if (targetBatch.availableQty < item.quantity) {
+          throw AppError.badRequest(
+            `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
+          );
+        }
+
+        // Atomic conditional decrement to prevent negative stock under concurrency
+        const decremented = await tx.inventoryBatch.updateMany({
+          where: {
+            id: targetBatch.id,
+            tenantId,
+            availableQty: { gte: item.quantity },
+          },
+          data: { availableQty: { decrement: item.quantity } },
+        });
+        if (decremented.count === 0) {
+          throw AppError.conflict(
+            `Concurrent stock depletion on batch ${targetBatch.batchNumber}; please retry`,
+            'CONCURRENT_STOCK_CONFLICT'
+          );
+        }
+
+        const unitPrice = roundMoney(item.unitPrice ?? targetBatch.sellingRate ?? 0);
+        const lineTotal = roundMoney(item.quantity * unitPrice);
+        totalAmount = roundMoney(totalAmount + lineTotal);
+
+        dispensedItemDetails.push({
+          productId: product.id,
+          batchId: targetBatch.id,
+          batchNumber: targetBatch.batchNumber,
+          quantity: item.quantity,
+          unitPrice,
+          totalPrice: lineTotal,
         });
       }
 
-      if (!targetBatch) {
-        throw AppError.badRequest(
-          `Insufficient unexpired stock for "${product.name}" in location. Required: ${item.quantity}`
-        );
-      }
-
-      if (targetBatch.availableQty < item.quantity) {
-        throw AppError.badRequest(
-          `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
-        );
-      }
-
-      if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
-        throw AppError.badRequest(
-          `Batch ${targetBatch.batchNumber} expired on ${new Date(targetBatch.expiryDate).toLocaleDateString()}`
-        );
-      }
-
-      const unitPrice = item.unitPrice ?? targetBatch.sellingRate ?? 0;
-      const lineTotal = item.quantity * unitPrice;
-      totalAmount += lineTotal;
-
-      // Decrement Batch Stock
-      await req.prismaTenant.inventoryBatch.update({
-        where: { id: targetBatch.id },
-        data: { availableQty: { decrement: item.quantity } },
-      });
-
-      // Record in Inventory Ledger
-      await req.prismaTenant.inventoryLedger.create({
+      const dispensing = await tx.pharmacyDispensing.create({
         data: {
           tenantId,
-          productId: product.id,
-          batchId: targetBatch.id,
           locationId: body.locationId,
-          transactionType: 'DISPENSE',
-          quantity: -item.quantity,
-          userId,
-          notes: body.prescriptionId ? `Dispensed for Rx ${body.prescriptionId}` : 'OTC Dispense',
+          prescriptionId: body.prescriptionId || null,
+          patientId,
+          dispensedById: userId,
+          status: 'COMPLETED',
+          totalAmount,
+          items: {
+            create: dispensedItemDetails.map((d) => ({
+              productId: d.productId,
+              batchId: d.batchId,
+              quantity: d.quantity,
+              unitPrice: d.unitPrice,
+              totalPrice: d.totalPrice,
+            })),
+          },
         },
+        include: { items: true },
       });
 
-      dispensedItemDetails.push({
-        productId: product.id,
-        batchId: targetBatch.id,
-        batchNumber: targetBatch.batchNumber,
-        quantity: item.quantity,
-        unitPrice,
-        totalPrice: lineTotal,
-      });
-    }
-
-    // Create PharmacyDispensing record
-    const dispensing = await req.prismaTenant.pharmacyDispensing.create({
-      data: {
-        tenantId,
-        locationId: body.locationId,
-        prescriptionId: body.prescriptionId || null,
-        patientId,
-        dispensedById: userId,
-        status: 'COMPLETED',
-        totalAmount,
-        items: {
-          create: dispensedItemDetails.map((d) => ({
+      // Write ledger entries with dispensing referenceId
+      for (const d of dispensedItemDetails) {
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
             productId: d.productId,
             batchId: d.batchId,
-            quantity: d.quantity,
-            unitPrice: d.unitPrice,
-            totalPrice: d.totalPrice,
-          })),
+            locationId: body.locationId,
+            transactionType: 'DISPENSE',
+            quantity: -d.quantity,
+            referenceId: dispensing.id,
+            userId,
+            notes: body.prescriptionId ? `Dispensed for Rx ${body.prescriptionId}` : 'OTC Dispense',
+          },
+        });
+      }
+
+      if (body.prescriptionId) {
+        await tx.prescription.update({
+          where: { id: body.prescriptionId },
+          data: { status: 'DISPENSED' },
+        });
+      }
+
+      const chargeResult = await chargeCaptureService.postCharge(
+        {
+          tenantId,
+          hospitalId,
+          branchId,
+          patientId,
+          encounterId: rxEncounterId,
+          chargeCode: 'PHARM-MED-DISPENSE',
+          description: `Pharmacy Dispensing #${dispensing.id.slice(0, 8).toUpperCase()}`,
+          quantity: 1,
+          unitPrice: totalAmount,
+          sourceModule: 'PHARMACY',
+          sourceReferenceId: dispensing.id,
+          createdById: userId,
         },
-      },
-      include: { items: true },
-    });
+        tx
+      );
 
-    // Update prescription status if applicable
-    if (body.prescriptionId) {
-      await req.prismaTenant.prescription.update({
-        where: { id: body.prescriptionId },
-        data: { status: 'DISPENSED' },
-      });
-    }
+      if (idempotencyKey) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'DISPENSE_IDEMPOTENCY',
+            entity: 'PharmacyDispensing',
+            entityId: idempotencyKey,
+            after: { dispensingId: dispensing.id, charge: chargeResult },
+          },
+        });
+      }
 
-    // Trigger Charge Capture Port (Loose coupling with billing)
-    const chargeResult = await chargeCaptureService.postCharge({
-      tenantId,
-      hospitalId,
-      branchId,
-      patientId,
-      chargeCode: 'PHARM-MED-DISPENSE',
-      description: `Pharmacy Dispensing #${dispensing.id.slice(0, 8).toUpperCase()}`,
-      quantity: 1,
-      unitPrice: totalAmount,
-      sourceModule: 'PHARMACY',
-      sourceReferenceId: dispensing.id,
-      createdById: userId,
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Medications dispensed successfully',
-      data: {
-        dispensingId: dispensing.id,
+      return {
+        dispensing,
         patientId,
         totalAmount,
-        status: dispensing.status,
         items: dispensedItemDetails,
         charge: chargeResult,
-        receiptMode: chargeResult.receiptMode,
-        isBilled: chargeResult.isBilled,
+        idempotentReplay: false,
+      };
+    });
+
+    res.status(outcome.idempotentReplay ? 200 : 201).json({
+      success: true,
+      message: outcome.idempotentReplay
+        ? 'Medications already dispensed (idempotent replay)'
+        : 'Medications dispensed successfully',
+      data: {
+        dispensingId: outcome.dispensing.id,
+        patientId: outcome.patientId,
+        totalAmount: outcome.totalAmount,
+        status: outcome.dispensing.status,
+        items: outcome.items,
+        charge: outcome.charge,
+        receiptMode: outcome.charge?.receiptMode || 'INVOICE',
+        isBilled: Boolean(outcome.charge?.isBilled),
       },
     });
   } catch (error) {
@@ -362,7 +459,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
     const userId = req.user!.userId;
     const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
     const branchId = req.branchId || (req.user as any)?.branchId;
-    
+
     if (!hospitalId || !branchId) {
       throw AppError.badRequest('Context error: hospitalId and branchId are required for POS sales.');
     }
@@ -370,8 +467,16 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
     const body = WalkInPosSchema.parse(req.body);
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const location = await tx.inventoryLocation.findFirst({
+        where: { tenantId, id: body.locationId, isActive: true },
+      });
+      if (!location) throw AppError.notFound('Pharmacy location not found');
+
       let patientId: string = body.patientId || '';
-      if (!patientId) {
+      if (patientId) {
+        const p = await tx.patient.findFirst({ where: { tenantId, id: patientId } });
+        if (!p) throw AppError.notFound('Patient not found');
+      } else {
         const walkInPatient = await tx.patient.create({
           data: {
             tenantId,
@@ -415,27 +520,17 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
           throw AppError.badRequest(`Insufficient unexpired stock for "${product.name}"`);
         }
 
-        const unitPrice = item.unitPrice ?? batch.sellingRate;
-        const lineTotal = item.quantity * unitPrice;
-        totalAmount += lineTotal;
-
-        await tx.inventoryBatch.update({
-          where: { id: batch.id },
+        const dec = await tx.inventoryBatch.updateMany({
+          where: { id: batch.id, tenantId, availableQty: { gte: item.quantity } },
           data: { availableQty: { decrement: item.quantity } },
         });
+        if (dec.count === 0) {
+          throw AppError.conflict(`Concurrent stock depletion for "${product.name}"`, 'CONCURRENT_STOCK_CONFLICT');
+        }
 
-        await tx.inventoryLedger.create({
-          data: {
-            tenantId,
-            productId: product.id,
-            batchId: batch.id,
-            locationId: body.locationId,
-            transactionType: 'DISPENSE',
-            quantity: -item.quantity,
-            userId,
-            notes: `Walk-in POS Sale (${body.paymentMethod})`,
-          },
-        });
+        const unitPrice = roundMoney(item.unitPrice ?? batch.sellingRate);
+        const lineTotal = roundMoney(item.quantity * unitPrice);
+        totalAmount = roundMoney(totalAmount + lineTotal);
 
         lineItemsForDb.push({
           productId: product.id,
@@ -448,6 +543,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         itemsProcessed.push({
           productId: product.id,
           productName: product.name,
+          batchId: batch.id,
           batchNumber: batch.batchNumber,
           quantity: item.quantity,
           unitPrice,
@@ -470,17 +566,33 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         include: { items: true },
       });
 
+      for (const it of itemsProcessed) {
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: it.productId,
+            batchId: it.batchId,
+            locationId: body.locationId,
+            transactionType: 'DISPENSE',
+            quantity: -it.quantity,
+            referenceId: dispensing.id,
+            userId,
+            notes: `Walk-in POS Sale (${body.paymentMethod})`,
+          },
+        });
+      }
+
       const charge = await chargeCaptureService.postCharge(
         {
           tenantId,
           hospitalId,
           branchId,
           patientId,
-        chargeCode: 'PHARM-OTC-SALE',
-        description: `OTC Pharmacy Sale #${dispensing.id.slice(0, 8).toUpperCase()}`,
-        quantity: 1,
-        unitPrice: totalAmount,
-        sourceModule: 'PHARMACY',
+          chargeCode: 'PHARM-OTC-SALE',
+          description: `OTC Pharmacy Sale #${dispensing.id.slice(0, 8).toUpperCase()}`,
+          quantity: 1,
+          unitPrice: totalAmount,
+          sourceModule: 'PHARMACY',
           sourceReferenceId: dispensing.id,
           createdById: userId,
         },
@@ -490,10 +602,12 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
       return { dispensing, itemsProcessed, totalAmount, charge, patientId };
     });
 
+    const receiptNumber = `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+
     res.status(201).json({
       success: true,
       data: {
-        receiptNumber: `POS-${Date.now().toString().slice(-6)}`,
+        receiptNumber,
         dispensingId: result.dispensing.id,
         customerName: body.customerName,
         paymentMethod: body.paymentMethod,
@@ -581,43 +695,115 @@ router.get('/controlled-register', requirePermission('pharmacy.dispense'), async
   }
 });
 
-// POST /api/v1/pharmacy/returns (Return medications and restore stock)
+// POST /api/v1/pharmacy/returns (Validated Return & Stock Reversal)
 router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = ReturnMedicationSchema.parse(req.body);
 
-    const dispensing = await req.prismaTenant.pharmacyDispensing.findFirst({
-      where: { tenantId, id: body.dispensingId },
-    });
-    if (!dispensing) throw AppError.notFound('Dispensing record not found');
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const dispensing = await tx.pharmacyDispensing.findFirst({
+        where: { tenantId, id: body.dispensingId },
+        include: { items: true },
+      });
+      if (!dispensing) throw AppError.notFound('Dispensing record not found');
+      if (dispensing.status === 'RETURNED') {
+        throw AppError.badRequest('Dispensing has already been fully returned', 'INVALID_STATUS_TRANSITION');
+      }
 
-    for (const item of body.items) {
-      // Re-increment inventory batch
-      await req.prismaTenant.inventoryBatch.update({
-        where: { id: item.batchId },
-        data: { availableQty: { increment: item.quantity } },
+      // Sum prior returns for this dispensing
+      const priorReturns = await tx.inventoryLedger.findMany({
+        where: {
+          tenantId,
+          transactionType: 'RETURN',
+          referenceId: dispensing.id,
+        },
+        select: { productId: true, batchId: true, quantity: true },
       });
 
-      // Record in ledger
-      await req.prismaTenant.inventoryLedger.create({
+      const returnedQtyMap = new Map<string, number>();
+      for (const r of priorReturns) {
+        const key = `${r.productId}:${r.batchId}`;
+        returnedQtyMap.set(key, (returnedQtyMap.get(key) || 0) + Math.abs(r.quantity));
+      }
+
+      let returnCreditAmount = 0;
+
+      for (const item of body.items) {
+        const dispItem = dispensing.items.find(
+          (di: any) => di.productId === item.productId && di.batchId === item.batchId
+        );
+        if (!dispItem) {
+          throw AppError.badRequest(
+            `Product ${item.productId} / Batch ${item.batchId} was not part of dispensing ${dispensing.id}`,
+            'RETURN_ITEM_MISMATCH'
+          );
+        }
+
+        const key = `${item.productId}:${item.batchId}`;
+        const alreadyReturned = returnedQtyMap.get(key) || 0;
+        const remainingReturnable = dispItem.quantity - alreadyReturned;
+
+        if (item.quantity > remainingReturnable) {
+          throw AppError.badRequest(
+            `Cannot return ${item.quantity} unit(s); only ${remainingReturnable} unit(s) remain returnable for this item`,
+            'RETURN_EXCEEDS_DISPENSED'
+          );
+        }
+
+        returnedQtyMap.set(key, alreadyReturned + item.quantity);
+        returnCreditAmount = roundMoney(returnCreditAmount + item.quantity * dispItem.unitPrice);
+
+        await tx.inventoryBatch.update({
+          where: { id: item.batchId },
+          data: { availableQty: { increment: item.quantity } },
+        });
+
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: item.productId,
+            batchId: item.batchId,
+            locationId: dispensing.locationId,
+            transactionType: 'RETURN',
+            quantity: item.quantity,
+            referenceId: dispensing.id,
+            userId,
+            notes: `Return from Dispensing #${dispensing.id.slice(0, 8)}: ${item.reason}`,
+          },
+        });
+      }
+
+      const allReturned = dispensing.items.every((di: any) => {
+        const key = `${di.productId}:${di.batchId}`;
+        return (returnedQtyMap.get(key) || 0) >= di.quantity;
+      });
+
+      const nextStatus = allReturned ? 'RETURNED' : 'PARTIAL';
+      await tx.pharmacyDispensing.update({
+        where: { id: dispensing.id },
+        data: { status: nextStatus },
+      });
+
+      await tx.auditLog.create({
         data: {
           tenantId,
-          productId: item.productId,
-          batchId: item.batchId,
-          locationId: dispensing.locationId,
-          transactionType: 'RETURN',
-          quantity: item.quantity,
           userId,
-          notes: `Return from Dispensing #${dispensing.id.slice(0, 8)}: ${item.reason}`,
+          action: 'PHARMACY_RETURN',
+          entity: 'PharmacyDispensing',
+          entityId: dispensing.id,
+          after: { status: nextStatus, returnCreditAmount, items: body.items },
         },
       });
-    }
+
+      return { status: nextStatus, returnCreditAmount };
+    });
 
     res.json({
       success: true,
       message: 'Medications returned and stock restored',
+      data: outcome,
     });
   } catch (error) {
     next(error);

@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
+import { roundMoney } from '../utils/money';
 
 const router = Router();
 
@@ -80,34 +81,26 @@ router.use(authenticateToken);
 router.use(requireModule('laboratory'));
 
 // Validation Schemas
+const LabTestItemSchema = z.object({
+  testCode: z.string().optional(),
+  testName: z.string().min(1, 'Test name is required'),
+  price: z.number().min(0).optional(),
+  sampleType: z.string().optional().default('Blood'),
+  specimenType: z.string().optional().default('Blood'),
+});
+
 const CreateOrderSchema = z.object({
-  patientId: z.string(),
+  patientId: z.string().min(1),
   encounterId: z.string().optional(),
   doctorId: z.string().optional(),
-  tests: z.array(
-    z.object({
-      testCode: z.string().optional(),
-      testName: z.string(),
-      price: z.number().default(50),
-      sampleType: z.string().optional().default('Blood'),
-      specimenType: z.string().optional().default('Blood'),
-    })
-  ).optional(),
-  items: z.array(
-    z.object({
-      testCode: z.string().optional(),
-      testName: z.string(),
-      price: z.number().optional().default(50),
-      sampleType: z.string().optional().default('Blood'),
-      specimenType: z.string().optional().default('Blood'),
-    })
-  ).optional(),
+  tests: z.array(LabTestItemSchema).optional(),
+  items: z.array(LabTestItemSchema).optional(),
   priority: z.enum(['ROUTINE', 'URGENT', 'STAT']).default('ROUTINE'),
   clinicalNotes: z.string().optional(),
 });
 
 const CollectSampleSchema = z.object({
-  orderItemId: z.string(),
+  orderItemId: z.string().min(1),
   specimenType: z.string().optional(),
   specimenTypeName: z.string().optional(),
   container: z.string().optional(),
@@ -144,33 +137,16 @@ function generateSampleId(): string {
   return `LAB-${dateStr}-${rand}`;
 }
 
-// In-memory / DB synced critical alert store for rapid notification tracking
-export interface CriticalAlertItem {
-  id: string;
-  sampleId: string;
-  patientId: string;
-  parameter: string;
-  value: string;
-  flag: string;
-  criticalMessage: string;
-  status: 'UNACKNOWLEDGED' | 'ACKNOWLEDGED';
-  actionTaken?: string;
-  createdAt: Date;
-  acknowledgedAt?: Date;
-  acknowledgedBy?: string;
+export async function getUnacknowledgedCriticalAlertsCount(tenantId?: string, client?: any): Promise<number> {
+  const db = client || (await import('@enterprise-hms/database')).prisma;
+  return db.criticalResult.count({
+    where: {
+      ...(tenantId ? { tenantId } : {}),
+      status: 'PENDING',
+    },
+  });
 }
 
-export const criticalAlerts: CriticalAlertItem[] = [];
-
-export function getUnacknowledgedCriticalAlertsCount(): number {
-  return criticalAlerts.filter((a) => a.status === 'UNACKNOWLEDGED').length;
-}
-
-// =========================================================================
-// 1. LAB ORDERS & WORKLIST
-// =========================================================================
-
-// GET /api/v1/laboratory/worklist
 // =========================================================================
 // 0. TEST CATALOG (DiagnosticCategory -> DiagnosticService -> Parameter -> Range)
 // =========================================================================
@@ -198,8 +174,8 @@ const CatalogServiceSchema = z.object({
   name: z.string().min(1),
   code: z.string().min(1),
   categoryId: z.string().min(1),
-  price: z.number().optional(),
-  turnaroundTime: z.number().optional(),
+  price: z.number().min(0).optional(),
+  turnaroundTime: z.number().int().positive().optional(),
   resultType: z.string().optional().default('NUMERIC'),
   instructions: z.string().optional(),
   parameters: z.array(CatalogParameterSchema).optional().default([]),
@@ -315,6 +291,12 @@ router.post('/catalog/services', requirePermission('laboratory.catalog.manage'),
     });
     if (existing) throw AppError.badRequest('A catalog service with this code already exists');
 
+    const category = await req.prismaTenant.diagnosticCategory.findFirst({
+      where: { id: body.categoryId, tenantId },
+      select: { id: true },
+    });
+    if (!category) throw AppError.notFound('Diagnostic category not found');
+
     const service = await req.prismaTenant.$transaction(async (tx: any) => {
       const svc = await tx.diagnosticService.create({
         data: {
@@ -346,6 +328,14 @@ router.put('/catalog/services/:id', requirePermission('laboratory.catalog.manage
       where: { id: req.params.id, tenantId },
     });
     if (!existing) throw AppError.notFound('Catalog service not found');
+
+    if (body.categoryId) {
+      const cat = await req.prismaTenant.diagnosticCategory.findFirst({
+        where: { id: body.categoryId, tenantId },
+        select: { id: true },
+      });
+      if (!cat) throw AppError.notFound('Diagnostic category not found');
+    }
 
     const service = await req.prismaTenant.$transaction(async (tx: any) => {
       await tx.diagnosticService.update({
@@ -388,13 +378,18 @@ router.delete('/catalog/services/:id', requirePermission('laboratory.catalog.man
   }
 });
 
+// =========================================================================
+// 1. LAB ORDERS & WORKLIST
+// =========================================================================
+
+// GET /api/v1/laboratory/worklist
 router.get('/worklist', requirePermission('laboratory.worklist.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const { status, search, priority, page = '1', limit = '10' } = req.query;
 
-    const pageNum = parseInt(String(page), 10);
-    const limitNum = parseInt(String(limit), 10);
+    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 10));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {
@@ -456,7 +451,6 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       req.prismaTenant.investigationOrderItem.count({ where: whereClause }),
     ]);
 
-    // Format the response to map `labSample` to `sample` for backward compatibility with UI if needed
     const mappedItems = items.map((item: any) => ({
       ...item,
       sample: item.labSample,
@@ -477,7 +471,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
   }
 });
 
-// POST /api/v1/laboratory/orders (Place Diagnostic Lab Order)
+// POST /api/v1/laboratory/orders (Place Diagnostic Lab Order + Charge Capture)
 router.post('/orders', requirePermission('laboratory.orders.create'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
@@ -504,97 +498,147 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
     }
 
     const testList = body.items || body.tests || [];
-
     if (testList.length === 0) {
       throw AppError.badRequest('At least one laboratory test must be ordered');
     }
 
-    let doctorId = body.doctorId;
-    if (!doctorId) {
-      let doctor = await req.prismaTenant.doctor.findFirst({ where: { isActive: true } });
-      if (!doctor) {
-        let dept = await req.prismaTenant.department.findFirst({ where: { branchId } });
-        if (!dept) {
-          dept = await req.prismaTenant.department.create({
-            data: { branchId: branchId!, name: 'Pathology & Laboratory', code: 'LAB-PATH' },
+    const { order, charge } = await req.prismaTenant.$transaction(async (tx: any) => {
+      let doctorId = body.doctorId;
+      if (!doctorId) {
+        let doctor = await tx.doctor.findFirst({ where: { isActive: true } });
+        if (!doctor) {
+          let dept = await tx.department.findFirst({ where: { branchId } });
+          if (!dept) {
+            dept = await tx.department.create({
+              data: { branchId: branchId!, name: 'Pathology & Laboratory', code: 'LAB-PATH' },
+            });
+          }
+          doctor = await tx.doctor.create({
+            data: {
+              userId,
+              branchId: branchId!,
+              departmentId: dept.id,
+              specialization: 'Pathology',
+              licenseNumber: `LAB-LIC-${Date.now().toString().slice(-6)}`,
+            },
           });
         }
-        doctor = await req.prismaTenant.doctor.create({
-          data: {
-            userId,
-            branchId: branchId!,
-            departmentId: dept.id,
-            specialization: 'Pathology',
-            licenseNumber: 'LAB-LIC-001',
+        doctorId = doctor.id;
+      }
+
+      const docRecord = await tx.doctor.findFirst({ where: { id: doctorId } });
+      let departmentId = docRecord?.departmentId;
+      if (!departmentId) {
+        const dept = await tx.department.findFirst({ where: { branchId } });
+        departmentId = dept?.id;
+      }
+      if (!departmentId) {
+        const dept = await tx.department.create({
+          data: { branchId: branchId!, name: 'Pathology & Diagnostics', code: 'PATH-01' },
+        });
+        departmentId = dept.id;
+      }
+
+      let encounterId = body.encounterId;
+      if (!encounterId) {
+        let enc = await tx.encounter.findFirst({
+          where: { patientId: body.patientId, tenantId },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!enc) {
+          enc = await tx.encounter.create({
+            data: {
+              tenantId,
+              hospitalId: hospitalId!,
+              branchId: branchId!,
+              departmentId: departmentId!,
+              doctorId: doctorId!,
+              patientId: body.patientId,
+              type: 'CONSULTATION',
+              status: 'OPEN',
+            },
+          });
+        }
+        encounterId = enc.id;
+      }
+
+      // Resolve catalog services & pricing
+      let totalOrderPrice = 0;
+      const itemsCreateData: any[] = [];
+      for (const t of testList) {
+        const svc = await tx.diagnosticService.findFirst({
+          where: {
+            tenantId,
+            status: 'ACTIVE',
+            OR: [
+              ...(t.testCode ? [{ code: t.testCode }] : []),
+              { name: { equals: t.testName, mode: 'insensitive' } },
+            ],
           },
+          select: { id: true, price: true },
+        });
+        const itemPrice = roundMoney(t.price ?? svc?.price ?? 50);
+        totalOrderPrice = roundMoney(totalOrderPrice + itemPrice);
+        itemsCreateData.push({
+          category: 'LABORATORY',
+          testName: t.testName,
+          testCode: t.testCode,
+          serviceId: svc?.id || null,
+          status: 'ORDERED',
         });
       }
-      doctorId = doctor.id;
-    }
 
-    const docRecord = await req.prismaTenant.doctor.findFirst({ where: { id: doctorId } });
-    let departmentId = docRecord?.departmentId;
-    if (!departmentId) {
-      const dept = await req.prismaTenant.department.findFirst({ where: { branchId } });
-      departmentId = dept?.id;
-    }
-    if (!departmentId) {
-      const dept = await req.prismaTenant.department.create({
-        data: { branchId: branchId!, name: 'Pathology & Diagnostics', code: 'PATH-01' },
+      const createdOrder = await tx.investigationOrder.create({
+        data: {
+          tenantId,
+          patientId: body.patientId,
+          encounterId: encounterId!,
+          doctorId: doctorId!,
+          departmentId: departmentId!,
+          priority: body.priority,
+          status: 'ORDERED',
+          notes: body.clinicalNotes || body.priority,
+          items: {
+            create: itemsCreateData,
+          },
+        },
+        include: {
+          items: true,
+          patient: true,
+        },
       });
-      departmentId = dept.id;
-    }
 
-    let encounterId = body.encounterId;
-    if (!encounterId) {
-      let enc = await req.prismaTenant.encounter.findFirst({
-        where: { patientId: body.patientId },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (!enc) {
-        enc = await req.prismaTenant.encounter.create({
-          data: {
+      let chargeResult: any = null;
+      if (totalOrderPrice > 0) {
+        chargeResult = await chargeCaptureService.postCharge(
+          {
+            tenantId,
             hospitalId: hospitalId!,
             branchId: branchId!,
-            departmentId: departmentId!,
-            doctorId: doctorId!,
             patientId: body.patientId,
-            type: 'CONSULTATION',
-            status: 'OPEN',
+            encounterId,
+            chargeCode: 'LAB-INVESTIGATION',
+            description: `Lab Order: ${testList.map((t) => t.testName).join(', ').slice(0, 120)}`,
+            quantity: 1,
+            unitPrice: totalOrderPrice,
+            sourceModule: 'LAB',
+            sourceReferenceId: createdOrder.id,
+            createdById: userId,
           },
-        });
+          tx
+        );
       }
-      encounterId = enc.id;
-    }
 
-    const order = await req.prismaTenant.investigationOrder.create({
-      data: {
-        tenantId,
-        patientId: body.patientId,
-        encounterId: encounterId!,
-        doctorId: doctorId!,
-        departmentId: departmentId!,
-        status: 'ORDERED',
-        notes: body.clinicalNotes || body.priority,
-        items: {
-          create: testList.map((t) => ({
-            category: 'LABORATORY',
-            testName: t.testName,
-            testCode: t.testCode,
-            status: 'ORDERED',
-          })),
-        },
-      },
-      include: {
-        items: true,
-        patient: true,
-      },
+      return { order: createdOrder, charge: chargeResult };
     });
 
     res.status(201).json({
       success: true,
       message: 'Laboratory investigation order created successfully',
-      data: order,
+      data: {
+        ...order,
+        charge,
+      },
     });
   } catch (error) {
     next(error);
@@ -612,62 +656,88 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
     const userId = req.user!.userId;
     const body = CollectSampleSchema.parse(req.body);
 
-    const orderItem = await req.prismaTenant.investigationOrderItem.findFirst({
-      where: { id: body.orderItemId },
-      include: { order: true },
-    });
+    const sample = await req.prismaTenant.$transaction(async (tx: any) => {
+      const orderItem = await tx.investigationOrderItem.findFirst({
+        where: { id: body.orderItemId, order: { tenantId } },
+        include: { order: true, labSample: true },
+      });
 
-    if (!orderItem) {
-      throw AppError.notFound('Investigation order item not found');
-    }
+      if (!orderItem) {
+        throw AppError.notFound('Investigation order item not found');
+      }
 
-    const sampleNumber = generateSampleId();
-    const specimenName = body.specimenType || body.specimenTypeName || 'Whole Blood';
+      if (orderItem.category !== 'LABORATORY') {
+        throw AppError.badRequest(
+          `Order item belongs to category "${orderItem.category}", not LABORATORY`,
+          'INVALID_ORDER_CATEGORY'
+        );
+      }
 
-    let specimenType = await req.prismaTenant.specimenType.findFirst({
-      where: { tenantId, name: specimenName },
-    });
+      if (orderItem.labSample || orderItem.status !== 'ORDERED') {
+        throw AppError.conflict(
+          `Sample already collected or order item is in status "${orderItem.status}"`,
+          'SAMPLE_ALREADY_COLLECTED'
+        );
+      }
 
-    if (!specimenType) {
-      const code = `SPEC-${specimenName.replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase()}-${Date.now().toString().slice(-4)}`;
-      specimenType = await req.prismaTenant.specimenType.create({
+      const sampleNumber = generateSampleId();
+      const specimenName = body.specimenType || body.specimenTypeName || 'Whole Blood';
+
+      let specimenType = await tx.specimenType.findFirst({
+        where: { tenantId, name: specimenName },
+      });
+
+      if (!specimenType) {
+        const code = `SPEC-${specimenName.replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+        specimenType = await tx.specimenType.create({
+          data: {
+            tenantId,
+            code,
+            name: specimenName,
+            status: 'ACTIVE',
+          },
+        });
+      }
+
+      const createdSample = await tx.labSample.create({
         data: {
           tenantId,
-          code,
-          name: specimenName,
-          status: 'ACTIVE',
+          sampleId: sampleNumber,
+          orderItemId: orderItem.id,
+          patientId: orderItem.order.patientId,
+          specimenTypeId: specimenType.id,
+          collectedById: userId,
+          collectionTime: new Date(),
+          notes: body.collectionNotes || body.notes,
+          status: 'COLLECTED',
+        },
+        include: {
+          specimenType: true,
         },
       });
-    }
 
-    const sample = await req.prismaTenant.labSample.create({
-      data: {
-        tenantId,
-        sampleId: sampleNumber,
-        orderItemId: orderItem.id,
-        patientId: orderItem.order.patientId,
-        specimenTypeId: specimenType.id,
-        collectedById: userId,
-        collectionTime: new Date(),
-        status: 'COLLECTED',
-      },
-      include: {
-        specimenType: true,
-      },
-    });
+      await tx.investigationOrderItem.update({
+        where: { id: orderItem.id },
+        data: { status: 'SAMPLE_COLLECTED' },
+      });
 
-    await req.prismaTenant.investigationOrderItem.update({
-      where: { id: orderItem.id },
-      data: { status: 'SAMPLE_COLLECTED' },
+      if (orderItem.order.status === 'ORDERED') {
+        await tx.investigationOrder.update({
+          where: { id: orderItem.orderId },
+          data: { status: 'SAMPLE_COLLECTED' },
+        });
+      }
+
+      return { createdSample, sampleNumber };
     });
 
     res.status(201).json({
       success: true,
       message: 'Specimen collected and barcode accessioned successfully',
       data: {
-        ...sample,
-        sampleNumber,
-        barcode: sampleNumber,
+        ...sample.createdSample,
+        sampleNumber: sample.sampleNumber,
+        barcode: sample.sampleNumber,
         status: 'COLLECTED',
       },
     });
@@ -679,14 +749,16 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
 // GET /api/v1/laboratory/samples
 router.get('/samples', requirePermission('laboratory.samples.read'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const { status } = req.query;
-    const where: any = {};
+    const where: any = { tenantId };
     if (status) where.status = String(status);
 
     const samples = await req.prismaTenant.labSample.findMany({
       where,
       include: {
         specimenType: true,
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true, mobile: true } },
         orderItem: {
           include: {
             order: {
@@ -709,130 +781,146 @@ router.get('/samples', requirePermission('laboratory.samples.read'), async (req,
 });
 
 // =========================================================================
-// 3. RESULT ENTRY, REFERENCE RANGES & CRITICAL VALUES
+// 3. RESULT ENTRY, REFERENCE RANGES & PERSISTENT CRITICAL VALUES
 // =========================================================================
 
 // POST /api/v1/laboratory/samples/:id/results
 router.post('/samples/:id/results', requirePermission('laboratory.results.enter'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const userId = req.user!.userId;
-    const sample = await req.prismaTenant.labSample.findFirst({
-      where: { id: req.params.id },
-      include: { orderItem: { include: { order: true } } },
-    });
-
-    if (!sample) {
-      throw AppError.notFound('Lab sample not found');
-    }
-
     const body = EnterResultsSchema.parse(req.body);
-    let hasCritical = false;
 
-    const createdResults = [];
-    for (const r of body.results) {
-      const paramName = r.parameter || r.parameterName || 'Analyte';
-      const valStr = r.numericValue !== undefined ? String(r.numericValue) : String(r.value || '');
+    const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      const sample = await tx.labSample.findFirst({
+        where: { id: req.params.id, tenantId },
+        include: { orderItem: { include: { order: true } } },
+      });
 
-      // Catalog-aware auto-flagging: match the parameter in the test catalog
-      // and compute NORMAL / LOW / HIGH / CRITICAL from its reference ranges.
-      let catalogParam: any = null;
-      let computedFlag: string | null = null;
-      let computedRangeText = '';
-      try {
-        catalogParam = await req.prismaTenant.diagnosticParameter.findFirst({
-          where: {
-            tenantId: req.tenantId!,
-            OR: [{ code: paramName }, { name: paramName }],
-          },
-          include: { ranges: true },
-        });
-      } catch {
-        catalogParam = null;
+      if (!sample) {
+        throw AppError.notFound('Lab sample not found');
       }
-      if (
-        catalogParam?.resultType === 'NUMERIC' &&
-        valStr.trim() !== '' &&
-        !/^-?\d+(\.\d+)?$/.test(valStr.trim())
-      ) {
+
+      if (sample.status === 'VERIFIED' || sample.status === 'CANCELLED' || sample.status === 'REJECTED') {
         throw AppError.badRequest(
-          `Parameter "${paramName}" is numeric and cannot contain letters`,
-          'INVALID_NUMERIC_RESULT'
+          `Cannot enter results for sample in status "${sample.status}"`,
+          'INVALID_STATUS_TRANSITION'
         );
       }
-      if (catalogParam && catalogParam.ranges && catalogParam.ranges.length > 0) {
-        const range =
-          catalogParam.ranges.find((x: any) => !x.gender || x.gender === 'ANY') || catalogParam.ranges[0];
-        const numeric = parseFloat(valStr);
-        if (range && !Number.isNaN(numeric)) {
-          if (range.minRange != null && range.maxRange != null) {
-            computedRangeText = `${range.minRange} - ${range.maxRange}`;
-          }
-          if (range.criticalLow != null && numeric <= range.criticalLow) computedFlag = 'CRITICAL_LOW';
-          else if (range.criticalHigh != null && numeric >= range.criticalHigh) computedFlag = 'CRITICAL_HIGH';
-          else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
-          else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
-          else computedFlag = 'NORMAL';
+
+      let hasCritical = false;
+      const createdResults: any[] = [];
+
+      for (const r of body.results) {
+        const paramName = r.parameter || r.parameterName || 'Analyte';
+        const valStr = r.numericValue !== undefined ? String(r.numericValue) : String(r.value ?? '');
+
+        if (!valStr.trim()) {
+          throw AppError.badRequest(`Result value for "${paramName}" cannot be empty`);
         }
-      }
 
-      const isPanic = Boolean(
-        r.isCritical || r.flag === 'CRITICAL' || (computedFlag && computedFlag.startsWith('CRITICAL'))
-      );
-      if (isPanic) hasCritical = true;
+        let catalogParam: any = null;
+        let computedFlag: string | null = null;
+        let computedRangeText = '';
+        try {
+          catalogParam = await tx.diagnosticParameter.findFirst({
+            where: {
+              tenantId,
+              OR: [{ code: paramName }, { name: paramName }],
+            },
+            include: { ranges: true },
+          });
+        } catch {
+          catalogParam = null;
+        }
+        if (
+          catalogParam?.resultType === 'NUMERIC' &&
+          valStr.trim() !== '' &&
+          !/^-?\d+(\.\d+)?$/.test(valStr.trim())
+        ) {
+          throw AppError.badRequest(
+            `Parameter "${paramName}" is numeric and cannot contain letters`,
+            'INVALID_NUMERIC_RESULT'
+          );
+        }
+        if (catalogParam && catalogParam.ranges && catalogParam.ranges.length > 0) {
+          const range =
+            catalogParam.ranges.find((x: any) => !x.gender || x.gender === 'ANY') || catalogParam.ranges[0];
+          const numeric = parseFloat(valStr);
+          if (range && !Number.isNaN(numeric)) {
+            if (range.minRange != null && range.maxRange != null) {
+              computedRangeText = `${range.minRange} - ${range.maxRange}`;
+            }
+            if (range.criticalLow != null && numeric <= range.criticalLow) computedFlag = 'CRITICAL_LOW';
+            else if (range.criticalHigh != null && numeric >= range.criticalHigh) computedFlag = 'CRITICAL_HIGH';
+            else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
+            else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
+            else computedFlag = 'NORMAL';
+          }
+        }
 
-      const flagValue = computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
+        const isPanic = Boolean(
+          r.isCritical || r.flag === 'CRITICAL' || (computedFlag && computedFlag.startsWith('CRITICAL'))
+        );
+        if (isPanic) hasCritical = true;
 
-      const result = await req.prismaTenant.labResult.create({
-        data: {
-          sampleId: sample.id,
-          parameterId: catalogParam ? catalogParam.id : undefined,
-          value: valStr,
-          unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
-          referenceRange: r.referenceRange || computedRangeText,
-          flag: flagValue,
-          enteredById: userId,
-          notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
-        },
-      });
+        const flagValue = computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
 
-      if (isPanic) {
-        criticalAlerts.push({
-          id: `ALERT-${Date.now()}-${crypto.randomInt(100, 1000)}`,
-          sampleId: sample.id,
-          patientId: sample.orderItem.order.patientId,
+        const result = await tx.labResult.create({
+          data: {
+            sampleId: sample.id,
+            parameterId: catalogParam ? catalogParam.id : undefined,
+            value: valStr,
+            unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
+            referenceRange: r.referenceRange || computedRangeText,
+            flag: flagValue,
+            status: 'SUBMITTED',
+            enteredById: userId,
+            notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
+          },
+        });
+
+        if (isPanic) {
+          const alertText =
+            r.criticalMessage || `${paramName}: ${valStr} ${r.unit || ''} (${flagValue})`.trim();
+          await tx.criticalResult.create({
+            data: {
+              tenantId,
+              patientId: sample.orderItem.order.patientId,
+              orderItemId: sample.orderItemId,
+              resultValue: alertText,
+              status: 'PENDING',
+            },
+          });
+        }
+
+        createdResults.push({
+          ...result,
+          parameterName: paramName,
           parameter: paramName,
-          value: valStr,
+          isCritical: isPanic,
           flag: flagValue,
-          criticalMessage: r.criticalMessage || `Critical alert for ${paramName}: ${valStr}`,
-          status: 'UNACKNOWLEDGED',
-          createdAt: new Date(),
         });
       }
 
-      createdResults.push({
-        ...result,
-        parameterName: paramName,
-        parameter: paramName,
-        isCritical: isPanic,
-        flag: flagValue,
+      const updatedSample = await tx.labSample.update({
+        where: { id: sample.id },
+        data: {
+          status: hasCritical ? 'CRITICAL' : 'TESTED',
+        },
+        include: { results: true },
       });
-    }
 
-    const updatedSample = await req.prismaTenant.labSample.update({
-      where: { id: sample.id },
-      data: {
-        status: hasCritical ? 'CRITICAL' : 'TESTED',
-      },
-      include: { results: true },
+      return { hasCritical, createdResults, updatedSample };
     });
 
     res.status(201).json({
       success: true,
       message: 'Laboratory results entered successfully',
       data: {
-        criticalTriggered: hasCritical,
-        results: createdResults,
-        sample: updatedSample,
+        criticalTriggered: outcome.hasCritical,
+        results: outcome.createdResults,
+        sample: outcome.updatedSample,
       },
     });
   } catch (error) {
@@ -840,11 +928,39 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
   }
 });
 
-// GET /api/v1/laboratory/critical-results
+// GET /api/v1/laboratory/critical-results (Tenant-isolated, DB-persisted)
 router.get('/critical-results', requirePermission('laboratory.results.enter'), async (req, res, next) => {
   try {
-    const unacknowledged = criticalAlerts.filter(a => a.status === 'UNACKNOWLEDGED');
-    res.json({ success: true, data: unacknowledged });
+    const tenantId = req.tenantId!;
+    const rows = await req.prismaTenant.criticalResult.findMany({
+      where: { tenantId, status: 'PENDING' },
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        orderItem: {
+          include: {
+            labSample: { select: { id: true, sampleId: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const mapped = rows.map((row: any) => ({
+      id: row.id,
+      tenantId: row.tenantId,
+      patientId: row.patientId,
+      patient: row.patient,
+      orderItemId: row.orderItemId,
+      sampleId: row.orderItem?.labSample?.id || null,
+      sampleBarcode: row.orderItem?.labSample?.sampleId || null,
+      resultValue: row.resultValue,
+      criticalMessage: row.resultValue,
+      status: 'UNACKNOWLEDGED',
+      rawStatus: row.status,
+      createdAt: row.createdAt,
+    }));
+
+    res.json({ success: true, data: mapped });
   } catch (error) {
     next(error);
   }
@@ -853,27 +969,48 @@ router.get('/critical-results', requirePermission('laboratory.results.enter'), a
 // POST /api/v1/laboratory/critical-results/:id/acknowledge
 router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.results.enter'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = AcknowledgeCriticalSchema.parse(req.body);
 
-    const alert = criticalAlerts.find(a => a.id === req.params.id);
-    if (!alert) {
-      return res.json({
-        success: true,
-        message: 'Critical result acknowledged',
-        data: { id: req.params.id, status: 'ACKNOWLEDGED', actionTaken: body.actionTaken },
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const alert = await tx.criticalResult.findFirst({
+        where: { id: req.params.id, tenantId },
       });
-    }
+      if (!alert) {
+        throw AppError.notFound('Critical result alert not found');
+      }
+      if (alert.status === 'ACKNOWLEDGED') {
+        throw AppError.badRequest('Critical result is already acknowledged', 'ALREADY_ACKNOWLEDGED');
+      }
 
-    alert.status = 'ACKNOWLEDGED';
-    alert.actionTaken = body.actionTaken || body.notes || 'Acknowledged by clinical staff';
-    alert.acknowledgedAt = new Date();
-    alert.acknowledgedBy = userId;
+      const ackNotes = body.actionTaken || body.notes || 'Acknowledged by clinical staff';
+      const ack = await tx.criticalResultAcknowledgment.create({
+        data: {
+          criticalResultId: alert.id,
+          acknowledgedById: userId,
+          method: body.method,
+          notes: ackNotes,
+        },
+      });
+
+      const updatedAlert = await tx.criticalResult.update({
+        where: { id: alert.id },
+        data: { status: 'ACKNOWLEDGED' },
+      });
+
+      return {
+        ...updatedAlert,
+        status: 'ACKNOWLEDGED',
+        actionTaken: ackNotes,
+        acknowledgment: ack,
+      };
+    });
 
     res.json({
       success: true,
       message: 'Critical panic alert acknowledged',
-      data: alert,
+      data: updated,
     });
   } catch (error) {
     next(error);
@@ -887,35 +1024,69 @@ router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.r
 // POST /api/v1/laboratory/samples/:id/validate
 router.post('/samples/:id/validate', requirePermission('laboratory.validate'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const userId = req.user!.userId;
-    const sample = await req.prismaTenant.labSample.findFirst({
-      where: { id: req.params.id },
-      include: { orderItem: { include: { order: true } }, results: true },
-    });
 
-    if (!sample) {
-      throw AppError.notFound('Lab sample not found');
-    }
+    const updatedSample = await req.prismaTenant.$transaction(async (tx: any) => {
+      const sample = await tx.labSample.findFirst({
+        where: { id: req.params.id, tenantId },
+        include: { orderItem: { include: { order: { include: { items: true } } } }, results: true },
+      });
 
-    const updatedSample = await req.prismaTenant.labSample.update({
-      where: { id: sample.id },
-      data: {
-        status: 'VERIFIED',
-      },
-      include: { results: true },
-    });
+      if (!sample) {
+        throw AppError.notFound('Lab sample not found');
+      }
 
-    await req.prismaTenant.labResult.updateMany({
-      where: { sampleId: sample.id },
-      data: {
-        status: 'VERIFIED',
-        verifiedById: userId,
-      },
-    });
+      if (sample.status === 'VERIFIED') {
+        throw AppError.badRequest('Sample is already verified', 'INVALID_STATUS_TRANSITION');
+      }
 
-    await req.prismaTenant.investigationOrderItem.update({
-      where: { id: sample.orderItemId },
-      data: { status: 'VERIFIED' },
+      if (sample.status === 'CANCELLED' || sample.status === 'REJECTED') {
+        throw AppError.badRequest(
+          `Cannot validate sample in status "${sample.status}"`,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      if (!sample.results || sample.results.length === 0) {
+        throw AppError.badRequest(
+          'Cannot validate sample before laboratory results are entered',
+          'NO_RESULTS_TO_VALIDATE'
+        );
+      }
+
+      const verifiedSample = await tx.labSample.update({
+        where: { id: sample.id },
+        data: { status: 'VERIFIED' },
+        include: { results: true },
+      });
+
+      await tx.labResult.updateMany({
+        where: { sampleId: sample.id },
+        data: {
+          status: 'VERIFIED',
+          verifiedById: userId,
+        },
+      });
+
+      await tx.investigationOrderItem.update({
+        where: { id: sample.orderItemId },
+        data: { status: 'VERIFIED' },
+      });
+
+      // Update parent InvestigationOrder status when all items are verified
+      const siblingItems = sample.orderItem?.order?.items || [];
+      const allOthersVerified = siblingItems
+        .filter((it: any) => it.id !== sample.orderItemId)
+        .every((it: any) => it.status === 'VERIFIED');
+      if (allOthersVerified) {
+        await tx.investigationOrder.update({
+          where: { id: sample.orderItem.orderId },
+          data: { status: 'RESULT_AVAILABLE' },
+        });
+      }
+
+      return verifiedSample;
     });
 
     res.json({
@@ -936,7 +1107,7 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
   try {
     const tenantId = req.tenantId!;
     const sample = await req.prismaTenant.labSample.findFirst({
-      where: { id: req.params.id },
+      where: { id: req.params.id, tenantId },
       include: {
         specimenType: true,
         results: true,

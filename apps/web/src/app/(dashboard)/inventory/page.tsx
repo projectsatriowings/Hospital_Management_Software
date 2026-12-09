@@ -29,14 +29,39 @@ export default function InventoryDashboard() {
   const [items, setItems] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [locations, setLocations] = useState<any[]>([]);
+  const [ledgers, setLedgers] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<{ lowStock: any[]; expiringBatches: any[] }>({
     lowStock: [],
     expiringBatches: [],
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<'products' | 'batches'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'batches' | 'ledger'>('products');
+
+  // New Product Modal State
+  const [isProductOpen, setIsProductOpen] = useState(false);
+  const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
+  const [productForm, setProductForm] = useState({
+    name: '',
+    code: '',
+    categoryName: 'Pharmaceuticals',
+    unitName: 'Tablet',
+    reorderLevel: '10',
+  });
+
+  // Transfer Stock Modal State
+  const [isTransferOpen, setIsTransferOpen] = useState(false);
+  const [isSubmittingTransfer, setIsSubmittingTransfer] = useState(false);
+  const [transferForm, setTransferForm] = useState({
+    batchId: '',
+    productId: '',
+    fromLocationId: '',
+    toLocationId: '',
+    quantity: '1',
+    notes: '',
+  });
 
   // Receive Batch Modal State
   const [isReceiveOpen, setIsReceiveOpen] = useState(false);
@@ -68,11 +93,12 @@ export default function InventoryDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const [itemsRes, batchesRes, locsRes, alertsRes] = await Promise.all([
+      const [itemsRes, batchesRes, locsRes, alertsRes, ledgerRes] = await Promise.all([
         inventoryApi.listItems(),
         inventoryApi.listBatches(),
         inventoryApi.listLocations(),
         inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } })),
+        inventoryApi.getLedger().catch(() => ({ data: [] })),
       ]);
 
       const itemList = itemsRes.data || [];
@@ -82,6 +108,7 @@ export default function InventoryDashboard() {
       setItems(itemList);
       setBatches(batchList);
       setLocations(locList);
+      setLedgers(ledgerRes.data || []);
       setAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
 
       if (itemList.length > 0 && !batchForm.productId) {
@@ -94,6 +121,13 @@ export default function InventoryDashboard() {
       }
       if (batchList.length > 0 && !adjustForm.batchId) {
         setAdjustForm((prev) => ({ ...prev, batchId: batchList[0].id }));
+        setTransferForm((prev) => ({
+          ...prev,
+          batchId: batchList[0].id,
+          productId: batchList[0].productId,
+          fromLocationId: batchList[0].locationId,
+          toLocationId: locList.find((l: any) => l.id !== batchList[0].locationId)?.id || '',
+        }));
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load inventory data');
@@ -109,11 +143,12 @@ export default function InventoryDashboard() {
   const handleReceiveBatch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!batchForm.productId || !batchForm.locationId || !batchForm.batchNumber || !batchForm.expiryDate) {
-      alert('Please fill all required fields');
+      setNotice({ type: 'error', text: 'Please fill all required fields' });
       return;
     }
 
     try {
+      setNotice(null);
       setIsSubmittingBatch(true);
       await inventoryApi.receiveBatch({
         productId: batchForm.productId,
@@ -128,9 +163,10 @@ export default function InventoryDashboard() {
       });
       setIsReceiveOpen(false);
       setBatchForm((prev) => ({ ...prev, batchNumber: '' }));
+      setNotice({ type: 'success', text: 'Stock batch received and recorded in ledger' });
       await loadData();
     } catch (err: any) {
-      alert(err?.message || 'Failed to receive batch');
+      setNotice({ type: 'error', text: err?.message || 'Failed to receive batch' });
     } finally {
       setIsSubmittingBatch(false);
     }
@@ -141,6 +177,7 @@ export default function InventoryDashboard() {
     if (!adjustForm.batchId) return;
 
     try {
+      setNotice(null);
       setIsSubmittingAdjust(true);
       await inventoryApi.adjustStock({
         productId: adjustForm.productId,
@@ -150,11 +187,59 @@ export default function InventoryDashboard() {
         reason: adjustForm.reason,
       });
       setIsAdjustOpen(false);
+      setNotice({ type: 'success', text: 'Stock adjustment recorded' });
       await loadData();
     } catch (err: any) {
-      alert(err?.message || 'Failed to adjust stock');
+      setNotice({ type: 'error', text: err?.message || 'Failed to adjust stock' });
     } finally {
       setIsSubmittingAdjust(false);
+    }
+  };
+
+  const handleCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setNotice(null);
+      setIsSubmittingProduct(true);
+      await inventoryApi.createItem({
+        name: productForm.name,
+        code: productForm.code,
+        categoryName: productForm.categoryName,
+        unitName: productForm.unitName,
+        reorderLevel: parseInt(productForm.reorderLevel, 10) || 10,
+      });
+      setIsProductOpen(false);
+      setProductForm({ name: '', code: '', categoryName: 'Pharmaceuticals', unitName: 'Tablet', reorderLevel: '10' });
+      setNotice({ type: 'success', text: 'Item added to master catalog' });
+      await loadData();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to create item' });
+    } finally {
+      setIsSubmittingProduct(false);
+    }
+  };
+
+  const handleTransferStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transferForm.batchId || !transferForm.toLocationId) return;
+    try {
+      setNotice(null);
+      setIsSubmittingTransfer(true);
+      await inventoryApi.transferStock({
+        productId: transferForm.productId,
+        batchId: transferForm.batchId,
+        fromLocationId: transferForm.fromLocationId,
+        toLocationId: transferForm.toLocationId,
+        quantity: parseInt(transferForm.quantity, 10),
+        notes: transferForm.notes || undefined,
+      });
+      setIsTransferOpen(false);
+      setNotice({ type: 'success', text: 'Stock transferred between locations' });
+      await loadData();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Stock transfer failed' });
+    } finally {
+      setIsSubmittingTransfer(false);
     }
   };
 
@@ -177,10 +262,18 @@ export default function InventoryDashboard() {
           </div>
           <p className="text-text-muted mt-1">Multi-store stock tracking, FEFO batch control, and stock ledger adjustments.</p>
         </div>
-        <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
             Refresh
+          </Button>
+          <Button variant="secondary" onClick={() => setIsProductOpen(true)}>
+            <Plus className="w-4 h-4 mr-1.5" />
+            New Item
+          </Button>
+          <Button variant="secondary" onClick={() => setIsTransferOpen(true)} disabled={batches.length === 0 || locations.length < 2}>
+            <ArrowUpDown className="w-4 h-4 mr-1.5" />
+            Transfer Stock
           </Button>
           <Button variant="secondary" onClick={() => setIsAdjustOpen(true)}>
             <ArrowUpDown className="w-4 h-4 mr-1.5" />
@@ -192,6 +285,18 @@ export default function InventoryDashboard() {
           </Button>
         </div>
       </div>
+
+      {notice && (
+        <div
+          className={`p-3 rounded-lg border text-sm ${
+            notice.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
 
       {/* KPI Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -252,6 +357,16 @@ export default function InventoryDashboard() {
           >
             <Layers className="w-4 h-4 mr-1.5" />
             FEFO Batch Tracking ({batches.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('ledger')}
+            className={`pb-3 px-3 text-sm font-semibold flex items-center border-b-2 transition-colors ${ activeTab ==='ledger'
+                ? 'border-brand text-info'
+                : 'border-transparent text-text-muted hover:text-text'
+            }`}
+          >
+            <ArrowUpDown className="w-4 h-4 mr-1.5" />
+            Stock Movement Ledger ({ledgers.length})
           </button>
         </div>
 
@@ -325,7 +440,7 @@ export default function InventoryDashboard() {
             </table>
           </div>
         )
-      ) : (
+      ) : activeTab === 'batches' ? (
         <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
@@ -362,7 +477,115 @@ export default function InventoryDashboard() {
             </tbody>
           </table>
         </div>
+      ) : (
+        <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+          <table className="w-full text-left text-sm text-text-muted">
+            <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
+              <tr>
+                <th className="px-5 py-3">Timestamp</th>
+                <th className="px-5 py-3">Type</th>
+                <th className="px-5 py-3">Product / Batch</th>
+                <th className="px-5 py-3">Location</th>
+                <th className="px-5 py-3 text-right">Qty Delta</th>
+                <th className="px-5 py-3">Notes</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {ledgers.map((l) => (
+                <tr key={l.id} className="hover:bg-surface-subtle/60 transition-colors">
+                  <td className="px-5 py-3 text-xs font-mono">{new Date(l.createdAt).toLocaleString()}</td>
+                  <td className="px-5 py-3">
+                    <Badge variant={l.quantity > 0 ? 'stable' : 'warning'} size="sm">{l.transactionType}</Badge>
+                  </td>
+                  <td className="px-5 py-3 font-medium text-text">
+                    {l.product?.name} <span className="font-mono text-xs text-text-muted">({l.batch?.batchNumber})</span>
+                  </td>
+                  <td className="px-5 py-3">{l.location?.name}</td>
+                  <td className={`px-5 py-3 text-right font-mono font-bold ${l.quantity > 0 ? 'text-stable' : 'text-critical'}`}>
+                    {l.quantity > 0 ? `+${l.quantity}` : l.quantity}
+                  </td>
+                  <td className="px-5 py-3 text-xs">{l.notes || '—'}</td>
+                </tr>
+              ))}
+              {ledgers.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-sm text-text-muted">No stock movements recorded yet.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
+
+      {/* New Product Modal */}
+      <Dialog isOpen={isProductOpen} onClose={() => setIsProductOpen(false)} title="Register New Inventory Item">
+        <form onSubmit={handleCreateProduct} className="space-y-4">
+          <Input label="Item Name *" value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })} required />
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="SKU / Code *" value={productForm.code} onChange={(e) => setProductForm({ ...productForm, code: e.target.value })} required />
+            <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Category" value={productForm.categoryName} onChange={(e) => setProductForm({ ...productForm, categoryName: e.target.value })} />
+            <Input label="Unit" value={productForm.unitName} onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })} />
+          </div>
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsProductOpen(false)}>Cancel</Button>
+            <Button variant="primary" type="submit" disabled={isSubmittingProduct}>{isSubmittingProduct ? 'Saving...' : 'Create Item'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Transfer Stock Modal */}
+      <Dialog isOpen={isTransferOpen} onClose={() => setIsTransferOpen(false)} title="Transfer Stock Between Locations">
+        <form onSubmit={handleTransferStock} className="space-y-4">
+          <Select
+            label="Source Batch"
+            value={transferForm.batchId}
+            onChange={(e) => {
+              const b = batches.find((x) => x.id === e.target.value);
+              setTransferForm({
+                ...transferForm,
+                batchId: e.target.value,
+                productId: b?.productId || '',
+                fromLocationId: b?.locationId || '',
+              });
+            }}
+            options={batches.map((b) => ({
+              value: b.id,
+              label: `${b.product?.name} (${b.batchNumber}) @ ${b.location?.name} — Qty: ${b.availableQty}`,
+            }))}
+          />
+          <Select
+            label="Destination Location"
+            value={transferForm.toLocationId}
+            onChange={(e) => setTransferForm({ ...transferForm, toLocationId: e.target.value })}
+            options={locations
+              .filter((l) => l.id !== transferForm.fromLocationId)
+              .map((l) => ({ value: l.id, label: `${l.name} (${l.type})` }))}
+          />
+          <Input
+            label="Quantity to Transfer"
+            type="number"
+            min="1"
+            value={transferForm.quantity}
+            onChange={(e) => setTransferForm({ ...transferForm, quantity: e.target.value })}
+            required
+          />
+          <Input
+            label="Transfer Notes"
+            value={transferForm.notes}
+            onChange={(e) => setTransferForm({ ...transferForm, notes: e.target.value })}
+            placeholder="e.g. Ward replenishment"
+          />
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsTransferOpen(false)}>Cancel</Button>
+            <Button variant="primary" type="submit" disabled={isSubmittingTransfer || !transferForm.toLocationId}>
+              {isSubmittingTransfer ? 'Transferring...' : 'Confirm Transfer'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Receive Stock Batch Modal */}
       <Dialog

@@ -723,6 +723,13 @@ export const inventoryApi = {
     });
   },
 
+  transferStock: async (data: any) => {
+    return request('/inventory/transfers', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
   getAlerts: async () => {
     return request('/inventory/alerts');
   },
@@ -850,11 +857,45 @@ export const billingApi = {
       method: 'POST',
     });
   },
+  cancelBill: async (billId: string, reason?: string) => {
+    return request('/billing/bills/' + billId + '/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  },
   processPayment: async (billId: string, payment: any) => {
     return request('/billing/bills/' + billId + '/payments', {
       method: 'POST',
       body: JSON.stringify(payment),
     });
+  },
+  refundPayment: async (paymentId: string, data: any) => {
+    return request('/billing/payments/' + paymentId + '/refund', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  getRefunds: async () => {
+    return request('/billing/refunds');
+  },
+  getAdvances: async (patientId?: string) => {
+    const qs = patientId ? `?patientId=${encodeURIComponent(patientId)}` : '';
+    return request('/billing/advances' + qs);
+  },
+  createAdvance: async (data: any) => {
+    return request('/billing/advances', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+  applyAdvance: async (billId: string, amount?: number) => {
+    return request('/billing/bills/' + billId + '/apply-advance', {
+      method: 'POST',
+      body: JSON.stringify(amount ? { amount } : {}),
+    });
+  },
+  getAdmissionClearance: async (admissionId: string) => {
+    return request('/billing/clearance/admission/' + admissionId);
   },
   payOnline: async (billId: string, amount?: number) => {
     return request('/billing/bills/' + billId + '/pay-online', {
@@ -876,11 +917,28 @@ export const billingApi = {
   },
   getInvoicePdfUrl: (billId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    return `${base}/billing/bills/${billId}/pdf`;
+    return `${base}/billing/bills/${billId}/invoice-pdf`;
   },
   getReceiptPdfUrl: (paymentId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
     return `${base}/billing/payments/${paymentId}/receipt-pdf`;
+  },
+  downloadInvoicePdf: async (billId: string, filename?: string) => {
+    return patientsApi.downloadDocument(
+      `/billing/bills/${billId}/invoice-pdf`,
+      filename || `Invoice-${billId}.pdf`,
+      true
+    );
+  },
+  downloadReceiptPdf: async (paymentId: string, filename?: string) => {
+    return patientsApi.downloadDocument(
+      `/billing/payments/${paymentId}/receipt-pdf`,
+      filename || `Receipt-${paymentId}.pdf`,
+      true
+    );
+  },
+  getCurrentShift: async () => {
+    return request('/billing/cashier/shifts/current');
   },
   startShift: async (data: any) => {
     return request('/billing/cashier/shifts/open', {
@@ -1055,6 +1113,12 @@ export const radiologyApi = {
   performStudy: async (studyId: string) => {
     return request('/radiology/studies/' + studyId + '/perform', {
       method: 'POST',
+    });
+  },
+  scheduleStudy: async (studyId: string, data: { scheduledTime: string; notes?: string }) => {
+    return request('/radiology/studies/' + studyId + '/schedule', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
     });
   },
   reportStudy: async (studyId: string, data: any) => {
@@ -1364,6 +1428,8 @@ export const procurementApi = {
   getSuppliers: async () => request('/procurement/suppliers'),
   createSupplier: async (data: any) =>
     request('/procurement/suppliers', { method: 'POST', body: JSON.stringify(data) }),
+  updateSupplier: async (id: string, data: any) =>
+    request('/procurement/suppliers/' + id, { method: 'PATCH', body: JSON.stringify(data) }),
   getRequests: async () => request('/procurement/requests'),
   createRequest: async (data: any) =>
     request('/procurement/requests', { method: 'POST', body: JSON.stringify(data) }),
@@ -1372,6 +1438,8 @@ export const procurementApi = {
   getOrders: async () => request('/procurement/orders'),
   createOrder: async (data: any) =>
     request('/procurement/orders', { method: 'POST', body: JSON.stringify(data) }),
+  cancelOrder: async (id: string) =>
+    request('/procurement/orders/' + id + '/cancel', { method: 'POST' }),
   getGoodsReceipts: async () => request('/procurement/goods-receipts'),
   createGoodsReceipt: async (data: any) =>
     request('/procurement/goods-receipts', { method: 'POST', body: JSON.stringify(data) }),
@@ -1440,6 +1508,10 @@ export const financeApi = {
   getTrialBalance: async () => request('/finance/trial-balance'),
   getApArSummary: async () => request('/finance/ap-ar-summary'),
   getAgingSummary: async () => request('/finance/ap-ar-summary'),
+  getReconciliation: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/finance/reconciliation' + (qs === '?' ? '' : qs));
+  },
 };
 
 // ==========================================
@@ -1512,8 +1584,36 @@ export const analyticsApi = {
   getDashboard: async () => request('/analytics/dashboard'),
   getMisPack: async () => request('/analytics/mis-pack'),
   getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
-  exportReport: async (data: { reportType: string; format?: string; async?: boolean }) =>
-    request('/analytics/export', { method: 'POST', body: JSON.stringify(data) }),
+  getBillingSummaryReport: async (params?: { from?: string; to?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/reports/billing-summary' + (qs === '?' ? '' : qs));
+  },
+  getInventorySummaryReport: async () => request('/analytics/reports/inventory-summary'),
+  getPharmacySummaryReport: async () => request('/analytics/reports/pharmacy-summary'),
+  getDiagnosticsSummaryReport: async () => request('/analytics/reports/diagnostics-summary'),
+  exportReport: async (data: { reportType: string; format?: string; async?: boolean }) => {
+    if (data.format === 'csv' && !data.async) {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      const res = await fetch(API_BASE + '/analytics/export', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+        body: JSON.stringify(data),
+      });
+      if (!res.ok) throw new ApiClientError('Failed to export report', 'EXPORT_ERROR', res.status);
+      const blob = await res.blob();
+      return { success: true, data: { blob, filename: `${data.reportType.toLowerCase()}-${Date.now()}.csv` } };
+    }
+    return request('/analytics/export', { method: 'POST', body: JSON.stringify(data) });
+  },
 };
 
 // ==========================================
