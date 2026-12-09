@@ -21,613 +21,1015 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   RefreshCw,
+  Printer,
+  SlidersHorizontal,
+  Play,
+  Trash2,
+  Plus,
+  Activity,
+  Package,
+  Building2,
 } from 'lucide-react';
 import { analyticsApi } from '@/lib/api';
 
+type AnalyticsTab =
+  | 'executive'
+  | 'financial'
+  | 'clinical'
+  | 'diagnostics'
+  | 'operations'
+  | 'forecasts'
+  | 'builder'
+  | 'schedules';
+
 export default function AnalyticsDashboardPage() {
-  const [activeTab, setActiveTab] = useState<'kpis' | 'mis' | 'trends' | 'reports'>('kpis');
-  const [kpiData, setKpiData] = useState<any>(null);
-  const [misData, setMisData] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>('executive');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
+  const [departmentId, setDepartmentId] = useState<string>('');
+  const [granularity, setGranularity] = useState<string>('daily');
+  const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
+
+  const [executive, setExecutive] = useState<any>(null);
+  const [financial, setFinancial] = useState<any>(null);
+  const [patientData, setPatientData] = useState<any>(null);
+  const [opdData, setOpdData] = useState<any>(null);
+  const [ipdData, setIpdData] = useState<any>(null);
+  const [clinicalQuality, setClinicalQuality] = useState<any>(null);
+  const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [specialized, setSpecialized] = useState<any>(null);
+  const [invProc, setInvProc] = useState<any>(null);
+  const [hrAssets, setHrAssets] = useState<any>(null);
   const [trends, setTrends] = useState<any[]>([]);
-  const [billingReport, setBillingReport] = useState<any>(null);
-  const [inventoryReport, setInventoryReport] = useState<any>(null);
-  const [pharmacyReport, setPharmacyReport] = useState<any>(null);
-  const [diagnosticsReport, setDiagnosticsReport] = useState<any>(null);
+  const [forecasts, setForecasts] = useState<any>(null);
+
+  // Custom Report Builder state
+  const [registry, setRegistry] = useState<Record<string, Array<{ key: string; label: string; type: string }>>>({});
+  const [savedReports, setSavedReports] = useState<any[]>([]);
+  const [builderCategory, setBuilderCategory] = useState<string>('BILLING');
+  const [builderFields, setBuilderFields] = useState<string[]>(['billNumber', 'billType', 'status', 'grossTotal', 'paidAmount']);
+  const [builderName, setBuilderName] = useState<string>('');
+  const [builderResult, setBuilderResult] = useState<any>(null);
+  const [builderError, setBuilderError] = useState<string | null>(null);
+  const [builderRunning, setBuilderRunning] = useState(false);
+
+  // Scheduled Reports state
+  const [schedules, setSchedules] = useState<any[]>([]);
+  const [schedName, setSchedName] = useState<string>('');
+  const [schedType, setSchedType] = useState<string>('EXECUTIVE_SUMMARY');
+  const [schedFreq, setSchedFreq] = useState<string>('WEEKLY');
+  const [schedFormat, setSchedFormat] = useState<string>('pdf');
+  const [schedEmail, setSchedEmail] = useState<string>('');
+  const [schedError, setSchedError] = useState<string | null>(null);
+  const [schedMessage, setSchedMessage] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Export State
+  // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [exportReportType, setExportReportType] = useState('MIS_PACK');
-  const [exportFormat, setExportFormat] = useState('json');
+  const [exportReportType, setExportReportType] = useState('EXECUTIVE_SUMMARY');
+  const [exportFormat, setExportFormat] = useState('pdf');
   const [exportAsync, setExportAsync] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      const filterParams = {
+        ...(fromDate ? { from: fromDate } : {}),
+        ...(toDate ? { to: toDate } : {}),
+        ...(departmentId ? { departmentId } : {}),
+      };
 
-      const [kpiRes, misRes, trendRes, billRepRes, invRepRes, pharmRepRes, diagRepRes] = await Promise.all([
-        analyticsApi.getKpis(),
-        analyticsApi.getMisPack(),
-        analyticsApi.getTrends(7),
-        analyticsApi.getBillingSummaryReport().catch(() => ({ data: null })),
-        analyticsApi.getInventorySummaryReport().catch(() => ({ data: null })),
-        analyticsApi.getPharmacySummaryReport().catch(() => ({ data: null })),
-        analyticsApi.getDiagnosticsSummaryReport().catch(() => ({ data: null })),
+      const [
+        execRes,
+        finRes,
+        patRes,
+        opdRes,
+        ipdRes,
+        cqRes,
+        diagRes,
+        specRes,
+        invRes,
+        hrRes,
+        trendRes,
+        fcRes,
+        regRes,
+        savedRes,
+        schedRes,
+      ] = await Promise.all([
+        analyticsApi.getExecutive(filterParams),
+        analyticsApi.getFinancial({ ...filterParams, granularity }).catch(() => ({ data: null })),
+        analyticsApi.getPatients(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getOpd(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getIpd(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getClinicalQuality(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getDiagnosticsDetailed(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getSpecializedDepartments(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getInventoryProcurement(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getHrAssets(filterParams).catch(() => ({ data: null })),
+        analyticsApi.getTrends(14).catch(() => ({ data: [] })),
+        analyticsApi.getForecasts(14, 7).catch(() => ({ data: null })),
+        analyticsApi.getCustomReportRegistry().catch(() => ({ data: {} })),
+        analyticsApi.listCustomReports().catch(() => ({ data: [] })),
+        analyticsApi.listSchedules().catch(() => ({ data: [] })),
       ]);
 
-      setKpiData(kpiRes.data);
-      setMisData(misRes.data);
+      setExecutive(execRes.data);
+      setFinancial(finRes.data);
+      setPatientData(patRes.data);
+      setOpdData(opdRes.data);
+      setIpdData(ipdRes.data);
+      setClinicalQuality(cqRes.data);
+      setDiagnostics(diagRes.data);
+      setSpecialized(specRes.data);
+      setInvProc(invRes.data);
+      setHrAssets(hrRes.data);
       setTrends(trendRes.data || []);
-      setBillingReport(billRepRes.data);
-      setInventoryReport(invRepRes.data);
-      setPharmacyReport(pharmRepRes.data);
-      setDiagnosticsReport(diagRepRes.data);
+      setForecasts(fcRes.data);
+      setRegistry(regRes.data || {});
+      setSavedReports(savedRes.data || []);
+      setSchedules(schedRes.data || []);
+      const deptActivity = execRes.data?.hospitalOverview?.departmentActivity || [];
+      setDepartments(deptActivity.map((d: any) => ({ id: d.departmentId, name: d.departmentName })));
     } catch (err: any) {
       setError(err.message || 'Failed to load hospital analytics');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fromDate, toDate, departmentId, granularity]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
+  const handleCategoryChange = (cat: string) => {
+    setBuilderCategory(cat);
+    const available = registry[cat] || [];
+    setBuilderFields(available.slice(0, 4).map((f) => f.key));
+    setBuilderResult(null);
+  };
+
+  const toggleBuilderField = (key: string) => {
+    setBuilderFields((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleRunAdhocReport = async () => {
+    try {
+      setBuilderRunning(true);
+      setBuilderError(null);
+      const res = await analyticsApi.runAdhocCustomReport({
+        category: builderCategory,
+        fields: builderFields,
+        filters: {
+          ...(fromDate ? { from: fromDate } : {}),
+          ...(toDate ? { to: toDate } : {}),
+          ...(departmentId ? { departmentId } : {}),
+        },
+        page: 1,
+        limit: 50,
+      });
+      setBuilderResult(res.data);
+    } catch (err: any) {
+      setBuilderError(err.message || 'Failed to run custom report');
+    } finally {
+      setBuilderRunning(false);
+    }
+  };
+
+  const handleSaveReport = async () => {
+    if (!builderName.trim()) {
+      setBuilderError('Enter a report name to save');
+      return;
+    }
+    try {
+      setBuilderError(null);
+      await analyticsApi.createCustomReport({
+        name: builderName.trim(),
+        category: builderCategory,
+        fields: builderFields,
+        filters: {
+          ...(fromDate ? { from: fromDate } : {}),
+          ...(toDate ? { to: toDate } : {}),
+        },
+        isShared: true,
+      });
+      setBuilderName('');
+      const savedRes = await analyticsApi.listCustomReports();
+      setSavedReports(savedRes.data || []);
+    } catch (err: any) {
+      setBuilderError(err.message || 'Failed to save custom report');
+    }
+  };
+
+  const handleRunSavedReport = async (id: string) => {
+    try {
+      setBuilderRunning(true);
+      setBuilderError(null);
+      const res = await analyticsApi.runSavedReport(id, { page: 1, limit: 50 });
+      setBuilderResult(res.data);
+    } catch (err: any) {
+      setBuilderError(err.message || 'Failed to execute saved report');
+    } finally {
+      setBuilderRunning(false);
+    }
+  };
+
+  const handleDeleteSavedReport = async (id: string) => {
+    try {
+      await analyticsApi.deleteCustomReport(id);
+      setSavedReports((prev) => prev.filter((r) => r.id !== id));
+    } catch (err: any) {
+      setBuilderError(err.message || 'Failed to delete saved report');
+    }
+  };
+
+  const handleCreateSchedule = async () => {
+    try {
+      setSchedError(null);
+      setSchedMessage(null);
+      if (!schedName.trim() || !schedEmail.trim()) {
+        setSchedError('Schedule name and authorized recipient email are required');
+        return;
+      }
+      await analyticsApi.createSchedule({
+        name: schedName.trim(),
+        reportType: schedType,
+        frequency: schedFreq,
+        format: schedFormat,
+        recipientEmails: [schedEmail.trim()],
+      });
+      setSchedName('');
+      setSchedEmail('');
+      setSchedMessage('Scheduled report created');
+      const res = await analyticsApi.listSchedules();
+      setSchedules(res.data || []);
+    } catch (err: any) {
+      setSchedError(err.message || 'Failed to create scheduled report');
+    }
+  };
+
+  const handleRunScheduleNow = async (id: string) => {
+    try {
+      setSchedError(null);
+      const res = await analyticsApi.runSchedule(id);
+      setSchedMessage(`Run ${res.data?.status} (Delivery: ${res.data?.deliveryStatus})`);
+      const listRes = await analyticsApi.listSchedules();
+      setSchedules(listRes.data || []);
+    } catch (err: any) {
+      setSchedError(err.message || 'Failed to run scheduled report');
+    }
+  };
+
   const handleExport = async () => {
     try {
       setExporting(true);
       setExportSuccess(null);
+      setExportError(null);
 
       const res = await analyticsApi.exportReport({
         reportType: exportReportType,
         format: exportFormat,
         async: exportAsync,
+        ...(fromDate ? { from: fromDate } : {}),
+        ...(toDate ? { to: toDate } : {}),
+        ...(departmentId ? { departmentId } : {}),
       });
 
       if (exportAsync) {
         setExportSuccess(`Report queued in background worker (Job ID: ${res.data?.id})`);
-      } else {
-        if (exportFormat === 'csv' && res.data?.blob) {
-          const url = URL.createObjectURL(res.data.blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = res.data.filename || `${exportReportType.toLowerCase()}.csv`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-        } else if (exportFormat === 'json' && res.data) {
-          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${exportReportType.toLowerCase()}-${Date.now()}.json`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(url);
-        }
-        setExportSuccess(`Export downloaded for ${exportReportType}`);
+      } else if (res.data?.blob) {
+        const url = URL.createObjectURL(res.data.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.data.filename || `${exportReportType.toLowerCase()}.${exportFormat}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setExportSuccess(`Exported ${exportReportType} (${exportFormat.toUpperCase()})`);
+      } else if (res.data) {
+        const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${exportReportType.toLowerCase()}-${Date.now()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        setExportSuccess(`Exported ${exportReportType} (JSON)`);
       }
-      setTimeout(() => {
-        setExportModalOpen(false);
-        setExportSuccess(null);
-      }, 2000);
     } catch (err: any) {
-      alert(`Export failed: ${err.message}`);
+      setExportError(err.message || 'Export failed');
     } finally {
       setExporting(false);
     }
   };
 
+  if (loading && !executive) {
+    return (
+      <div className="p-6 space-y-6">
+        <Skeleton className="h-10 w-64" />
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <Skeleton className="h-28" />
+          <Skeleton className="h-28" />
+          <Skeleton className="h-28" />
+          <Skeleton className="h-28" />
+        </div>
+        <Skeleton className="h-96" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="p-6">
+        <ErrorState message={error} onRetry={loadData} />
+      </div>
+    );
+  }
+
+  const hosp = executive?.hospitalOverview || {};
+  const finOv = executive?.financialOverview || {};
+  const opOv = executive?.operationalOverview || {};
+  const invOv = executive?.inventoryOverview || {};
+  const wfOv = executive?.workforceOverview || {};
+
   return (
-    <div className="space-y-6">
+    <div className="p-6 space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-text tracking-tight flex items-center gap-2">
-            <BarChart3 className="w-7 h-7 text-brand" />
-            Clinical & Operational Analytics
+          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+            <BarChart3 className="w-6 h-6 text-primary" />
+            Hospital Analytics, Reporting & Intelligence
           </h1>
-          <p className="text-text-muted text-sm mt-1">
-            Executive KPI scorecards, department utilization, and scheduled MIS reporting pack.
+          <p className="text-sm text-muted-foreground mt-1">
+            Verified hospital-wide operational, clinical, financial, diagnostic, inventory, and workforce intelligence.
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-2 ${loading ?'animate-spin' : ''}`} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => window.print()}>
+            <Printer className="w-4 h-4 mr-1.5" />
+            Print
+          </Button>
+          <Button variant="outline" size="sm" onClick={loadData}>
+            <RefreshCw className="w-4 h-4 mr-1.5" />
             Refresh
           </Button>
-          <Button
-            size="sm"
-            className="bg-brand hover:bg-brand-hover text-brand-foreground"
-            onClick={() => setExportModalOpen(true)}
-          >
-            <Download className="w-4 h-4 mr-2" />
-            Export MIS Pack
+          <Button size="sm" onClick={() => setExportModalOpen(true)}>
+            <Download className="w-4 h-4 mr-1.5" />
+            Export Report
           </Button>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex border-b border-border">
-        <button
-          onClick={() => setActiveTab('kpis')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${ activeTab ==='kpis'
-              ? 'border-brand text-brand font-semibold'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
-        >
-          <TrendingUp className="w-4 h-4" />
-          Executive KPI Scorecard
-        </button>
-        <button
-          onClick={() => setActiveTab('mis')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${ activeTab ==='mis'
-              ? 'border-brand text-brand font-semibold'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          Monthly MIS Pack
-        </button>
-        <button
-          onClick={() => setActiveTab('trends')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${ activeTab ==='trends'
-              ? 'border-brand text-brand font-semibold'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
-        >
-          <Calendar className="w-4 h-4" />
-          7-Day Operational Trends
-        </button>
-        <button
-          onClick={() => setActiveTab('reports')}
-          className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px flex items-center gap-2 ${ activeTab ==='reports'
-              ? 'border-brand text-brand font-semibold'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
-        >
-          <BarChart3 className="w-4 h-4" />
-          Operational &amp; Financial Reports
-        </button>
+      {/* Filters Bar */}
+      <div className="bg-card border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+        <div>
+          <label className="text-xs font-medium text-muted-foreground block mb-1">From Date</label>
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground block mb-1">To Date</label>
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground block mb-1">Department</label>
+          <select
+            value={departmentId}
+            onChange={(e) => setDepartmentId(e.target.value)}
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="">All Departments</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>{d.name}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground block mb-1">Revenue Granularity</label>
+          <Select
+            value={granularity}
+            onChange={(e: any) => setGranularity(e.target.value)}
+            options={[
+              { value: 'daily', label: 'Daily' },
+              { value: 'weekly', label: 'Weekly' },
+              { value: 'monthly', label: 'Monthly' },
+              { value: 'quarterly', label: 'Quarterly' },
+              { value: 'annual', label: 'Annual' },
+            ]}
+          />
+        </div>
       </div>
 
-      {loading ? (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-28 rounded-xl" />
-            ))}
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+        {[
+          { id: 'executive', label: 'Executive Overview' },
+          { id: 'financial', label: 'Financial & Billing' },
+          { id: 'clinical', label: 'Patient, OPD & IPD' },
+          { id: 'diagnostics', label: 'Clinical & Diagnostics' },
+          { id: 'operations', label: 'Inventory, Procurement & HR' },
+          { id: 'forecasts', label: 'Trends & Forecasts' },
+          { id: 'builder', label: 'Custom Report Builder' },
+          { id: 'schedules', label: 'Scheduled Reports' },
+        ].map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setActiveTab(t.id as AnalyticsTab)}
+            className={`px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+              activeTab === t.id
+                ? 'bg-primary text-primary-foreground'
+                : 'bg-muted/50 text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: EXECUTIVE OVERVIEW */}
+      {activeTab === 'executive' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
+                <span>Registered Patients</span>
+                <Users className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-2xl font-bold text-foreground mt-2">{hosp.totalRegisteredPatients ?? 0}</div>
+              <div className="text-xs text-muted-foreground mt-1">
+                New in period: {hosp.newPatientRegistrations ?? 0} ({hosp.newRegistrationsDeltaPercent ?? 0}% vs prior)
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
+                <span>IPD Census & Bed Occupancy</span>
+                <Bed className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-2xl font-bold text-foreground mt-2">
+                {hosp.currentAdmissions ?? 0} ({hosp.occupancyRatePercent ?? 0}%)
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">
+                {hosp.occupiedBeds ?? 0} / {hosp.totalBeds ?? 0} beds occupied | ALOS {opOv.averageLengthOfStayDays ?? 0}d
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
+                <span>Billed vs Collected Revenue</span>
+                <IndianRupee className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-2xl font-bold text-foreground mt-2">
+                ₹{(finOv.totalCollectedRevenue ?? 0).toLocaleString()}
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">
+                Billed: ₹{(finOv.totalBilledRevenue ?? 0).toLocaleString()} | Net: ₹{(finOv.netCollections ?? 0).toLocaleString()}
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
+                <span>Inventory Valuation</span>
+                <Package className="w-4 h-4 text-primary" />
+              </div>
+              <div className="text-2xl font-bold text-foreground mt-2">
+                ₹{(invOv.currentInventoryValuation ?? 0).toLocaleString()}
+              </div>
+              <div className="text-xs text-muted-foreground mt-1">
+                Low Stock: {invOv.lowStockItems ?? 0} | Expiring: {invOv.expiringBatches ?? 0}
+              </div>
+            </div>
           </div>
-          <Skeleton className="h-64 rounded-xl" />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-card border border-border rounded-xl p-5 space-y-3">
+              <h2 className="text-base font-semibold text-foreground">Operational & Workforce Snapshot</h2>
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div className="p-3 bg-muted/40 rounded-lg">
+                  <div className="text-xs text-muted-foreground">Appointments</div>
+                  <div className="font-semibold text-foreground">{hosp.appointmentsCount ?? 0}</div>
+                </div>
+                <div className="p-3 bg-muted/40 rounded-lg">
+                  <div className="text-xs text-muted-foreground">Completed Consultations</div>
+                  <div className="font-semibold text-foreground">{hosp.completedConsultations ?? 0}</div>
+                </div>
+                <div className="p-3 bg-muted/40 rounded-lg">
+                  <div className="text-xs text-muted-foreground">Avg Queue Wait</div>
+                  <div className="font-semibold text-foreground">
+                    {opOv.averageWaitingTimeMinutes !== null && opOv.averageWaitingTimeMinutes !== undefined
+                      ? `${opOv.averageWaitingTimeMinutes} min`
+                      : 'Insufficient timestamps'}
+                  </div>
+                </div>
+                <div className="p-3 bg-muted/40 rounded-lg">
+                  <div className="text-xs text-muted-foreground">Active Employees / Present</div>
+                  <div className="font-semibold text-foreground">
+                    {wfOv.activeEmployees ?? 0} / {wfOv.attendancePresentCount ?? 0}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-card border border-border rounded-xl p-5 space-y-3">
+              <h2 className="text-base font-semibold text-foreground">KPI Definitions & Integration Extension Points</h2>
+              <div className="space-y-1.5 text-xs text-muted-foreground">
+                {Object.entries(executive?.definitions || {}).map(([k, v]) => (
+                  <div key={k}>
+                    <span className="font-medium text-foreground">{k}:</span> {String(v)}
+                  </div>
+                ))}
+              </div>
+              <div className="pt-2 border-t border-border">
+                <div className="text-xs font-medium text-foreground mb-1">Parallel Stage 8 Extension Points (Deferred):</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(executive?.extensionPoints?.futureIntegrations || []).map((ep: any) => (
+                    <Badge key={ep.source} variant="outline">{ep.source}</Badge>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-      ) : error ? (
-        <ErrorState message={error} onRetry={loadData} />
-      ) : (
-        <>
-          {/* TAB 1: EXECUTIVE KPIS */}
-          {activeTab === 'kpis' && (
-            <div className="space-y-6">
-              {/* Metric Banner */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-                      Bed Occupancy Rate
-                    </span>
-                    <Bed className="w-5 h-5 text-brand" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-bold text-text tabular-nums">
-                      {kpiData?.clinical?.occupancyRatePercent}%
-                    </span>
-                    <span className="text-xs text-text-muted">
-                      ({kpiData?.clinical?.occupiedBeds} / {kpiData?.clinical?.totalBeds} Beds)
-                    </span>
-                  </div>
-                  <p className="text-xs text-stable mt-2 flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Optimal target range (75-85%)
-                  </p>
-                </div>
+      )}
 
-                <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-                      Avg Length of Stay (ALOS)
-                    </span>
-                    <Clock className="w-5 h-5 text-info" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-bold text-text tabular-nums">
-                      {kpiData?.clinical?.averageLengthOfStayDays}
-                    </span>
-                    <span className="text-xs text-text-muted">Days</span>
-                  </div>
-                  <p className="text-xs text-text-muted mt-2">Active Inpatient Census: {kpiData?.clinical?.activeCensus}</p>
-                </div>
+      {/* TAB 2: FINANCIAL & BILLING */}
+      {activeTab === 'financial' && financial && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="text-xs text-muted-foreground">Total Billed Revenue</div>
+              <div className="text-xl font-bold text-foreground mt-1">₹{financial.summary.billedRevenue.toLocaleString()}</div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="text-xs text-muted-foreground">Collected Revenue</div>
+              <div className="text-xl font-bold text-primary mt-1">₹{financial.summary.collectedRevenue.toLocaleString()}</div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="text-xs text-muted-foreground">Net Collections (Less Refunds)</div>
+              <div className="text-xl font-bold text-foreground mt-1">₹{financial.summary.netCollections.toLocaleString()}</div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-4">
+              <div className="text-xs text-muted-foreground">Outstanding Receivables</div>
+              <div className="text-xl font-bold text-destructive mt-1">₹{financial.summary.outstandingBalance.toLocaleString()}</div>
+            </div>
+          </div>
 
-                <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-                      Today Footfall (OPD / ER)
-                    </span>
-                    <Users className="w-5 h-5 text-warning" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-bold text-text tabular-nums">
-                      {kpiData?.clinical?.todayEncounters}
-                    </span>
-                    <span className="text-xs text-warning font-medium">
-                      ({kpiData?.clinical?.todayEmergencyVisits} ER Triage)
-                    </span>
-                  </div>
-                  <p className="text-xs text-text-muted mt-2">Patient consultations recorded today</p>
-                </div>
-
-                <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-                  <div className="flex justify-between items-start">
-                    <span className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-                      Total Billed & AR
-                    </span>
-                    <IndianRupee className="w-5 h-5 text-stable" />
-                  </div>
-                  <div className="mt-2 flex items-baseline gap-2">
-                    <span className="text-2xl font-bold text-text tabular-nums">
-                      ₹{kpiData?.financial?.totalBilled?.toLocaleString()}
-                    </span>
-                  </div>
-                  <p className="text-xs text-text-muted mt-2">
-                    Collected: ₹{kpiData?.financial?.totalCollected?.toLocaleString()} | AR: ₹{kpiData?.financial?.outstandingAr?.toLocaleString()}
-                  </p>
-                </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Receivables Ageing Analysis</h3>
+              <div className="grid grid-cols-2 gap-3 text-sm">
+                <div className="p-3 bg-muted/40 rounded-lg">0–30 Days: <strong>₹{financial.ageing.current_0_30.toLocaleString()}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">31–60 Days: <strong>₹{financial.ageing.days_31_60.toLocaleString()}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">61–90 Days: <strong>₹{financial.ageing.days_61_90.toLocaleString()}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">90+ Days: <strong>₹{financial.ageing.over_90.toLocaleString()}</strong></div>
               </div>
+              <div className="mt-4 text-xs text-muted-foreground">
+                Discounts: ₹{financial.summary.totalDiscounts.toLocaleString()} | Refunds: ₹{financial.summary.totalRefunded.toLocaleString()} | Credit Notes: {financial.summary.creditNoteCount} (₹{financial.summary.creditNoteTotal.toLocaleString()}) | Advances: ₹{financial.summary.advancePaymentsTotal.toLocaleString()}
+              </div>
+            </div>
 
-              {/* Quality & Safety Scorecard */}
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
-                <h3 className="font-semibold text-text text-base">Clinical Quality & Safety Metrics</h3>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="p-4 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted uppercase font-semibold">Hospital Mortality Rate</span>
-                    <p className="text-xl font-bold text-text mt-1 tabular-nums">{kpiData?.clinical?.mortalityRatePercent}%</p>
-                    <p className="text-xs text-stable mt-1">Zero unreviewed sentinel events</p>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Collections by Payment Method & GL</h3>
+              <div className="space-y-2 text-sm">
+                {Object.entries(financial.byPaymentMethod || {}).map(([method, amt]) => (
+                  <div key={method} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground">{method}</span>
+                    <span className="font-medium text-foreground">₹{Number(amt).toLocaleString()}</span>
                   </div>
+                ))}
+                {Object.keys(financial.byPaymentMethod || {}).length === 0 && (
+                  <div className="text-xs text-muted-foreground">No payment collections in selected range.</div>
+                )}
+              </div>
+              <div className="mt-4 pt-3 border-t border-border text-xs text-muted-foreground">
+                GL Posted Revenue: ₹{financial.generalLedger.postedRevenue.toLocaleString()} | GL Posted Expense: ₹{financial.generalLedger.postedExpense.toLocaleString()}
+                {financial.generalLedger.note && <div className="mt-1 text-destructive">{financial.generalLedger.note}</div>}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
-                  <div className="p-4 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted uppercase font-semibold">Hospital Acquired Infection</span>
-                    <p className="text-xl font-bold text-text mt-1 tabular-nums">{kpiData?.clinical?.infectionRatePercent}%</p>
-                    <p className="text-xs text-text-muted mt-1">Well below CDC 1.5% threshold</p>
-                  </div>
+      {/* TAB 3: PATIENT, OPD & IPD */}
+      {activeTab === 'clinical' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-card border border-border rounded-xl p-5 space-y-2">
+            <h3 className="text-base font-semibold text-foreground">Patient Analytics</h3>
+            <div className="text-sm space-y-1 text-muted-foreground">
+              <div>Total Patients: <strong className="text-foreground">{patientData?.totalPatients ?? 0}</strong></div>
+              <div>Returning Patients: <strong className="text-foreground">{patientData?.returningPatients ?? 0}</strong></div>
+              <div>Follow-up Completion: <strong className="text-foreground">{patientData?.followUpCompletionRatePercent ?? 0}%</strong></div>
+              <div>Avg Wait Time: <strong className="text-foreground">{patientData?.averageWaitingTimeMinutes ?? 'N/A'} min</strong></div>
+            </div>
+          </div>
 
-                  <div className="p-4 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted uppercase font-semibold">Revenue Collection Ratio</span>
-                    <p className="text-xl font-bold text-text mt-1 tabular-nums">{kpiData?.financial?.collectionRatioPercent}%</p>
-                    <p className="text-xs text-text-muted mt-1">Cashier and insurance receipts reconciled</p>
-                  </div>
-                </div>
+          <div className="bg-card border border-border rounded-xl p-5 space-y-2">
+            <h3 className="text-base font-semibold text-foreground">OPD Analytics</h3>
+            <div className="text-sm space-y-1 text-muted-foreground">
+              <div>OPD Visits: <strong className="text-foreground">{opdData?.totalOpdVisits ?? 0}</strong></div>
+              <div>Appointment Utilization: <strong className="text-foreground">{opdData?.appointmentUtilizationPercent ?? 0}%</strong></div>
+              <div>Cancellation Rate: <strong className="text-foreground">{opdData?.cancellationRatePercent ?? 0}%</strong></div>
+              <div>No-Show Rate: <strong className="text-foreground">{opdData?.noShowRatePercent ?? 0}%</strong></div>
+              <div>Walk-in vs Scheduled: <strong className="text-foreground">{opdData?.walkInVisits ?? 0} / {opdData?.scheduledVisits ?? 0}</strong></div>
+              <div>Avg Consult Duration: <strong className="text-foreground">{opdData?.averageConsultationDurationMinutes ?? 'N/A'} min</strong></div>
+            </div>
+          </div>
+
+          <div className="bg-card border border-border rounded-xl p-5 space-y-2">
+            <h3 className="text-base font-semibold text-foreground">IPD & Bed Analytics</h3>
+            <div className="text-sm space-y-1 text-muted-foreground">
+              <div>Current Admissions: <strong className="text-foreground">{ipdData?.currentAdmissions ?? 0}</strong></div>
+              <div>Bed Occupancy: <strong className="text-foreground">{ipdData?.bedOccupancyPercent ?? 0}%</strong></div>
+              <div>ICU Occupancy: <strong className="text-foreground">{ipdData?.icuOccupancyPercent ?? 0}%</strong></div>
+              <div>ALOS: <strong className="text-foreground">{ipdData?.averageLengthOfStayDays ?? 0} days</strong></div>
+              <div>30d Readmission Rate: <strong className="text-foreground">{ipdData?.readmissionRatePercent ?? 0}%</strong></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: CLINICAL & DIAGNOSTICS */}
+      {activeTab === 'diagnostics' && (
+        <div className="space-y-6">
+          {clinicalQuality && (
+            <div className="bg-card border border-border rounded-xl p-5">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-primary" />
+                  Clinical & Quality Operational Indicators
+                </h3>
+                <Badge variant="outline">{clinicalQuality.clinicalDisclaimer}</Badge>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                <div className="p-3 bg-muted/40 rounded-lg">Encounters: <strong>{clinicalQuality.encounterVolume}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">Emergency: <strong>{clinicalQuality.emergencyWorkload}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">OT Surgeries: <strong>{clinicalQuality.surgeryVolume}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">Discharge Summaries: <strong>{clinicalQuality.dischargeSummaryCompletionPercent}%</strong></div>
               </div>
             </div>
           )}
 
-          {/* TAB 2: MONTHLY MIS PACK */}
-          {activeTab === 'mis' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Departmental Utilization */}
-                <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-                  <div className="p-4 border-b border-border flex justify-between items-center bg-surface-subtle">
-                    <h3 className="font-semibold text-text text-sm">Department Volume & Utilization</h3>
-                    <Badge variant="neutral">{misData?.departments?.length || 0} Departments</Badge>
-                  </div>
-                  <table className="w-full text-left text-sm text-text-muted">
-                    <thead className="bg-surface-subtle/50 border-b border-border text-xs font-semibold text-text-muted uppercase">
-                      <tr>
-                        <th className="px-4 py-2.5">Department</th>
-                        <th className="px-4 py-2.5 text-right">Patients</th>
-                        <th className="px-4 py-2.5 text-right">Revenue (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {misData?.departments?.map((dept: any, idx: number) => (
-                        <tr key={idx} className="hover:bg-surface-subtle/50">
-                          <td className="px-4 py-2.5 font-medium text-text">{dept.department}</td>
-                          <td className="px-4 py-2.5 text-right tabular-nums">{dept.patientCount}</td>
-                          <td className="px-4 py-2.5 text-right font-medium text-text tabular-nums">
-                            ₹{dept.revenue.toLocaleString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-card border border-border rounded-xl p-5 space-y-2 text-sm">
+              <h3 className="text-base font-semibold text-foreground">Laboratory & Radiology</h3>
+              <div>Lab Ordered Tests: <strong>{diagnostics?.laboratory?.totalOrderedTests ?? 0}</strong> | Rejected: <strong>{diagnostics?.laboratory?.rejectedSamples ?? 0}</strong></div>
+              <div>Lab Avg TAT: <strong>{diagnostics?.laboratory?.averageTurnaroundMinutes ?? 0} min</strong> | QC Pass/Fail: <strong>{diagnostics?.laboratory?.qcPassCount ?? 0}/{diagnostics?.laboratory?.qcFailCount ?? 0}</strong></div>
+              <div>Radiology Studies: <strong>{diagnostics?.radiology?.totalStudies ?? 0}</strong> | Verified: <strong>{diagnostics?.radiology?.verifiedStudies ?? 0}</strong> | Amendments: <strong>{diagnostics?.radiology?.amendmentCount ?? 0}</strong></div>
+            </div>
 
-                {/* Top Prescribed Medications */}
-                <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-                  <div className="p-4 border-b border-border flex justify-between items-center bg-surface-subtle">
-                    <h3 className="font-semibold text-text text-sm">Top 5 Prescribed Medications</h3>
-                    <Badge variant="neutral">Pharmacy FEFO</Badge>
-                  </div>
-                  <table className="w-full text-left text-sm text-text-muted">
-                    <thead className="bg-surface-subtle/50 border-b border-border text-xs font-semibold text-text-muted uppercase">
-                      <tr>
-                        <th className="px-4 py-2.5">Drug Name</th>
-                        <th className="px-4 py-2.5">Category</th>
-                        <th className="px-4 py-2.5 text-right">Units Dispensed</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {misData?.topMedications?.map((m: any, idx: number) => (
-                        <tr key={idx} className="hover:bg-surface-subtle/50">
-                          <td className="px-4 py-2.5 font-medium text-text">{m.name}</td>
-                          <td className="px-4 py-2.5 text-text-muted text-xs">{m.category}</td>
-                          <td className="px-4 py-2.5 text-right font-semibold text-brand tabular-nums">{m.count}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+            <div className="bg-card border border-border rounded-xl p-5 space-y-2 text-sm">
+              <h3 className="text-base font-semibold text-foreground">Blood Bank, CSSD, Dialysis & Physio</h3>
+              <div>Blood Components: <strong>{specialized?.bloodBank?.totalComponents ?? 0}</strong> | Issues: <strong>{specialized?.bloodBank?.issuesCount ?? 0}</strong> | Quarantined: <strong>{specialized?.bloodBank?.quarantinedComponents ?? 0}</strong></div>
+              <div>CSSD Cycles: <strong>{specialized?.cssd?.totalCycles ?? 0}</strong> | Passed/Released: <strong>{specialized?.cssd?.passedOrReleasedCycles ?? 0}</strong> | Failed: <strong>{specialized?.cssd?.failedCycles ?? 0}</strong></div>
+              <div>Dialysis Sessions: <strong>{specialized?.dialysis?.totalSessions ?? 0}</strong> (Completed: {specialized?.dialysis?.completed ?? 0})</div>
+              <div>Physiotherapy Plans: <strong>{specialized?.physiotherapy?.activeOrTotalPlans ?? 0}</strong> (Sessions Completed: {specialized?.physiotherapy?.completedSessions ?? 0})</div>
+            </div>
+          </div>
+        </div>
+      )}
 
-              {/* Turnaround Time Benchmarks */}
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
-                <h3 className="font-semibold text-text text-sm">Operational Turnaround Benchmarks (TAT)</h3>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                  <div className="p-3 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted">Avg OPD Wait Time</span>
-                    <p className="text-lg font-bold text-text mt-1 tabular-nums">
-                      {misData?.hospitalTurnaround?.averageOpdWaitMinutes} mins
-                    </p>
+      {/* TAB 5: INVENTORY, PROCUREMENT, HR & ASSETS */}
+      {activeTab === 'operations' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-card border border-border rounded-xl p-5 space-y-2 text-sm">
+            <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
+              <Package className="w-4 h-4 text-primary" />
+              Inventory & Procurement
+            </h3>
+            <div>Cost Valuation: <strong>₹{(invProc?.inventory?.totalCostValuation ?? 0).toLocaleString()}</strong></div>
+            <div>Low Stock Items: <strong>{invProc?.inventory?.lowStockCount ?? 0}</strong> | Near Expiry: <strong>{invProc?.inventory?.nearExpiryBatches ?? 0}</strong> | Expired: <strong>{invProc?.inventory?.expiredBatches ?? 0}</strong></div>
+            <div>Purchase Requests: <strong>{invProc?.procurement?.purchaseRequestsTotal ?? 0}</strong> | POs: <strong>{invProc?.procurement?.purchaseOrdersTotal ?? 0}</strong></div>
+            <div>Actual Receipt Expenditure: <strong>₹{(invProc?.procurement?.actualReceiptExpenditure ?? 0).toLocaleString()}</strong></div>
+          </div>
+
+          <div className="bg-card border border-border rounded-xl p-5 space-y-2 text-sm">
+            <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-primary" />
+              HR, Payroll & Biomedical Assets
+            </h3>
+            <div>Employees: <strong>{hrAssets?.hr?.activeEmployees ?? 0}</strong> active / {hrAssets?.hr?.totalEmployees ?? 0} total</div>
+            <div>Overtime Hours: <strong>{hrAssets?.hr?.totalOvertimeHours ?? 0} hrs</strong></div>
+            <div>
+              Payroll Net Expenditure:{' '}
+              <strong>
+                {hrAssets?.hr?.payroll?.restricted
+                  ? 'Restricted (requires HR/Finance permission)'
+                  : `₹${(hrAssets?.hr?.payroll?.totalNetSalary ?? 0).toLocaleString()}`}
+              </strong>
+            </div>
+            <div>Assets: <strong>{hrAssets?.assets?.totalAssets ?? 0}</strong> | Acquisition Value: <strong>₹{(hrAssets?.assets?.totalAcquisitionValue ?? 0).toLocaleString()}</strong></div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: TRENDS & FORECASTS */}
+      {activeTab === 'forecasts' && (
+        <div className="space-y-6">
+          <div className="bg-card border border-border rounded-xl p-5">
+            <h3 className="text-base font-semibold text-foreground mb-3 flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-primary" />
+              14-Day Historical Volume & Revenue Trend
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="text-xs text-muted-foreground border-b border-border">
+                  <tr>
+                    <th className="py-2 pr-4">Date</th>
+                    <th className="py-2 pr-4">Encounters</th>
+                    <th className="py-2 pr-4">Billed (₹)</th>
+                    <th className="py-2">Collected (₹)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trends.map((t) => (
+                    <tr key={t.date} className="border-b border-border/40">
+                      <td className="py-2 pr-4">{t.date}</td>
+                      <td className="py-2 pr-4">{t.encounters}</td>
+                      <td className="py-2 pr-4">₹{Number(t.billed).toLocaleString()}</td>
+                      <td className="py-2">₹{Number(t.collected).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {forecasts && (
+            <div className="bg-card border border-border rounded-xl p-5 space-y-2">
+              <h3 className="text-base font-semibold text-foreground">Operational Volume Forecast (Estimate Only)</h3>
+              <p className="text-xs text-muted-foreground">{forecasts.method} — {forecasts.limitations}</p>
+              <div className="grid grid-cols-2 md:grid-cols-7 gap-2 pt-2">
+                {(forecasts.forecasts || []).map((f: any) => (
+                  <div key={f.date} className="p-2.5 rounded-lg bg-muted/40 text-xs">
+                    <div className="font-medium text-foreground">{f.date}</div>
+                    <div className="text-muted-foreground">Est. Enc: {f.estimatedEncounters}</div>
+                    <div className="text-muted-foreground">Est. Adm: {f.estimatedAdmissions}</div>
                   </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted">ER Triage Assessment</span>
-                    <p className="text-lg font-bold text-text mt-1 tabular-nums">
-                      {misData?.hospitalTurnaround?.averageErTriageMinutes} mins
-                    </p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted">Bed Turnaround (Clean)</span>
-                    <p className="text-lg font-bold text-text mt-1 tabular-nums">
-                      {misData?.hospitalTurnaround?.bedTurnaroundMinutes} mins
-                    </p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg border border-border">
-                    <span className="text-xs text-text-muted">Pharmacy Dispense TAT</span>
-                    <p className="text-lg font-bold text-text mt-1 tabular-nums">
-                      {misData?.hospitalTurnaround?.pharmacyDispenseMinutes} mins
-                    </p>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
           )}
+        </div>
+      )}
 
-          {/* TAB 3: 7-DAY OPERATIONAL TRENDS */}
-          {activeTab === 'trends' && (
-            <div className="bg-surface border border-border rounded-xl shadow-sm p-5 space-y-4">
-              <h3 className="font-semibold text-text text-sm">7-Day Daily Volume & Revenue Breakdown</h3>
+      {/* TAB 7: CUSTOM REPORT BUILDER */}
+      {activeTab === 'builder' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-card border border-border rounded-xl p-5 space-y-4">
+            <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
+              <SlidersHorizontal className="w-4 h-4 text-primary" />
+              Allowlisted Report Builder
+            </h3>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1">Category</label>
+              <select
+                value={builderCategory}
+                onChange={(e) => handleCategoryChange(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              >
+                {Object.keys(registry).map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1">Permitted Fields</label>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto border border-border rounded-lg p-2">
+                {(registry[builderCategory] || []).map((f) => (
+                  <label key={f.key} className="flex items-center gap-2 text-sm text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={builderFields.includes(f.key)}
+                      onChange={() => toggleBuilderField(f.key)}
+                    />
+                    <span>{f.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" onClick={handleRunAdhocReport} disabled={builderRunning || builderFields.length === 0}>
+                <Play className="w-4 h-4 mr-1" />
+                Run Query
+              </Button>
+            </div>
+            <div className="pt-3 border-t border-border space-y-2">
+              <input
+                type="text"
+                placeholder="Save report as..."
+                value={builderName}
+                onChange={(e) => setBuilderName(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              />
+              <Button variant="outline" size="sm" onClick={handleSaveReport}>
+                <Plus className="w-4 h-4 mr-1" />
+                Save Definition
+              </Button>
+            </div>
+            {builderError && <div className="text-xs text-destructive">{builderError}</div>}
+
+            {savedReports.length > 0 && (
+              <div className="pt-3 border-t border-border space-y-2">
+                <div className="text-xs font-semibold text-foreground">Saved Reports</div>
+                {savedReports.map((sr) => (
+                  <div key={sr.id} className="flex items-center justify-between text-xs bg-muted/40 p-2 rounded-lg">
+                    <button onClick={() => handleRunSavedReport(sr.id)} className="text-left font-medium text-primary hover:underline">
+                      {sr.name} ({sr.category})
+                    </button>
+                    <button onClick={() => handleDeleteSavedReport(sr.id)} className="text-destructive">
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-2 bg-card border border-border rounded-xl p-5">
+            <h3 className="text-base font-semibold text-foreground mb-3">Report Results</h3>
+            {!builderResult ? (
+              <div className="text-sm text-muted-foreground">Select allowlisted fields and click Run Query to inspect results.</div>
+            ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm text-text-muted">
-                  <thead className="bg-surface-subtle border-b border-border text-xs font-semibold text-text-muted uppercase">
+                <div className="text-xs text-muted-foreground mb-2">
+                  Showing {builderResult.rows?.length || 0} of {builderResult.pagination?.totalCount || 0} records
+                </div>
+                <table className="w-full text-sm text-left">
+                  <thead className="text-xs text-muted-foreground border-b border-border">
                     <tr>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3 text-right">OPD Visits</th>
-                      <th className="px-4 py-3 text-right">ER Admissions</th>
-                      <th className="px-4 py-3 text-right">IPD Admissions</th>
-                      <th className="px-4 py-3 text-right">Daily Revenue (₹)</th>
+                      {(builderResult.columns || []).map((c: any) => (
+                        <th key={c.key} className="py-2 pr-4">{c.label}</th>
+                      ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border">
-                    {trends.map((t: any, idx: number) => (
-                      <tr key={idx} className="hover:bg-surface-subtle/50">
-                        <td className="px-4 py-3 font-medium text-text">{t.date}</td>
-                        <td className="px-4 py-3 text-right tabular-nums">{t.opdVisits}</td>
-                        <td className="px-4 py-3 text-right tabular-nums text-warning font-medium">{t.erAdmissions}</td>
-                        <td className="px-4 py-3 text-right tabular-nums text-info font-medium">{t.inpatientAdmissions}</td>
-                        <td className="px-4 py-3 text-right font-bold text-text tabular-nums">
-                          ₹{t.revenue.toLocaleString()}
-                        </td>
+                  <tbody>
+                    {(builderResult.rows || []).map((r: any, idx: number) => (
+                      <tr key={idx} className="border-b border-border/40">
+                        {(builderResult.columns || []).map((c: any) => (
+                          <td key={c.key} className="py-2 pr-4">{String(r[c.key] ?? '')}</td>
+                        ))}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: SCHEDULED REPORTS */}
+      {activeTab === 'schedules' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-card border border-border rounded-xl p-5 space-y-3">
+            <h3 className="text-base font-semibold text-foreground">Create Scheduled Report</h3>
+            <input
+              type="text"
+              placeholder="Schedule name"
+              value={schedName}
+              onChange={(e) => setSchedName(e.target.value)}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+            />
+            <select
+              value={schedType}
+              onChange={(e) => setSchedType(e.target.value)}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+            >
+              <option value="EXECUTIVE_SUMMARY">Executive Summary</option>
+              <option value="BILLING_SUMMARY">Billing Summary</option>
+              <option value="PATIENT_ANALYTICS">Patient Analytics</option>
+              <option value="OPD_ANALYTICS">OPD Analytics</option>
+              <option value="IPD_ANALYTICS">IPD Analytics</option>
+              <option value="INVENTORY_SUMMARY">Inventory Summary</option>
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={schedFreq}
+                onChange={(e) => setSchedFreq(e.target.value)}
+                className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              >
+                <option value="DAILY">DAILY</option>
+                <option value="WEEKLY">WEEKLY</option>
+                <option value="MONTHLY">MONTHLY</option>
+              </select>
+              <select
+                value={schedFormat}
+                onChange={(e) => setSchedFormat(e.target.value)}
+                className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+              >
+                <option value="pdf">PDF</option>
+                <option value="xlsx">XLSX</option>
+                <option value="csv">CSV</option>
+                <option value="json">JSON</option>
+              </select>
             </div>
-          )}
+            <input
+              type="email"
+              placeholder="Authorized tenant user email"
+              value={schedEmail}
+              onChange={(e) => setSchedEmail(e.target.value)}
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+            />
+            <Button size="sm" onClick={handleCreateSchedule}>Create Schedule</Button>
+            {schedError && <div className="text-xs text-destructive">{schedError}</div>}
+            {schedMessage && <div className="text-xs text-primary">{schedMessage}</div>}
+          </div>
 
-          {/* TAB 4: OPERATIONAL & FINANCIAL REPORTS */}
-          {activeTab === 'reports' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="font-semibold text-text text-sm">Billing &amp; Financial Summary</h3>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Total Billed</span>
-                    <p className="text-base font-bold text-text mt-1">₹{(billingReport?.totalBilled || 0).toLocaleString()}</p>
+          <div className="lg:col-span-2 bg-card border border-border rounded-xl p-5 space-y-3">
+            <h3 className="text-base font-semibold text-foreground">Active Schedules & Execution History</h3>
+            {schedules.length === 0 ? (
+              <div className="text-sm text-muted-foreground">No scheduled reports configured yet.</div>
+            ) : (
+              <div className="space-y-3">
+                {schedules.map((s) => (
+                  <div key={s.id} className="border border-border rounded-lg p-3 flex items-center justify-between">
+                    <div>
+                      <div className="font-medium text-foreground text-sm">{s.name}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {s.reportType} • {s.frequency} • {s.format.toUpperCase()} • Recipients: {(s.recipientEmails || []).join(', ')}
+                      </div>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => handleRunScheduleNow(s.id)}>
+                      <Play className="w-3.5 h-3.5 mr-1" />
+                      Run Now
+                    </Button>
                   </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Net Collections</span>
-                    <p className="text-base font-bold text-stable mt-1">₹{(billingReport?.netCollections || 0).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Total Refunds</span>
-                    <p className="text-base font-bold text-critical mt-1">₹{(billingReport?.totalRefunded || 0).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Outstanding AR</span>
-                    <p className="text-base font-bold text-warning mt-1">₹{(billingReport?.totalOutstanding || 0).toLocaleString()}</p>
-                  </div>
-                </div>
+                ))}
               </div>
-
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="font-semibold text-text text-sm">Inventory Valuation &amp; Alerts</h3>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Active SKUs / Units</span>
-                    <p className="text-base font-bold text-text mt-1">{inventoryReport?.totalSkus || 0} / {inventoryReport?.totalUnits || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Cost Valuation</span>
-                    <p className="text-base font-bold text-info mt-1">₹{(inventoryReport?.totalCostValue || 0).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Low Stock Items</span>
-                    <p className="text-base font-bold text-warning mt-1">{inventoryReport?.lowStockCount || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Near Expiry / Expired</span>
-                    <p className="text-base font-bold text-critical mt-1">{inventoryReport?.nearExpiryCount || 0} / {inventoryReport?.expiredCount || 0}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="font-semibold text-text text-sm">Pharmacy Dispensing Report</h3>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Total Dispensings</span>
-                    <p className="text-base font-bold text-text mt-1">{pharmacyReport?.totalDispensings || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Dispensed Value</span>
-                    <p className="text-base font-bold text-stable mt-1">₹{(pharmacyReport?.totalDispensedValue || 0).toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Returned / Partial</span>
-                    <p className="text-base font-bold text-warning mt-1">{pharmacyReport?.returnedOrPartialCount || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Controlled Rx</span>
-                    <p className="text-base font-bold text-text mt-1">{pharmacyReport?.controlledSubstanceDispensings || 0}</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
-                <h3 className="font-semibold text-text text-sm">Diagnostics Volume (Lab &amp; Radiology)</h3>
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Lab Samples / Verified</span>
-                    <p className="text-base font-bold text-text mt-1">
-                      {diagnosticsReport?.laboratory?.totalSamples || 0} / {diagnosticsReport?.laboratory?.verifiedReports || 0}
-                    </p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Pending Critical Alerts</span>
-                    <p className="text-base font-bold text-critical mt-1">{diagnosticsReport?.laboratory?.pendingCriticalAlerts || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Radiology Studies</span>
-                    <p className="text-base font-bold text-text mt-1">{diagnosticsReport?.radiology?.totalStudies || 0}</p>
-                  </div>
-                  <div className="p-3 bg-surface-subtle rounded-lg">
-                    <span className="text-text-muted">Verified Radiology</span>
-                    <p className="text-base font-bold text-stable mt-1">{diagnosticsReport?.radiology?.verifiedStudies || 0}</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </>
+            )}
+          </div>
+        </div>
       )}
 
       {/* EXPORT MODAL */}
       {exportModalOpen && (
-        <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl border border-border max-w-md w-full p-6 space-y-5">
-            <div className="flex justify-between items-center">
-              <h3 className="text-lg font-bold text-text flex items-center gap-2">
-                <Download className="w-5 h-5 text-brand" />
-                Export Hospital MIS Report
-              </h3>
-              <button
-                onClick={() => setExportModalOpen(false)}
-                className="text-text-muted hover:text-text-muted"
+        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-lg font-semibold text-foreground">Export Authorized Report</h3>
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1">Report Type</label>
+              <select
+                value={exportReportType}
+                onChange={(e) => setExportReportType(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
               >
-                x
-              </button>
+                <option value="EXECUTIVE_SUMMARY">Executive Summary</option>
+                <option value="MIS_PACK">MIS Pack</option>
+                <option value="FINANCIAL_SUMMARY">Financial Summary</option>
+                <option value="PATIENT_ANALYTICS">Patient Analytics</option>
+                <option value="OPD_ANALYTICS">OPD Analytics</option>
+                <option value="IPD_ANALYTICS">IPD Analytics</option>
+                <option value="CLINICAL_QUALITY">Clinical Quality</option>
+                <option value="DIAGNOSTICS_SUMMARY">Diagnostics Summary</option>
+                <option value="INVENTORY_SUMMARY">Inventory Summary</option>
+                <option value="PHARMACY_SUMMARY">Pharmacy Summary</option>
+                <option value="HR_ASSETS_SUMMARY">HR & Assets Summary</option>
+              </select>
             </div>
-
-            {exportSuccess && (
-              <div className="p-3 bg-stable-bg border border-stable-border text-stable-text text-sm rounded-lg flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                {exportSuccess}
-              </div>
-            )}
-
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-text uppercase">Report Scope</label>
-                <Select
-                  value={exportReportType}
-                  onChange={(e) => setExportReportType(e.target.value)}
-                  className="w-full mt-1 px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
-                >
-                  <option value="MIS_PACK">Comprehensive Monthly MIS Pack</option>
-                  <option value="CENSUS_REPORT">Hospital Inpatient Census &amp; BOR</option>
-                  <option value="FINANCIAL_SUMMARY">Revenue &amp; Accounts Receivable</option>
-                  <option value="CLINICAL_QUALITY">Clinical Quality &amp; Safety Metrics</option>
-                  <option value="INVENTORY_SUMMARY">Inventory Valuation &amp; Stock Summary</option>
-                  <option value="PHARMACY_SUMMARY">Pharmacy Dispensing Summary</option>
-                </Select>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-text uppercase">File Format</label>
-                <div className="grid grid-cols-2 gap-3 mt-1">
-                  <button
-                    type="button"
-                    onClick={() => setExportFormat('json')}
-                    className={`px-3 py-2 border rounded-lg text-sm font-medium text-center ${ exportFormat ==='json'
-                        ? 'border-brand bg-surface-subtle text-brand'
-                        : 'border-border text-text'
-                    }`}
-                  >
-                    JSON Pack
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExportFormat('csv')}
-                    className={`px-3 py-2 border rounded-lg text-sm font-medium text-center ${ exportFormat ==='csv'
-                        ? 'border-brand bg-surface-subtle text-brand'
-                        : 'border-border text-text'
-                    }`}
-                  >
-                    CSV Spreadsheet
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="asyncWorker"
-                  checked={exportAsync}
-                  onChange={(e) => setExportAsync(e.target.checked)}
-                  className="rounded border-border text-brand focus:ring-brand"
-                />
-                <label htmlFor="asyncWorker" className="text-xs text-text-muted">
-                  Process asynchronously via BullMQ background worker queue
-                </label>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-3 pt-3 border-t border-border">
-              <Button variant="outline" size="sm" onClick={() => setExportModalOpen(false)}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                className="bg-brand hover:bg-brand-hover text-brand-foreground"
-                onClick={handleExport}
-                disabled={exporting}
+            <div>
+              <label className="text-xs font-medium text-muted-foreground block mb-1">Format</label>
+              <select
+                value={exportFormat}
+                onChange={(e) => setExportFormat(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
               >
-                {exporting ? 'Exporting...' : 'Generate & Download'}
+                <option value="pdf">PDF (Branded A4 Report)</option>
+                <option value="xlsx">Excel (XLSX)</option>
+                <option value="csv">CSV</option>
+                <option value="json">JSON</option>
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-foreground">
+              <input
+                type="checkbox"
+                checked={exportAsync}
+                onChange={(e) => setExportAsync(e.target.checked)}
+              />
+              <span>Queue in background worker</span>
+            </label>
+            {exportError && <div className="text-xs text-destructive">{exportError}</div>}
+            {exportSuccess && <div className="text-xs text-primary">{exportSuccess}</div>}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" size="sm" onClick={() => setExportModalOpen(false)}>Close</Button>
+              <Button size="sm" onClick={handleExport} disabled={exporting}>
+                {exporting ? 'Exporting...' : 'Download / Export'}
               </Button>
             </div>
           </div>

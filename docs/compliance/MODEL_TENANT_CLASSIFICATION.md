@@ -57,3 +57,4 @@ All remaining models in `schema.prisma` carry a direct `tenantId` column and are
 - **Pharmacy, Inventory & Procurement:** `ProductCategory`, `GenericMedicine`, `Unit`, `Supplier`, `Product`, `InventoryLocation`, `InventoryBatch`, `InventoryLedger`, `GoodsReceipt`, `PharmacyDispensing`, `PurchaseRequest`, `PurchaseOrder`.
 - **Billing, Insurance, Finance, HR & Assets:** `ChargeMaster`, `Bill`, `Payment`, `Refund`, `Tariff`, `InsuranceProvider`, `Tpa`, `Claim`, `Employee`, `PayrollPeriod`, `ChartOfAccount`, `Journal`, `Asset`, `MaintenanceTask`.
 - **Audit, Security & DPDP Privacy Compliance:** `AuditLog`, `SecurityEvent`, `SecurityIncident`, `IncidentNotification`, `PrivacyNotice`, `DataProcessingPurpose`, `DataPrincipalRequest`, `DataExportJob`, `DataRetentionPolicy`, `RetentionExecutionLog`, `DataProcessingAgreement`.
+- **Analytics & Reporting:** `SavedReport`, `ScheduledReport`, `ScheduledReportRun`.
