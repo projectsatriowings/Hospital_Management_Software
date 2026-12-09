@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
@@ -511,7 +512,7 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
 
     if (overlappingCount >= 1 + maxOverbooking) {
       throw AppError.badRequest(
-        `Time slot is completely full (maximum overbooking limit of \${maxOverbooking} exceeded)`
+        `Time slot is completely full (maximum overbooking limit of ${maxOverbooking} exceeded)`
       );
     }
 
@@ -623,59 +624,75 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
     });
 
     if (!appointment) throw AppError.notFound('Appointment not found');
+    if (appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED') {
+      throw AppError.badRequest(`Cannot check in an appointment with status ${appointment.status}`);
+    }
+    if (appointment.status === 'ARRIVED') {
+      throw AppError.conflict('Patient is already checked in for this appointment');
+    }
+
+    const existingForAppt = await req.prismaTenant.queue.findFirst({
+      where: { appointmentId: appointment.id },
+      select: { id: true },
+    });
+    if (existingForAppt) {
+      throw AppError.conflict('Queue token already issued for this appointment');
+    }
 
     const today = new Date();
     today.setUTCHours(0, 0, 0, 0);
-
-    // Compute next token number for this doctor and branch today
-    const existingQueue = await req.prismaTenant.queue.findMany({
-      where: {
-        branchId: appointment.branchId,
-        doctorId: appointment.doctorId,
-        queueDate: today,
-      },
-      select: { queueNumber: true },
-    });
-
-    const existingTokens = new Set(existingQueue.map((q: any) => q.queueNumber));
     const tokenPrefix = await getTokenPrefix(req);
-    let nextNum = 1;
-    let tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
-    while (existingTokens.has(tokenNumber)) {
-      nextNum++;
-      tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
-    }
 
-    // Create Queue entry
-    const queueEntry = await req.prismaTenant.queue.create({
-      data: {
-        tenantId: req.tenantId!,
-        branchId: appointment.branchId,
-        departmentId: appointment.departmentId,
-        doctorId: appointment.doctorId,
-        patientId: appointment.patientId,
-        appointmentId: appointment.id,
-        queueNumber: tokenNumber,
-        queueDate: today,
-        priority: 'REGULAR',
-        status: 'WAITING',
-        checkInTime: new Date(),
-      },
-      include: {
-        patient: true,
-        doctor: { include: { user: true } },
-      },
-    });
+    const queueEntry = await req.prismaTenant.$transaction(async (tx: any) => {
+      // Compute next token number for this doctor and branch today
+      const existingQueue = await tx.queue.findMany({
+        where: {
+          branchId: appointment.branchId,
+          doctorId: appointment.doctorId,
+          queueDate: today,
+        },
+        select: { queueNumber: true },
+      });
 
-    // Update appointment status to ARRIVED
-    await req.prismaTenant.appointment.update({
-      where: { id: appointment.id },
-      data: { status: 'ARRIVED' },
+      const existingTokens = new Set(existingQueue.map((q: any) => q.queueNumber));
+      let nextNum = 1;
+      let tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+      while (existingTokens.has(tokenNumber)) {
+        nextNum++;
+        tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+      }
+
+      const created = await tx.queue.create({
+        data: {
+          tenantId: req.tenantId!,
+          branchId: appointment.branchId,
+          departmentId: appointment.departmentId,
+          doctorId: appointment.doctorId,
+          patientId: appointment.patientId,
+          appointmentId: appointment.id,
+          queueNumber: tokenNumber,
+          queueDate: today,
+          priority: 'REGULAR',
+          status: 'WAITING',
+          checkInTime: new Date(),
+        },
+        include: {
+          patient: true,
+          doctor: { include: { user: true } },
+        },
+      });
+
+      await tx.appointment.update({
+        where: { id: appointment.id },
+        data: { status: 'ARRIVED' },
+      });
+
+      return created;
     });
 
     res.status(200).json({
       success: true,
-      message: `Patient checked in with token ${tokenNumber}`,
+      message: `Patient checked in with token ${queueEntry.queueNumber}`,
       data: queueEntry,
     });
   } catch (error) {
@@ -758,19 +775,47 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
   }
 });
 
+export function normalizeQueueDate(dateStr?: string): Date {
+  if (!dateStr || dateStr === 'undefined' || dateStr.trim() === '') {
+    const now = new Date();
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  }
+  const ymdMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]) - 1;
+    const day = Number(ymdMatch[3]);
+    const utcDate = new Date(Date.UTC(year, month, day));
+    if (
+      utcDate.getUTCFullYear() !== year ||
+      utcDate.getUTCMonth() !== month ||
+      utcDate.getUTCDate() !== day
+    ) {
+      throw AppError.badRequest('Invalid queue date');
+    }
+    return utcDate;
+  }
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) {
+    throw AppError.badRequest('Invalid date format. Expected YYYY-MM-DD');
+  }
+  return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
+}
+
 // GET /api/v1/scheduling/queue
 router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res, next) => {
   try {
     const { branchId, doctorId, status, date } = req.query as Record<string, string>;
-    const targetDate = date ? new Date(date) : new Date();
-    targetDate.setUTCHours(0, 0, 0, 0);
+    const startOfDay = normalizeQueueDate(date);
+    const endOfDay = new Date(startOfDay);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
     const where: any = {
-      queueDate: targetDate,
+      queueDate: { gte: startOfDay, lte: endOfDay },
     };
-    if (branchId) where.branchId = branchId;
-    if (doctorId) where.doctorId = doctorId;
-    if (status) where.status = status;
+    if (branchId && branchId !== 'undefined') where.branchId = branchId;
+    if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
+    if (status && status !== 'undefined') where.status = status;
 
     const queueItems = await req.prismaTenant.queue.findMany({
       where,
@@ -795,6 +840,29 @@ router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res
 router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), async (req, res, next) => {
   try {
     const { status } = UpdateQueueStatusSchema.parse(req.body);
+
+    const existing = await req.prismaTenant.queue.findFirst({
+      where: { id: req.params.id },
+    });
+    if (!existing) throw AppError.notFound('Queue entry not found');
+
+    const ALLOWED_QUEUE_TRANSITIONS: Record<string, string[]> = {
+      WAITING: ['CALLED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
+      CALLED: ['IN_CONSULTATION', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
+      IN_CONSULTATION: ['COMPLETED', 'CANCELLED'],
+      COMPLETED: [],
+      CANCELLED: [],
+      NO_SHOW: [],
+    };
+
+    if (
+      existing.status !== status &&
+      !ALLOWED_QUEUE_TRANSITIONS[existing.status]?.includes(status)
+    ) {
+      throw AppError.badRequest(
+        `Invalid queue status transition from ${existing.status} to ${status}`
+      );
+    }
 
     const updateData: any = { status };
     const now = new Date();

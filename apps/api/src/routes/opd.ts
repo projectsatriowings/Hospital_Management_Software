@@ -8,6 +8,18 @@ import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/mo
 const router = Router();
 const chargeCapturePort = new StandaloneChargeCapturePort();
 
+async function assertOpenEncounter(req: any, encounterId: string) {
+  const enc = await req.prismaTenant.encounter.findFirst({ where: { id: encounterId } });
+  if (!enc) throw AppError.notFound('Encounter not found');
+  if (enc.status === 'COMPLETED' || enc.status === 'CANCELLED') {
+    throw AppError.badRequest(
+      `Encounter is already ${enc.status} and cannot be modified`,
+      'ENCOUNTER_CLOSED'
+    );
+  }
+  return enc;
+}
+
 const StartEncounterSchema = z.object({
   patientId: z.string().min(1),
   doctorId: z.string().optional(),
@@ -405,7 +417,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
     const patientBanner = {
       patientId: p.id,
       mrn: p.mrn,
-      name: `\${p.firstName} \${p.lastName}`,
+      name: `${p.firstName} ${p.lastName}`,
       age,
       gender: p.gender,
       bloodGroup: p.bloodGroup || 'Unknown',
@@ -429,6 +441,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 router.post('/encounters/:id/vitals', requirePermission('opd.consultation.create'), async (req, res, next) => {
   try {
     const data = RecordVitalsSchema.parse(req.body);
+    await assertOpenEncounter(req, req.params.id);
 
     let bmi: number | undefined;
     if (data.height && data.weight && data.height > 0) {
@@ -465,6 +478,7 @@ router.post('/encounters/:id/vitals', requirePermission('opd.consultation.create
 router.post('/encounters/:id/soap', requirePermission('opd.consultation.create'), async (req, res, next) => {
   try {
     const data = RecordSoapSchema.parse(req.body);
+    await assertOpenEncounter(req, req.params.id);
 
     // Upsert ClinicalHistory
     const clinicalHistory = await req.prismaTenant.clinicalHistory.upsert({
@@ -527,6 +541,7 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
 router.post('/encounters/:id/diagnoses', requirePermission('opd.consultation.create'), async (req, res, next) => {
   try {
     const data = AddDiagnosisSchema.parse(req.body);
+    await assertOpenEncounter(req, req.params.id);
 
     const diagnosis = await req.prismaTenant.encounterDiagnosis.create({
       data: {
@@ -619,6 +634,12 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+      throw AppError.badRequest(
+        `Encounter is already ${encounter.status} and cannot be modified`,
+        'ENCOUNTER_CLOSED'
+      );
+    }
 
     // Run Drug-Allergy Interaction Check
     const conflicts = checkDrugAllergies(validatedData.items, encounter.patient.allergies);
@@ -841,16 +862,35 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+      throw AppError.badRequest(
+        `Encounter is already ${encounter.status} and cannot be closed again`,
+        'ENCOUNTER_ALREADY_CLOSED'
+      );
+    }
 
     const now = new Date();
 
-    // 1. Update encounter status to COMPLETED
-    const closedEncounter = await req.prismaTenant.encounter.update({
-      where: { id: encounter.id },
+    // 1. Atomically transition encounter to COMPLETED so concurrent close calls cannot duplicate charges
+    const closeClaim = await req.prismaTenant.encounter.updateMany({
+      where: {
+        id: encounter.id,
+        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      },
       data: {
         status: 'COMPLETED',
         endTime: now,
       },
+    });
+    if (closeClaim.count === 0) {
+      throw AppError.badRequest(
+        'Encounter is already COMPLETED or CANCELLED and cannot be closed again',
+        'ENCOUNTER_ALREADY_CLOSED'
+      );
+    }
+
+    const closedEncounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: encounter.id },
     });
 
     // 2. Complete appointment & queue if linked
@@ -874,7 +914,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       chargeCode: 'CONSULT-OPD',
       description: `Outpatient Consultation - Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
       quantity: 1,
-      unitPrice: 50.0,
+      unitPrice: 150.0,
       sourceModule: 'opd',
       sourceReferenceId: encounter.id,
     });
@@ -940,13 +980,13 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           department: encounter.department.name,
         },
         doctor: {
-          name: `Dr. \${encounter.doctor.user.firstName} \${encounter.doctor.user.lastName}`,
+          name: `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
           specialization: encounter.doctor.specialization,
           licenseNumber: encounter.doctor.licenseNumber,
         },
         patient: {
           mrn: encounter.patient.mrn,
-          name: `\${encounter.patient.firstName} \${encounter.patient.lastName}`,
+          name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
           gender: encounter.patient.gender,
           mobile: encounter.patient.mobile,
           bloodGroup: encounter.patient.bloodGroup,
@@ -1022,6 +1062,66 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         certificates: encounter.certificates || [],
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const CreateFollowUpSchema = z.object({
+  followUpDate: z.string().min(1),
+  reason: z.string().optional(),
+  instructions: z.string().optional(),
+});
+
+// POST /api/v1/opd/encounters/:id/follow-ups
+router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.create'), async (req, res, next) => {
+  try {
+    const data = CreateFollowUpSchema.parse(req.body);
+    const encounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: req.params.id },
+    });
+    if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const followUp = await req.prismaTenant.followUp.create({
+      data: {
+        encounterId: encounter.id,
+        patientId: encounter.patientId,
+        doctorId: encounter.doctorId,
+        followUpDate: new Date(data.followUpDate),
+        reason: data.reason,
+        instructions: data.instructions,
+        status: 'SCHEDULED',
+      },
+    });
+
+    res.status(201).json({ success: true, data: followUp });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/opd/follow-ups
+router.get('/follow-ups', requirePermission('opd.consultation.read'), async (req, res, next) => {
+  try {
+    const { patientId, doctorId } = req.query as Record<string, string>;
+    if (patientId) await assertTenantOwnership(req.tenantId!, { patientId });
+    if (doctorId) await assertTenantOwnership(req.tenantId!, { doctorId });
+
+    const where: any = {};
+    if (patientId) where.patientId = patientId;
+    if (doctorId) where.doctorId = doctorId;
+
+    const followUps = await req.prismaTenant.followUp.findMany({
+      where,
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+      },
+      orderBy: { followUpDate: 'asc' },
+      take: 100,
+    });
+
+    res.json({ success: true, data: followUps });
   } catch (error) {
     next(error);
   }

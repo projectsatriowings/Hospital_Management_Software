@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
+import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
@@ -220,7 +221,31 @@ const CreatePatientSchema = PatientBaseFieldsSchema.superRefine((val, ctx) => {
   }
 });
 
-const UpdatePatientSchema = PatientBaseFieldsSchema.partial();
+const EmergencyContactItemSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: personNameSchema('Emergency contact name'),
+  relationship: freeTextSchema(2, 50, 'Emergency contact relation'),
+  phone: indianMobileSchema('Emergency contact mobile'),
+});
+
+const PatientIdentifierItemSchema = z.object({
+  id: z.string().min(1).optional(),
+  type: freeTextSchema(2, 50, 'Identifier type'),
+  value: freeTextSchema(2, 100, 'Identifier value'),
+  issuedBy: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v ? sanitizeText(v) : undefined)),
+});
+
+const UpdatePatientSchema = PatientBaseFieldsSchema.partial().extend({
+  status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+  emergencyContacts: z.array(EmergencyContactItemSchema).optional(),
+  removeEmergencyContactIds: z.array(z.string().min(1)).optional(),
+  identifiers: z.array(PatientIdentifierItemSchema).optional(),
+  removeIdentifierIds: z.array(z.string().min(1)).optional(),
+});
 
 const CreateAllergySchema = z.object({
   allergen: z.string().min(1, 'Allergen name is required'),
@@ -541,56 +566,79 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
       req.prismaTenant.patient.findFirst({ where: { id: targetPatientId } }),
     ]);
 
-    if (!source) throw AppError.notFound(`Source patient "\${sourcePatientId}" not found`);
-    if (!target) throw AppError.notFound(`Target patient "\${targetPatientId}" not found`);
+    if (!source) throw AppError.notFound(`Source patient "${sourcePatientId}" not found`);
+    if (!target) throw AppError.notFound(`Target patient "${targetPatientId}" not found`);
     if (source.mergedIntoPatientId) throw AppError.badRequest('Source patient is already merged');
+    if (target.mergedIntoPatientId) throw AppError.badRequest('Target patient is already merged into another record');
 
-    // Move clinical records to target
-    await req.prismaTenant.encounter.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
+    const updatedSource = await req.prismaTenant.$transaction(async (tx: any) => {
+      await tx.encounter.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.appointment.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.prescription.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.admission.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientAllergy.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientAlert.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientDocument.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.queue.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.followUp.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
+      await tx.patientConsent.updateMany({
+        where: { patientId: source.id },
+        data: { patientId: target.id },
+      });
 
-    await req.prismaTenant.appointment.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    await req.prismaTenant.patientAllergy.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    await req.prismaTenant.patientAlert.updateMany({
-      where: { patientId: source.id },
-      data: { patientId: target.id },
-    });
-
-    // Mark source patient merged
-    const updatedSource = await req.prismaTenant.patient.update({
-      where: { id: source.id },
-      data: {
-        mergedIntoPatientId: target.id,
-        mergedAt: new Date(),
-        status: 'MERGED',
-      },
-    });
-
-    // Create Audit Log
-    await req.prismaTenant.auditLog.create({
-      data: {
-        userId: req.user?.userId,
-        action: 'PATIENT_MERGE',
-        entity: 'Patient',
-        entityId: target.id,
-        after: {
-          sourcePatientId: source.id,
-          sourceMrn: source.mrn,
-          targetPatientId: target.id,
-          targetMrn: target.mrn,
-          reason,
+      const merged = await tx.patient.update({
+        where: { id: source.id },
+        data: {
+          mergedIntoPatientId: target.id,
+          mergedAt: new Date(),
+          status: 'MERGED',
         },
-      },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: req.user?.userId,
+          action: 'PATIENT_MERGE',
+          entity: 'Patient',
+          entityId: target.id,
+          after: {
+            sourcePatientId: source.id,
+            sourceMrn: source.mrn,
+            targetPatientId: target.id,
+            targetMrn: target.mrn,
+            reason,
+          },
+        },
+      });
+
+      return merged;
     });
 
     res.json({
@@ -648,7 +696,7 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
     });
 
     if (!patient) {
-      throw AppError.notFound(`Patient "\${req.params.id}" not found`);
+      throw AppError.notFound(`Patient "${req.params.id}" not found`);
     }
 
     res.json({
@@ -667,15 +715,23 @@ router.put('/:id', requirePermission('patients.update'), async (req, res, next) 
 
     const existing = await req.prismaTenant.patient.findFirst({
       where: { id: req.params.id },
+      include: {
+        emergencyContacts: true,
+        identifiers: true,
+      },
     });
-    if (!existing) throw AppError.notFound(`Patient "\${req.params.id}" not found`);
+    if (!existing) throw AppError.notFound(`Patient "${req.params.id}" not found`);
 
     const {
       emergencyContact,
       emergencyContactName,
       emergencyContactPhone,
       emergencyRelationship,
+      emergencyContacts,
+      removeEmergencyContactIds,
       nationalId,
+      identifiers,
+      removeIdentifierIds,
       age,
       hasKnownAllergies,
       allergyDetails,
@@ -684,18 +740,238 @@ router.put('/:id', requirePermission('patients.update'), async (req, res, next) 
       ...fields
     } = validatedData;
 
-    const updated = await (req.prismaTenant.patient as any).update({
-      where: { id: req.params.id },
-      data: {
-        ...fields,
-        dateOfBirth: fields.dateOfBirth ? new Date(fields.dateOfBirth) : undefined,
-        ...(aadhaarNumber ? { aadhaarNumber: maskAadhaar(aadhaarNumber) } : {}),
-      },
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      // 1. Remove specified emergency contacts (after verifying patient/tenant ownership)
+      if (removeEmergencyContactIds && removeEmergencyContactIds.length > 0) {
+        for (const contactId of removeEmergencyContactIds) {
+          const ownedContact = await tx.emergencyContact.findFirst({
+            where: { id: contactId, patientId: existing.id },
+          });
+          if (!ownedContact) {
+            throw AppError.notFound(`Emergency contact "${contactId}" not found for this patient`);
+          }
+          await tx.emergencyContact.delete({ where: { id: contactId } });
+        }
+      }
+
+      // 2. Remove specified identifiers (after verifying patient/tenant ownership)
+      if (removeIdentifierIds && removeIdentifierIds.length > 0) {
+        for (const identId of removeIdentifierIds) {
+          const ownedIdent = await tx.patientIdentifier.findFirst({
+            where: { id: identId, patientId: existing.id },
+          });
+          if (!ownedIdent) {
+            throw AppError.notFound(`Patient identifier "${identId}" not found for this patient`);
+          }
+          await tx.patientIdentifier.delete({ where: { id: identId } });
+        }
+      }
+
+      // 3. Add/update emergency contacts only when explicitly provided
+      const contactItems =
+        emergencyContacts !== undefined
+          ? emergencyContacts
+          : emergencyContact
+          ? [emergencyContact]
+          : emergencyContactName || emergencyContactPhone
+          ? [
+              {
+                name: sanitizeText(emergencyContactName || ''),
+                phone: normalizeIndianMobile(emergencyContactPhone || ''),
+                relationship: sanitizeText(emergencyRelationship || 'FAMILY'),
+              },
+            ]
+          : undefined;
+
+      if (contactItems !== undefined) {
+        const seenContactKeys = new Set<string>();
+        for (const item of contactItems) {
+          const cleanName = sanitizeText(item.name);
+          const cleanPhone = normalizeIndianMobile(item.phone);
+          const cleanRel = sanitizeText(item.relationship);
+          const contactKey = `${cleanName.toLowerCase()}::${cleanPhone}`;
+
+          if (seenContactKeys.has(contactKey)) {
+            throw AppError.conflict(
+              `Duplicate emergency contact "${cleanName}" (${cleanPhone}) in request`,
+              'DUPLICATE_EMERGENCY_CONTACT'
+            );
+          }
+          seenContactKeys.add(contactKey);
+
+          if ((item as any).id) {
+            const contactId = (item as any).id as string;
+            const ownedContact = await tx.emergencyContact.findFirst({
+              where: { id: contactId, patientId: existing.id },
+            });
+            if (!ownedContact) {
+              throw AppError.notFound(`Emergency contact "${contactId}" not found for this patient`);
+            }
+            const dupContact = await tx.emergencyContact.findFirst({
+              where: {
+                patientId: existing.id,
+                phone: cleanPhone,
+                name: { equals: cleanName, mode: 'insensitive' },
+                id: { not: contactId },
+              },
+            });
+            if (dupContact) {
+              throw AppError.conflict(
+                `Emergency contact "${cleanName}" (${cleanPhone}) already exists for this patient`,
+                'DUPLICATE_EMERGENCY_CONTACT'
+              );
+            }
+            await tx.emergencyContact.update({
+              where: { id: contactId },
+              data: { name: cleanName, relationship: cleanRel, phone: cleanPhone },
+            });
+          } else {
+            const dupContact = await tx.emergencyContact.findFirst({
+              where: {
+                patientId: existing.id,
+                phone: cleanPhone,
+                name: { equals: cleanName, mode: 'insensitive' },
+              },
+            });
+            if (dupContact) {
+              throw AppError.conflict(
+                `Emergency contact "${cleanName}" (${cleanPhone}) already exists for this patient`,
+                'DUPLICATE_EMERGENCY_CONTACT'
+              );
+            }
+            await tx.emergencyContact.create({
+              data: {
+                patientId: existing.id,
+                name: cleanName,
+                relationship: cleanRel,
+                phone: cleanPhone,
+              },
+            });
+          }
+        }
+      }
+
+      // 4. Add/update patient identifiers only when explicitly provided
+      const identifierItems =
+        identifiers !== undefined ? identifiers : nationalId ? [nationalId] : undefined;
+
+      if (identifierItems !== undefined) {
+        const seenIdentKeys = new Set<string>();
+        for (const item of identifierItems) {
+          const cleanType = sanitizeText(item.type);
+          const cleanValue = sanitizeText(item.value);
+          const cleanIssuedBy = item.issuedBy ? sanitizeText(item.issuedBy) : null;
+          const identKey = `${cleanType.toLowerCase()}::${cleanValue.toLowerCase()}`;
+
+          if (seenIdentKeys.has(identKey)) {
+            throw AppError.conflict(
+              `Duplicate identifier "${cleanType}: ${cleanValue}" in request`,
+              'DUPLICATE_IDENTIFIER'
+            );
+          }
+          seenIdentKeys.add(identKey);
+
+          if ((item as any).id) {
+            const identId = (item as any).id as string;
+            const ownedIdent = await tx.patientIdentifier.findFirst({
+              where: { id: identId, patientId: existing.id },
+            });
+            if (!ownedIdent) {
+              throw AppError.notFound(`Patient identifier "${identId}" not found for this patient`);
+            }
+            const dupIdent = await tx.patientIdentifier.findFirst({
+              where: {
+                type: cleanType,
+                value: cleanValue,
+                id: { not: identId },
+              },
+            });
+            if (dupIdent) {
+              throw AppError.conflict(
+                `Identifier "${cleanType}: ${cleanValue}" is already assigned`,
+                'DUPLICATE_IDENTIFIER'
+              );
+            }
+            await tx.patientIdentifier.update({
+              where: { id: identId },
+              data: { type: cleanType, value: cleanValue, issuedBy: cleanIssuedBy },
+            });
+          } else {
+            const dupIdent = await tx.patientIdentifier.findFirst({
+              where: { type: cleanType, value: cleanValue },
+            });
+            if (dupIdent) {
+              throw AppError.conflict(
+                `Identifier "${cleanType}: ${cleanValue}" is already assigned`,
+                'DUPLICATE_IDENTIFIER'
+              );
+            }
+            await tx.patientIdentifier.create({
+              data: {
+                patientId: existing.id,
+                type: cleanType,
+                value: cleanValue,
+                issuedBy: cleanIssuedBy,
+              },
+            });
+          }
+        }
+      }
+
+      // 5. Update parent patient record
+      const updatedPatient = await tx.patient.update({
+        where: { id: existing.id },
+        data: {
+          ...fields,
+          dateOfBirth: fields.dateOfBirth ? new Date(fields.dateOfBirth) : undefined,
+          ...(aadhaarNumber ? { aadhaarNumber: maskAadhaar(aadhaarNumber) } : {}),
+        },
+        include: {
+          emergencyContacts: true,
+          identifiers: true,
+          allergies: true,
+          alerts: true,
+        },
+      });
+
+      // 6. Preserve audit logging
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'PATIENT_UPDATE',
+          entity: 'Patient',
+          entityId: existing.id,
+          before: {
+            firstName: existing.firstName,
+            lastName: existing.lastName,
+            mobile: existing.mobile,
+            status: existing.status,
+            emergencyContactsCount: existing.emergencyContacts?.length || 0,
+            identifiersCount: existing.identifiers?.length || 0,
+          },
+          after: {
+            firstName: updatedPatient.firstName,
+            lastName: updatedPatient.lastName,
+            mobile: updatedPatient.mobile,
+            status: updatedPatient.status,
+            emergencyContactsCount: updatedPatient.emergencyContacts?.length || 0,
+            identifiersCount: updatedPatient.identifiers?.length || 0,
+          },
+        },
+      });
+
+      return updatedPatient;
     });
 
     res.json({
       success: true,
-      data: updated,
+      data: {
+        ...updated,
+        emergencyContactName: updated.emergencyContacts?.[0]?.name,
+        emergencyContactPhone: updated.emergencyContacts?.[0]?.phone,
+        emergencyRelationship: updated.emergencyContacts?.[0]?.relationship,
+      },
     });
   } catch (error) {
     next(error);
@@ -905,7 +1181,7 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
         type: 'ENCOUNTER',
         id: e.id,
         date: e.startTime,
-        title: `\${e.type} Consultation with Dr. \${e.doctor.user.firstName} \${e.doctor.user.lastName}`,
+        title: `${e.type} Consultation with Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}`,
         status: e.status,
         details: {
           diagnoses: e.diagnoses.map((d: any) => d.description),
@@ -917,7 +1193,7 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
         type: 'APPOINTMENT',
         id: a.id,
         date: a.appointmentDate,
-        title: `Appointment with Dr. \${a.doctor.user.firstName} \${a.doctor.user.lastName} (\${a.department.name})`,
+        title: `Appointment with Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName} (${a.department.name})`,
         status: a.status,
         details: {
           reason: a.reason,

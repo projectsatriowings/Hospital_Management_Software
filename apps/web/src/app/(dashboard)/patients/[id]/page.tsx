@@ -38,8 +38,24 @@ import {
   UploadCloud,
   File,
   X,
+  BedDouble,
+  Pill,
+  Search,
+  ShieldCheck,
 } from 'lucide-react';
-import { patientsApi, opdApi, schedulingApi } from '@/lib/api';
+import { patientsApi, opdApi, schedulingApi, ipdApi } from '@/lib/api';
+import {
+  BLOOD_GROUPS,
+  calculateAgeFromDob,
+  validatePersonName,
+  validateIndianMobile,
+  validateEmail,
+  validatePinCode,
+  validateDob,
+  validateFreeText,
+  restrictDigits,
+  restrictPersonName,
+} from '@/lib/validation';
 
 let toastSeq = 0;
 
@@ -54,11 +70,15 @@ export default function PatientDetailPage({
 
   const [patient, setPatient] = useState<any>(null);
   const [timeline, setTimeline] = useState<any[]>([]);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [admissions, setAdmissions] = useState<any[]>([]);
+  const [admissionsError, setAdmissionsError] = useState<string | null>(null);
+  const [admissionsErrorKind, setAdmissionsErrorKind] = useState<'forbidden' | 'error' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Active tab
-  const [activeTab, setActiveTab] = useState('encounters');
+  const [activeTab, setActiveTab] = useState('overview');
 
   // Modals state
   const [isAddAllergyOpen, setIsAddAllergyOpen] = useState(false);
@@ -118,18 +138,60 @@ export default function PatientDetailPage({
 
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editFieldErrors, setEditFieldErrors] = useState<Record<string, string | null>>({});
+  const [editEmergencyContacts, setEditEmergencyContacts] = useState<
+    Array<{ id?: string; name: string; relationship: string; phone: string }>
+  >([]);
+  const [removeEmergencyContactIds, setRemoveEmergencyContactIds] = useState<string[]>([]);
+  const [editIdentifiers, setEditIdentifiers] = useState<
+    Array<{ id?: string; type: string; value: string; issuedBy: string }>
+  >([]);
+  const [removeIdentifierIds, setRemoveIdentifierIds] = useState<string[]>([]);
   const [editForm, setEditForm] = useState({
     firstName: '',
     lastName: '',
     gender: 'MALE',
     dateOfBirth: '',
     bloodGroup: '',
+    maritalStatus: '',
+    preferredLanguage: '',
     mobile: '',
+    alternatePhone: '',
     email: '',
+    address: '',
+    city: '',
+    state: '',
+    postalCode: '',
+    abhaNumber: '',
+    abhaAddress: '',
+    insuranceProvider: '',
+    insurancePolicyNumber: '',
+    status: 'ACTIVE',
   });
 
   const openEditPatient = () => {
     if (!patient) return;
+    setEditError(null);
+    setEditFieldErrors({});
+    setEditEmergencyContacts(
+      (patient.emergencyContacts || []).map((ec: any) => ({
+        id: ec.id,
+        name: ec.name || '',
+        relationship: ec.relationship || 'SPOUSE',
+        phone: ec.phone || '',
+      }))
+    );
+    setRemoveEmergencyContactIds([]);
+    setEditIdentifiers(
+      (patient.identifiers || []).map((ident: any) => ({
+        id: ident.id,
+        type: ident.type || '',
+        value: ident.value || '',
+        issuedBy: ident.issuedBy || '',
+      }))
+    );
+    setRemoveIdentifierIds([]);
     setEditForm({
       firstName: patient.firstName || '',
       lastName: patient.lastName || '',
@@ -138,14 +200,103 @@ export default function PatientDetailPage({
         ? new Date(patient.dateOfBirth).toISOString().slice(0, 10)
         : '',
       bloodGroup: patient.bloodGroup || '',
+      maritalStatus: patient.maritalStatus || '',
+      preferredLanguage: patient.preferredLanguage || '',
       mobile: patient.mobile || '',
+      alternatePhone: patient.alternatePhone || '',
       email: patient.email || '',
+      address: patient.address || '',
+      city: patient.city || '',
+      state: patient.state || '',
+      postalCode: patient.postalCode || '',
+      abhaNumber: patient.abhaNumber || '',
+      abhaAddress: patient.abhaAddress || '',
+      insuranceProvider: patient.insuranceProvider || '',
+      insurancePolicyNumber: patient.insurancePolicyNumber || '',
+      status: patient.status || 'ACTIVE',
     });
     setIsEditOpen(true);
   };
 
   const handleSaveEditPatient = async () => {
     if (!patient) return;
+    setEditError(null);
+    const errs: Record<string, string | null> = {
+      firstName: validatePersonName(editForm.firstName, 'First name'),
+      lastName: validatePersonName(editForm.lastName, 'Last name'),
+      dateOfBirth: validateDob(editForm.dateOfBirth, true),
+      mobile: validateIndianMobile(editForm.mobile, 'Mobile number'),
+      alternatePhone: editForm.alternatePhone.trim()
+        ? validateIndianMobile(editForm.alternatePhone, 'Alternate phone')
+        : null,
+      email: validateEmail(editForm.email, false, 'Email'),
+      address: validateFreeText(editForm.address, {
+        min: 10,
+        max: 300,
+        required: true,
+        label: 'Street address',
+      }),
+      city: validateFreeText(editForm.city, {
+        min: 2,
+        max: 80,
+        required: true,
+        label: 'City',
+      }),
+      postalCode: validatePinCode(editForm.postalCode, true),
+      abhaNumber:
+        editForm.abhaNumber.trim() && !/^\d{14}$/.test(editForm.abhaNumber.replace(/[-\s]/g, ''))
+          ? 'ABHA number must be 14 digits'
+          : null,
+      insurancePolicyNumber:
+        editForm.insuranceProvider.trim() && editForm.insurancePolicyNumber.trim().length < 3
+          ? 'Policy number is required when insurance provider is set'
+          : null,
+    };
+
+    setEditFieldErrors(errs);
+    if (Object.values(errs).some(Boolean)) {
+      setEditError('Please fix the highlighted validation errors before saving.');
+      return;
+    }
+
+    for (let i = 0; i < editEmergencyContacts.length; i++) {
+      const ec = editEmergencyContacts[i];
+      const ecErr =
+        validatePersonName(ec.name, `Emergency contact #${i + 1} name`) ||
+        validateIndianMobile(ec.phone, `Emergency contact #${i + 1} mobile`) ||
+        validateFreeText(ec.relationship, {
+          min: 2,
+          max: 50,
+          required: true,
+          label: `Emergency contact #${i + 1} relation`,
+        });
+      if (ecErr) {
+        setEditError(ecErr);
+        return;
+      }
+    }
+
+    for (let i = 0; i < editIdentifiers.length; i++) {
+      const ident = editIdentifiers[i];
+      const identErr =
+        validateFreeText(ident.type, {
+          min: 2,
+          max: 50,
+          required: true,
+          label: `Identifier #${i + 1} type`,
+        }) ||
+        validateFreeText(ident.value, {
+          min: 2,
+          max: 100,
+          required: true,
+          label: `Identifier #${i + 1} value`,
+        });
+      if (identErr) {
+        setEditError(identErr);
+        return;
+      }
+    }
+
     try {
       setIsSavingEdit(true);
       await patientsApi.update(patient.id, {
@@ -154,13 +305,40 @@ export default function PatientDetailPage({
         gender: editForm.gender,
         dateOfBirth: editForm.dateOfBirth || undefined,
         bloodGroup: editForm.bloodGroup || undefined,
+        maritalStatus: editForm.maritalStatus.trim() || undefined,
+        preferredLanguage: editForm.preferredLanguage.trim() || undefined,
         mobile: editForm.mobile.trim(),
+        alternatePhone: editForm.alternatePhone.trim() || undefined,
         email: editForm.email.trim() || undefined,
+        address: editForm.address.trim(),
+        city: editForm.city.trim(),
+        state: editForm.state.trim() || undefined,
+        postalCode: editForm.postalCode.trim(),
+        abhaNumber: editForm.abhaNumber.trim() ? editForm.abhaNumber.replace(/[-\s]/g, '') : undefined,
+        abhaAddress: editForm.abhaAddress.trim() || undefined,
+        insuranceProvider: editForm.insuranceProvider.trim() || undefined,
+        insurancePolicyNumber: editForm.insurancePolicyNumber.trim() || undefined,
+        status: editForm.status,
+        emergencyContacts: editEmergencyContacts.map((ec) => ({
+          ...(ec.id ? { id: ec.id } : {}),
+          name: ec.name.trim(),
+          relationship: ec.relationship.trim(),
+          phone: ec.phone.trim(),
+        })),
+        ...(removeEmergencyContactIds.length > 0 ? { removeEmergencyContactIds } : {}),
+        identifiers: editIdentifiers.map((ident) => ({
+          ...(ident.id ? { id: ident.id } : {}),
+          type: ident.type.trim(),
+          value: ident.value.trim(),
+          issuedBy: ident.issuedBy.trim() || undefined,
+        })),
+        ...(removeIdentifierIds.length > 0 ? { removeIdentifierIds } : {}),
       });
       setIsEditOpen(false);
       showToast('Success', 'Patient details updated', 'success');
       loadPatientData();
     } catch (err: any) {
+      setEditError(err.message || 'Failed to update patient');
       showToast('Failed to update patient', err.message, 'error');
     } finally {
       setIsSavingEdit(false);
@@ -171,17 +349,59 @@ export default function PatientDetailPage({
     targetPatientMrn: '',
     reason: 'Duplicate patient record identified during intake',
   });
+  const [mergeSearchQuery, setMergeSearchQuery] = useState('');
+  const [mergeCandidates, setMergeCandidates] = useState<any[]>([]);
+  const [mergeSearching, setMergeSearching] = useState(false);
+  const [mergeTargetPatient, setMergeTargetPatient] = useState<any | null>(null);
+  const [mergeConfirmed, setMergeConfirmed] = useState(false);
+  const [isMerging, setIsMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeResult, setMergeResult] = useState<{ message: string; targetId: string } | null>(null);
+  const [isNkdaConfirmOpen, setIsNkdaConfirmOpen] = useState(false);
+  const [isConfirmingNkda, setIsConfirmingNkda] = useState(false);
 
   const loadPatientData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const [pRes, tRes] = await Promise.all([
+      setTimelineError(null);
+      setAdmissionsError(null);
+      setAdmissionsErrorKind(null);
+
+      const [pSettled, tSettled, admSettled] = await Promise.allSettled([
         patientsApi.get(patientId),
         patientsApi.getTimeline(patientId),
+        ipdApi.getAdmissions({ patientId }),
       ]);
-      setPatient(pRes.data);
-      setTimeline(tRes.data || []);
+
+      if (pSettled.status === 'rejected') {
+        throw pSettled.reason;
+      }
+      setPatient(pSettled.value.data);
+
+      if (tSettled.status === 'fulfilled') {
+        setTimeline(tSettled.value.data || []);
+      } else {
+        setTimeline([]);
+        setTimelineError(tSettled.reason?.message || 'Unable to load clinical timeline.');
+      }
+
+      if (admSettled.status === 'fulfilled') {
+        setAdmissions(admSettled.value?.data || []);
+        setAdmissionsErrorKind(null);
+      } else {
+        setAdmissions([]);
+        const err = admSettled.reason;
+        if (err?.status === 403) {
+          setAdmissionsErrorKind('forbidden');
+          setAdmissionsError(
+            err?.message || 'You do not have permission to view IPD admissions for this patient.'
+          );
+        } else {
+          setAdmissionsErrorKind('error');
+          setAdmissionsError(err?.message || 'Unable to load IPD admissions.');
+        }
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load patient record');
     } finally {
@@ -318,30 +538,97 @@ export default function PatientDetailPage({
     }
   };
 
+  const openMergeModal = () => {
+    setMergeForm({
+      targetPatientMrn: '',
+      reason: 'Duplicate patient record identified during intake',
+    });
+    setMergeSearchQuery('');
+    setMergeCandidates([]);
+    setMergeTargetPatient(null);
+    setMergeConfirmed(false);
+    setMergeError(null);
+    setMergeResult(null);
+    setIsMergeOpen(true);
+  };
+
+  const handleSearchMergeTarget = async (queryText: string) => {
+    setMergeSearchQuery(queryText);
+    setMergeError(null);
+    const trimmed = queryText.trim();
+    if (trimmed.length < 2) {
+      setMergeCandidates([]);
+      return;
+    }
+    try {
+      setMergeSearching(true);
+      const res = await patientsApi.list({ q: trimmed, limit: 10 });
+      const candidates = (res.data || []).filter(
+        (p: any) => p.id !== patient?.id && !p.mergedIntoPatientId
+      );
+      setMergeCandidates(candidates);
+    } catch (err: any) {
+      setMergeError(err.message || 'Failed to search candidate target patients');
+    } finally {
+      setMergeSearching(false);
+    }
+  };
+
   const handleMerge = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      // Find target patient by MRN
-      const searchRes = await patientsApi.list({ q: mergeForm.targetPatientMrn });
-      const target = (searchRes.data || []).find(
-        (p: any) => p.mrn.toLowerCase() === mergeForm.targetPatientMrn.trim().toLowerCase()
-      );
-      if (!target) {
-        alert(`Target patient with MRN "${mergeForm.targetPatientMrn}" not found.`);
-        return;
-      }
+    if (!patient || isMerging) return;
+    setMergeError(null);
 
-      await patientsApi.merge({
+    if (!mergeTargetPatient) {
+      setMergeError('Please search and select a target primary patient record first.');
+      return;
+    }
+    if (mergeTargetPatient.id === patient.id) {
+      setMergeError('Source and target patient cannot be the same record.');
+      return;
+    }
+    if (!mergeForm.reason.trim()) {
+      setMergeError('Please enter a clinical/audit reason for merging these records.');
+      return;
+    }
+    if (!mergeConfirmed) {
+      setMergeError('Please tick the confirmation checkbox before executing the merge.');
+      return;
+    }
+
+    try {
+      setIsMerging(true);
+      const res = await patientsApi.merge({
         sourcePatientId: patient.id,
-        targetPatientId: target.id,
-        reason: mergeForm.reason,
+        targetPatientId: mergeTargetPatient.id,
+        reason: mergeForm.reason.trim(),
       });
 
-      alert(`Patient successfully merged into ${target.mrn}. Redirecting to primary record...`);
-      setIsMergeOpen(false);
-      router.push(`/patients/${target.id}`);
+      const msg =
+        res.message ||
+        `Patient ${patient.mrn} successfully merged into ${mergeTargetPatient.mrn}.`;
+      setMergeResult({ message: msg, targetId: mergeTargetPatient.id });
+      showToast('Patient Records Merged', msg, 'success');
     } catch (err: any) {
-      alert(`Merge failed: ${err.message}`);
+      const msg = err.message || 'Merge failed';
+      setMergeError(msg);
+      showToast('Merge Failed', msg, 'error');
+    } finally {
+      setIsMerging(false);
+    }
+  };
+
+  const handleConfirmNkda = async () => {
+    try {
+      setIsConfirmingNkda(true);
+      await patientsApi.confirmNKDA(patientId);
+      setIsNkdaConfirmOpen(false);
+      showToast('NKDA Confirmed', 'No Known Drug Allergies status recorded.', 'success');
+      loadPatientData();
+    } catch (err: any) {
+      showToast('Error', err.message || 'Failed to confirm NKDA', 'error');
+    } finally {
+      setIsConfirmingNkda(false);
     }
   };
 
@@ -394,8 +681,17 @@ export default function PatientDetailPage({
     );
   }
 
-  const age =
-    new Date().getFullYear() - new Date(patient.dateOfBirth).getFullYear();
+  const age = calculateAgeFromDob(patient.dateOfBirth) ?? 0;
+  const patientPrescriptions = (patient.encounters || []).flatMap((enc: any) =>
+    (enc.prescriptions || []).map((rx: any) => ({
+      ...rx,
+      encounterId: enc.id,
+      encounterDate: enc.startTime,
+      doctorName: enc.doctor?.user
+        ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
+        : 'Attending Doctor',
+    }))
+  );
   const activeAllergies = (patient.allergies || [])
     .filter((a: any) => a.status === 'ACTIVE')
     .map((a: any) => a.allergen);
@@ -456,13 +752,7 @@ export default function PatientDetailPage({
       <PatientBanner
         patient={bannerData}
         className="shadow-sm"
-        onConfirmNKDA={() => {
-          if (confirm('Are you sure you want to confirm No Known Drug Allergies (NKDA) for this patient?')) {
-            patientsApi.confirmNKDA(patientId).then(() => {
-              loadPatientData();
-            });
-          }
-        }}
+        onConfirmNKDA={() => setIsNkdaConfirmOpen(true)}
       />
 
       {/* Quick Action Bar */}
@@ -527,15 +817,17 @@ export default function PatientDetailPage({
             <Pencil className="w-3.5 h-3.5 mr-1" />
             Edit Patient
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setIsMergeOpen(true)}
-            className="text-text-muted"
-          >
-            <GitMerge className="w-3.5 h-3.5 mr-1" />
-            Merge Record
-          </Button>
+          {!patient.mergedIntoPatientId && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={openMergeModal}
+              className="text-text-muted"
+            >
+              <GitMerge className="w-3.5 h-3.5 mr-1" />
+              Merge Record
+            </Button>
+          )}
         </div>
       </div>
 
@@ -543,7 +835,10 @@ export default function PatientDetailPage({
       <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-6">
         <Tabs
           tabs={[
+            { id: 'overview', label: 'Demographics & IDs' },
             { id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length },
+            { id: 'admissions', label: 'IPD Admissions', count: admissions.length },
+            { id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length },
             { id: 'timeline', label: 'Clinical Timeline', count: timeline.length },
             { id: 'appointments', label: 'Appointments', count: patient.appointments?.length },
             { id: 'safety', label: 'Allergies & Clinical Alerts', count: activeAllergies.length + activeAlerts.length },
@@ -552,6 +847,125 @@ export default function PatientDetailPage({
           activeTab={activeTab}
           onChange={setActiveTab}
         />
+
+        {/* Tab 0: Demographics & Identifiers */}
+        {activeTab === 'overview' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="p-4 rounded-xl border border-border bg-surface-subtle space-y-3">
+              <h4 className="font-semibold text-sm text-text flex items-center gap-2">
+                <User className="w-4 h-4 text-info" />
+                Demographics &amp; Identifiers
+              </h4>
+              <dl className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <dt className="text-text-muted">Full Name</dt>
+                  <dd className="font-semibold text-text mt-0.5">
+                    {[patient.firstName, patient.middleName, patient.lastName].filter(Boolean).join(' ')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">MRN</dt>
+                  <dd className="font-mono font-semibold text-info-text mt-0.5">{patient.mrn}</dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">Date of Birth</dt>
+                  <dd className="font-medium text-text mt-0.5">
+                    {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
+                    {patient.isApproximateDob ? ' (Approx.)' : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">Gender / Blood Group</dt>
+                  <dd className="font-medium text-text mt-0.5">
+                    {patient.gender} &bull; {patient.bloodGroup || 'Unknown'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">ABHA Number</dt>
+                  <dd className="font-mono text-text mt-0.5">{patient.abhaNumber || 'Not linked'}</dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">ABHA Address</dt>
+                  <dd className="text-text mt-0.5">{patient.abhaAddress || 'Not linked'}</dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">Aadhaar (Masked)</dt>
+                  <dd className="font-mono text-text mt-0.5">{patient.aadhaarNumber || 'Not provided'}</dd>
+                </div>
+                <div>
+                  <dt className="text-text-muted">Insurance</dt>
+                  <dd className="text-text mt-0.5">
+                    {patient.insuranceProvider
+                      ? `${patient.insuranceProvider}${patient.insurancePolicyNumber ? ` (${patient.insurancePolicyNumber})` : ''}`
+                      : 'Self-pay / None'}
+                  </dd>
+                </div>
+              </dl>
+              {patient.identifiers?.length > 0 && (
+                <div className="pt-2 border-t border-border">
+                  <p className="text-[11px] font-semibold text-text-muted uppercase mb-1.5">Additional Identifiers</p>
+                  <div className="flex flex-wrap gap-2">
+                    {patient.identifiers.map((ident: any) => (
+                      <Badge key={ident.id} variant="neutral" size="sm">
+                        {ident.type}: {ident.value}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl border border-border bg-surface-subtle space-y-4">
+              <div>
+                <h4 className="font-semibold text-sm text-text mb-2">Contact &amp; Address</h4>
+                <dl className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <dt className="text-text-muted">Primary Mobile</dt>
+                    <dd className="font-semibold text-text mt-0.5">{patient.mobile}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-text-muted">Alternate Phone</dt>
+                    <dd className="text-text mt-0.5">{patient.alternatePhone || '-'}</dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-text-muted">Email</dt>
+                    <dd className="text-text mt-0.5">{patient.email || '-'}</dd>
+                  </div>
+                  <div className="col-span-2">
+                    <dt className="text-text-muted">Address</dt>
+                    <dd className="text-text mt-0.5">
+                      {[patient.address, patient.city, patient.state, patient.postalCode].filter(Boolean).join(', ') || '-'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="pt-3 border-t border-border">
+                <h4 className="font-semibold text-sm text-text mb-2">Emergency Contact &amp; Guardian</h4>
+                {patient.emergencyContacts?.length > 0 ? (
+                  <div className="space-y-1.5 text-xs">
+                    {patient.emergencyContacts.map((ec: any) => (
+                      <div key={ec.id} className="flex items-center justify-between bg-surface p-2 rounded-lg border border-border">
+                        <div>
+                          <span className="font-semibold text-text">{ec.name}</span>
+                          <span className="text-text-muted ml-2">({ec.relationship})</span>
+                        </div>
+                        <span className="font-mono text-text">{ec.phone}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-text-muted">No emergency contact recorded.</p>
+                )}
+                {patient.guardianName && (
+                  <p className="text-xs text-text-muted mt-2">
+                    Guardian: <span className="font-medium text-text">{patient.guardianName}</span> ({patient.guardianRelation}) &bull; {patient.guardianMobile}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Tab 1: Encounters */}
         {activeTab === 'encounters' && (
@@ -614,10 +1028,109 @@ export default function PatientDetailPage({
           </div>
         )}
 
+        {/* Tab 1b: IPD Admissions */}
+        {activeTab === 'admissions' && (
+          <div className="space-y-3">
+            {admissionsError ? (
+              admissionsErrorKind === 'forbidden' ? (
+                <div className="p-4 rounded-xl border border-warning-border bg-warning-bg text-warning-text text-sm flex items-start gap-3">
+                  <ShieldAlert className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Permission Required</p>
+                    <p className="text-xs mt-1">{admissionsError}</p>
+                  </div>
+                </div>
+              ) : (
+                <ErrorState
+                  title="Failed to Load IPD Admissions"
+                  message={admissionsError}
+                  onRetry={loadPatientData}
+                />
+              )
+            ) : admissions.length === 0 ? (
+              <EmptyState
+                icon={<BedDouble className="w-6 h-6" />}
+                title="No Inpatient Admissions"
+                description="This patient has no recorded IPD admissions."
+              />
+            ) : (
+              <div className="divide-y divide-border">
+                {admissions.map((adm: any) => (
+                  <div key={adm.id} className="py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-text text-sm">
+                          {adm.admissionNumber || 'IPD Admission'}
+                        </span>
+                        <Badge variant={adm.status === 'ADMITTED' ? 'warning' : adm.status === 'DISCHARGED' ? 'stable' : 'neutral'}>
+                          {adm.status}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-text-muted mt-1">
+                        Admitted: {new Date(adm.admissionDate || adm.createdAt).toLocaleDateString()}
+                        {adm.dischargeDate ? ` • Discharged: ${new Date(adm.dischargeDate).toLocaleDateString()}` : ''}
+                        {adm.reason ? ` • ${adm.reason}` : ''}
+                      </p>
+                    </div>
+                    <Link href={`/ipd/chart/${adm.id}`}>
+                      <Button variant="outline" size="sm">
+                        Open IPD Chart <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                      </Button>
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 1c: Prescriptions */}
+        {activeTab === 'prescriptions' && (
+          <div className="space-y-3">
+            {patientPrescriptions.length === 0 ? (
+              <EmptyState
+                icon={<Pill className="w-6 h-6" />}
+                title="No Prescriptions Recorded"
+                description="Prescriptions written during OPD or IPD encounters will appear here."
+              />
+            ) : (
+              <div className="divide-y divide-border">
+                {patientPrescriptions.map((rx: any) => (
+                  <div key={rx.id} className="py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-text text-sm">
+                          {rx.doctorName}
+                        </span>
+                        <Badge variant="neutral">{rx.status || 'ISSUED'}</Badge>
+                      </div>
+                      <p className="text-xs text-text-muted mt-1">
+                        Date: {new Date(rx.createdAt || rx.encounterDate).toLocaleDateString()}
+                        {rx.notes ? ` • ${rx.notes}` : ''}
+                      </p>
+                    </div>
+                    <Link href={`/opd/consultation/${rx.encounterId}`}>
+                      <Button variant="outline" size="sm">
+                        View Encounter <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                      </Button>
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Tab 2: Timeline */}
         {activeTab === 'timeline' && (
           <div className="space-y-4">
-            {timeline.length === 0 ? (
+            {timelineError ? (
+              <ErrorState
+                title="Clinical Timeline Unavailable"
+                message={timelineError}
+                onRetry={loadPatientData}
+              />
+            ) : timeline.length === 0 ? (
               <p className="text-sm text-text-muted py-6 text-center">No timeline events recorded yet.</p>
             ) : (
               <div className="relative pl-6 border-l-2 border-border space-y-6">
@@ -859,6 +1372,28 @@ export default function PatientDetailPage({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {patient.consents?.length > 0 && (
+              <div className="pt-4 border-t border-border space-y-2">
+                <h5 className="font-semibold text-xs text-text-muted uppercase tracking-wider">
+                  Signed Consent Records ({patient.consents.length})
+                </h5>
+                <div className="divide-y divide-border border border-border rounded-xl bg-surface-subtle">
+                  {patient.consents.map((c: any) => (
+                    <div key={c.id} className="p-3 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-semibold text-text">{c.consentType?.replace(/_/g, ' ')}</span>
+                        {c.witnessName && <span className="text-text-muted ml-2">• Witness: {c.witnessName}</span>}
+                        {c.notes && <p className="text-text-muted mt-0.5">{c.notes}</p>}
+                      </div>
+                      <span className="text-text-muted tabular-nums">
+                        {new Date(c.signedAt || c.createdAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -1157,70 +1692,225 @@ export default function PatientDetailPage({
       {/* Patient Merge Modal */}
       <Dialog
         isOpen={isMergeOpen}
-        onClose={() => setIsMergeOpen(false)}
+        onClose={() => !isMerging && setIsMergeOpen(false)}
         title="Merge Duplicate Patient Record"
-        description="Permanently moves all clinical encounters, appointments, allergies, and alerts into a primary patient record."
+        description="Permanently moves all clinical encounters, appointments, prescriptions, admissions, allergies, alerts, and documents into a primary patient record."
+        maxWidth="2xl"
       >
-        <form onSubmit={handleMerge} className="space-y-4">
-          <div className="p-3 bg-warning-bg border border-warning-border rounded-lg text-xs text-warning-text">
-            <p className="font-semibold">Irreversible Clinical Merge Action:</p>
-            <p className="mt-1">
-              This record ({patient.mrn}) will be marked as merged and become read-only. All historical consultations will appear under the target record.
-            </p>
+        {mergeResult ? (
+          <div className="space-y-4">
+            <div className="p-4 bg-stable-bg border border-stable-border rounded-xl text-xs text-stable-text flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-stable shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-sm">Merge Completed Successfully</p>
+                <p className="mt-1">{mergeResult.message}</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setIsMergeOpen(false);
+                  loadPatientData();
+                }}
+              >
+                Stay Here
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => {
+                  setIsMergeOpen(false);
+                  router.push(`/patients/${mergeResult.targetId}`);
+                }}
+              >
+                Open Primary Record <ArrowRight className="w-4 h-4 ml-1" />
+              </Button>
+            </div>
           </div>
-          <Input
-            label="Target Primary Patient MRN"
-            required
-            placeholder="e.g. MRN-20261005-1234"
-            value={mergeForm.targetPatientMrn}
-            onChange={(e) => setMergeForm({ ...mergeForm, targetPatientMrn: e.target.value })}
-          />
-          <Textarea
-            label="Merge Justification / Audit Reason"
-            required
-            value={mergeForm.reason}
-            onChange={(e) => setMergeForm({ ...mergeForm, reason: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setIsMergeOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="destructive">
-              Confirm Record Merge
-            </Button>
-          </div>
-        </form>
+        ) : (
+          <form onSubmit={handleMerge} className="space-y-4">
+            {mergeError && (
+              <div className="p-3 bg-critical-bg border border-critical-border rounded-lg text-xs text-critical-text flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-critical shrink-0 mt-0.5" />
+                <span>{mergeError}</span>
+              </div>
+            )}
+
+            <div className="p-3 bg-warning-bg border border-warning-border rounded-lg text-xs text-warning-text">
+              <p className="font-semibold">Irreversible Clinical Merge Action:</p>
+              <p className="mt-1">
+                Source record <span className="font-mono font-semibold">{patient.mrn}</span> will be archived and marked as merged. All clinical history will be transferred to the selected target record.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="merge-target-search" className="block text-xs font-medium text-text mb-1">
+                Search Target Primary Patient (by MRN, Name, or Mobile) *
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="merge-target-search"
+                  type="text"
+                  value={mergeSearchQuery}
+                  onChange={(e) => handleSearchMergeTarget(e.target.value)}
+                  placeholder="Type at least 2 characters (e.g. MRN, name, or 10-digit mobile)..."
+                  disabled={isMerging}
+                  className="w-full rounded-lg border border-border bg-surface pl-9 pr-3 py-2 text-sm text-text"
+                />
+              </div>
+              {mergeSearching && (
+                <p className="text-[11px] text-text-muted mt-1">Searching active patients...</p>
+              )}
+              {mergeCandidates.length > 0 && (
+                <div className="mt-2 max-h-40 overflow-y-auto border border-border rounded-lg divide-y divide-border bg-surface">
+                  {mergeCandidates.map((cand: any) => (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => {
+                        setMergeTargetPatient(cand);
+                        setMergeForm((prev) => ({ ...prev, targetPatientMrn: cand.mrn }));
+                        setMergeConfirmed(false);
+                        setMergeError(null);
+                      }}
+                      className={`w-full text-left px-3 py-2 text-xs hover:bg-surface-subtle transition-colors flex items-center justify-between ${
+                        mergeTargetPatient?.id === cand.id ? 'bg-info-bg/40 font-semibold' : ''
+                      }`}
+                    >
+                      <div>
+                        <span className="text-text">{cand.firstName} {cand.lastName}</span>
+                        <span className="ml-2 font-mono text-info-text">{cand.mrn}</span>
+                      </div>
+                      <span className="text-text-muted">{cand.mobile}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Side-by-Side Source vs Target Comparison */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg border border-critical-border bg-critical-bg/30 text-xs space-y-1">
+                <p className="font-semibold text-critical-text uppercase text-[10px]">
+                  Source Record (Will Be Archived)
+                </p>
+                <p className="font-bold text-text">{patient.firstName} {patient.lastName}</p>
+                <p className="font-mono text-text-muted">{patient.mrn}</p>
+                <p className="text-text-muted">
+                  {patient.gender} &bull; {patient.mobile}
+                </p>
+                <p className="text-text-muted">
+                  DOB: {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg border border-stable-border bg-stable-bg/30 text-xs space-y-1">
+                <p className="font-semibold text-stable-text uppercase text-[10px]">
+                  Target Primary Record (Remains Active)
+                </p>
+                {mergeTargetPatient ? (
+                  <>
+                    <p className="font-bold text-text">{mergeTargetPatient.firstName} {mergeTargetPatient.lastName}</p>
+                    <p className="font-mono text-info-text">{mergeTargetPatient.mrn}</p>
+                    <p className="text-text-muted">
+                      {mergeTargetPatient.gender} &bull; {mergeTargetPatient.mobile}
+                    </p>
+                    <p className="text-text-muted">
+                      DOB: {mergeTargetPatient.dateOfBirth ? new Date(mergeTargetPatient.dateOfBirth).toLocaleDateString() : '-'}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-text-muted italic py-3">Select a target patient from the search above.</p>
+                )}
+              </div>
+            </div>
+
+            <Textarea
+              label="Merge Justification / Audit Reason *"
+              required
+              disabled={isMerging}
+              value={mergeForm.reason}
+              onChange={(e) => setMergeForm({ ...mergeForm, reason: e.target.value })}
+            />
+
+            <label className="flex items-start gap-2 text-xs text-text">
+              <input
+                type="checkbox"
+                checked={mergeConfirmed}
+                disabled={isMerging || !mergeTargetPatient}
+                onChange={(e) => setMergeConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I confirm this irreversible merge of <span className="font-mono font-semibold">{patient.mrn}</span> into{' '}
+                <span className="font-mono font-semibold">{mergeTargetPatient?.mrn || '...'}</span>.
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" disabled={isMerging} onClick={() => setIsMergeOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                isLoading={isMerging}
+                disabled={isMerging || !mergeTargetPatient || !mergeConfirmed || !mergeForm.reason.trim()}
+              >
+                Confirm Record Merge
+              </Button>
+            </div>
+          </form>
+        )}
       </Dialog>
 
       {/* Edit Patient Modal */}
       <Dialog
         isOpen={isEditOpen}
-        onClose={() => setIsEditOpen(false)}
-        title="Edit Patient"
-        description="Update the patient's basic details."
+        onClose={() => !isSavingEdit && setIsEditOpen(false)}
+        title="Edit Patient Details"
+        description="Update patient demographics, contact details, address, and identifiers."
+        maxWidth="2xl"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <Input
-              label="First Name"
-              value={editForm.firstName}
-              onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })}
-            />
-            <Input
-              label="Last Name"
-              value={editForm.lastName}
-              onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })}
-            />
+          {editError && (
+            <div className="p-3 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs">
+              {editError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <Input
+                label="First Name *"
+                value={editForm.firstName}
+                onChange={(e) => setEditForm({ ...editForm, firstName: restrictPersonName(e.target.value) })}
+              />
+              {editFieldErrors.firstName && <p className="text-xs text-critical mt-1">{editFieldErrors.firstName}</p>}
+            </div>
+            <div>
+              <Input
+                label="Last Name *"
+                value={editForm.lastName}
+                onChange={(e) => setEditForm({ ...editForm, lastName: restrictPersonName(e.target.value) })}
+              />
+              {editFieldErrors.lastName && <p className="text-xs text-critical mt-1">{editFieldErrors.lastName}</p>}
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-4">
-            <Input
-              label="Date of Birth"
-              type="date"
-              value={editForm.dateOfBirth}
-              onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div>
+              <Input
+                label="Date of Birth *"
+                type="date"
+                max={new Date().toISOString().slice(0, 10)}
+                value={editForm.dateOfBirth}
+                onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
+              />
+              {editFieldErrors.dateOfBirth && <p className="text-xs text-critical mt-1">{editFieldErrors.dateOfBirth}</p>}
+            </div>
             <Select
-              label="Gender"
+              label="Gender *"
               options={[
                 { value: 'MALE', label: 'Male' },
                 { value: 'FEMALE', label: 'Female' },
@@ -1233,44 +1923,325 @@ export default function PatientDetailPage({
               label="Blood Group"
               options={[
                 { value: '', label: 'Not set' },
-                { value: 'A_POSITIVE', label: 'A+' },
-                { value: 'A_NEGATIVE', label: 'A-' },
-                { value: 'B_POSITIVE', label: 'B+' },
-                { value: 'B_NEGATIVE', label: 'B-' },
-                { value: 'AB_POSITIVE', label: 'AB+' },
-                { value: 'AB_NEGATIVE', label: 'AB-' },
-                { value: 'O_POSITIVE', label: 'O+' },
-                { value: 'O_NEGATIVE', label: 'O-' },
+                ...BLOOD_GROUPS.map((bg) => ({ value: bg, label: bg })),
               ]}
               value={editForm.bloodGroup}
               onChange={(e) => setEditForm({ ...editForm, bloodGroup: e.target.value })}
             />
+            <Select
+              label="Record Status"
+              options={[
+                { value: 'ACTIVE', label: 'Active' },
+                { value: 'INACTIVE', label: 'Inactive' },
+              ]}
+              value={editForm.status}
+              onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+            />
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <Input
-              label="Mobile Phone"
-              placeholder="+1-555-0199"
-              value={editForm.mobile}
-              onChange={(e) => setEditForm({ ...editForm, mobile: e.target.value })}
-            />
-            <Input
-              label="Email Address"
-              type="email"
-              value={editForm.email}
-              onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <Input
+                label="Mobile Phone *"
+                inputMode="numeric"
+                maxLength={10}
+                value={editForm.mobile}
+                onChange={(e) => setEditForm({ ...editForm, mobile: restrictDigits(e.target.value, 10) })}
+              />
+              {editFieldErrors.mobile && <p className="text-xs text-critical mt-1">{editFieldErrors.mobile}</p>}
+            </div>
+            <div>
+              <Input
+                label="Alternate Phone"
+                inputMode="numeric"
+                maxLength={10}
+                value={editForm.alternatePhone}
+                onChange={(e) => setEditForm({ ...editForm, alternatePhone: restrictDigits(e.target.value, 10) })}
+              />
+              {editFieldErrors.alternatePhone && <p className="text-xs text-critical mt-1">{editFieldErrors.alternatePhone}</p>}
+            </div>
+            <div>
+              <Input
+                label="Email Address"
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+              />
+              {editFieldErrors.email && <p className="text-xs text-critical mt-1">{editFieldErrors.email}</p>}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div className="sm:col-span-2">
+              <Input
+                label="Street Address *"
+                value={editForm.address}
+                onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+              />
+              {editFieldErrors.address && <p className="text-xs text-critical mt-1">{editFieldErrors.address}</p>}
+            </div>
+            <div>
+              <Input
+                label="City *"
+                value={editForm.city}
+                onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
+              />
+              {editFieldErrors.city && <p className="text-xs text-critical mt-1">{editFieldErrors.city}</p>}
+            </div>
+            <div>
+              <Input
+                label="PIN Code *"
+                inputMode="numeric"
+                maxLength={6}
+                value={editForm.postalCode}
+                onChange={(e) => setEditForm({ ...editForm, postalCode: restrictDigits(e.target.value, 6) })}
+              />
+              {editFieldErrors.postalCode && <p className="text-xs text-critical mt-1">{editFieldErrors.postalCode}</p>}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div>
+              <Input
+                label="ABHA Number"
+                inputMode="numeric"
+                maxLength={14}
+                value={editForm.abhaNumber}
+                onChange={(e) => setEditForm({ ...editForm, abhaNumber: restrictDigits(e.target.value, 14) })}
+              />
+              {editFieldErrors.abhaNumber && <p className="text-xs text-critical mt-1">{editFieldErrors.abhaNumber}</p>}
+            </div>
+            <div>
+              <Input
+                label="ABHA Address"
+                value={editForm.abhaAddress}
+                onChange={(e) => setEditForm({ ...editForm, abhaAddress: e.target.value })}
+              />
+            </div>
+            <div>
+              <Input
+                label="Insurance Provider"
+                value={editForm.insuranceProvider}
+                onChange={(e) => setEditForm({ ...editForm, insuranceProvider: e.target.value })}
+              />
+            </div>
+            <div>
+              <Input
+                label="Policy Number"
+                value={editForm.insurancePolicyNumber}
+                onChange={(e) => setEditForm({ ...editForm, insurancePolicyNumber: e.target.value })}
+              />
+              {editFieldErrors.insurancePolicyNumber && (
+                <p className="text-xs text-critical mt-1">{editFieldErrors.insurancePolicyNumber}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Emergency Contacts Child Records */}
+          <div className="pt-3 border-t border-border space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
+                Emergency Contacts
+              </h4>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setEditEmergencyContacts((prev) => [
+                    ...prev,
+                    { name: '', relationship: 'SPOUSE', phone: '' },
+                  ])
+                }
+              >
+                <Plus className="w-3.5 h-3.5 mr-1" /> Add Contact
+              </Button>
+            </div>
+            {editEmergencyContacts.length === 0 ? (
+              <p className="text-xs text-text-muted">No emergency contacts.</p>
+            ) : (
+              <div className="space-y-2">
+                {editEmergencyContacts.map((ec, idx) => (
+                  <div key={ec.id || `new-ec-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-surface-subtle p-2.5 rounded-lg border border-border">
+                    <div className="sm:col-span-4">
+                      <Input
+                        label="Name *"
+                        value={ec.name}
+                        onChange={(e) => {
+                          const val = restrictPersonName(e.target.value);
+                          setEditEmergencyContacts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, name: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Input
+                        label="Relation *"
+                        value={ec.relationship}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditEmergencyContacts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, relationship: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <Input
+                        label="Mobile *"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={ec.phone}
+                        onChange={(e) => {
+                          const val = restrictDigits(e.target.value, 10);
+                          setEditEmergencyContacts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, phone: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-1 flex justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Remove emergency contact"
+                        onClick={() => {
+                          if (ec.id) {
+                            setRemoveEmergencyContactIds((prev) => [...prev, ec.id!]);
+                          }
+                          setEditEmergencyContacts((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        className="text-critical hover:bg-critical/10 h-9 w-9 p-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Additional Identifiers Child Records */}
+          <div className="pt-3 border-t border-border space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
+                Additional Identifiers
+              </h4>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setEditIdentifiers((prev) => [
+                    ...prev,
+                    { type: 'PASSPORT', value: '', issuedBy: '' },
+                  ])
+                }
+              >
+                <Plus className="w-3.5 h-3.5 mr-1" /> Add Identifier
+              </Button>
+            </div>
+            {editIdentifiers.length === 0 ? (
+              <p className="text-xs text-text-muted">No additional identifiers.</p>
+            ) : (
+              <div className="space-y-2">
+                {editIdentifiers.map((ident, idx) => (
+                  <div key={ident.id || `new-id-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-surface-subtle p-2.5 rounded-lg border border-border">
+                    <div className="sm:col-span-3">
+                      <Input
+                        label="Type *"
+                        placeholder="e.g. PASSPORT"
+                        value={ident.type}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditIdentifiers((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, type: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <Input
+                        label="Value *"
+                        value={ident.value}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditIdentifiers((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, value: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <Input
+                        label="Issued By"
+                        value={ident.issuedBy}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditIdentifiers((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, issuedBy: val } : item))
+                          );
+                        }}
+                      />
+                    </div>
+                    <div className="sm:col-span-1 flex justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Remove identifier"
+                        onClick={() => {
+                          if (ident.id) {
+                            setRemoveIdentifierIds((prev) => [...prev, ident.id!]);
+                          }
+                          setEditIdentifiers((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        className="text-critical hover:bg-critical/10 h-9 w-9 p-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <div className="flex justify-end gap-2 pt-4">
-            <Button variant="outline" onClick={() => setIsEditOpen(false)}>
+            <Button variant="outline" disabled={isSavingEdit} onClick={() => setIsEditOpen(false)}>
               Cancel
             </Button>
             <Button
               variant="primary"
               onClick={handleSaveEditPatient}
               isLoading={isSavingEdit}
-              disabled={!editForm.firstName.trim() || !editForm.mobile.trim()}
+              disabled={isSavingEdit}
             >
               Save Changes
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* NKDA Confirmation Modal */}
+      <Dialog
+        isOpen={isNkdaConfirmOpen}
+        onClose={() => !isConfirmingNkda && setIsNkdaConfirmOpen(false)}
+        title="Confirm No Known Drug Allergies (NKDA)"
+        description="Updates the patient allergy screening status to NKDA_CONFIRMED and logs a clinical alert."
+      >
+        <div className="space-y-4">
+          <div className="p-3 bg-info-bg border border-info-border rounded-lg text-xs text-info-text flex items-start gap-2.5">
+            <ShieldCheck className="w-5 h-5 text-info shrink-0 mt-0.5" />
+            <span>
+              Confirm that <span className="font-semibold">{patient.firstName} {patient.lastName}</span> ({patient.mrn}) has no known drug allergies.
+            </span>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" disabled={isConfirmingNkda} onClick={() => setIsNkdaConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" isLoading={isConfirmingNkda} onClick={handleConfirmNkda}>
+              Confirm NKDA
             </Button>
           </div>
         </div>

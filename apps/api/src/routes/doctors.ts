@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -24,7 +24,7 @@ const UpdateDoctorSchema = z.object({
 
 const doctorInclude = {
   user: { select: { id: true, firstName: true, lastName: true, email: true, isActive: true } },
-  branch: { select: { id: true, name: true } },
+  branch: { select: { id: true, name: true, hospitalId: true } },
   department: { select: { id: true, name: true, code: true } },
 };
 
@@ -47,7 +47,17 @@ function mapDoctor(d: any) {
 }
 
 // GET /api/v1/doctors - List doctors (branch-scoped by default)
-router.get('/', async (req, res, next) => {
+router.get(
+  '/',
+  requireAnyPermission([
+    'doctors.read',
+    'doctors.create',
+    'doctors.update',
+    'scheduling.appointments.read',
+    'opd.consultation.read',
+    'ipd.admissions.read',
+  ]),
+  async (req, res, next) => {
   try {
     let branchId = (req.query.branchId as string) || req.branchId;
     // Prevent cross-hospital probing via ?branchId=
@@ -90,16 +100,26 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/doctors/:id
-router.get('/:id', async (req, res, next) => {
-  try {
-    const doctor = await req.prismaTenant.doctor.findUnique({
-      where: { id: req.params.id },
-      include: doctorInclude,
-    });
+router.get(
+  '/:id',
+  requireAnyPermission([
+    'doctors.read',
+    'doctors.create',
+    'doctors.update',
+    'scheduling.appointments.read',
+    'opd.consultation.read',
+    'ipd.admissions.read',
+  ]),
+  async (req, res, next) => {
+    try {
+      const doctor = await req.prismaTenant.doctor.findUnique({
+        where: { id: req.params.id },
+        include: doctorInclude,
+      });
 
-    if (!doctor) {
-      return next(AppError.notFound('Doctor not found'));
-    }
+      if (!doctor || (req.hospitalId && doctor.branch?.hospitalId !== req.hospitalId)) {
+        return next(AppError.notFound('Doctor not found'));
+      }
 
     res.json({ success: true, data: mapDoctor(doctor) });
   } catch (err) {

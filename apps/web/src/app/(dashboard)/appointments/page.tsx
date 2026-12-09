@@ -12,21 +12,22 @@ import {
   Dialog,
   EmptyState,
   ErrorState,
-  Skeleton,
   TableSkeletonRows,
 } from '@enterprise-hms/ui';
 import {
   Calendar,
   Clock,
-  UserPlus,
-  CheckCircle2,
-  XCircle,
   RotateCcw,
-  ArrowRight,
   UserCheck,
+  XCircle,
+  Eye,
+  LayoutList,
+  CalendarDays,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi } from '@/lib/api';
+import { schedulingApi, patientsApi, branchesApi, authApi } from '@/lib/api';
 import { validateDateRange } from '@/lib/validation';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 
@@ -42,12 +43,13 @@ interface AppointmentRecord {
   type: string;
   status: string;
   reason?: string;
+  notes?: string;
   patient: {
     id: string;
     mrn: string;
     firstName: string;
     lastName: string;
-    mobile: string;
+    mobile?: string;
   };
   doctor: {
     id: string;
@@ -60,6 +62,35 @@ interface AppointmentRecord {
   department?: {
     name: string;
   };
+  branch?: {
+    name: string;
+  };
+}
+
+interface SlotItem {
+  startTime: string;
+  endTime: string;
+  status: 'AVAILABLE' | 'BOOKED' | 'OVERBOOKING_AVAILABLE';
+  bookedCount: number;
+  isAvailable?: boolean;
+}
+
+function toLocalIso(dateStr: string, hm: string): string {
+  const d = new Date(`${dateStr}T${hm}:00`);
+  return Number.isNaN(d.getTime()) ? `${dateStr}T${hm}:00.000Z` : d.toISOString();
+}
+
+function hasPerm(perms: string[], roles: string[], target: string): boolean {
+  if (
+    roles.includes('System Administrator') ||
+    roles.includes('Super Admin') ||
+    roles.includes('Hospital Admin') ||
+    perms.includes('*')
+  ) {
+    return true;
+  }
+  const prefix = target.split('.')[0];
+  return perms.includes(target) || perms.includes(`${prefix}.*`);
 }
 
 function AppointmentsContent() {
@@ -69,41 +100,82 @@ function AppointmentsContent() {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Filter state
+  // Permissions
+  const [canCreate, setCanCreate] = useState(true);
+  const [canUpdate, setCanUpdate] = useState(true);
+  const [canCheckIn, setCanCheckIn] = useState(true);
+
+  // View & Filters
+  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [dateFilter, setDateFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [doctorFilter, setDoctorFilter] = useState('');
+  const [branchFilter, setBranchFilter] = useState('');
 
   // Modals
   const [isBookOpen, setIsBookOpen] = useState(false);
   const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
   const [isCancelOpen, setIsCancelOpen] = useState(false);
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [selectedAppointment, setSelectedAppointment] = useState<AppointmentRecord | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
-  // Dynamic clinical masters from DB
-  const [doctorsList, setDoctorsList] = useState<Array<{ id: string; name: string; departmentId?: string; branchId?: string }>>([]);
+  // Dynamic clinical masters
+  const [doctorsList, setDoctorsList] = useState<
+    Array<{ id: string; name: string; departmentId?: string; branchId?: string }>
+  >([]);
   const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string }>>([]);
   const [branchesList, setBranchesList] = useState<Array<{ id: string; displayName: string }>>([]);
 
+  // Slots for booking & rescheduling
+  const [bookSlots, setBookSlots] = useState<SlotItem[]>([]);
+  const [loadingBookSlots, setLoadingBookSlots] = useState(false);
+  const [bookStartHm, setBookStartHm] = useState('09:00');
+  const [bookEndHm, setBookEndHm] = useState('09:15');
+
+  const [rescheduleSlots, setRescheduleSlots] = useState<SlotItem[]>([]);
+  const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
+
   // Forms
   const [selectedPatient, setSelectedPatient] = useState<SelectedPatient | null>(null);
+  const todayStr = new Date().toISOString().slice(0, 10);
   const [bookForm, setBookForm] = useState({
     patientId: preselectedPatientId || '',
     doctorId: '',
     departmentId: '',
     branchId: '',
-    appointmentDate: new Date().toISOString().slice(0, 10),
-    startTime: `${new Date().toISOString().slice(0, 10)}T09:00:00Z`,
-    endTime: `${new Date().toISOString().slice(0, 10)}T09:15:00Z`,
+    appointmentDate: todayStr,
+    startTime: `${todayStr}T09:00:00.000Z`,
+    endTime: `${todayStr}T09:15:00.000Z`,
     type: 'NEW',
-    reason: 'Routine outpatient consultation',
+    reason: '',
   });
 
-  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleDate, setRescheduleDate] = useState(todayStr);
+  const [rescheduleStartTime, setRescheduleStartTime] = useState('');
+  const [rescheduleEndTime, setRescheduleEndTime] = useState('');
+  const [rescheduleStartHm, setRescheduleStartHm] = useState('10:00');
+  const [rescheduleEndHm, setRescheduleEndHm] = useState('10:15');
+  const [rescheduleReason, setRescheduleReason] = useState('');
+
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkingInId, setCheckingInId] = useState<string | null>(null);
 
   useEffect(() => {
+    authApi
+      .getMe()
+      .then((res: any) => {
+        const perms: string[] = res?.data?.permissions || [];
+        const roles: string[] = res?.data?.roles || [];
+        setCanCreate(hasPerm(perms, roles, 'scheduling.appointments.create'));
+        setCanUpdate(hasPerm(perms, roles, 'scheduling.appointments.update'));
+        setCanCheckIn(hasPerm(perms, roles, 'scheduling.queue.manage'));
+      })
+      .catch(() => {});
+
     async function loadMasters() {
       try {
         const [docsRes, deptsRes, branchesRes] = await Promise.all([
@@ -115,30 +187,95 @@ function AppointmentsContent() {
         if (deptsRes?.data) setDepartmentsList(deptsRes.data);
         if (branchesRes?.data) setBranchesList(branchesRes.data);
 
-        // Preselect first if not yet set
+        const firstDoc = docsRes?.data?.[0];
         setBookForm((prev) => ({
           ...prev,
-          doctorId: prev.doctorId || docsRes?.data?.[0]?.id || '',
-          departmentId: prev.departmentId || deptsRes?.data?.[0]?.id || '',
-          branchId: prev.branchId || branchesRes?.data?.[0]?.id || '',
+          doctorId: prev.doctorId || firstDoc?.id || '',
+          departmentId: prev.departmentId || firstDoc?.departmentId || deptsRes?.data?.[0]?.id || '',
+          branchId: prev.branchId || firstDoc?.branchId || branchesRes?.data?.[0]?.id || '',
         }));
       } catch {}
     }
     loadMasters();
   }, []);
 
-  // If preselectedPatientId exists in query, fetch patient info
   useEffect(() => {
     if (preselectedPatientId) {
-      patientsApi.get(preselectedPatientId).then((res) => {
-        if (res?.data) {
-          setSelectedPatient(res.data);
-          setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
-          setIsBookOpen(true);
-        }
-      }).catch(() => {});
+      patientsApi
+        .get(preselectedPatientId)
+        .then((res) => {
+          if (res?.data) {
+            setSelectedPatient(res.data);
+            setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
+            setIsBookOpen(true);
+          }
+        })
+        .catch(() => {});
     }
   }, [preselectedPatientId]);
+
+  // Fetch available slots when booking modal is open and doctor/date changes
+  useEffect(() => {
+    if (!isBookOpen || !bookForm.doctorId || !bookForm.appointmentDate) return;
+    let active = true;
+    setLoadingBookSlots(true);
+    schedulingApi
+      .getSlots(bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId || undefined)
+      .then((res: any) => {
+        if (!active) return;
+        const slots: SlotItem[] = res?.data || [];
+        setBookSlots(slots);
+        const firstAvailable = slots.find((s) => s.isAvailable !== false && s.status !== 'BOOKED');
+        if (firstAvailable) {
+          setBookForm((prev) => ({
+            ...prev,
+            startTime: firstAvailable.startTime,
+            endTime: firstAvailable.endTime,
+          }));
+        }
+      })
+      .catch(() => {
+        if (active) setBookSlots([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBookSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId]);
+
+  // Fetch slots for reschedule modal
+  useEffect(() => {
+    if (!isRescheduleOpen || !selectedAppointment?.doctorId || !rescheduleDate) return;
+    let active = true;
+    setLoadingRescheduleSlots(true);
+    schedulingApi
+      .getSlots(
+        selectedAppointment.doctorId,
+        rescheduleDate,
+        selectedAppointment.branchId || undefined
+      )
+      .then((res: any) => {
+        if (!active) return;
+        const slots: SlotItem[] = res?.data || [];
+        setRescheduleSlots(slots);
+        const firstAvail = slots.find((s) => s.isAvailable !== false && s.status !== 'BOOKED');
+        if (firstAvail) {
+          setRescheduleStartTime(firstAvail.startTime);
+          setRescheduleEndTime(firstAvail.endTime);
+        }
+      })
+      .catch(() => {
+        if (active) setRescheduleSlots([]);
+      })
+      .finally(() => {
+        if (active) setLoadingRescheduleSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isRescheduleOpen, selectedAppointment, rescheduleDate]);
 
   const loadAppointments = useCallback(async () => {
     try {
@@ -147,6 +284,8 @@ function AppointmentsContent() {
       const res = await schedulingApi.getAppointments({
         date: dateFilter || undefined,
         status: statusFilter || undefined,
+        doctorId: doctorFilter || undefined,
+        branchId: branchFilter || undefined,
       });
       setAppointments(res.data || []);
     } catch (err: any) {
@@ -154,7 +293,7 @@ function AppointmentsContent() {
     } finally {
       setLoading(false);
     }
-  }, [dateFilter, statusFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, branchFilter]);
 
   useEffect(() => {
     loadAppointments();
@@ -162,92 +301,203 @@ function AppointmentsContent() {
 
   const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setModalError(null);
+
+    const patientId = selectedPatient?.id || bookForm.patientId;
+    if (!patientId) {
+      setModalError('Please search and select an authorized patient.');
+      return;
+    }
+    if (!bookForm.doctorId || !bookForm.departmentId || !bookForm.branchId) {
+      setModalError('Branch, department, and doctor are required.');
+      return;
+    }
+
+    if (bookSlots.length > 0) {
+      const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
+      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+        setModalError('Please select an available consultation slot.');
+        return;
+      }
+    }
+
+    const startIso =
+      bookSlots.length > 0
+        ? bookForm.startTime
+        : toLocalIso(bookForm.appointmentDate, bookStartHm);
+    const endIso =
+      bookSlots.length > 0
+        ? bookForm.endTime
+        : toLocalIso(bookForm.appointmentDate, bookEndHm);
+
+    const rangeErr = validateDateRange(startIso, endIso);
+    if (rangeErr) {
+      setModalError(rangeErr);
+      return;
+    }
+    if (
+      bookForm.type !== 'WALK_IN' &&
+      new Date(startIso).getTime() < Date.now() - 5 * 60 * 1000
+    ) {
+      setModalError('Appointment date/time cannot be in the past.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
-      const patientId = selectedPatient?.id || bookForm.patientId;
-
-      if (!patientId) {
-        alert('Please search and select a patient');
-        return;
-      }
-
-      const rangeErr = validateDateRange(bookForm.startTime, bookForm.endTime);
-      if (rangeErr) {
-        alert(rangeErr);
-        return;
-      }
-      if (bookForm.type !== 'WALK_IN' && new Date(bookForm.startTime).getTime() < Date.now() - 5 * 60 * 1000) {
-        alert('Appointment date/time cannot be in the past');
-        return;
-      }
-
       await schedulingApi.bookAppointment({
         patientId,
         doctorId: bookForm.doctorId,
         departmentId: bookForm.departmentId,
         branchId: bookForm.branchId,
         appointmentDate: bookForm.appointmentDate,
-        startTime: bookForm.startTime,
-        endTime: bookForm.endTime,
+        startTime: startIso,
+        endTime: endIso,
         type: bookForm.type,
-        reason: bookForm.reason,
+        reason: bookForm.reason.trim() || undefined,
       });
 
       setIsBookOpen(false);
       setSelectedPatient(null);
-      loadAppointments();
+      setBookForm((prev) => ({ ...prev, patientId: '', reason: '' }));
+      setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
+      await loadAppointments();
     } catch (err: any) {
-      alert(`Booking failed: ${err.message}`);
+      setModalError(err.message || 'Booking failed. Please check slot availability.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleCheckIn = async (apt: AppointmentRecord) => {
-    try {
-      const res = await schedulingApi.checkIn(apt.id);
-      alert(`Checked in successfully! Queue Token: ${res.data?.queueNumber}`);
-      loadAppointments();
-    } catch (err: any) {
-      alert(`Check-in failed: ${err.message}`);
-    }
-  };
+  const handleCheckIn = useCallback(
+    async (apt: AppointmentRecord) => {
+      if (checkingInId) return;
+      setFeedback(null);
+      try {
+        setCheckingInId(apt.id);
+        const res = await schedulingApi.checkIn(apt.id);
+        setFeedback({
+          type: 'success',
+          message: `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${res.data?.queueNumber}`,
+        });
+        await loadAppointments();
+      } catch (err: any) {
+        setFeedback({ type: 'error', message: `Check-in failed: ${err.message}` });
+      } finally {
+        setCheckingInId(null);
+      }
+    },
+    [checkingInId, loadAppointments]
+  );
+
+  const openReschedule = useCallback((apt: AppointmentRecord) => {
+    const d = apt.appointmentDate
+      ? new Date(apt.appointmentDate).toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    setSelectedAppointment(apt);
+    setRescheduleDate(d);
+    setRescheduleStartTime(apt.startTime);
+    setRescheduleEndTime(apt.endTime);
+    setRescheduleReason('');
+    setModalError(null);
+    setIsRescheduleOpen(true);
+  }, []);
 
   const handleReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAppointment) return;
+    if (!selectedAppointment || isSubmitting) return;
+    setModalError(null);
+
+    if (rescheduleSlots.length > 0) {
+      const chosenSlot = rescheduleSlots.find((s) => s.startTime === rescheduleStartTime);
+      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+        setModalError('Please select an available consultation slot.');
+        return;
+      }
+    }
+
+    const newStart =
+      rescheduleSlots.length > 0
+        ? rescheduleStartTime
+        : toLocalIso(rescheduleDate, rescheduleStartHm);
+    const newEnd =
+      rescheduleSlots.length > 0
+        ? rescheduleEndTime
+        : toLocalIso(rescheduleDate, rescheduleEndHm);
+
+    const rangeErr = validateDateRange(newStart, newEnd);
+    if (rangeErr) {
+      setModalError(rangeErr);
+      return;
+    }
+    if (new Date(newStart).getTime() < Date.now() - 5 * 60 * 1000) {
+      setModalError('Rescheduled date/time cannot be in the past.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
-      const newStart = `${rescheduleDate}T10:00:00Z`;
-      const newEnd = `${rescheduleDate}T10:15:00Z`;
       await schedulingApi.rescheduleAppointment(selectedAppointment.id, {
         newDate: rescheduleDate,
         newStartTime: newStart,
         newEndTime: newEnd,
+        reason: rescheduleReason.trim() || undefined,
       });
       setIsRescheduleOpen(false);
-      loadAppointments();
+      setFeedback({ type: 'success', message: 'Appointment rescheduled successfully.' });
+      await loadAppointments();
     } catch (err: any) {
-      alert(`Reschedule failed: ${err.message}`);
+      setModalError(err.message || 'Reschedule failed');
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const openCancel = useCallback((apt: AppointmentRecord) => {
+    setSelectedAppointment(apt);
+    setCancelReason('');
+    setModalError(null);
+    setIsCancelOpen(true);
+  }, []);
+
   const handleCancel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAppointment) return;
+    if (!selectedAppointment || isSubmitting) return;
+    setModalError(null);
+    if (cancelReason.trim().length < 3) {
+      setModalError('Please enter a cancellation reason (at least 3 characters).');
+      return;
+    }
     try {
       setIsSubmitting(true);
-      await schedulingApi.cancelAppointment(selectedAppointment.id, cancelReason);
+      await schedulingApi.cancelAppointment(selectedAppointment.id, cancelReason.trim());
       setIsCancelOpen(false);
-      loadAppointments();
+      setFeedback({ type: 'success', message: 'Appointment cancelled.' });
+      await loadAppointments();
     } catch (err: any) {
-      alert(`Cancellation failed: ${err.message}`);
+      setModalError(err.message || 'Cancellation failed');
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const statusVariant = (s: string): 'stable' | 'warning' | 'critical' | 'neutral' => {
+    if (s === 'ARRIVED' || s === 'COMPLETED') return 'stable';
+    if (s === 'IN_CONSULTATION') return 'warning';
+    if (s === 'CANCELLED' || s === 'NO_SHOW') return 'critical';
+    return 'neutral';
+  };
+
+  const groupedByDate = useMemo(() => {
+    const groups = new Map<string, AppointmentRecord[]>();
+    for (const apt of appointments) {
+      const key = new Date(apt.appointmentDate).toISOString().slice(0, 10);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(apt);
+    }
+    return Array.from(groups.entries()).sort(([a], [b]) => a.localeCompare(b));
+  }, [appointments]);
 
   const columns = useMemo<ColumnDef<AppointmentRecord>[]>(
     () => [
@@ -260,7 +510,15 @@ function AppointmentsContent() {
               {new Date(row.original.appointmentDate).toLocaleDateString()}
             </div>
             <div className="text-xs text-text-muted tabular-nums">
-              {new Date(row.original.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {new Date(row.original.startTime).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+              {' – '}
+              {new Date(row.original.endTime).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
             </div>
           </div>
         ),
@@ -302,52 +560,61 @@ function AppointmentsContent() {
       {
         accessorKey: 'status',
         header: 'Status',
-        cell: ({ row }) => {
-          const s = row.original.status;
-          let v: 'stable' | 'warning' | 'critical' | 'neutral' = 'neutral';
-          if (s === 'ARRIVED' || s === 'COMPLETED') v = 'stable';
-          if (s === 'SCHEDULED' || s === 'CONFIRMED') v = 'neutral';
-          if (s === 'IN_CONSULTATION') v = 'warning';
-          if (s === 'CANCELLED' || s === 'NO_SHOW') v = 'critical';
-          return <Badge variant={v}>{s}</Badge>;
-        },
+        cell: ({ row }) => (
+          <Badge variant={statusVariant(row.original.status)}>{row.original.status}</Badge>
+        ),
       },
       {
         id: 'actions',
         header: () => <span className="text-right block">Actions</span>,
         cell: ({ row }) => {
           const apt = row.original;
+          const canModify =
+            canUpdate &&
+            apt.status !== 'CANCELLED' &&
+            apt.status !== 'COMPLETED' &&
+            apt.status !== 'NO_SHOW' &&
+            apt.status !== 'IN_CONSULTATION';
           return (
             <div className="flex items-center justify-end gap-1.5">
-              {apt.status === 'SCHEDULED' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                title="View Details"
+                onClick={() => {
+                  setSelectedAppointment(apt);
+                  setIsDetailOpen(true);
+                }}
+              >
+                <Eye className="w-3.5 h-3.5" />
+              </Button>
+              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
                 <Button
                   variant="primary"
                   size="sm"
+                  isLoading={checkingInId === apt.id}
+                  disabled={checkingInId !== null}
                   onClick={() => handleCheckIn(apt)}
                 >
                   <UserCheck className="w-3.5 h-3.5 mr-1" />
                   Check In
                 </Button>
               )}
-              {apt.status !== 'CANCELLED' && apt.status !== 'COMPLETED' && (
+              {canModify && (
                 <>
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => {
-                      setSelectedAppointment(apt);
-                      setIsRescheduleOpen(true);
-                    }}
+                    title="Reschedule"
+                    onClick={() => openReschedule(apt)}
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => {
-                      setSelectedAppointment(apt);
-                      setIsCancelOpen(true);
-                    }}
+                    title="Cancel Appointment"
+                    onClick={() => openCancel(apt)}
                     className="text-critical hover:text-critical-text hover:bg-critical-bg"
                   >
                     <XCircle className="w-3.5 h-3.5" />
@@ -359,7 +626,7 @@ function AppointmentsContent() {
         },
       },
     ],
-    []
+    [canCheckIn, canUpdate, checkingInId, handleCheckIn, openCancel, openReschedule]
   );
 
   return (
@@ -368,65 +635,143 @@ function AppointmentsContent() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">
-            Appointments & Doctor Schedules
+            Appointments &amp; Doctor Schedules
           </h1>
           <p className="text-sm text-text-muted mt-1">
-            Book visits, manage slots with overbooking control, and check in patients to the live OPD queue.
+            Book visits, inspect live slot availability, and check in patients to the OPD queue.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium ${
+                viewMode === 'list' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
+              }`}
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+              List
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium ${
+                viewMode === 'calendar' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              Calendar
+            </button>
+          </div>
           <Link href="/queue">
-            <Button variant="outline">
-              <Clock className="w-4 h-4 mr-2" />
+            <Button variant="outline" size="sm">
+              <Clock className="w-4 h-4 mr-1.5" />
               Live Queue Board
             </Button>
           </Link>
-          <Button variant="primary" onClick={() => setIsBookOpen(true)}>
-            <Calendar className="w-4 h-4 mr-2" />
-            Book Appointment
-          </Button>
+          {canCreate && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setModalError(null);
+                setIsBookOpen(true);
+              }}
+            >
+              <Calendar className="w-4 h-4 mr-1.5" />
+              Book Appointment
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* Feedback Banner */}
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
+            feedback.type === 'success'
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-medium underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Filter Bar */}
-      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex flex-wrap items-center gap-4">
-        <div className="w-48">
-          <Input
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            placeholder="Filter Date"
-          />
+      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <Input
+          label="Date"
+          type="date"
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value)}
+        />
+        <Select
+          label="Status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          options={[
+            { value: '', label: 'All Statuses' },
+            { value: 'SCHEDULED', label: 'Scheduled' },
+            { value: 'ARRIVED', label: 'Arrived (Checked In)' },
+            { value: 'IN_CONSULTATION', label: 'In Consultation' },
+            { value: 'COMPLETED', label: 'Completed' },
+            { value: 'CANCELLED', label: 'Cancelled' },
+            { value: 'NO_SHOW', label: 'No Show' },
+          ]}
+        />
+        <Select
+          label="Doctor"
+          value={doctorFilter}
+          onChange={(e) => setDoctorFilter(e.target.value)}
+          options={[
+            { value: '', label: 'All Doctors' },
+            ...doctorsList.map((d) => ({ value: d.id, label: d.name })),
+          ]}
+        />
+        <Select
+          label="Branch"
+          value={branchFilter}
+          onChange={(e) => setBranchFilter(e.target.value)}
+          options={[
+            { value: '', label: 'All Branches' },
+            ...branchesList.map((b) => ({ value: b.id, label: b.displayName })),
+          ]}
+        />
+        <div className="flex items-center gap-2">
+          {(dateFilter || statusFilter || doctorFilter || branchFilter) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setDateFilter('');
+                setStatusFilter('');
+                setDoctorFilter('');
+                setBranchFilter('');
+              }}
+            >
+              Clear Filters
+            </Button>
+          )}
         </div>
-        <div className="w-48">
-          <Select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            options={[
-              { value: '', label: 'All Statuses' },
-              { value: 'SCHEDULED', label: 'Scheduled' },
-              { value: 'ARRIVED', label: 'Arrived (Checked In)' },
-              { value: 'IN_CONSULTATION', label: 'In Consultation' },
-              { value: 'COMPLETED', label: 'Completed' },
-              { value: 'CANCELLED', label: 'Cancelled' },
-            ]}
-          />
-        </div>
-        {(dateFilter || statusFilter) && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setDateFilter('');
-              setStatusFilter('');
-            }}
-          >
-            Clear Filters
-          </Button>
-        )}
       </div>
 
-      {/* Appointments Table */}
+      {/* Appointments Content */}
       {loading && appointments.length === 0 ? (
         <div className="bg-surface p-6 rounded-xl border border-border">
           <TableSkeletonRows rows={5} cols={5} />
@@ -442,10 +787,10 @@ function AppointmentsContent() {
           icon={<Calendar className="w-8 h-8 text-text-muted" />}
           title="No Appointments Found"
           description="There are no scheduled patient appointments matching the current filters."
-          actionLabel="Book New Appointment"
-          onAction={() => setIsBookOpen(true)}
+          actionLabel={canCreate ? 'Book New Appointment' : undefined}
+          onAction={canCreate ? () => setIsBookOpen(true) : undefined}
         />
-      ) : (
+      ) : viewMode === 'list' ? (
         <div className="bg-surface rounded-xl border border-border shadow-sm p-4">
           <DataTable
             data={appointments}
@@ -454,6 +799,82 @@ function AppointmentsContent() {
             exportFileName="appointments_schedule"
           />
         </div>
+      ) : (
+        <div className="space-y-4">
+          {groupedByDate.map(([dateKey, items]) => (
+            <div key={dateKey} className="bg-surface border border-border rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <h3 className="font-semibold text-sm text-text">
+                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString(undefined, {
+                    weekday: 'long',
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric',
+                  })}
+                </h3>
+                <Badge variant="neutral">{items.length} visits</Badge>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {items.map((apt) => (
+                  <div
+                    key={apt.id}
+                    className="rounded-lg border border-border bg-surface-subtle/40 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-text tabular-nums">
+                        {new Date(apt.startTime).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        {' – '}
+                        {new Date(apt.endTime).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
+                    </div>
+                    <div>
+                      <Link
+                        href={`/patients/${apt.patient?.id}`}
+                        className="font-semibold text-sm text-text hover:underline"
+                      >
+                        {apt.patient?.firstName} {apt.patient?.lastName}
+                      </Link>
+                      <div className="text-xs text-text-muted">
+                        Dr. {apt.doctor?.user?.firstName} {apt.doctor?.user?.lastName} •{' '}
+                        {apt.department?.name || 'OPD'}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-1.5 pt-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setSelectedAppointment(apt);
+                          setIsDetailOpen(true);
+                        }}
+                      >
+                        Details
+                      </Button>
+                      {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          isLoading={checkingInId === apt.id}
+                          disabled={checkingInId !== null}
+                          onClick={() => handleCheckIn(apt)}
+                        >
+                          Check In
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* Book Appointment Modal */}
@@ -461,10 +882,15 @@ function AppointmentsContent() {
         isOpen={isBookOpen}
         onClose={() => setIsBookOpen(false)}
         title="Book Patient Appointment"
-        description="Select patient MRN, doctor, and schedule slot with overbooking capacity checks."
+        description="Select patient MRN, doctor, and available slot."
         bodyOverflowVisible
       >
         <form onSubmit={handleBook} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              {modalError}
+            </div>
+          )}
           <PatientPicker
             label="Patient"
             required
@@ -527,6 +953,67 @@ function AppointmentsContent() {
               ]}
             />
           </div>
+
+          {/* Slot Picker */}
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-text">Time Slot</label>
+            {loadingBookSlots ? (
+              <p className="text-xs text-text-muted">Checking doctor schedule slots...</p>
+            ) : bookSlots.length > 0 ? (
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
+                {bookSlots.map((slot) => {
+                  const isSelected = bookForm.startTime === slot.startTime;
+                  const disabled = slot.status === 'BOOKED';
+                  return (
+                    <button
+                      key={slot.startTime}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() =>
+                        setBookForm((prev) => ({
+                          ...prev,
+                          startTime: slot.startTime,
+                          endTime: slot.endTime,
+                        }))
+                      }
+                      className={`px-2 py-1.5 rounded-lg border text-xs font-mono transition-colors ${
+                        disabled
+                          ? 'opacity-40 cursor-not-allowed bg-surface-subtle border-border text-text-muted'
+                          : isSelected
+                          ? 'bg-brand text-brand-foreground border-brand font-semibold'
+                          : slot.status === 'OVERBOOKING_AVAILABLE'
+                          ? 'bg-warning-bg border-warning-border text-warning-text hover:opacity-90'
+                          : 'bg-surface border-border text-text hover:bg-surface-subtle'
+                      }`}
+                    >
+                      {new Date(slot.startTime).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border border-border bg-surface-subtle/40">
+                <Input
+                  label="Start Time"
+                  type="time"
+                  required
+                  value={bookStartHm}
+                  onChange={(e) => setBookStartHm(e.target.value)}
+                />
+                <Input
+                  label="End Time"
+                  type="time"
+                  required
+                  value={bookEndHm}
+                  onChange={(e) => setBookEndHm(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
           <Input
             label="Reason for Visit"
             placeholder="e.g. Hypertension review, persistent cough"
@@ -537,11 +1024,90 @@ function AppointmentsContent() {
             <Button type="button" variant="outline" onClick={() => setIsBookOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" isLoading={isSubmitting}>
+            <Button type="submit" variant="primary" isLoading={isSubmitting} disabled={isSubmitting}>
               Confirm Booking
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* Appointment Details Modal */}
+      <Dialog
+        isOpen={isDetailOpen}
+        onClose={() => setIsDetailOpen(false)}
+        title="Appointment Details"
+        description={
+          selectedAppointment
+            ? `${selectedAppointment.patient?.firstName} ${selectedAppointment.patient?.lastName} (${selectedAppointment.patient?.mrn})`
+            : ''
+        }
+      >
+        {selectedAppointment && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="text-text-muted">Date</div>
+                <div className="font-semibold text-text">
+                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">Time</div>
+                <div className="font-semibold text-text tabular-nums">
+                  {new Date(selectedAppointment.startTime).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}{' '}
+                  –{' '}
+                  {new Date(selectedAppointment.endTime).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">Doctor</div>
+                <div className="font-semibold text-text">
+                  Dr. {selectedAppointment.doctor?.user?.firstName}{' '}
+                  {selectedAppointment.doctor?.user?.lastName}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">Department</div>
+                <div className="font-semibold text-text">
+                  {selectedAppointment.department?.name || 'General OPD'}
+                </div>
+              </div>
+              <div>
+                <div className="text-text-muted">Visit Type</div>
+                <Badge variant="neutral">{selectedAppointment.type}</Badge>
+              </div>
+              <div>
+                <div className="text-text-muted">Status</div>
+                <Badge variant={statusVariant(selectedAppointment.status)}>
+                  {selectedAppointment.status}
+                </Badge>
+              </div>
+            </div>
+            {selectedAppointment.reason && (
+              <div>
+                <div className="text-text-muted">Reason</div>
+                <div className="text-text mt-0.5">{selectedAppointment.reason}</div>
+              </div>
+            )}
+            {selectedAppointment.notes && (
+              <div>
+                <div className="text-text-muted">Notes</div>
+                <div className="text-text mt-0.5">{selectedAppointment.notes}</div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              <Button variant="outline" size="sm" onClick={() => setIsDetailOpen(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
       </Dialog>
 
       {/* Reschedule Modal */}
@@ -549,9 +1115,14 @@ function AppointmentsContent() {
         isOpen={isRescheduleOpen}
         onClose={() => setIsRescheduleOpen(false)}
         title="Reschedule Appointment"
-        description="Select a new date for this consultation."
+        description="Select a new date and time slot for this consultation."
       >
         <form onSubmit={handleReschedule} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              {modalError}
+            </div>
+          )}
           <Input
             label="New Date"
             type="date"
@@ -559,11 +1130,67 @@ function AppointmentsContent() {
             value={rescheduleDate}
             onChange={(e) => setRescheduleDate(e.target.value)}
           />
+          {loadingRescheduleSlots ? (
+            <p className="text-xs text-text-muted">Loading available slots...</p>
+          ) : rescheduleSlots.length > 0 ? (
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-1">
+              {rescheduleSlots.map((slot) => {
+                const isSelected = rescheduleStartTime === slot.startTime;
+                const disabled = slot.status === 'BOOKED';
+                return (
+                  <button
+                    key={slot.startTime}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      setRescheduleStartTime(slot.startTime);
+                      setRescheduleEndTime(slot.endTime);
+                    }}
+                    className={`px-2 py-1.5 rounded-lg border text-xs font-mono ${
+                      disabled
+                        ? 'opacity-40 cursor-not-allowed bg-surface-subtle border-border text-text-muted'
+                        : isSelected
+                        ? 'bg-brand text-brand-foreground border-brand font-semibold'
+                        : 'bg-surface border-border text-text hover:bg-surface-subtle'
+                    }`}
+                  >
+                    {new Date(slot.startTime).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Start Time"
+                type="time"
+                required
+                value={rescheduleStartHm}
+                onChange={(e) => setRescheduleStartHm(e.target.value)}
+              />
+              <Input
+                label="End Time"
+                type="time"
+                required
+                value={rescheduleEndHm}
+                onChange={(e) => setRescheduleEndHm(e.target.value)}
+              />
+            </div>
+          )}
+          <Input
+            label="Reason (optional)"
+            placeholder="e.g. Patient requested afternoon slot"
+            value={rescheduleReason}
+            onChange={(e) => setRescheduleReason(e.target.value)}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setIsRescheduleOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" isLoading={isSubmitting}>
+            <Button type="submit" variant="primary" isLoading={isSubmitting} disabled={isSubmitting}>
               Save Reschedule
             </Button>
           </div>
@@ -578,6 +1205,11 @@ function AppointmentsContent() {
         description="Document reason for cancellation for clinical audit."
       >
         <form onSubmit={handleCancel} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              {modalError}
+            </div>
+          )}
           <Input
             label="Cancellation Reason"
             required
@@ -589,7 +1221,7 @@ function AppointmentsContent() {
             <Button type="button" variant="outline" onClick={() => setIsCancelOpen(false)}>
               Back
             </Button>
-            <Button type="submit" variant="destructive" isLoading={isSubmitting}>
+            <Button type="submit" variant="destructive" isLoading={isSubmitting} disabled={isSubmitting}>
               Confirm Cancellation
             </Button>
           </div>

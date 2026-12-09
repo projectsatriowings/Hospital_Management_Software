@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -19,7 +19,7 @@ const UpdateDepartmentSchema = CreateDepartmentSchema.partial().extend({
 });
 
 const departmentInclude = {
-  branch: { select: { id: true, name: true } },
+  branch: { select: { id: true, name: true, hospitalId: true } },
   _count: { select: { staff: true, doctors: true } },
 };
 
@@ -41,7 +41,17 @@ function mapDepartment(d: any) {
 }
 
 // GET /api/v1/departments - List departments (branch-scoped by default)
-router.get('/', async (req, res, next) => {
+router.get(
+  '/',
+  requireAnyPermission([
+    'departments.read',
+    'departments.create',
+    'departments.update',
+    'scheduling.appointments.read',
+    'opd.consultation.read',
+    'ipd.admissions.read',
+  ]),
+  async (req, res, next) => {
   try {
     let branchId = (req.query.branchId as string) || req.branchId;
     // Prevent cross-hospital probing via ?branchId=
@@ -70,16 +80,26 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/departments/:id
-router.get('/:id', async (req, res, next) => {
-  try {
-    const department = await req.prismaTenant.department.findUnique({
-      where: { id: req.params.id },
-      include: departmentInclude,
-    });
+router.get(
+  '/:id',
+  requireAnyPermission([
+    'departments.read',
+    'departments.create',
+    'departments.update',
+    'scheduling.appointments.read',
+    'opd.consultation.read',
+    'ipd.admissions.read',
+  ]),
+  async (req, res, next) => {
+    try {
+      const department = await req.prismaTenant.department.findUnique({
+        where: { id: req.params.id },
+        include: departmentInclude,
+      });
 
-    if (!department) {
-      return next(AppError.notFound('Department not found'));
-    }
+      if (!department || (req.hospitalId && department.branch?.hospitalId !== req.hospitalId)) {
+        return next(AppError.notFound('Department not found'));
+      }
 
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {

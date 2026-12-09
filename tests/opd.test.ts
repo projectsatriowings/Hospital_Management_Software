@@ -301,9 +301,23 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
   });
 
   it('11. Allergy Override Rationale: requires rationale when overriding drug-allergy conflict and logs audit event', async () => {
+    // Start a dedicated open encounter so this test is isolated from Test #8's closed encounter
+    const openEncRes = await request(app)
+      .post('/api/v1/opd/encounters')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        branchId,
+        departmentId,
+        type: 'OPD',
+      });
+    expect(openEncRes.status).toBe(201);
+    const openEncounterId = openEncRes.body.data.id;
+
     // Override without rationale -> 400 OVERRIDE_RATIONALE_REQUIRED
     const noRationale = await request(app)
-      .post(`/api/v1/opd/encounters/${encounterId}/prescriptions`)
+      .post(`/api/v1/opd/encounters/${openEncounterId}/prescriptions`)
       .set('Authorization', `Bearer ${token}`)
       .send({
         items: [
@@ -325,7 +339,7 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
 
     // Override WITH rationale -> 201 + AuditLog recorded
     const withRationale = await request(app)
-      .post(`/api/v1/opd/encounters/${encounterId}/prescriptions`)
+      .post(`/api/v1/opd/encounters/${openEncounterId}/prescriptions`)
       .set('Authorization', `Bearer ${token}`)
       .send({
         items: [
