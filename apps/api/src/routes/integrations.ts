@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
@@ -320,6 +321,95 @@ router.post('/biometric/punch', requirePermission('integrations.manage'), async 
 
     const result = await biometricService.processPunch(req.prismaTenant, tenantId, punch as any);
     res.json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ==========================================
+// 7. FHIR R4 DIAGNOSTIC REPORT & INTEGRATION MONITORING LOGS
+// ==========================================
+
+router.get('/fhir/r4/DiagnosticReport/:sampleId', requirePermission('integrations.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const sample = await req.prismaTenant.labSample.findFirst({
+      where: { id: req.params.sampleId, tenantId },
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        orderItem: { select: { testName: true } },
+        results: true,
+      },
+    });
+    if (!sample) throw AppError.notFound('Lab sample not found');
+
+    const report = {
+      resourceType: 'DiagnosticReport',
+      id: sample.id,
+      status: sample.status === 'VERIFIED' ? 'final' : 'preliminary',
+      code: { text: sample.orderItem?.testName || 'Laboratory Panel' },
+      subject: {
+        reference: `Patient/${sample.patient.id}`,
+        display: `${sample.patient.firstName} ${sample.patient.lastName} (${sample.patient.mrn})`,
+      },
+      issued: sample.updatedAt,
+      result: (sample.results || []).map((r: any) => ({
+        display: `${r.value} ${r.unit || ''} (${r.flag || 'NORMAL'})`.trim(),
+      })),
+    };
+    res.json({ success: true, data: report });
+  } catch (err) {
+    next(err);
+  }
+});
+
+function redactSensitivePayload(input: Record<string, any>): Record<string, any> {
+  const sensitiveKeys = ['password', 'secret', 'token', 'aadhaar', 'apiKey', 'signature'];
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(input || {})) {
+    if (sensitiveKeys.some((sk) => k.toLowerCase().includes(sk.toLowerCase()))) {
+      out[k] = '[REDACTED]';
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+router.get('/logs', requirePermission('integrations.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'int_log_' } },
+      orderBy: { updatedAt: 'desc' },
+      take: 50,
+    });
+    res.json({ success: true, data: settings.map((s: any) => JSON.parse(s.value)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/logs', requirePermission('integrations.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { provider, action, status = 'SUCCESS', payload = {}, errorMessage } = req.body;
+    if (!provider || !action) throw AppError.badRequest('provider and action are required');
+
+    const id = `INT-${Date.now()}-${crypto.randomInt(100, 1000)}`;
+    const entry = {
+      id,
+      provider,
+      action,
+      status,
+      payload: redactSensitivePayload(payload),
+      errorMessage: errorMessage || null,
+      createdAt: new Date().toISOString(),
+    };
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `int_log_${id}`, value: JSON.stringify(entry) },
+    });
+    res.status(201).json({ success: true, data: entry });
   } catch (err) {
     next(err);
   }

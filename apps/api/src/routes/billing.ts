@@ -46,8 +46,39 @@ router.post('/payments/webhook', async (req, res) => {
 
     const event = JSON.parse(rawBody.toString('utf8'));
     const paymentEntity = event?.payload?.payment?.entity;
+    const eventId =
+      (req.headers['x-razorpay-event-id'] as string) ||
+      (paymentEntity?.order_id ? `${event.event}:${paymentEntity.id || ''}:${paymentEntity.order_id}` : null);
 
-    if (
+    if (eventId && paymentEntity?.order_id) {
+      const pendingForReplay = await prisma.payment.findFirst({
+        where: { transactionRef: { in: [paymentEntity.order_id, paymentEntity.id || ''] } },
+        select: { tenantId: true },
+      });
+      if (pendingForReplay) {
+        const replayKey = `webhook_evt_${eventId}`;
+        const existingEvt = await prisma.systemSetting.findFirst({
+          where: { tenantId: pendingForReplay.tenantId, key: replayKey },
+        });
+        if (existingEvt) {
+          return res.json({ success: true, deduplicated: true });
+        }
+        await prisma.systemSetting.create({
+          data: {
+            tenantId: pendingForReplay.tenantId,
+            key: replayKey,
+            value: JSON.stringify({ event: event.event, processedAt: new Date().toISOString() }),
+          },
+        });
+      }
+    }
+
+    if (event.event === 'payment.failed' && paymentEntity?.order_id) {
+      await prisma.payment.updateMany({
+        where: { transactionRef: paymentEntity.order_id, status: 'PENDING' },
+        data: { status: 'FAILED' },
+      });
+    } else if (
       (event.event === 'payment.captured' || event.event === 'order.paid') &&
       paymentEntity?.order_id
     ) {

@@ -2326,6 +2326,52 @@ export const privacyApi = {
   getIncidents: async () => request('/privacy/incidents'),
 };
 
+export const patientPortalApi = {
+  activate: async (data: {
+    tenantCode?: string;
+    mrn: string;
+    mobile: string;
+    dateOfBirth: string;
+    password: string;
+  }) =>
+    request('/patient-portal/auth/activate', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  login: async (data: { mrn: string; password: string; tenantCode?: string }) =>
+    request('/patient-portal/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  getDashboard: async (portalToken: string, patientId?: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const qs = patientId ? `?patientId=${encodeURIComponent(patientId)}` : '';
+    const res = await fetch(`${base}/patient-portal/me/dashboard${qs}`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load patient dashboard');
+    return json;
+  },
+  submitSupportRequest: async (
+    portalToken: string,
+    data: { category: string; subject: string; description: string }
+  ) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/support-requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${portalToken}`,
+      },
+      body: JSON.stringify(data),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to submit support request');
+    return json;
+  },
+};
+
 
 
 
