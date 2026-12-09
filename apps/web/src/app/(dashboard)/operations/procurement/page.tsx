@@ -27,6 +27,7 @@ export default function ProcurementDashboard() {
   const [suppliers, setSuppliers] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [locations, setLocations] = useState<any[]>([]);
+  const [supplierReturns, setSupplierReturns] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Modals
@@ -75,13 +76,14 @@ export default function ProcurementDashboard() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [reqRes, poRes, grnRes, supRes, prodRes, locRes] = await Promise.all([
+      const [reqRes, poRes, grnRes, supRes, prodRes, locRes, retRes] = await Promise.all([
         procurementApi.getRequests(),
         procurementApi.getOrders(),
         procurementApi.getGoodsReceipts(),
         procurementApi.getSuppliers(),
         inventoryApi.getProducts().catch(() => ({ data: [] })),
         inventoryApi.listLocations().catch(() => ({ data: [] })),
+        procurementApi.getReturns().catch(() => ({ data: [] })),
       ]);
 
       if (reqRes?.data) setRequests(reqRes.data);
@@ -90,6 +92,7 @@ export default function ProcurementDashboard() {
       if (supRes?.data) setSuppliers(supRes.data);
       if (prodRes?.data) setProducts(prodRes.data);
       if (locRes?.data) setLocations(locRes.data);
+      if (retRes?.data) setSupplierReturns(retRes.data);
     } catch (err) {
       console.error('Failed to load procurement data:', err);
     } finally {
@@ -1019,6 +1022,38 @@ export default function ProcurementDashboard() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {supplierReturns.length > 0 && (
+        <div className="bg-surface border border-border rounded-xl p-4 shadow-xs">
+          <h3 className="text-sm font-bold text-text mb-2">Supplier Returns ({supplierReturns.length})</h3>
+          <div className="divide-y divide-border text-xs">
+            {supplierReturns.slice(0, 8).map((sr: any) => (
+              <div key={sr.returnNumber} className="py-2 flex items-center justify-between gap-4">
+                <div>
+                  <span className="font-mono font-semibold">{sr.returnNumber}</span> · {sr.supplierName} ·{' '}
+                  {sr.productName} ({sr.quantity} units) — {sr.classification}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono">₹{Number(sr.totalReturnValue || 0).toFixed(2)}</span>
+                  <span className="px-2 py-0.5 rounded bg-surface-subtle font-semibold">{sr.status}</span>
+                  {sr.status === 'PENDING_APPROVAL' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await procurementApi.approveReturn(sr.returnNumber);
+                        loadData();
+                      }}
+                      className="px-2.5 py-1 rounded bg-brand text-brand-foreground font-semibold"
+                    >
+                      Approve Return
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

@@ -6,6 +6,8 @@ import { AppError } from '../utils/errors';
 import { moneySchema, quantitySchema, percentageSchema } from '@enterprise-hms/types';
 import { roundMoney } from '../utils/money';
 import { prisma } from '@enterprise-hms/database';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
 
@@ -62,6 +64,37 @@ const CreateLocationSchema = z.object({
   name: z.string().min(1, 'Location name is required'),
   type: z.enum(['PHARMACY', 'MAIN_STORE', 'WARD_STORE']).default('MAIN_STORE'),
   departmentId: z.string().optional(),
+});
+
+const UpdateBatchStatusSchema = z.object({
+  status: z.enum(['ACTIVE', 'QUARANTINED', 'EXPIRED', 'RECALLED']),
+  reason: z.string().min(3, 'Reason for batch status change is required'),
+});
+
+const StockIssueSchema = z.object({
+  productId: z.string().min(1),
+  locationId: z.string().min(1),
+  quantity: z.number().int().positive('Issue quantity must be greater than zero'),
+  departmentId: z.string().optional(),
+  patientId: z.string().optional(),
+  encounterId: z.string().optional(),
+  billable: z.boolean().default(false),
+  notes: z.string().optional(),
+  idempotencyKey: z.string().optional(),
+});
+
+const CreateStockCountSchema = z.object({
+  locationId: z.string().min(1),
+  notes: z.string().optional(),
+  items: z
+    .array(
+      z.object({
+        batchId: z.string().min(1),
+        physicalQty: z.number().int().min(0, 'Physical quantity cannot be negative'),
+        reason: z.string().optional(),
+      })
+    )
+    .min(1, 'At least one batch count item is required'),
 });
 
 // GET /api/v1/inventory/locations (List locations)
@@ -549,6 +582,12 @@ router.post('/transfers', requirePermission('inventory.adjust'), async (req, res
       if (sourceBatch.productId !== body.productId || sourceBatch.locationId !== body.fromLocationId) {
         throw AppError.badRequest('Batch does not belong to the source location or product', 'BATCH_MISMATCH');
       }
+      if (sourceBatch.status !== 'ACTIVE') {
+        throw AppError.badRequest(`Cannot transfer batch with status ${sourceBatch.status}`, 'BATCH_NOT_ACTIVE');
+      }
+      if (new Date(sourceBatch.expiryDate).getTime() <= Date.now()) {
+        throw AppError.badRequest('Cannot transfer an expired batch', 'BATCH_EXPIRED');
+      }
 
       const dec = await tx.inventoryBatch.updateMany({
         where: { id: sourceBatch.id, tenantId, availableQty: { gte: body.quantity } },
@@ -740,6 +779,456 @@ router.get('/ledger', requirePermission('inventory.view'), async (req, res, next
       success: true,
       data: ledgers,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/inventory/batches/:id/status (Quarantine, Recall, Expire, or Reactivate Batch)
+router.patch('/batches/:id/status', requirePermission('inventory.adjust'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = UpdateBatchStatusSchema.parse(req.body);
+
+    const existing = await req.prismaTenant.inventoryBatch.findFirst({
+      where: { tenantId, id: req.params.id },
+    });
+    if (!existing) throw AppError.notFound('Inventory batch not found');
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const batch = await tx.inventoryBatch.update({
+        where: { id: existing.id },
+        data: { status: body.status },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'BATCH_STATUS_CHANGED',
+          entity: 'InventoryBatch',
+          entityId: existing.id,
+          before: { status: existing.status, batchNumber: existing.batchNumber },
+          after: { status: body.status, reason: body.reason },
+        },
+      });
+
+      return batch;
+    });
+
+    res.json({ success: true, message: `Batch status updated to ${body.status}`, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/issues (FEFO Department / Clinical Stock Issue with Optional Billing)
+router.post('/issues', requirePermission('inventory.adjust'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = StockIssueSchema.parse(req.body);
+
+    if (body.patientId) {
+      await assertTenantOwnership(tenantId, {
+        patientId: body.patientId,
+        encounterId: body.encounterId,
+        departmentId: body.departmentId,
+      });
+    } else if (body.departmentId) {
+      await assertTenantOwnership(tenantId, { departmentId: body.departmentId });
+    }
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (body.idempotencyKey) {
+        const existingIssue = await tx.inventoryLedger.findMany({
+          where: { tenantId, transactionType: 'ISSUE', referenceId: body.idempotencyKey },
+        });
+        if (existingIssue.length > 0) {
+          return { deduplicated: true, ledgerEntries: existingIssue, totalIssued: body.quantity };
+        }
+      }
+
+      const [product, location] = await Promise.all([
+        tx.product.findFirst({ where: { tenantId, id: body.productId } }),
+        tx.inventoryLocation.findFirst({ where: { tenantId, id: body.locationId } }),
+      ]);
+      if (!product) throw AppError.notFound('Inventory product not found');
+      if (!location) throw AppError.notFound('Inventory location not found');
+
+      const now = new Date();
+      const candidateBatches = await tx.inventoryBatch.findMany({
+        where: {
+          tenantId,
+          productId: body.productId,
+          locationId: body.locationId,
+          status: 'ACTIVE',
+          expiryDate: { gt: now },
+          availableQty: { gt: 0 },
+        },
+        orderBy: { expiryDate: 'asc' },
+      });
+
+      const totalAvailable = candidateBatches.reduce((s: number, b: any) => s + b.availableQty, 0);
+      if (totalAvailable < body.quantity) {
+        throw AppError.badRequest(
+          `Insufficient active unexpired stock for "${product.name}". Available: ${totalAvailable}, Requested: ${body.quantity}`,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+
+      let remaining = body.quantity;
+      const ledgerEntries: any[] = [];
+      let totalCost = 0;
+
+      for (const batch of candidateBatches) {
+        if (remaining <= 0) break;
+        const takeQty = Math.min(remaining, batch.availableQty);
+
+        const dec = await tx.inventoryBatch.updateMany({
+          where: { id: batch.id, tenantId, status: 'ACTIVE', availableQty: { gte: takeQty } },
+          data: { availableQty: { decrement: takeQty } },
+        });
+        if (dec.count === 0) {
+          throw AppError.conflict(`Concurrent stock change on batch ${batch.batchNumber}; retry`);
+        }
+
+        const ledger = await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: body.productId,
+            batchId: batch.id,
+            locationId: body.locationId,
+            transactionType: 'ISSUE',
+            quantity: -takeQty,
+            referenceId: body.idempotencyKey || body.encounterId || body.departmentId || null,
+            userId,
+            notes: body.notes || `Stock issue (${takeQty} units)`,
+          },
+        });
+
+        totalCost = roundMoney(totalCost + takeQty * (batch.sellingRate || batch.purchaseRate || 0));
+        ledgerEntries.push(ledger);
+        remaining -= takeQty;
+      }
+
+      let billingResult: any = null;
+      if (body.billable && body.patientId && req.hospitalId && req.branchId) {
+        const unitPrice = roundMoney(totalCost / body.quantity);
+        const sourceMod = location.type === 'PHARMACY' ? 'PHARMACY' : 'IPD';
+        billingResult = await chargeCaptureService.postCharge(
+          {
+            tenantId,
+            hospitalId: req.hospitalId,
+            branchId: req.branchId,
+            patientId: body.patientId,
+            encounterId: body.encounterId,
+            chargeCode: product.code,
+            description: product.name,
+            quantity: body.quantity,
+            unitPrice,
+            sourceModule: sourceMod,
+            sourceReferenceId: body.idempotencyKey || ledgerEntries[0]?.id,
+            createdById: userId,
+          },
+          tx
+        );
+      }
+
+      return {
+        deduplicated: false,
+        totalIssued: body.quantity,
+        ledgerEntries,
+        billingResult,
+      };
+    });
+
+    res.status(result.deduplicated ? 200 : 201).json({
+      success: true,
+      message: result.deduplicated ? 'Duplicate issue prevented' : 'Stock issued via FEFO',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/stock-counts (Create Physical Stock Count Session)
+router.post('/stock-counts', requirePermission('inventory.adjust'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreateStockCountSchema.parse(req.body);
+
+    const location = await req.prismaTenant.inventoryLocation.findFirst({
+      where: { tenantId, id: body.locationId },
+    });
+    if (!location) throw AppError.notFound('Inventory location not found');
+
+    const batchIds = body.items.map((i) => i.batchId);
+    const batches = await req.prismaTenant.inventoryBatch.findMany({
+      where: { tenantId, locationId: body.locationId, id: { in: batchIds } },
+      include: { product: { select: { id: true, name: true, code: true } } },
+    });
+
+    const batchMap = new Map(batches.map((b: any) => [b.id, b]));
+    const evaluatedItems = body.items.map((item) => {
+      const batch: any = batchMap.get(item.batchId);
+      if (!batch) throw AppError.notFound(`Batch ${item.batchId} not found in this location`);
+      const variance = item.physicalQty - batch.availableQty;
+      return {
+        batchId: batch.id,
+        batchNumber: batch.batchNumber,
+        productId: batch.productId,
+        productName: batch.product?.name,
+        systemQty: batch.availableQty,
+        physicalQty: item.physicalQty,
+        variance,
+        varianceValue: roundMoney(variance * (batch.purchaseRate || 0)),
+        reason: item.reason || null,
+      };
+    });
+
+    const id = `SC-${Date.now()}-${crypto.randomInt(100, 1000)}`;
+    const session = {
+      id,
+      locationId: body.locationId,
+      locationName: location.name,
+      status: 'PENDING_APPROVAL',
+      notes: body.notes || null,
+      items: evaluatedItems,
+      totalVarianceQty: evaluatedItems.reduce((s, i) => s + i.variance, 0),
+      totalVarianceValue: roundMoney(evaluatedItems.reduce((s, i) => s + i.varianceValue, 0)),
+      createdById: userId,
+      createdAt: new Date().toISOString(),
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `stock_count_${id}`, value: JSON.stringify(session) },
+    });
+
+    res.status(201).json({ success: true, data: session });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/inventory/stock-counts (List Physical Stock Count Sessions)
+router.get('/stock-counts', requirePermission('inventory.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'stock_count_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const sessions = settings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    res.json({ success: true, data: sessions });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/inventory/stock-counts/:id/approve (Approve Physical Count & Apply Adjustments Once)
+router.post('/stock-counts/:id/approve', requirePermission('inventory.adjust'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const key = `stock_count_${req.params.id}`;
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const setting = await tx.systemSetting.findFirst({ where: { tenantId, key } });
+      if (!setting) throw AppError.notFound('Stock count session not found');
+
+      const session = JSON.parse(setting.value);
+      if (session.status === 'APPROVED') {
+        throw AppError.conflict('Stock count session has already been approved', 'ALREADY_APPROVED');
+      }
+
+      for (const item of session.items) {
+        if (item.variance === 0) continue;
+        if (item.variance < 0) {
+          const decQty = Math.abs(item.variance);
+          const dec = await tx.inventoryBatch.updateMany({
+            where: { id: item.batchId, tenantId, availableQty: { gte: decQty } },
+            data: { availableQty: { decrement: decQty } },
+          });
+          if (dec.count === 0) {
+            throw AppError.badRequest(
+              `Cannot apply negative variance of -${decQty} on batch ${item.batchNumber}`,
+              'INSUFFICIENT_STOCK'
+            );
+          }
+        } else {
+          await tx.inventoryBatch.update({
+            where: { id: item.batchId },
+            data: { availableQty: { increment: item.variance } },
+          });
+        }
+
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: item.productId,
+            batchId: item.batchId,
+            locationId: session.locationId,
+            transactionType: 'ADJUSTMENT',
+            quantity: item.variance,
+            referenceId: session.id,
+            userId,
+            notes: item.reason || `Physical stock count approval (${session.id})`,
+          },
+        });
+      }
+
+      const approvedSession = {
+        ...session,
+        status: 'APPROVED',
+        approvedById: userId,
+        approvedAt: new Date().toISOString(),
+      };
+
+      await tx.systemSetting.update({
+        where: { id: setting.id },
+        data: { value: JSON.stringify(approvedSession) },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'STOCK_COUNT_APPROVED',
+          entity: 'StockCount',
+          entityId: session.id,
+          after: approvedSession,
+        },
+      });
+
+      return approvedSession;
+    });
+
+    res.json({ success: true, message: 'Physical stock count approved and ledger updated', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/inventory/valuation (Authoritative Purchase & Retail Valuation by Category & Location)
+router.get('/valuation', requirePermission('inventory.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const batches = await req.prismaTenant.inventoryBatch.findMany({
+      where: { tenantId, availableQty: { gt: 0 } },
+      include: {
+        product: { include: { category: true } },
+        location: { select: { id: true, name: true, type: true } },
+      },
+    });
+
+    let totalPurchaseValue = 0;
+    let totalRetailValue = 0;
+    let activeStockValue = 0;
+    let nonUsableStockValue = 0;
+    const byCategory: Record<string, { category: string; units: number; purchaseValue: number }> = {};
+    const byLocation: Record<string, { location: string; units: number; purchaseValue: number }> = {};
+    const nowMs = Date.now();
+
+    for (const b of batches) {
+      const pVal = roundMoney(b.availableQty * (b.purchaseRate || 0));
+      const rVal = roundMoney(b.availableQty * (b.sellingRate || 0));
+      totalPurchaseValue = roundMoney(totalPurchaseValue + pVal);
+      totalRetailValue = roundMoney(totalRetailValue + rVal);
+
+      const isUsable = b.status === 'ACTIVE' && new Date(b.expiryDate).getTime() > nowMs;
+      if (isUsable) activeStockValue = roundMoney(activeStockValue + pVal);
+      else nonUsableStockValue = roundMoney(nonUsableStockValue + pVal);
+
+      const catName = b.product?.category?.name || 'Uncategorized';
+      if (!byCategory[catName]) byCategory[catName] = { category: catName, units: 0, purchaseValue: 0 };
+      byCategory[catName].units += b.availableQty;
+      byCategory[catName].purchaseValue = roundMoney(byCategory[catName].purchaseValue + pVal);
+
+      const locName = b.location?.name || b.locationId;
+      if (!byLocation[locName]) byLocation[locName] = { location: locName, units: 0, purchaseValue: 0 };
+      byLocation[locName].units += b.availableQty;
+      byLocation[locName].purchaseValue = roundMoney(byLocation[locName].purchaseValue + pVal);
+    }
+
+    res.json({
+      success: true,
+      data: {
+        valuationMethod: 'BATCH_PURCHASE_COST',
+        totalPurchaseValue,
+        totalRetailValue,
+        activeStockValue,
+        nonUsableStockValue,
+        byCategory: Object.values(byCategory),
+        byLocation: Object.values(byLocation),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/inventory/reorder-plan (Replenishment Plan Accounting for Pending POs)
+router.get('/reorder-plan', requirePermission('inventory.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const [products, openPoItems] = await Promise.all([
+      req.prismaTenant.product.findMany({
+        where: { tenantId, isActive: true },
+        include: {
+          batches: {
+            where: { status: 'ACTIVE', expiryDate: { gt: new Date() }, availableQty: { gt: 0 } },
+            select: { availableQty: true },
+          },
+          unit: { select: { name: true } },
+        },
+      }),
+      req.prismaTenant.purchaseOrderItem.findMany({
+        where: {
+          po: { tenantId, status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_RECEIVED'] } },
+        },
+        select: { productId: true, quantity: true },
+      }),
+    ]);
+
+    const pendingByProduct = new Map<string, number>();
+    for (const poItem of openPoItems) {
+      const rem = Math.max(0, poItem.quantity || 0);
+      pendingByProduct.set(poItem.productId, (pendingByProduct.get(poItem.productId) || 0) + rem);
+    }
+
+    const suggestions = products
+      .map((p: any) => {
+        const availableQty = p.batches.reduce((s: number, b: any) => s + b.availableQty, 0);
+        const pendingPoQty = pendingByProduct.get(p.id) || 0;
+        const effectiveStock = availableQty + pendingPoQty;
+        const targetStock = Math.max(p.reorderLevel * 2, p.reorderLevel + 10);
+        const suggestedReorderQty = effectiveStock <= p.reorderLevel ? Math.max(1, targetStock - effectiveStock) : 0;
+        return {
+          productId: p.id,
+          name: p.name,
+          code: p.code,
+          unit: p.unit?.name,
+          availableQty,
+          pendingPoQty,
+          reorderLevel: p.reorderLevel,
+          suggestedReorderQty,
+        };
+      })
+      .filter((s: any) => s.suggestedReorderQty > 0);
+
+    res.json({ success: true, data: suggestions });
   } catch (error) {
     next(error);
   }

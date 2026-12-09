@@ -34,6 +34,7 @@ export default function InventoryDashboard() {
     lowStock: [],
     expiringBatches: [],
   });
+  const [valuation, setValuation] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -93,12 +94,13 @@ export default function InventoryDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const [itemsRes, batchesRes, locsRes, alertsRes, ledgerRes] = await Promise.all([
+      const [itemsRes, batchesRes, locsRes, alertsRes, ledgerRes, valRes] = await Promise.all([
         inventoryApi.listItems(),
         inventoryApi.listBatches(),
         inventoryApi.listLocations(),
         inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } })),
         inventoryApi.getLedger().catch(() => ({ data: [] })),
+        inventoryApi.getValuation().catch(() => ({ data: null })),
       ]);
 
       const itemList = itemsRes.data || [];
@@ -110,6 +112,7 @@ export default function InventoryDashboard() {
       setLocations(locList);
       setLedgers(ledgerRes.data || []);
       setAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
+      setValuation(valRes?.data || null);
 
       if (itemList.length > 0 && !batchForm.productId) {
         setBatchForm((prev) => ({ ...prev, productId: itemList[0].id }));
@@ -451,6 +454,7 @@ export default function InventoryDashboard() {
                 <th className="px-5 py-3">Available Qty</th>
                 <th className="px-5 py-3">Selling Rate</th>
                 <th className="px-5 py-3">Expiry Date (FEFO)</th>
+                <th className="px-5 py-3 text-right">Status / Control</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -471,11 +475,46 @@ export default function InventoryDashboard() {
                       </span>
                       {isExpired && <Badge variant="critical" size="sm" className="ml-2">Expired</Badge>}
                     </td>
+                    <td className="px-5 py-3 text-right space-x-2">
+                      <Badge
+                        variant={b.status === 'ACTIVE' ? 'stable' : b.status === 'QUARANTINED' ? 'warning' : 'critical'}
+                        size="sm"
+                      >
+                        {b.status || 'ACTIVE'}
+                      </Badge>
+                      {b.status === 'ACTIVE' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            try {
+                              await inventoryApi.updateBatchStatus(b.id, {
+                                status: 'QUARANTINED',
+                                reason: 'Quality inspection hold',
+                              });
+                              setNotice({ type: 'success', text: `Batch ${b.batchNumber} quarantined` });
+                              loadData();
+                            } catch (err: any) {
+                              setNotice({ type: 'error', text: err.message || 'Failed to quarantine batch' });
+                            }
+                          }}
+                        >
+                          Quarantine
+                        </Button>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+          {valuation && (
+            <div className="px-5 py-3 bg-surface-subtle border-t border-border flex flex-wrap gap-6 text-xs">
+              <div>Active Stock Cost: <span className="font-mono font-bold text-text">₹{Number(valuation.activeStockValue || 0).toFixed(2)}</span></div>
+              <div>Non-Usable / Hold Cost: <span className="font-mono font-bold text-warning">₹{Number(valuation.nonUsableStockValue || 0).toFixed(2)}</span></div>
+              <div>Total Retail Value: <span className="font-mono font-bold text-stable">₹{Number(valuation.totalRetailValue || 0).toFixed(2)}</span></div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">

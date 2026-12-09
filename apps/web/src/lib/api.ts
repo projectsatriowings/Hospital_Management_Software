@@ -760,6 +760,59 @@ export const inventoryApi = {
     const qs = params?.productId ? `?productId=${encodeURIComponent(params.productId)}` : '';
     return request('/inventory/ledger' + qs);
   },
+
+  updateBatchStatus: async (batchId: string, data: { status: string; reason: string }) => {
+    return request(`/inventory/batches/${batchId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  issueStock: async (data: {
+    productId: string;
+    locationId: string;
+    quantity: number;
+    departmentId?: string;
+    patientId?: string;
+    encounterId?: string;
+    billable?: boolean;
+    notes?: string;
+    idempotencyKey?: string;
+  }) => {
+    return request('/inventory/issues', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  getStockCounts: async () => {
+    return request('/inventory/stock-counts');
+  },
+
+  createStockCount: async (data: {
+    locationId: string;
+    notes?: string;
+    items: Array<{ batchId: string; physicalQty: number; reason?: string }>;
+  }) => {
+    return request('/inventory/stock-counts', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  approveStockCount: async (id: string) => {
+    return request(`/inventory/stock-counts/${id}/approve`, {
+      method: 'POST',
+    });
+  },
+
+  getValuation: async () => {
+    return request('/inventory/valuation');
+  },
+
+  getReorderPlan: async () => {
+    return request('/inventory/reorder-plan');
+  },
 };
 
 // ==========================================
@@ -1569,6 +1622,13 @@ export const procurementApi = {
   createGoodsReceipt: async (data: any) =>
     request('/procurement/goods-receipts', { method: 'POST', body: JSON.stringify(data) }),
   getMatchSummary: async (poId: string) => request('/procurement/match-summary/' + poId),
+  rejectRequest: async (id: string, reason: string) =>
+    request(`/procurement/requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  getReturns: async () => request('/procurement/returns'),
+  createReturn: async (data: any) =>
+    request('/procurement/returns', { method: 'POST', body: JSON.stringify(data) }),
+  approveReturn: async (id: string) =>
+    request(`/procurement/returns/${id}/approve`, { method: 'PATCH' }),
 };
 
 // ==========================================

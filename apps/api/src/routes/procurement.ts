@@ -771,4 +771,207 @@ router.get('/match-summary/:poId', requirePermission('procurement.create_po'), a
   }
 });
 
+// POST /api/v1/procurement/requests/:id/reject (Reject Purchase Requisition)
+router.post('/requests/:id/reject', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { reason } = req.body;
+    if (!reason || String(reason).trim().length < 3) {
+      throw AppError.badRequest('Rejection reason is required');
+    }
+
+    const pr = await req.prismaTenant.purchaseRequest.findFirst({
+      where: { id: req.params.id, tenantId },
+    });
+    if (!pr) throw AppError.notFound('Purchase requisition not found');
+    if (pr.status === 'APPROVED' || pr.status === 'REJECTED') {
+      throw AppError.badRequest(`Cannot reject requisition with status ${pr.status}`);
+    }
+
+    const updated = await req.prismaTenant.purchaseRequest.update({
+      where: { id: pr.id },
+      data: { status: 'REJECTED', reason },
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'PR_REJECTED',
+        entity: 'PurchaseRequest',
+        entityId: pr.id,
+        after: { status: 'REJECTED', reason },
+      },
+    });
+
+    res.json({ success: true, message: 'Purchase requisition rejected', data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const CreateSupplierReturnSchema = z.object({
+  supplierId: z.string().min(1),
+  batchId: z.string().min(1),
+  quantity: z.number().int().positive('Return quantity must be greater than zero'),
+  classification: z.enum(['DAMAGED', 'EXPIRED', 'QUALITY_REJECT', 'EXCESS']).default('DAMAGED'),
+  reason: z.string().min(3, 'Return reason is required'),
+  grnId: z.string().optional(),
+  creditNoteRef: z.string().optional(),
+});
+
+// GET /api/v1/procurement/returns (List Supplier Returns)
+router.get('/returns', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const settings = await req.prismaTenant.systemSetting.findMany({
+      where: { tenantId, key: { startsWith: 'sup_return_' } },
+      orderBy: { updatedAt: 'desc' },
+    });
+    const returns = settings
+      .map((s: any) => {
+        try {
+          return JSON.parse(s.value);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    res.json({ success: true, data: returns });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/procurement/returns (Create Supplier Return Request)
+router.post('/returns', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreateSupplierReturnSchema.parse(req.body);
+
+    const [supplier, batch] = await Promise.all([
+      req.prismaTenant.supplier.findFirst({ where: { id: body.supplierId, tenantId } }),
+      req.prismaTenant.inventoryBatch.findFirst({
+        where: { id: body.batchId, tenantId },
+        include: { product: { select: { id: true, name: true, code: true } } },
+      }),
+    ]);
+    if (!supplier) throw AppError.notFound('Supplier not found');
+    if (!batch) throw AppError.notFound('Inventory batch not found');
+    if (batch.availableQty < body.quantity) {
+      throw AppError.badRequest(
+        `Requested return quantity (${body.quantity}) exceeds batch available quantity (${batch.availableQty})`
+      );
+    }
+
+    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const returnNumber = `SRN-${dateStr}-${crypto.randomInt(1000, 10000)}`;
+    const record = {
+      id: returnNumber,
+      returnNumber,
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      batchId: batch.id,
+      batchNumber: batch.batchNumber,
+      productId: batch.productId,
+      productName: batch.product?.name,
+      locationId: batch.locationId,
+      quantity: body.quantity,
+      unitCost: roundMoney(batch.purchaseRate || 0),
+      totalReturnValue: roundMoney(body.quantity * (batch.purchaseRate || 0)),
+      classification: body.classification,
+      reason: body.reason,
+      grnId: body.grnId || null,
+      creditNoteRef: body.creditNoteRef || null,
+      status: 'PENDING_APPROVAL',
+      createdById: userId,
+      createdAt: new Date().toISOString(),
+    };
+
+    await req.prismaTenant.systemSetting.create({
+      data: { tenantId, key: `sup_return_${returnNumber}`, value: JSON.stringify(record) },
+    });
+
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/procurement/returns/:id/approve (Approve Supplier Return & Deduct Stock Atomically)
+router.patch('/returns/:id/approve', requirePermission('procurement.create_po'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const key = `sup_return_${req.params.id}`;
+
+    const approved = await req.prismaTenant.$transaction(async (tx: any) => {
+      const setting = await tx.systemSetting.findFirst({ where: { tenantId, key } });
+      if (!setting) throw AppError.notFound('Supplier return not found');
+
+      const record = JSON.parse(setting.value);
+      if (record.status === 'APPROVED') {
+        throw AppError.conflict('Supplier return has already been approved', 'ALREADY_APPROVED');
+      }
+
+      const dec = await tx.inventoryBatch.updateMany({
+        where: { id: record.batchId, tenantId, availableQty: { gte: record.quantity } },
+        data: { availableQty: { decrement: record.quantity } },
+      });
+      if (dec.count === 0) {
+        throw AppError.badRequest(
+          `Insufficient stock on batch ${record.batchNumber} to complete supplier return`,
+          'INSUFFICIENT_STOCK'
+        );
+      }
+
+      const ledger = await tx.inventoryLedger.create({
+        data: {
+          tenantId,
+          productId: record.productId,
+          batchId: record.batchId,
+          locationId: record.locationId,
+          transactionType: 'RETURN',
+          quantity: -record.quantity,
+          referenceId: record.returnNumber,
+          userId,
+          notes: `Supplier Return (${record.classification}): ${record.reason}`,
+        },
+      });
+
+      const updated = {
+        ...record,
+        status: 'APPROVED',
+        ledgerId: ledger.id,
+        approvedById: userId,
+        approvedAt: new Date().toISOString(),
+      };
+
+      await tx.systemSetting.update({
+        where: { id: setting.id },
+        data: { value: JSON.stringify(updated) },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'SUPPLIER_RETURN_APPROVED',
+          entity: 'SupplierReturn',
+          entityId: record.returnNumber,
+          after: updated,
+        },
+      });
+
+      return updated;
+    });
+
+    res.json({ success: true, message: 'Supplier return approved and stock deducted', data: approved });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;
