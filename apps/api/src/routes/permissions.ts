@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { requirePlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -28,7 +29,10 @@ function mapPermission(p: any) {
 }
 
 // GET /api/v1/permissions - List the global permission catalog
-router.get('/', async (req, res, next) => {
+router.get(
+  '/',
+  requireAnyPermission(['roles.create', 'roles.update', 'roles.assign', 'permissions.read']),
+  async (req, res, next) => {
   try {
     const category = req.query.category as string | undefined;
 
@@ -45,7 +49,10 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/permissions/categories - Distinct categories in the catalog
-router.get('/categories', async (req, res, next) => {
+router.get(
+  '/categories',
+  requireAnyPermission(['roles.create', 'roles.update', 'roles.assign', 'permissions.read']),
+  async (req, res, next) => {
   try {
     const rows = await prisma.permission.findMany({
       select: { category: true },
@@ -59,8 +66,8 @@ router.get('/categories', async (req, res, next) => {
   }
 });
 
-// POST /api/v1/permissions
-router.post('/', requirePermission('permissions.create'), async (req, res, next) => {
+// POST /api/v1/permissions (Platform Admin only — global catalog)
+router.post('/', requirePlatformTenant, requirePermission('permissions.create'), async (req, res, next) => {
   try {
     const body = CreatePermissionSchema.parse(req.body);
 
@@ -82,8 +89,8 @@ router.post('/', requirePermission('permissions.create'), async (req, res, next)
   }
 });
 
-// DELETE /api/v1/permissions/:id
-router.delete('/:id', requirePermission('permissions.delete'), async (req, res, next) => {
+// DELETE /api/v1/permissions/:id (Platform Admin only — global catalog)
+router.delete('/:id', requirePlatformTenant, requirePermission('permissions.delete'), async (req, res, next) => {
   try {
     const existing = await prisma.permission.findUnique({
       where: { id: req.params.id },

@@ -433,6 +433,21 @@ router.patch(['/leaves/:id/approve', '/leaves/:id', '/leave/:id/approve', '/leav
       },
     });
 
+    await req.prismaTenant.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId,
+          action: statusParam === 'APPROVED' ? 'LEAVE_REQUEST_APPROVED' : 'LEAVE_REQUEST_REJECTED',
+          entity: 'LeaveRequest',
+          entityId: leave.id,
+          after: { status: statusParam, employeeId: leave.employeeId },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
+
     res.json({
       success: true,
       message: statusParam === 'APPROVED' ? 'Leave request approved' : 'Leave request rejected',

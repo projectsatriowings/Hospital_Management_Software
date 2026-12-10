@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
+router.use(authenticateToken);
+router.use(requireModule('scheduling'));
 
 // Video runs on free Jitsi Meet (no paid provider). Room names are unguessable
 // UUIDs. For production privacy, self-host Jitsi or swap the base URL via env.
@@ -206,7 +208,7 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
 });
 
 // GET /api/v1/telemedicine - List sessions
-router.get('/', async (req, res, next) => {
+router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update']), async (req, res, next) => {
   try {
     const where: any = {};
     if (req.query.status) where.status = req.query.status as string;
@@ -226,7 +228,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/telemedicine/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update']), async (req, res, next) => {
   try {
     const session = await req.prismaTenant.telemedicineSession.findUnique({
       where: { id: req.params.id },

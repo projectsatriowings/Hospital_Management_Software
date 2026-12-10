@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { motion } from 'motion/react';
 import {
   Users,
   Building2,
@@ -11,55 +10,54 @@ import {
   Activity,
   Calendar,
   ArrowRight,
+  RefreshCw,
+  AlertTriangle,
+  Wallet,
+  Package,
+  UserCheck,
+  Clock,
 } from 'lucide-react';
-import {
-  Button,
-  Badge,
-  NumberCounter,
-  Skeleton,
-  staggerContainerVariants,
-  staggerItemVariants,
-} from '@enterprise-hms/ui';
-import { analyticsApi, authApi } from '@/lib/api';
+import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
+import { analyticsApi, authApi, branchesApi, departmentsApi } from '@/lib/api';
 import QuickActions from '@/components/QuickActions';
 
+function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: string } {
+  const now = new Date();
+  const to = now.toISOString();
+  const start = new Date(now);
+  if (preset === 'today') {
+    start.setHours(0, 0, 0, 0);
+  } else if (preset === '7d') {
+    start.setDate(start.getDate() - 7);
+  } else {
+    start.setDate(start.getDate() - 30);
+  }
+  return { from: start.toISOString(), to };
+}
+
 export default function DashboardPage() {
-  const [mounted, setMounted] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [isFirstLoad, setIsFirstLoad] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [editionName, setEditionName] = useState<string>('');
   const [tenantName, setTenantName] = useState<string>('');
   const [isPlatformTenant, setIsPlatformTenant] = useState(false);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
-  const [metrics, setMetrics] = useState({
-    activePersonnel: 0,
-    hospitalBranches: 0,
-    clinicalUnits: 0,
-    activeRoles: 0,
-    opdIntake: 0,
-    bedOccupancy: 0,
-    diagnosticsTat: '0m',
-    dispensesToday: 0,
-  });
+  // Filters
+  const [datePreset, setDatePreset] = useState<'today' | '7d' | '30d'>('today');
+  const [branchId, setBranchId] = useState<string>('all');
+  const [departmentId, setDepartmentId] = useState<string>('all');
+  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
+  const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
 
-  const [onTimePercent, setOnTimePercent] = useState<number>(0);
-  const [averageVisitsPerHour, setAverageVisitsPerHour] = useState<number>(0);
-  const [hourlyDistribution, setHourlyDistribution] = useState<number[]>([]);
-  const [recentAudit, setRecentAudit] = useState<Array<{ id: string; action: string; entity: string; entityId?: string; createdAt: string }>>([]);
+  // Live DB-backed payload
+  const [data, setData] = useState<any>(null);
 
   useEffect(() => {
-    setMounted(true);
-    if (typeof window !== 'undefined') {
-      const animated = sessionStorage.getItem('hms_dashboard_animated');
-      if (!animated) {
-        setIsFirstLoad(true);
-        sessionStorage.setItem('hms_dashboard_animated', 'true');
-      }
-    }
-
     try {
       const rawModules = localStorage.getItem('hms_enabled_modules');
       if (rawModules) {
@@ -67,13 +65,22 @@ export default function DashboardPage() {
         if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
       }
     } catch {}
+  }, []);
 
-    async function loadData() {
+  const loadData = useCallback(
+    async (isManual = false) => {
+      if (isManual) setRefreshing(true);
+      setError(null);
       try {
-        const [dashRes, capRes, meRes] = await Promise.all([
-          analyticsApi.getDashboard().catch(() => null),
+        const { from, to } = getRangeBounds(datePreset);
+        const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
+          analyticsApi.getDashboard({ from, to, branchId, departmentId }),
           authApi.getCapabilities().catch(() => null),
           authApi.getMe().catch(() => null),
+          branchesApi.getAllowedBranches().catch(() => ({ data: [] })),
+          departmentsApi
+            .getDepartments({ branchId: branchId !== 'all' ? branchId : undefined })
+            .catch(() => ({ data: [] })),
         ]);
 
         if (capRes?.data) {
@@ -82,62 +89,52 @@ export default function DashboardPage() {
             setEnabledModules(capRes.data.enabledModules);
             localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
           }
-          if (typeof capRes.data.isPlatformTenant === 'boolean') setIsPlatformTenant(capRes.data.isPlatformTenant);
+          if (typeof capRes.data.isPlatformTenant === 'boolean') {
+            setIsPlatformTenant(capRes.data.isPlatformTenant);
+          }
         }
         if (meRes?.data) {
           if (meRes.data.tenantName) setTenantName(meRes.data.tenantName);
           if (Array.isArray(meRes.data.permissions)) setPermissions(meRes.data.permissions);
           if (Array.isArray(meRes.data.roles)) setRoles(meRes.data.roles);
-          if (typeof meRes.data.isPlatformTenant === 'boolean') setIsPlatformTenant(meRes.data.isPlatformTenant);
-        }
-
-        if (dashRes?.data) {
-          const d = dashRes.data;
-          setMetrics({
-            activePersonnel: d.metrics?.activePersonnel ?? 0,
-            hospitalBranches: d.metrics?.hospitalBranches ?? 0,
-            clinicalUnits: d.metrics?.clinicalUnits ?? 0,
-            activeRoles: d.metrics?.activeRoles ?? 0,
-            opdIntake: d.metrics?.opdIntake ?? 0,
-            bedOccupancy: d.metrics?.bedOccupancy ?? 0,
-            diagnosticsTat: d.metrics?.diagnosticsTat ?? '0m',
-            dispensesToday: d.metrics?.dispensesToday ?? 0,
-          });
-          setOnTimePercent(d.onTimePercent ?? 0);
-          setAverageVisitsPerHour(d.averageVisitsPerHour ?? 0);
-          setHourlyDistribution(d.hourlyDistribution ?? []);
-          setRecentAudit(d.recentAudit ?? []);
-        } else {
-          // Fallback to getKpis
-          const kpiRes = await analyticsApi.getKpis().catch(() => null);
-          if (kpiRes?.data) {
-            const op = kpiRes.data.operational || {};
-            setMetrics({
-              activePersonnel: op.activePersonnel ?? 0,
-              hospitalBranches: op.hospitalBranches ?? 0,
-              clinicalUnits: op.clinicalUnits ?? 0,
-              activeRoles: op.activeRoles ?? 0,
-              opdIntake: op.opdVisits ?? 0,
-              bedOccupancy: op.bedOccupancyRate ?? 0,
-              diagnosticsTat: op.diagnosticsTat ?? '0m',
-              dispensesToday: op.pharmacyDispenses ?? 0,
-            });
+          if (typeof meRes.data.isPlatformTenant === 'boolean') {
+            setIsPlatformTenant(meRes.data.isPlatformTenant);
           }
         }
-      } catch {
-        // Leave at initial zeros
+        if (Array.isArray(branchesRes?.data)) setBranches(branchesRes.data);
+        if (Array.isArray(deptsRes?.data)) setDepartments(deptsRes.data);
+
+        if (dashRes?.data) {
+          setData(dashRes.data);
+          if (Array.isArray(dashRes.data.enabledModules)) {
+            setEnabledModules(dashRes.data.enabledModules);
+            localStorage.setItem('hms_enabled_modules', JSON.stringify(dashRes.data.enabledModules));
+          }
+          setLastUpdated(dashRes.data.lastUpdated || new Date().toISOString());
+        }
+      } catch (err: any) {
+        setError(err?.message || 'Failed to load hospital dashboard metrics');
       } finally {
         setLoading(false);
+        setRefreshing(false);
       }
-    }
+    },
+    [datePreset, branchId, departmentId]
+  );
+
+  useEffect(() => {
     loadData();
-  }, []);
+    const interval = setInterval(() => {
+      loadData(false);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [loadData]);
 
   const isAdminUser =
-    permissions.includes('*') ||
     roles.includes('System Administrator') ||
     roles.includes('Super Admin') ||
-    roles.includes('Hospital Admin');
+    roles.includes('Hospital Admin') ||
+    permissions.includes('*');
 
   const canViewAppointments =
     Boolean(enabledModules?.includes('scheduling')) &&
@@ -147,201 +144,355 @@ export default function DashboardPage() {
     Boolean(enabledModules?.includes('patients')) &&
     (isAdminUser || permissions.includes('patients.create') || permissions.includes('patients.read'));
 
+  const ho = data?.hospitalOverview;
+  const po = data?.patientOverview;
+  const co = data?.clinicalOperations;
+  const fo = data?.financialOverview;
+  const io = data?.inventoryOverview;
+  const hro = data?.hrOverview;
+  const pendingActions = data?.pendingActions || [];
+  const hourlyDistribution: number[] = data?.hourlyDistribution || [];
+  const recentAudit: any[] = data?.recentAudit || [];
+
+  const hasModule = (m: string) => Boolean(enabledModules?.includes(m));
+
   return (
     <div className="space-y-6">
-      {/* Header bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Header & Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <h1 className="text-xl font-bold text-text tracking-tight">
-              {isPlatformTenant ? 'Platform Overview' : tenantName ? `${tenantName} Overview` : 'Hospital Overview'}
+              {ho?.hospitalName || tenantName || 'Hospital Overview'}
             </h1>
-            {editionName && (
+            {ho?.status && (
+              <Badge variant={ho.status === 'ACTIVE' ? 'stable' : 'critical'} size="sm">
+                {ho.status}
+              </Badge>
+            )}
+            {editionName && !isPlatformTenant && (
               <Badge variant="info" size="sm">
-                Edition: {editionName}
+                {editionName}
               </Badge>
             )}
           </div>
-          <p className="text-xs text-text-muted mt-0.5">
-            Real-time status across hospital branches, departments, and active clinical sessions.
+          <p className="text-xs text-text-muted mt-0.5 flex items-center gap-2">
+            <span>Live database-backed hospital operations across authorized branches and modules.</span>
+            {lastUpdated && (
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-text-muted">
+                <Clock className="w-3 h-3" /> Updated {new Date(lastUpdated).toLocaleTimeString()}
+              </span>
+            )}
           </p>
         </div>
-        <div className="flex items-center space-x-2.5">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={datePreset}
+            onChange={(e) => setDatePreset(e.target.value as 'today' | '7d' | '30d')}
+            aria-label="Date range filter"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="today">Today</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+          </select>
+
+          <select
+            value={branchId}
+            onChange={(e) => {
+              setBranchId(e.target.value);
+              setDepartmentId('all');
+            }}
+            aria-label="Branch filter"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="all">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={departmentId}
+            onChange={(e) => setDepartmentId(e.target.value)}
+            aria-label="Department filter"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="all">All Departments</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+            onClick={() => loadData(true)}
+            disabled={refreshing}
+          >
+            Refresh
+          </Button>
+
           {canViewAppointments && (
             <Link href="/appointments">
-              <Button
-                variant="outline"
-                size="sm"
-                leftIcon={<Calendar className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />}
-              >
+              <Button variant="outline" size="sm" leftIcon={<Calendar className="w-4 h-4" aria-hidden="true" />}>
                 Appointments
               </Button>
             </Link>
           )}
           {canRegisterPatient && (
             <Link href="/patients">
-              <Button
-                variant="primary"
-                size="sm"
-                leftIcon={<Users className="w-3.5 h-3.5 text-brand-foreground" aria-hidden="true" />}
-              >
-                Register Patient
+              <Button variant="primary" size="sm" leftIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}>
+                Patients
               </Button>
             </Link>
           )}
         </div>
       </div>
 
-      {/* Role-based quick actions — big one-tap buttons for daily tasks */}
+      {error && <ErrorState title="Dashboard data unavailable" message={error} onRetry={() => loadData(true)} />}
+
       <QuickActions />
 
-      {/* KPI Cards (staggered entrance on first load only) */}
-      <motion.div
-        variants={staggerContainerVariants}
-        initial={isFirstLoad ? 'hidden' : 'show'}
-        animate="show"
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
-      >
-        <motion.div variants={staggerItemVariants}>
-          <StatCard
-            title="Active Personnel"
-            value={metrics.activePersonnel}
-            trend="Staff"
-            icon={<Users className="w-5 h-5 text-brand" aria-hidden="true" />}
-            loading={loading}
-          />
-        </motion.div>
-        <motion.div variants={staggerItemVariants}>
-          <StatCard
-            title="Hospital Branches"
-            value={metrics.hospitalBranches}
-            trend="Configured"
-            icon={<Building2 className="w-5 h-5 text-brand" aria-hidden="true" />}
-            loading={loading}
-          />
-        </motion.div>
-        <motion.div variants={staggerItemVariants}>
-          <StatCard
-            title="Clinical Units"
-            value={metrics.clinicalUnits}
-            trend="Departments"
-            icon={<Layers className="w-5 h-5 text-stable" aria-hidden="true" />}
-            loading={loading}
-          />
-        </motion.div>
-        <motion.div variants={staggerItemVariants}>
-          <StatCard
-            title="RBAC Roles"
-            value={metrics.activeRoles}
-            trend="Assigned"
-            icon={<ShieldCheck className="w-5 h-5 text-warning" aria-hidden="true" />}
-            loading={loading}
-          />
-        </motion.div>
-      </motion.div>
+      {/* A. Hospital Overview */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <StatCard
+          label="Active Branches"
+          value={ho?.activeBranches ?? 0}
+          subValue={`of ${ho?.totalBranches ?? 0} total`}
+          icon={Building2}
+          loading={loading}
+          badge="Branches"
+        />
+        <StatCard
+          label="Active Departments"
+          value={ho?.activeDepartments ?? 0}
+          subValue={`of ${ho?.totalDepartments ?? 0} total`}
+          icon={Layers}
+          loading={loading}
+          badge="Units"
+        />
+        <StatCard
+          label="Active Staff"
+          value={ho?.activeStaff ?? 0}
+          subValue={`of ${ho?.totalStaff ?? 0} total`}
+          icon={Users}
+          loading={loading}
+          badge="Staff"
+        />
+        <StatCard
+          label="Active Users"
+          value={ho?.activeUsers ?? 0}
+          subValue={`of ${ho?.totalUsers ?? 0} accounts`}
+          icon={UserCheck}
+          loading={loading}
+          badge="Users"
+        />
+        <StatCard
+          label="RBAC Roles"
+          value={ho?.activeRoles ?? 0}
+          subValue={`${enabledModules?.length ?? 0} enabled modules`}
+          icon={ShieldCheck}
+          loading={loading}
+          badge="Security"
+        />
+      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
-        {/* System Activity & Clinical Volume */}
-        <div className="lg:col-span-2 bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-border flex justify-between items-center">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-brand" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-text">Operational Throughput</h2>
+      {/* B. Patient & Clinical Operations (strictly module-gated) */}
+      {(po || co) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs space-y-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-text flex items-center gap-2">
+                <Activity className="w-4 h-4 text-brand" />
+                Patient &amp; Clinical Operations
+              </h2>
+              <Badge variant="info" size="sm">
+                {datePreset === 'today' ? 'Today' : datePreset === '7d' ? '7 Days' : '30 Days'}
+              </Badge>
             </div>
-            <span className="text-xs text-text-muted">Today</span>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {po && (
+                <>
+                  <MiniMetric label="Total Patients" value={po.totalPatients} sub={`+${po.todayRegistrations} today`} />
+                  {hasModule('scheduling') && (
+                    <MiniMetric label="Appointments" value={po.appointmentsPeriod} sub={`${po.completedAppointments} completed`} />
+                  )}
+                </>
+              )}
+              {hasModule('opd') && co?.opdIntake !== null && (
+                <MiniMetric label="OPD Encounters" value={co.opdIntake} sub={`${data?.onTimePercent ?? 0}% on time`} />
+              )}
+              {hasModule('ipd') && co?.activeAdmissions !== null && (
+                <MiniMetric label="Inpatient Census" value={co.activeAdmissions} sub={`${co.bedOccupancy ?? 0}% bed occ.`} />
+              )}
+              {hasModule('emergency') && co?.erVisits !== null && (
+                <MiniMetric label="Emergency Visits" value={co.erVisits} sub="ER intake" />
+              )}
+              {hasModule('laboratory') && co?.pendingLabSamples !== null && (
+                <MiniMetric label="Pending Lab" value={co.pendingLabSamples} sub={`${co.criticalLabAlerts ?? 0} critical`} />
+              )}
+              {hasModule('radiology') && co?.pendingRadiologyStudies !== null && (
+                <MiniMetric label="Pending Radiology" value={co.pendingRadiologyStudies} sub="Imaging queue" />
+              )}
+              {hasModule('pharmacy') && co?.dispensesToday !== null && (
+                <MiniMetric label="Pharmacy Dispenses" value={co.dispensesToday} sub="Prescriptions" />
+              )}
+            </div>
+
+            <div className="border-t border-border pt-4">
+              <div className="flex items-center justify-between text-xs text-text-muted mb-2.5">
+                <span className="font-medium">Peak Load Hours (08:00 - 19:00)</span>
+                <span className="font-mono font-medium">Average: {data?.averageVisitsPerHour ?? 0} visits/hr</span>
+              </div>
+              <div className="h-16 flex items-end gap-1.5 px-1">
+                {(hourlyDistribution.length > 0 ? hourlyDistribution : new Array(12).fill(0)).map((h, i) => (
+                  <div
+                    key={i}
+                    className="flex-1 bg-info-bg/50 hover:bg-brand/40 rounded-t-sm transition-colors"
+                    style={{ height: `${Math.max(h, 4)}%` }}
+                    title={`${i + 8}:00`}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
 
-          <div className="p-5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
-              <div className="bg-surface-subtle p-3 rounded-lg border border-border">
-                <span className="text-xs text-text-muted">Outpatient Intake</span>
-                <p className="text-lg font-bold text-text tabular-nums mt-0.5">
-                  <NumberCounter value={metrics.opdIntake} />
-                </p>
-                <span className="text-[11px] text-stable font-medium tabular-nums">{onTimePercent}% on time</span>
-              </div>
-              <div className="bg-surface-subtle p-3 rounded-lg border border-border">
-                <span className="text-xs text-text-muted">Inpatient Bed Occ.</span>
-                <p className="text-lg font-bold text-text tabular-nums mt-0.5">
-                  <NumberCounter value={metrics.bedOccupancy} suffix="%" />
-                </p>
-                <span className="text-[11px] text-info font-medium">Occupancy</span>
-              </div>
-              <div className="bg-surface-subtle p-3 rounded-lg border border-border">
-                <span className="text-xs text-text-muted">Diagnostics TAT</span>
-                <p className="text-lg font-bold text-text tabular-nums mt-0.5">{metrics.diagnosticsTat}</p>
-                <span className="text-[11px] text-stable font-medium">Average</span>
-              </div>
-              <div className="bg-surface-subtle p-3 rounded-lg border border-border">
-                <span className="text-xs text-text-muted">Dispenses Today</span>
-                <p className="text-lg font-bold text-text tabular-nums mt-0.5">
-                  <NumberCounter value={metrics.dispensesToday} />
-                </p>
-                <span className="text-[11px] text-info font-medium">Pharmacy</span>
-              </div>
+          {/* Pending Actions */}
+          <div className="bg-surface border border-border rounded-xl p-5 shadow-xs flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-bold text-text flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warning-text" />
+                Pending Admin Actions
+              </h2>
+              <Badge variant={pendingActions.length > 0 ? 'warning' : 'stable'} size="sm">
+                {pendingActions.length}
+              </Badge>
             </div>
-
-            {/* Hourly Volume Distribution */}
-            <div className="space-y-2">
-              <div className="flex justify-between text-xs text-text-muted">
-                <span>Peak Load Hours (08:00 - 19:00)</span>
-                <span className="font-semibold text-text tabular-nums">Average: {averageVisitsPerHour} visits/hr</span>
-              </div>
-              <div className="h-28 flex items-end gap-2 pt-2 pb-1 px-2 bg-surface-subtle rounded-lg border border-border">
-                {hourlyDistribution.length > 0 ? (
-                  hourlyDistribution.map((height, i) => (
-                    <div key={i} className="flex-1 flex flex-col items-center gap-1">
-                      <div
-                        className="w-full bg-brand hover:bg-brand-hover rounded-xs transition-all cursor-pointer"
-                        style={{ height: `${Math.max(4, height)}%` }}
-                        title={`${height}% of peak at ${8 + i}:00`}
-                      />
-                    </div>
-                  ))
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-xs text-text-muted">
-                    No visit activity recorded during clinic hours today
-                  </div>
-                )}
-              </div>
+            <div className="flex-1 space-y-2.5">
+              {pendingActions.length === 0 ? (
+                <div className="py-8 text-center text-xs text-text-muted">
+                  No pending approvals or critical operational alerts.
+                </div>
+              ) : (
+                pendingActions.map((act: any) => (
+                  <Link
+                    key={act.id}
+                    href={act.href}
+                    className="flex items-center justify-between p-2.5 rounded-lg border border-border hover:bg-surface-subtle transition-colors"
+                  >
+                    <span className="text-xs font-medium text-text">{act.title}</span>
+                    <Badge variant={act.severity === 'critical' ? 'critical' : act.severity === 'warning' ? 'warning' : 'info'} size="sm">
+                      {act.count}
+                    </Badge>
+                  </Link>
+                ))
+              )}
             </div>
           </div>
         </div>
+      )}
 
-        {/* Real-time Audit & Event Feed */}
-        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden flex flex-col">
-          <div className="p-4 border-b border-border flex justify-between items-center">
-            <h2 className="text-sm font-semibold text-text">Live Clinical Activity</h2>
-            {isPlatformTenant && (
-              <Link href="/enterprise/admin" className="text-xs text-brand hover:underline flex items-center gap-1">
-                <span>Audit Trail</span>
-                <ArrowRight className="w-3 h-3" aria-hidden="true" />
-              </Link>
-            )}
+      {/* C. Financial, Inventory & HR Overview (strictly module-gated) */}
+      {(fo || io || hro) && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {fo && (
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-text flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-brand" /> Financial Overview
+                </h3>
+                <Link href="/billing" className="text-xs text-brand hover:underline">
+                  View Billing
+                </Link>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" />
+                <MiniMetric label="Collections" value={fo.collections} prefix="₹" />
+                <MiniMetric label="Outstanding" value={fo.outstanding} prefix="₹" />
+                <MiniMetric label="Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
+              </div>
+            </div>
+          )}
+
+          {io && (
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-text flex items-center gap-2">
+                  <Package className="w-4 h-4 text-brand" /> Pharmacy &amp; Inventory
+                </h3>
+                <Link href="/inventory" className="text-xs text-brand hover:underline">
+                  View Stock
+                </Link>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <MiniMetric label="Available Units" value={io.availableStock} />
+                <MiniMetric label="Low Stock" value={io.lowStockCount} sub={`${io.outOfStockCount} out of stock`} />
+                <MiniMetric label="Expiring (30d)" value={io.expiringBatchesCount} />
+                <MiniMetric label="Pending POs / PRs" value={io.pendingPOs + io.pendingPRs} sub={`${io.pendingPRs} PRs`} />
+              </div>
+            </div>
+          )}
+
+          {hro && (
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-text flex items-center gap-2">
+                  <Users className="w-4 h-4 text-brand" /> HR &amp; Assets
+                </h3>
+                <Link href="/hr/employees" className="text-xs text-brand hover:underline">
+                  View HR
+                </Link>
+              </div>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <MiniMetric label="Active Employees" value={hro.activeEmployees} />
+                <MiniMetric label="Present Today" value={hro.presentToday} />
+                <MiniMetric label="Pending Leaves" value={hro.pendingLeaves} />
+                <MiniMetric label="Active Assets" value={hro.activeAssets} />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* D. Approved Modules & Recent Hospital Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
+          <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
+          <div className="flex flex-wrap gap-1.5">
+            {(enabledModules || []).map((mod) => (
+              <Badge key={mod} variant="neutral" size="sm">
+                {mod}
+              </Badge>
+            ))}
           </div>
+        </div>
 
-          <div className="p-4 flex-1 divide-y divide-border overflow-y-auto max-h-[340px]">
-            {loading ? (
-              <div className="space-y-3 py-2">
-                <Skeleton height="36px" />
-                <Skeleton height="36px" />
-                <Skeleton height="36px" />
-              </div>
-            ) : recentAudit.length === 0 ? (
-              <div className="py-8 text-center text-xs text-text-muted">
-                No recent activity recorded in the audit log.
-              </div>
+        <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-sm font-bold text-text">Recent Hospital Activity</h2>
+            <span className="text-[11px] text-text-muted">Latest 10 audit events</span>
+          </div>
+          <div className="divide-y divide-border">
+            {recentAudit.length === 0 ? (
+              <div className="py-8 text-center text-xs text-text-muted">No recent activity recorded.</div>
             ) : (
-              recentAudit.map((event) => (
-                <div key={event.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="font-medium text-text block">{event.action.replace(/_/g, ' ')}</span>
-                    <span className="text-[11px] text-text-muted">
-                      {event.entity} {event.entityId ? `• ${event.entityId}` : ''}
-                    </span>
+              recentAudit.map((item) => (
+                <div key={item.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-text">{item.action}</span>{' '}
+                    <span className="text-text-muted">on {item.entity}</span>{' '}
+                    {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
                   </div>
-                  <span className="text-[10px] text-text-muted tabular-nums">
-                    {new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  <span className="text-[11px] font-mono text-text-muted shrink-0">
+                    {new Date(item.createdAt).toLocaleString()}
                   </span>
                 </div>
               ))
@@ -354,38 +505,64 @@ export default function DashboardPage() {
 }
 
 function StatCard({
-  title,
+  label,
   value,
-  trend,
-  icon,
-  loading = false,
+  subValue,
+  icon: Icon,
+  loading,
+  badge,
 }: {
-  title: string;
+  label: string;
   value: number;
-  trend: string;
-  icon: React.ReactNode;
-  loading?: boolean;
+  subValue?: string;
+  icon: any;
+  loading: boolean;
+  badge: string;
 }) {
   return (
-    <div className="bg-surface p-4 rounded-xl border border-border shadow-xs flex flex-col justify-between hover:border-border-strong transition-colors">
-      <div className="flex justify-between items-start">
-        <div className="w-9 h-9 rounded-lg bg-surface-subtle border border-border flex items-center justify-center">
-          {icon}
+    <div className="bg-surface border border-border rounded-xl p-4 shadow-xs space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="w-8 h-8 rounded-lg bg-info-bg text-info-text flex items-center justify-center">
+          <Icon className="w-4 h-4" aria-hidden="true" />
         </div>
-        <span className="text-[11px] font-medium text-stable-text bg-stable-bg border border-stable-border px-2 py-0.5 rounded-full">
-          {trend}
-        </span>
+        <Badge variant="stable" size="sm">
+          {badge}
+        </Badge>
       </div>
-      <div className="mt-3">
-        <h3 className="text-xs font-medium text-text-muted">{title}</h3>
+      <div>
+        <div className="text-[11px] font-medium text-text-muted">{label}</div>
         {loading ? (
-          <Skeleton width="60px" height="28px" className="mt-1" />
+          <Skeleton className="h-7 w-16 mt-1" />
         ) : (
-          <p className="text-2xl font-bold text-text mt-0.5 tracking-tight tabular-nums">
+          <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
             <NumberCounter value={value} />
-          </p>
+          </div>
         )}
+        {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
       </div>
+    </div>
+  );
+}
+
+function MiniMetric({
+  label,
+  value,
+  sub,
+  prefix = '',
+}: {
+  label: string;
+  value: number;
+  sub?: string;
+  prefix?: string;
+}) {
+  return (
+    <div className="p-3 bg-surface-subtle rounded-lg border border-border">
+      <div className="text-[11px] text-text-muted font-medium">{label}</div>
+      <div className="text-lg font-bold font-mono text-text mt-0.5 tabular-nums">
+        {prefix}
+        {typeof value === 'number' ? value.toLocaleString() : value}
+      </div>
+      {sub && <div className="text-[11px] text-text-muted mt-0.5">{sub}</div>}
     </div>
   );
 }

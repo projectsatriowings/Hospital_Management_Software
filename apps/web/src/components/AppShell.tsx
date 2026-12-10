@@ -220,6 +220,7 @@ interface RouteAccessRule {
 
 const EXTRA_ROUTE_RULES: RouteAccessRule[] = [
   { prefix: '/opd/consultation', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
+  { prefix: '/opd', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
   { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'] },
   { prefix: '/queue/display', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'] },
 ];

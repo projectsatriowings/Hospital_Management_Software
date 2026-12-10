@@ -311,7 +311,7 @@ router.patch('/requests/:id/approve', requirePermission('procurement.create_po')
         }
       }
 
-      return tx.purchaseRequest.update({
+      const result = await tx.purchaseRequest.update({
         where: { id: pr.id },
         data: {
           status: body.approved ? 'APPROVED' : 'REJECTED',
@@ -319,6 +319,21 @@ router.patch('/requests/:id/approve', requirePermission('procurement.create_po')
         },
         include: { items: { include: { product: true } } },
       });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user?.userId,
+          action: body.approved ? 'PURCHASE_REQUEST_APPROVED' : 'PURCHASE_REQUEST_REJECTED',
+          entity: 'PurchaseRequest',
+          entityId: pr.id,
+          after: { status: result.status, prNumber: pr.prNumber },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      });
+
+      return result;
     });
 
     res.json({

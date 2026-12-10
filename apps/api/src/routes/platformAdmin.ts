@@ -159,10 +159,20 @@ async function recordPlatformAudit(
 router.get('/overview', async (req, res, next) => {
   try {
     const platformTenantId = req.tenantId!;
+    const orgTypeFilter = (req.query.organizationType as string | undefined)?.trim();
+    const statusFilter = (req.query.status as string | undefined)?.trim();
 
-    const [tenants, branchesCount, licenseSettings, recentLogs] = await Promise.all([
+    const tenantWhere: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (orgTypeFilter && orgTypeFilter !== 'ALL') {
+      tenantWhere.organizationType = orgTypeFilter;
+    }
+    if (statusFilter && statusFilter !== 'ALL') {
+      tenantWhere.status = statusFilter;
+    }
+
+    const [tenants, branchesCount, totalUsers, activeUsers, licenseSettings, recentLogs] = await Promise.all([
       prisma.tenant.findMany({
-        where: { code: { not: PLATFORM_TENANT_CODE } },
+        where: tenantWhere,
         include: {
           hospitals: {
             select: { id: true, name: true, city: true, state: true, verificationStatus: true },
@@ -174,6 +184,12 @@ router.get('/overview', async (req, res, next) => {
       }),
       prisma.branch.count({
         where: { hospital: { tenant: { code: { not: PLATFORM_TENANT_CODE } } } },
+      }),
+      prisma.user.count({
+        where: { tenant: { code: { not: PLATFORM_TENANT_CODE } } },
+      }),
+      prisma.user.count({
+        where: { isActive: true, tenant: { code: { not: PLATFORM_TENANT_CODE } } },
       }),
       prisma.systemSetting.findMany({
         where: {
@@ -198,6 +214,7 @@ router.get('/overview', async (req, res, next) => {
     let inactiveCustomers = 0;
     let enabledModulesAcrossCustomers = 0;
     let licensesExpiringSoon = 0;
+    const moduleCounts = new Map<string, number>();
 
     const recentlyOnboarded = tenants.slice(0, 5).map((t) => {
       const lic = evaluateTenantLicense(licenseMap.get(t.id));
@@ -227,6 +244,9 @@ router.get('/overview', async (req, res, next) => {
       else activeCustomers++;
 
       enabledModulesAcrossCustomers += t.entitlements.length;
+      for (const e of t.entitlements) {
+        moduleCounts.set(e.moduleId, (moduleCounts.get(e.moduleId) || 0) + 1);
+      }
 
       const lic = evaluateTenantLicense(licenseMap.get(t.id));
       if (lic.status === 'EXPIRING_SOON' || lic.status === 'GRACE_PERIOD') {
@@ -234,9 +254,18 @@ router.get('/overview', async (req, res, next) => {
       }
     }
 
+    const moduleAdoption = Array.from(moduleCounts.entries())
+      .map(([moduleId, count]) => ({
+        moduleId,
+        name: MODULE_CATALOG[moduleId]?.name || moduleId,
+        enabledCount: count,
+      }))
+      .sort((a, b) => b.enabledCount - a.enabledCount);
+
     res.json({
       success: true,
       data: {
+        lastUpdated: new Date().toISOString(),
         totalCustomers: tenants.length,
         totalHospitals,
         totalClinics,
@@ -245,10 +274,54 @@ router.get('/overview', async (req, res, next) => {
         suspendedCustomers,
         inactiveCustomers,
         totalBranches: branchesCount,
+        totalRegisteredUsers: totalUsers,
+        activeUsers,
+        totalCatalogModules: Object.keys(MODULE_CATALOG).length,
         enabledModulesAcrossCustomers,
         licensesExpiringSoon,
+        moduleAdoption,
         recentlyOnboarded,
         recentActivity: recentLogs,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/platform-admin/health — Real database & background job health
+router.get('/health', async (_req, res, next) => {
+  try {
+    const dbStart = Date.now();
+    let dbStatus: 'UP' | 'DOWN' = 'DOWN';
+    let dbLatencyMs = 0;
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      dbStatus = 'UP';
+      dbLatencyMs = Date.now() - dbStart;
+    } catch {
+      dbStatus = 'DOWN';
+    }
+
+    const last24h = new Date(Date.now() - 24 * 3600_000);
+    const [failedScheduledReports, failedIntegrations] = await Promise.all([
+      prisma.scheduledReportRun.count({
+        where: { status: 'FAILED', startedAt: { gte: last24h } },
+      }).catch(() => 0),
+      prisma.integration.count({
+        where: { status: 'ERROR' },
+      }).catch(() => 0),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        checkedAt: new Date().toISOString(),
+        database: { status: dbStatus, latencyMs: dbLatencyMs },
+        redisConfigured: Boolean(process.env.REDIS_URL),
+        storageProvider: process.env.S3_BUCKET ? 'S3' : 'LOCAL',
+        failedScheduledReports24h: failedScheduledReports,
+        failedIntegrations24h: failedIntegrations,
       },
     });
   } catch (err) {

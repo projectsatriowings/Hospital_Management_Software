@@ -6,6 +6,7 @@ import { prisma } from '@enterprise-hms/database';
 import { getEnv } from '@enterprise-hms/config';
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
+import { entitlementService } from '../services/entitlementService';
 import { authenticateToken, requirePermission } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 
@@ -286,38 +287,52 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       'VIEW_RECORDS'
     );
 
+    const enabledModules = await entitlementService.getTenantModules(session.tenantId);
+    const hasScheduling = enabledModules.includes('scheduling');
+    const hasLab = enabledModules.includes('laboratory');
+    const hasRad = enabledModules.includes('radiology');
+    const hasBilling = enabledModules.includes('billing');
+
     const [patient, appointments, verifiedLabs, verifiedRadiology, bills, consents] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
         select: { id: true, mrn: true, firstName: true, lastName: true, bloodGroup: true, mobile: true, email: true },
       }),
-      prisma.appointment.findMany({
-        where: { tenantId: session.tenantId, patientId: targetPatientId },
-        include: {
-          doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-          department: { select: { name: true } },
-        },
-        orderBy: { appointmentDate: 'desc' },
-        take: 10,
-      }),
-      prisma.labSample.findMany({
-        where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
-        include: { results: true, orderItem: { select: { testName: true } } },
-        orderBy: { updatedAt: 'desc' },
-        take: 10,
-      }),
-      prisma.radiologyStudy.findMany({
-        where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
-        include: { report: true, orderItem: { select: { testName: true } } },
-        orderBy: { updatedAt: 'desc' },
-        take: 10,
-      }),
-      prisma.bill.findMany({
-        where: { tenantId: session.tenantId, patientId: targetPatientId, status: { not: 'CANCELLED' } },
-        select: { id: true, billNumber: true, billDate: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
-        orderBy: { billDate: 'desc' },
-        take: 10,
-      }),
+      hasScheduling
+        ? prisma.appointment.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              department: { select: { name: true } },
+            },
+            orderBy: { appointmentDate: 'desc' },
+            take: 10,
+          })
+        : Promise.resolve([]),
+      hasLab
+        ? prisma.labSample.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
+            include: { results: true, orderItem: { select: { testName: true } } },
+            orderBy: { updatedAt: 'desc' },
+            take: 10,
+          })
+        : Promise.resolve([]),
+      hasRad
+        ? prisma.radiologyStudy.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
+            include: { report: true, orderItem: { select: { testName: true } } },
+            orderBy: { updatedAt: 'desc' },
+            take: 10,
+          })
+        : Promise.resolve([]),
+      hasBilling
+        ? prisma.bill.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId, status: { not: 'CANCELLED' } },
+            select: { id: true, billNumber: true, billDate: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
+            orderBy: { billDate: 'desc' },
+            take: 10,
+          })
+        : Promise.resolve([]),
       prisma.patientConsent.findMany({
         where: { tenantId: session.tenantId, patientId: targetPatientId },
         orderBy: { grantedAt: 'desc' },

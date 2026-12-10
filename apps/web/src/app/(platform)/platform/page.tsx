@@ -14,37 +14,52 @@ import {
   PlusCircle,
   ArrowRight,
   Activity,
+  Users,
+  Server,
+  Clock,
 } from 'lucide-react';
 import { Button, Badge, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
 export default function PlatformOverviewPage() {
   const [data, setData] = useState<any>(null);
+  const [health, setHealth] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [orgTypeFilter, setOrgTypeFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const loadOverview = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await platformAdminApi.getOverview();
-      setData(res.data);
+      const [overviewRes, healthRes] = await Promise.all([
+        platformAdminApi.getOverview({
+          organizationType: orgTypeFilter,
+          status: statusFilter,
+        }),
+        platformAdminApi.getHealth().catch(() => null),
+      ]);
+      setData(overviewRes.data);
+      if (healthRes?.data) setHealth(healthRes.data);
     } catch (err: any) {
       setError(err.message || 'Failed to load platform overview');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgTypeFilter, statusFilter]);
 
   useEffect(() => {
     loadOverview();
+    const interval = setInterval(loadOverview, 30000);
+    return () => clearInterval(interval);
   }, [loadOverview]);
 
   if (loading && !data) {
     return (
       <div className="space-y-6">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {[1, 2, 3, 4, 5, 6, 7].map((i) => (
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
             <Skeleton key={i} className="h-24 rounded-xl" />
           ))}
         </div>
@@ -57,25 +72,62 @@ export default function PlatformOverviewPage() {
   }
 
   const kpis = [
-    { label: 'Total Hospitals', value: data?.totalHospitals ?? 0, icon: Building2, tone: 'text-brand' },
-    { label: 'Total Clinics', value: data?.totalClinics ?? 0, icon: Stethoscope, tone: 'text-info' },
+    { label: 'Total Organizations', value: data?.totalCustomers ?? 0, icon: Building2, tone: 'text-brand' },
+    { label: 'Hospitals', value: data?.totalHospitals ?? 0, icon: Building2, tone: 'text-brand' },
+    { label: 'Clinics', value: data?.totalClinics ?? 0, icon: Stethoscope, tone: 'text-info' },
+    { label: 'Diagnostic Centres', value: data?.totalDiagnosticCentres ?? 0, icon: Activity, tone: 'text-info' },
     { label: 'Active Customers', value: data?.activeCustomers ?? 0, icon: CheckCircle2, tone: 'text-stable' },
     { label: 'Suspended Customers', value: data?.suspendedCustomers ?? 0, icon: PauseCircle, tone: 'text-critical' },
     { label: 'Total Branches', value: data?.totalBranches ?? 0, icon: GitBranch, tone: 'text-text' },
-    { label: 'Enabled Modules (Total)', value: data?.enabledModulesAcrossCustomers ?? 0, icon: Boxes, tone: 'text-brand' },
+    { label: 'Registered Users', value: data?.totalRegisteredUsers ?? 0, icon: Users, tone: 'text-text' },
+    { label: 'Active Users', value: data?.activeUsers ?? 0, icon: Users, tone: 'text-stable' },
+    { label: 'Catalog Modules', value: data?.totalCatalogModules ?? 0, icon: Boxes, tone: 'text-brand' },
+    { label: 'Enabled Entitlements', value: data?.enabledModulesAcrossCustomers ?? 0, icon: Boxes, tone: 'text-brand' },
     { label: 'Licenses Expiring Soon', value: data?.licensesExpiringSoon ?? 0, icon: AlertTriangle, tone: 'text-warning' },
   ];
 
+  const moduleAdoption: Array<{ moduleId: string; name: string; enabledCount: number }> =
+    data?.moduleAdoption || [];
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Platform Overview</h1>
-          <p className="text-sm text-text-muted mt-0.5">
-            Live database metrics across all Atriowings customer hospitals and clinics.
+          <p className="text-sm text-text-muted mt-0.5 flex items-center gap-2">
+            <span>Live database metrics across all Atriowings customer organizations.</span>
+            {data?.lastUpdated && (
+              <span className="inline-flex items-center gap-1 font-mono text-xs text-text-muted">
+                <Clock className="w-3.5 h-3.5" /> Updated {new Date(data.lastUpdated).toLocaleTimeString()}
+              </span>
+            )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={orgTypeFilter}
+            onChange={(e) => setOrgTypeFilter(e.target.value)}
+            aria-label="Filter by organization type"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="ALL">All Org Types</option>
+            <option value="HOSPITAL">Hospitals</option>
+            <option value="CLINIC">Clinics</option>
+            <option value="DIAGNOSTIC_CENTRE">Diagnostic Centres</option>
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter by status"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Active</option>
+            <option value="SUSPENDED">Suspended</option>
+            <option value="INACTIVE">Inactive</option>
+          </select>
+
           <Button variant="outline" size="sm" onClick={loadOverview} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -103,6 +155,77 @@ export default function PlatformOverviewPage() {
             </div>
           );
         })}
+      </div>
+
+      {/* Platform Health & Module Adoption */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border flex items-center justify-between">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
+              <Server className="w-4 h-4 text-brand" />
+              Platform Health &amp; Infrastructure
+            </h2>
+            {health?.checkedAt && (
+              <span className="text-[11px] font-mono text-text-muted">
+                {new Date(health.checkedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+          <div className="p-4 grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">PostgreSQL Database</div>
+              <div className="mt-1 flex items-center gap-2">
+                <Badge variant={health?.database?.status === 'UP' ? 'stable' : 'critical'} size="sm">
+                  {health?.database?.status || 'UNKNOWN'}
+                </Badge>
+                {typeof health?.database?.latencyMs === 'number' && (
+                  <span className="font-mono text-text">{health.database.latencyMs} ms</span>
+                )}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Queue / Storage</div>
+              <div className="mt-1 font-semibold text-text">
+                Redis: {health?.redisConfigured ? 'Configured' : 'Local Mode'} · {health?.storageProvider || 'LOCAL'}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Failed Scheduled Reports (24h)</div>
+              <div className="mt-1 font-mono font-bold text-base text-text">
+                {health?.failedScheduledReports24h ?? 0}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Failed Integrations (24h)</div>
+              <div className="mt-1 font-mono font-bold text-base text-text">
+                {health?.failedIntegrations24h ?? 0}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border flex items-center justify-between">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
+              <Boxes className="w-4 h-4 text-brand" />
+              Module Adoption Across Organizations
+            </h2>
+            <Link href="/platform/modules" className="text-xs text-brand hover:underline flex items-center gap-1">
+              Manage Modules <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="p-4 flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+            {moduleAdoption.length === 0 ? (
+              <div className="text-xs text-text-muted">No module entitlements recorded.</div>
+            ) : (
+              moduleAdoption.map((m) => (
+                <Badge key={m.moduleId} variant="neutral" size="sm">
+                  {m.name}: {m.enabledCount}
+                </Badge>
+              ))
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -139,9 +262,6 @@ export default function PlatformOverviewPage() {
                     >
                       {c.status}
                     </Badge>
-                    <Badge variant="outline" size="sm">
-                      {c.licenseStatus}
-                    </Badge>
                   </div>
                 </div>
               ))
@@ -152,9 +272,9 @@ export default function PlatformOverviewPage() {
         {/* Recent Platform Activity */}
         <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
           <div className="p-4 border-b border-border flex items-center justify-between">
-            <h2 className="text-sm font-bold text-text flex items-center gap-1.5">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
               <Activity className="w-4 h-4 text-brand" />
-              Recent Platform Activities
+              Recent Platform Activity
             </h2>
             <Link href="/platform/activity" className="text-xs text-brand hover:underline flex items-center gap-1">
               Full log <ArrowRight className="w-3.5 h-3.5" />
@@ -162,19 +282,19 @@ export default function PlatformOverviewPage() {
           </div>
           <div className="divide-y divide-border">
             {(data?.recentActivity || []).length === 0 ? (
-              <div className="p-6 text-center text-xs text-text-muted">No platform activity recorded yet.</div>
+              <div className="p-6 text-center text-xs text-text-muted">No platform audit logs yet.</div>
             ) : (
               data.recentActivity.map((log: any) => (
                 <div key={log.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <div className="font-semibold text-text font-mono truncate">{log.action}</div>
+                    <div className="font-semibold text-text truncate">{log.action}</div>
                     <div className="text-text-muted truncate">
-                      {log.entity} ({log.entityId.slice(0, 8)}...)
+                      {log.entity} {log.entityId ? `(${log.entityId.slice(0, 8)}...)` : ''}
                     </div>
                   </div>
-                  <span className="text-text-muted shrink-0">
+                  <div className="text-text-muted shrink-0 font-mono">
                     {new Date(log.createdAt).toLocaleString()}
-                  </span>
+                  </div>
                 </div>
               ))
             )}

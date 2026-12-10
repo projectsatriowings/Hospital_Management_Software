@@ -84,6 +84,15 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
       );
     }
 
+    // Enforce active user status immediately on every request
+    const userRecord = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: { isActive: true },
+    });
+    if (userRecord && !userRecord.isActive) {
+      return next(AppError.unauthorized('User account has been deactivated.'));
+    }
+
     // Backend license enforcement for customer tenants on write operations
     const isWriteMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
     const isExemptPath =
@@ -131,53 +140,61 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     // Attach tenant-scoped Prisma client
     req.prismaTenant = createTenantClient(payload.tenantId, prisma);
 
-    // Support dynamic branch switcher via x-branch-id or x-hospital-id header
+    // Support dynamic branch switcher via x-branch-id header ("all" allowed for admins)
     const requestedBranchId = (req.headers['x-branch-id'] as string)?.trim();
     if (requestedBranchId) {
-      // Security check: Validate that the requested branch belongs to the user's tenant
-      // And verify user is allowed to act on this branch
-      const branch = await req.prismaTenant.branch.findFirst({
-        where: { id: requestedBranchId, isActive: true },
-        include: { hospital: true },
-      });
-
-      if (!branch) {
-        return next(AppError.forbidden(`Invalid branch ID or branch is inactive: "${requestedBranchId}"`));
-      }
-
-      // Tenant isolation: a branch switch may never cross into another tenant,
-      // not even for Hospital Admins (each hospital's admin holds that role).
-      if (branch.hospital.tenantId !== payload.tenantId) {
-        return next(
-          AppError.forbidden('Unauthorized branch access. Branch belongs to another organization.')
-        );
-      }
-
-      // Check if user has staff assignment or admin privileges
       const isSystemAdmin =
         payload.roles.includes('System Administrator') ||
         payload.roles.includes('Super Admin') ||
         payload.roles.includes('Hospital Admin') ||
         payload.permissions.includes('*');
 
-      if (!isSystemAdmin) {
-        // Normal users must be assigned to this branch
-        const staff = await req.prismaTenant.staff.findFirst({
-          where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
-        });
-        const doctor = await req.prismaTenant.doctor.findFirst({
-          where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
-        });
-
-        if (!staff && !doctor) {
+      if (requestedBranchId.toLowerCase() === 'all') {
+        if (!isSystemAdmin) {
           return next(
-            AppError.forbidden(`Unauthorized branch access. You are not assigned to branch "${branch.name}".`)
+            AppError.forbidden('All-branches view is restricted to Hospital and System Administrators.')
           );
         }
-      }
+        req.branchId = undefined;
+      } else {
+        // Security check: Validate that the requested branch belongs to the user's tenant
+        // And verify user is allowed to act on this branch
+        const branch = await req.prismaTenant.branch.findFirst({
+          where: { id: requestedBranchId, isActive: true },
+          include: { hospital: true },
+        });
 
-      req.branchId = branch.id;
-      req.hospitalId = branch.hospitalId;
+        if (!branch) {
+          return next(AppError.forbidden(`Invalid branch ID or branch is inactive: "${requestedBranchId}"`));
+        }
+
+        // Tenant isolation: a branch switch may never cross into another tenant,
+        // not even for Hospital Admins (each hospital's admin holds that role).
+        if (branch.hospital.tenantId !== payload.tenantId) {
+          return next(
+            AppError.forbidden('Unauthorized branch access. Branch belongs to another organization.')
+          );
+        }
+
+        if (!isSystemAdmin) {
+          // Normal users must be assigned to this branch
+          const staff = await req.prismaTenant.staff.findFirst({
+            where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
+          });
+          const doctor = await req.prismaTenant.doctor.findFirst({
+            where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
+          });
+
+          if (!staff && !doctor) {
+            return next(
+              AppError.forbidden(`Unauthorized branch access. You are not assigned to branch "${branch.name}".`)
+            );
+          }
+        }
+
+        req.branchId = branch.id;
+        req.hospitalId = branch.hospitalId;
+      }
     }
 
     next();

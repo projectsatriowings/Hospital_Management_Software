@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireAnyPermission } from '../middleware/auth';
+import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { authService } from '../services/authService';
 import { storageService } from '../services/storage';
@@ -449,6 +450,15 @@ router.post(
   async (req, res, next) => {
   try {
     const input = PrintGenerateSchema.parse(req.body);
+
+    if (input.template === 'radiology_report') {
+      const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'radiology');
+      if (!enabled) return next(AppError.moduleNotEnabled('radiology'));
+    }
+    if (input.template === 'lab_report') {
+      const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'laboratory');
+      if (!enabled) return next(AppError.moduleNotEnabled('laboratory'));
+    }
 
     const pdfBuffer = await pdfEngine.generatePdf({
       template: input.template as PdfTemplateType,

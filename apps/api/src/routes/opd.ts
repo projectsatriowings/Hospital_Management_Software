@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/modules';
@@ -805,6 +806,13 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
 router.post('/encounters/:id/investigations', requirePermission('opd.orders.create'), async (req, res, next) => {
   try {
     const validatedData = CreateInvestigationSchema.parse(req.body);
+
+    if (validatedData.items.some((item) => item.category === 'RADIOLOGY')) {
+      const radEnabled = await entitlementService.isModuleEnabled(req.tenantId!, 'radiology');
+      if (!radEnabled) {
+        return next(AppError.moduleNotEnabled('radiology'));
+      }
+    }
 
     const encounter = await assertOpenEncounter(req, req.params.id);
 

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import {
@@ -1112,6 +1113,20 @@ router.get('/:id/clinical-record', requirePermission('patients.read'), async (re
     });
 
     if (!patient) throw AppError.notFound('Patient not found');
+
+    const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
+    const hasLab = enabledModules.includes('laboratory');
+    const hasRad = enabledModules.includes('radiology');
+    if ((!hasLab || !hasRad) && Array.isArray((patient as any).encounters)) {
+      for (const enc of (patient as any).encounters) {
+        for (const order of enc.investigations || []) {
+          for (const item of order.items || []) {
+            if (!hasLab) item.labSample = null;
+            if (!hasRad) item.radiologyStudy = null;
+          }
+        }
+      }
+    }
 
     res.json({ success: true, data: patient });
   } catch (error) {

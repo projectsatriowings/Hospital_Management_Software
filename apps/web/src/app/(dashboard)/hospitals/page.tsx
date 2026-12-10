@@ -2,37 +2,111 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { Building2, Search, Plus, MapPin, Settings } from 'lucide-react';
-import { Button, ErrorState } from '@enterprise-hms/ui';
-import { authApi, hospitalsApi } from '@/lib/api';
+import { Building2, Search, Plus, MapPin, Settings, GitBranch, Layers, X } from 'lucide-react';
+import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
+import { authApi, hospitalsApi, branchesApi, departmentsApi } from '@/lib/api';
 
 export default function HospitalsPage() {
   const [hospitals, setHospitals] = useState<any[]>([]);
+  const [branches, setBranches] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<any[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [isPlatformTenant, setIsPlatformTenant] = useState(false);
 
-  const loadHospitals = useCallback(async () => {
+  const [showAddBranch, setShowAddBranch] = useState(false);
+  const [branchForm, setBranchForm] = useState({ name: '', code: '', address: '', contact: '' });
+  const [branchError, setBranchError] = useState<string | null>(null);
+  const [savingBranch, setSavingBranch] = useState(false);
+
+  const [showAddDept, setShowAddDept] = useState(false);
+  const [deptForm, setDeptForm] = useState({ name: '', code: '', type: 'CLINICAL', branchId: '' });
+  const [deptError, setDeptError] = useState<string | null>(null);
+  const [savingDept, setSavingDept] = useState(false);
+
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const [meRes, res] = await Promise.all([
+      const [meRes, hospRes, branchRes] = await Promise.all([
         authApi.getMe().catch(() => null),
         hospitalsApi.getHospitals(),
+        branchesApi.getBranches().catch(() => ({ data: [] })),
       ]);
       setIsPlatformTenant(meRes?.data?.isPlatformTenant === true);
-      setHospitals(res?.data || []);
+      setHospitals(hospRes?.data || []);
+      const bList = Array.isArray(branchRes?.data) ? branchRes.data : [];
+      setBranches(bList);
+      const activeBranch = selectedBranchId || bList[0]?.id || '';
+      if (activeBranch && !selectedBranchId) setSelectedBranchId(activeBranch);
+
+      const deptRes = await departmentsApi
+        .getDepartments({ branchId: activeBranch || undefined, includeInactive: true })
+        .catch(() => ({ data: [] }));
+      setDepartments(Array.isArray(deptRes?.data) ? deptRes.data : []);
     } catch (err: any) {
       setError(err?.message || 'Failed to load hospital facilities');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedBranchId]);
 
   useEffect(() => {
-    loadHospitals();
-  }, [loadHospitals]);
+    loadData();
+  }, [loadData]);
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBranchError(null);
+    setSavingBranch(true);
+    try {
+      await branchesApi.createBranch({
+        name: branchForm.name,
+        code: branchForm.code,
+        address: branchForm.address || undefined,
+        contact: branchForm.contact || undefined,
+      });
+      setShowAddBranch(false);
+      setBranchForm({ name: '', code: '', address: '', contact: '' });
+      await loadData();
+    } catch (err: any) {
+      setBranchError(err?.message || 'Failed to create branch');
+    } finally {
+      setSavingBranch(false);
+    }
+  };
+
+  const handleCreateDept = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeptError(null);
+    setSavingDept(true);
+    try {
+      await departmentsApi.createDepartment({
+        name: deptForm.name,
+        code: deptForm.code,
+        type: deptForm.type,
+        branchId: deptForm.branchId || selectedBranchId || branches[0]?.id,
+      });
+      setShowAddDept(false);
+      setDeptForm({ name: '', code: '', type: 'CLINICAL', branchId: '' });
+      await loadData();
+    } catch (err: any) {
+      setDeptError(err?.message || 'Failed to create department');
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  const handleToggleDeptStatus = async (dept: any) => {
+    try {
+      await departmentsApi.updateDepartment(dept.id, { isActive: !dept.isActive });
+      await loadData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update department status');
+    }
+  };
 
   const filteredHospitals = hospitals.filter(
     (h) =>
@@ -44,57 +118,53 @@ export default function HospitalsPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-text tracking-tight">Hospitals &amp; Branches</h1>
+          <h1 className="text-xl font-bold text-text tracking-tight">Hospitals, Branches &amp; Departments</h1>
           <p className="text-xs text-text-muted mt-0.5">
             {isPlatformTenant
               ? 'Manage facilities or provision new client hospitals with edition presets and admin logins.'
-              : 'Hospitals and campus branches in your organization.'}
+              : 'Manage your hospital network, campus branches, and clinical departments.'}
           </p>
         </div>
         <div className="flex items-center gap-2">
           {isPlatformTenant ? (
             <>
               <Link href="/enterprise/hospitals">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  leftIcon={<Building2 className="w-4 h-4" aria-hidden="true" />}
-                >
+                <Button variant="outline" size="sm" leftIcon={<Building2 className="w-4 h-4" aria-hidden="true" />}>
                   Client Hospitals
                 </Button>
               </Link>
               <Link href="/enterprise/hospitals?provision=1">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
-                >
+                <Button variant="primary" size="sm" leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}>
                   Add Hospital
                 </Button>
               </Link>
             </>
           ) : (
-            <Link href="/settings/hospital">
+            <>
               <Button
                 variant="outline"
                 size="sm"
-                leftIcon={<Settings className="w-4 h-4" aria-hidden="true" />}
+                leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+                onClick={() => {
+                  setBranchError(null);
+                  setShowAddBranch(true);
+                }}
               >
-                Hospital Settings
+                Add Branch
               </Button>
-            </Link>
+              <Link href="/settings/hospital">
+                <Button variant="outline" size="sm" leftIcon={<Settings className="w-4 h-4" aria-hidden="true" />}>
+                  Hospital Settings
+                </Button>
+              </Link>
+            </>
           )}
         </div>
       </div>
 
-      {error && (
-        <ErrorState
-          title="Unable to load hospitals"
-          message={error}
-          onRetry={loadHospitals}
-        />
-      )}
+      {error && <ErrorState title="Unable to load facilities" message={error} onRetry={loadData} />}
 
+      {/* Hospitals Table */}
       <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
         <div className="p-4 border-b border-border bg-surface-subtle/50 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="relative w-full sm:w-80">
@@ -104,7 +174,7 @@ export default function HospitalsPage() {
               placeholder="Search hospitals by name, city..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 border border-border rounded-lg text-xs focus:outline-hidden focus:ring-2 focus:ring-brand"
+              className="w-full pl-9 pr-3 py-1.5 border border-border rounded-lg text-xs bg-surface focus:outline-hidden focus:ring-2 focus:ring-brand"
             />
           </div>
           <span className="text-xs text-text-muted font-medium">
@@ -153,13 +223,11 @@ export default function HospitalsPage() {
                         </span>
                       </div>
                     </td>
-                    <td className="px-6 py-3.5 font-mono text-text">
-                      {hospital.branchCount ?? 1} Branches
-                    </td>
+                    <td className="px-6 py-3.5 font-mono text-text">{hospital.branchCount ?? 1} Branches</td>
                     <td className="px-6 py-3.5">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-stable-bg text-stable-text border border-stable-border">
+                      <Badge variant={hospital.isActive ? 'stable' : 'neutral'} size="sm">
                         {hospital.isActive ? 'Active' : 'Inactive'}
-                      </span>
+                      </Badge>
                     </td>
                     <td className="px-6 py-3.5 text-right">
                       <Link
@@ -177,6 +245,252 @@ export default function HospitalsPage() {
           </table>
         </div>
       </div>
+
+      {/* Branches & Departments Management */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Branches Card */}
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-brand" />
+              <h2 className="text-sm font-bold text-text">Campus Branches ({branches.length})</h2>
+            </div>
+            {!isPlatformTenant && (
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setBranchError(null);
+                  setShowAddBranch(true);
+                }}
+              >
+                New Branch
+              </Button>
+            )}
+          </div>
+          <div className="divide-y divide-border">
+            {branches.length === 0 ? (
+              <div className="p-6 text-center text-xs text-text-muted">No branches configured.</div>
+            ) : (
+              branches.map((b) => (
+                <div
+                  key={b.id}
+                  onClick={() => setSelectedBranchId(b.id)}
+                  className={`p-4 flex items-center justify-between cursor-pointer hover:bg-surface-subtle/50 ${
+                    selectedBranchId === b.id ? 'bg-surface-subtle/70' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-semibold text-text">
+                      {b.name} <span className="font-mono text-[11px] text-text-muted">({b.code})</span>
+                    </div>
+                    <div className="text-[11px] text-text-muted">{b.address || 'No address set'}</div>
+                  </div>
+                  <Badge variant={b.isActive ? 'stable' : 'neutral'} size="sm">
+                    {b.isActive ? 'Active' : 'Inactive'}
+                  </Badge>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Departments Card */}
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-brand" />
+              <h2 className="text-sm font-bold text-text">Departments ({departments.length})</h2>
+            </div>
+            <div className="flex items-center gap-2">
+              {branches.length > 0 && (
+                <select
+                  value={selectedBranchId}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  aria-label="Select branch for departments"
+                  className="px-2.5 py-1 border border-border rounded-lg text-xs bg-surface"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setDeptError(null);
+                  setDeptForm({ ...deptForm, branchId: selectedBranchId || branches[0]?.id || '' });
+                  setShowAddDept(true);
+                }}
+              >
+                Add Dept
+              </Button>
+            </div>
+          </div>
+          <div className="divide-y divide-border max-h-80 overflow-y-auto">
+            {departments.length === 0 ? (
+              <div className="p-6 text-center text-xs text-text-muted">No departments in this branch.</div>
+            ) : (
+              departments.map((d) => (
+                <div key={d.id} className="p-4 flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-text">
+                      {d.name} <span className="font-mono text-[11px] text-text-muted">({d.code})</span>
+                    </div>
+                    <div className="text-[11px] text-text-muted">
+                      {d.type || 'CLINICAL'} · {d.doctorCount ?? 0} doctors · {d.staffCount ?? 0} staff
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={d.isActive ? 'stable' : 'neutral'} size="sm">
+                      {d.isActive ? 'Active' : 'Inactive'}
+                    </Badge>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDeptStatus(d)}
+                      className="text-xs text-info-text hover:underline"
+                    >
+                      {d.isActive ? 'Disable' : 'Enable'}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Add Branch Modal */}
+      {showAddBranch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleCreateBranch}
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-text">Add Campus Branch</h2>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setShowAddBranch(false)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            {branchError && (
+              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
+                {branchError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Branch Name</label>
+              <input
+                required
+                value={branchForm.name}
+                onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Branch Code</label>
+              <input
+                required
+                value={branchForm.code}
+                onChange={(e) => setBranchForm({ ...branchForm, code: e.target.value })}
+                placeholder="e.g. BR-02"
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Address</label>
+              <input
+                value={branchForm.address}
+                onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Contact</label>
+              <input
+                value={branchForm.contact}
+                onChange={(e) => setBranchForm({ ...branchForm, contact: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowAddBranch(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={savingBranch}>
+                {savingBranch ? 'Creating...' : 'Create Branch'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Department Modal */}
+      {showAddDept && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleCreateDept}
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-text">Add Department</h2>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setShowAddDept(false)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            {deptError && (
+              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
+                {deptError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Department Name</label>
+              <input
+                required
+                value={deptForm.name}
+                onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Department Code</label>
+              <input
+                required
+                value={deptForm.code}
+                onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })}
+                placeholder="e.g. CARD"
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Type</label>
+              <select
+                value={deptForm.type}
+                onChange={(e) => setDeptForm({ ...deptForm, type: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              >
+                <option value="CLINICAL">Clinical</option>
+                <option value="DIAGNOSTIC">Diagnostic</option>
+                <option value="SUPPORT">Support</option>
+                <option value="ADMIN">Administration</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowAddDept(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={savingDept}>
+                {savingDept ? 'Creating...' : 'Create Department'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

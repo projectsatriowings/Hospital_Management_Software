@@ -1,8 +1,26 @@
 import { Router } from 'express';
-import { authenticateToken } from '../middleware/auth';
+import { z } from 'zod';
+import { prisma } from '@enterprise-hms/database';
+import { authenticateToken, requirePermission } from '../middleware/auth';
+import { AppError } from '../utils/errors';
 
 const router = Router();
 router.use(authenticateToken);
+
+const CreateBranchSchema = z.object({
+  name: z.string().min(2).max(120),
+  code: z.string().min(2).max(30),
+  address: z.string().max(500).optional(),
+  contact: z.string().max(100).optional(),
+  hospitalId: z.string().uuid().optional(),
+});
+
+const UpdateBranchSchema = z.object({
+  name: z.string().min(2).max(120).optional(),
+  address: z.string().max(500).optional(),
+  contact: z.string().max(100).optional(),
+  isActive: z.boolean().optional(),
+});
 
 // GET /api/v1/branches - Return all branches of the current tenant/hospital
 router.get('/', async (req, res, next) => {
@@ -103,6 +121,133 @@ router.get('/allowed', async (req, res, next) => {
         code: b.code,
         displayName: `${b.hospital?.name ? b.hospital.name + ' - ' : ''}${b.name}`,
       })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/branches - Create branch within current tenant/hospital
+router.post('/', requirePermission('settings.update'), async (req, res, next) => {
+  try {
+    const body = CreateBranchSchema.parse(req.body);
+    const targetHospitalId = body.hospitalId || req.hospitalId;
+
+    const hospital = targetHospitalId
+      ? await req.prismaTenant.hospital.findFirst({
+          where: { id: targetHospitalId, tenantId: req.tenantId! },
+        })
+      : await req.prismaTenant.hospital.findFirst({
+          where: { tenantId: req.tenantId! },
+          orderBy: { createdAt: 'asc' },
+        });
+
+    if (!hospital) {
+      return next(AppError.notFound('Hospital not found for this organization'));
+    }
+
+    const codeUpper = body.code.trim().toUpperCase();
+    const existing = await prisma.branch.findFirst({
+      where: { hospitalId: hospital.id, code: codeUpper },
+    });
+    if (existing) {
+      return next(AppError.conflict('A branch with this code already exists in this hospital'));
+    }
+
+    const created = await prisma.branch.create({
+      data: {
+        hospitalId: hospital.id,
+        name: body.name.trim(),
+        code: codeUpper,
+        address: body.address?.trim() || null,
+        contact: body.contact?.trim() || null,
+        isActive: true,
+      },
+      include: { hospital: { select: { id: true, name: true } } },
+    });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'BRANCH_CREATED',
+          entity: 'Branch',
+          entityId: created.id,
+          after: { name: created.name, code: created.code, hospitalId: hospital.id },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id: created.id,
+        hospitalId: created.hospitalId,
+        hospitalName: created.hospital?.name,
+        name: created.name,
+        code: created.code,
+        address: created.address,
+        contact: created.contact,
+        isActive: created.isActive,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/v1/branches/:id - Update branch within current tenant
+router.put('/:id', requirePermission('settings.update'), async (req, res, next) => {
+  try {
+    const body = UpdateBranchSchema.parse(req.body);
+    const existing = await prisma.branch.findFirst({
+      where: { id: req.params.id, hospital: { tenantId: req.tenantId! } },
+    });
+    if (!existing) {
+      return next(AppError.notFound('Branch not found'));
+    }
+
+    const updated = await prisma.branch.update({
+      where: { id: req.params.id },
+      data: {
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(body.address !== undefined ? { address: body.address.trim() } : {}),
+        ...(body.contact !== undefined ? { contact: body.contact.trim() } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+      },
+      include: { hospital: { select: { id: true, name: true } } },
+    });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'BRANCH_UPDATED',
+          entity: 'Branch',
+          entityId: updated.id,
+          after: body,
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
+
+    res.json({
+      success: true,
+      data: {
+        id: updated.id,
+        hospitalId: updated.hospitalId,
+        hospitalName: updated.hospital?.name,
+        name: updated.name,
+        code: updated.code,
+        address: updated.address,
+        contact: updated.contact,
+        isActive: updated.isActive,
+      },
     });
   } catch (err) {
     next(err);

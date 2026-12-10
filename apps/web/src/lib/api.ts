@@ -1881,7 +1881,10 @@ export const analyticsApi = {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/executive' + (qs === '?' ? '' : qs));
   },
-  getDashboard: async () => request('/analytics/dashboard'),
+  getDashboard: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
+    const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/analytics/dashboard' + (qs === '?' ? '' : qs));
+  },
   getMisPack: async () => request('/analytics/mis-pack'),
   getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
   getFinancial: async (params?: { from?: string; to?: string; branchId?: string; granularity?: string }) => {
@@ -2063,7 +2066,28 @@ export const platformServiceApi = platformApi;
 // ==========================================
 
 export const userApi = {
-  getUsers: async () => request('/users'),
+  getUsers: async (branchId?: string) => {
+    const qs = branchId && branchId !== 'all' ? `?branchId=${encodeURIComponent(branchId)}` : '';
+    return request('/users' + qs);
+  },
+  createUser: async (data: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    roleIds?: string[];
+    branchId?: string;
+    departmentId?: string;
+    designation?: string;
+  }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
+  updateUser: async (id: string, data: {
+    firstName?: string;
+    lastName?: string;
+    isActive?: boolean;
+    roleIds?: string[];
+  }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  updateUserStatus: async (id: string, isActive: boolean) =>
+    request(`/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
 };
 
 export const hospitalsApi = {
@@ -2098,6 +2122,11 @@ export const hospitalsApi = {
 
 export const rolesApi = {
   getRoles: async () => request('/roles'),
+  createRole: async (data: { name: string; description?: string; permissionIds?: string[] }) =>
+    request('/roles', { method: 'POST', body: JSON.stringify(data) }),
+  updateRole: async (id: string, data: { name?: string; description?: string; permissionIds?: string[] }) =>
+    request(`/roles/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteRole: async (id: string) => request(`/roles/${id}`, { method: 'DELETE' }),
   assignRole: async (roleId: string, userId: string) =>
     request(`/roles/${roleId}/assign`, {
       method: 'POST',
@@ -2109,9 +2138,32 @@ export const rolesApi = {
     }),
 };
 
+export const permissionsApi = {
+  getPermissions: async (category?: string) => {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : '';
+    return request('/permissions' + qs);
+  },
+  getCategories: async () => request('/permissions/categories'),
+};
+
 export const branchesApi = {
   getBranches: async () => request('/branches'),
   getAllowedBranches: async () => request('/branches/allowed'),
+  createBranch: async (data: { name: string; code: string; address?: string; contact?: string; hospitalId?: string }) =>
+    request('/branches', { method: 'POST', body: JSON.stringify(data) }),
+  updateBranch: async (id: string, data: { name?: string; address?: string; contact?: string; isActive?: boolean }) =>
+    request(`/branches/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+};
+
+export const departmentsApi = {
+  getDepartments: async (params?: { branchId?: string; includeInactive?: boolean }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/departments' + (qs ? '?' + qs : ''));
+  },
+  createDepartment: async (data: { name: string; code: string; type?: string; description?: string; branchId?: string }) =>
+    request('/departments', { method: 'POST', body: JSON.stringify(data) }),
+  updateDepartment: async (id: string, data: { name?: string; type?: string; description?: string; isActive?: boolean }) =>
+    request(`/departments/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
 };
 
 // ==========================================
@@ -2204,7 +2256,11 @@ export const publicFeedbackApi = {
 // ==========================================
 
 export const platformAdminApi = {
-  getOverview: async () => request('/platform-admin/overview'),
+  getOverview: async (params?: { organizationType?: string; status?: string }) => {
+    const qs = params ? new URLSearchParams(toCleanParams(params)).toString() : '';
+    return request('/platform-admin/overview' + (qs ? `?${qs}` : ''));
+  },
+  getHealth: async () => request('/platform-admin/health'),
   getModules: async () => request('/platform-admin/modules'),
   getCustomers: async (params?: {
     search?: string;
