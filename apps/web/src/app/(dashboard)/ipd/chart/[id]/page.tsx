@@ -573,6 +573,7 @@ export default function IpdChartPage() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
                 <tr>
@@ -640,6 +641,7 @@ export default function IpdChartPage() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -718,6 +720,7 @@ export default function IpdChartPage() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
                 <tr>
@@ -754,6 +757,7 @@ export default function IpdChartPage() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -1110,7 +1114,7 @@ export default function IpdChartPage() {
               </button>
             </div>
             {carePlanForm.items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-3 gap-2">
+              <div key={idx} className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <input
                   type="text"
                   value={it.intervention}

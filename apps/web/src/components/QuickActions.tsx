@@ -75,8 +75,8 @@ const ACTIONS: QuickAction[] = [
     description: 'Video consults with patients',
     href: '/telemedicine',
     icon: <Video className="w-6 h-6" />,
-    moduleId: 'scheduling',
-    permissions: ['scheduling.appointments.read'],
+    moduleId: 'telemedicine',
+    permissions: ['telemedicine.consult', 'telemedicine.create'],
   },
   {
     id: 'collect-payment',

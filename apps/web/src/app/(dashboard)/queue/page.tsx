@@ -112,7 +112,7 @@ export default function QueueBoardPage() {
 
   useEffect(() => {
     loadQueue();
-    const interval = setInterval(loadQueue, 15000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(), 15000);
     return () => clearInterval(interval);
   }, [loadQueue]);
 

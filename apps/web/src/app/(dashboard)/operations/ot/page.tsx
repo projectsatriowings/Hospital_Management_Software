@@ -105,15 +105,11 @@ export default function OTDashboard() {
     try {
       setRequestSubmitting(true);
       // Find or create encounter
-      const encRes = await encountersApi.create({
-        patientId: selectedPatientId,
-        type: 'IPD',
-        priority,
-      });
+      const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
 
       await otApi.createRequest({
         patientId: selectedPatientId,
-        encounterId: encRes.data.id,
+        encounterId: encRes.data.encounterId,
         procedureName,
         diagnosis,
         priority,

@@ -417,7 +417,7 @@ export default function HospitalPrivacyPage() {
                 <Badge variant="info">Active: v{notice.version}</Badge>
               </div>
               <form onSubmit={handlePublishNotice} className="space-y-4">
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-text-muted mb-1">New Version</label>
                     <Input

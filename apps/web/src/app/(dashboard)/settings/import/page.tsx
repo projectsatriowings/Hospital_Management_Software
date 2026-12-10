@@ -183,6 +183,7 @@ export default function CsvImportPage() {
                   Validation Discrepancies ({report.errors.length})
                 </h4>
                 <div className="border border-critical-border rounded-lg overflow-hidden">
+                  <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs text-text-muted">
                     <thead className="bg-critical-bg text-critical-text font-semibold border-b border-critical-border">
                       <tr>
@@ -203,6 +204,7 @@ export default function CsvImportPage() {
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               </div>
             ) : (

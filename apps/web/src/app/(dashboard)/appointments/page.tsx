@@ -30,6 +30,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { schedulingApi, patientsApi, branchesApi, authApi } from '@/lib/api';
 import { validateDateRange } from '@/lib/validation';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
+import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
 interface AppointmentRecord {
   id: string;
@@ -73,6 +74,18 @@ interface SlotItem {
   status: 'AVAILABLE' | 'BOOKED' | 'OVERBOOKING_AVAILABLE';
   bookedCount: number;
   isAvailable?: boolean;
+  isPast?: boolean;
+}
+
+// Calendar date in the browser's timezone (toISOString() would give the UTC date,
+// which is "yesterday" in India before 05:30)
+function localDateStr(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function isSlotSelectable(s: SlotItem): boolean {
+  return s.isAvailable !== false && s.status !== 'BOOKED' && !s.isPast;
 }
 
 function toLocalIso(dateStr: string, hm: string): string {
@@ -106,6 +119,10 @@ function AppointmentsContent() {
   const [canCreate, setCanCreate] = useState(true);
   const [canUpdate, setCanUpdate] = useState(true);
   const [canCheckIn, setCanCheckIn] = useState(true);
+  const [canManageSchedules, setCanManageSchedules] = useState(false);
+  const [isAvailabilityOpen, setIsAvailabilityOpen] = useState(false);
+  const [slotMessage, setSlotMessage] = useState<string | null>(null);
+  const [mastersLoaded, setMastersLoaded] = useState(false);
 
   // View & Filters
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
@@ -140,7 +157,7 @@ function AppointmentsContent() {
 
   // Forms
   const [selectedPatient, setSelectedPatient] = useState<SelectedPatient | null>(null);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localDateStr();
   const [bookForm, setBookForm] = useState({
     patientId: preselectedPatientId || '',
     doctorId: '',
@@ -173,6 +190,7 @@ function AppointmentsContent() {
         setCanCreate(hasPerm(perms, roles, 'scheduling.appointments.create'));
         setCanUpdate(hasPerm(perms, roles, 'scheduling.appointments.update'));
         setCanCheckIn(hasPerm(perms, roles, 'scheduling.queue.manage'));
+        setCanManageSchedules(hasPerm(perms, roles, 'scheduling.schedules.manage'));
       })
       .catch(() => {});
 
@@ -194,7 +212,10 @@ function AppointmentsContent() {
           departmentId: prev.departmentId || firstDoc?.departmentId || deptsRes?.data?.[0]?.id || '',
           branchId: prev.branchId || firstDoc?.branchId || branchesRes?.data?.[0]?.id || '',
         }));
-      } catch {}
+      } catch {
+      } finally {
+        setMastersLoaded(true);
+      }
     }
     loadMasters();
   }, []);
@@ -225,17 +246,25 @@ function AppointmentsContent() {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];
         setBookSlots(slots);
-        const firstAvailable = slots.find((s) => s.isAvailable !== false && s.status !== 'BOOKED');
-        if (firstAvailable) {
-          setBookForm((prev) => ({
-            ...prev,
-            startTime: firstAvailable.startTime,
-            endTime: firstAvailable.endTime,
-          }));
-        }
+        setSlotMessage(
+          slots.length === 0
+            ? res?.message || 'No slots for this date. Enter a time manually.'
+            : slots.some(isSlotSelectable)
+            ? null
+            : 'All slots for this date are taken or already past.'
+        );
+        const firstAvailable = slots.find(isSlotSelectable);
+        setBookForm((prev) => ({
+          ...prev,
+          startTime: firstAvailable?.startTime || '',
+          endTime: firstAvailable?.endTime || '',
+        }));
       })
       .catch(() => {
-        if (active) setBookSlots([]);
+        if (active) {
+          setBookSlots([]);
+          setSlotMessage('Could not load slots. Enter a time manually.');
+        }
       })
       .finally(() => {
         if (active) setLoadingBookSlots(false);
@@ -260,7 +289,7 @@ function AppointmentsContent() {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];
         setRescheduleSlots(slots);
-        const firstAvail = slots.find((s) => s.isAvailable !== false && s.status !== 'BOOKED');
+        const firstAvail = slots.find(isSlotSelectable);
         if (firstAvail) {
           setRescheduleStartTime(firstAvail.startTime);
           setRescheduleEndTime(firstAvail.endTime);
@@ -316,7 +345,7 @@ function AppointmentsContent() {
 
     if (bookSlots.length > 0) {
       const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
-      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+      if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
         setModalError('Please select an available consultation slot.');
         return;
       }
@@ -394,7 +423,7 @@ function AppointmentsContent() {
   const openReschedule = useCallback((apt: AppointmentRecord) => {
     const d = apt.appointmentDate
       ? new Date(apt.appointmentDate).toISOString().slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
+      : localDateStr();
     setSelectedAppointment(apt);
     setRescheduleDate(d);
     setRescheduleStartTime(apt.startTime);
@@ -670,6 +699,12 @@ function AppointmentsContent() {
               Live Queue Board
             </Button>
           </Link>
+          {canManageSchedules && doctorsList.length > 0 && (
+            <Button variant="outline" size="sm" onClick={() => setIsAvailabilityOpen(true)}>
+              <CalendarDays className="w-4 h-4 mr-1.5" />
+              Doctor Availability
+            </Button>
+          )}
           {canCreate && (
             <Button
               variant="primary"
@@ -710,6 +745,20 @@ function AppointmentsContent() {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {doctorsList.length === 0 && mastersLoaded && (
+        <div className="flex items-start gap-2 px-4 py-3 rounded-xl border border-warning-border bg-warning-bg text-sm text-warning-text">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            No doctors are set up yet, so appointments cannot be booked. Add a user with the{' '}
+            <strong>Doctor</strong> role in{' '}
+            <Link href="/users" className="underline font-medium">
+              Users &amp; Roles
+            </Link>
+            .
+          </span>
         </div>
       )}
 
@@ -912,8 +961,23 @@ function AppointmentsContent() {
               label="Department"
               required
               value={bookForm.departmentId}
-              onChange={(e) => setBookForm({ ...bookForm, departmentId: e.target.value })}
-              options={departmentsList.map((d) => ({ value: d.id, label: d.name }))}
+              onChange={(e) => {
+                const deptId = e.target.value;
+                setBookForm((prev) => {
+                  const docStillValid = doctorsList.some(
+                    (d) => d.id === prev.doctorId && (!d.departmentId || d.departmentId === deptId)
+                  );
+                  const firstInDept = doctorsList.find((d) => !d.departmentId || d.departmentId === deptId);
+                  return {
+                    ...prev,
+                    departmentId: deptId,
+                    doctorId: docStillValid ? prev.doctorId : firstInDept?.id || '',
+                  };
+                });
+              }}
+              options={departmentsList
+                .filter((d: any) => !bookForm.branchId || !d.branchId || d.branchId === bookForm.branchId)
+                .map((d) => ({ value: d.id, label: d.name }))}
             />
             <Select
               label="Doctor"
@@ -929,7 +993,13 @@ function AppointmentsContent() {
                   branchId: found?.branchId || prev.branchId,
                 }));
               }}
-              options={doctorsList.map((d) => ({ value: d.id, label: d.name }))}
+              options={doctorsList
+                .filter(
+                  (d) =>
+                    (!bookForm.departmentId || !d.departmentId || d.departmentId === bookForm.departmentId) &&
+                    (!bookForm.branchId || !d.branchId || d.branchId === bookForm.branchId)
+                )
+                .map((d) => ({ value: d.id, label: d.name }))}
             />
           </div>
 
@@ -938,6 +1008,7 @@ function AppointmentsContent() {
               label="Appointment Date"
               type="date"
               required
+              min={bookForm.type === 'WALK_IN' ? undefined : todayStr}
               value={bookForm.appointmentDate}
               onChange={(e) => setBookForm({ ...bookForm, appointmentDate: e.target.value })}
             />
@@ -963,12 +1034,21 @@ function AppointmentsContent() {
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
                 {bookSlots.map((slot) => {
                   const isSelected = bookForm.startTime === slot.startTime;
-                  const disabled = slot.status === 'BOOKED';
+                  const disabled = !isSlotSelectable(slot);
                   return (
                     <button
                       key={slot.startTime}
                       type="button"
                       disabled={disabled}
+                      title={
+                        slot.isPast
+                          ? 'Time has passed'
+                          : slot.status === 'BOOKED'
+                          ? 'Fully booked'
+                          : slot.status === 'OVERBOOKING_AVAILABLE'
+                          ? `${slot.bookedCount} already booked (overbook)`
+                          : 'Available'
+                      }
                       onClick={() =>
                         setBookForm((prev) => ({
                           ...prev,
@@ -996,6 +1076,7 @@ function AppointmentsContent() {
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border border-border bg-surface-subtle/40">
+                {slotMessage && <p className="col-span-2 text-xs text-text-muted">{slotMessage}</p>}
                 <Input
                   label="Start Time"
                   type="time"
@@ -1014,6 +1095,9 @@ function AppointmentsContent() {
             )}
           </div>
 
+          {bookSlots.length > 0 && slotMessage && (
+            <p className="text-xs text-warning-text">{slotMessage}</p>
+          )}
           <Input
             label="Reason for Visit"
             placeholder="e.g. Hypertension review, persistent cough"
@@ -1030,6 +1114,13 @@ function AppointmentsContent() {
           </div>
         </form>
       </Dialog>
+
+      <DoctorAvailabilityDialog
+        isOpen={isAvailabilityOpen}
+        onClose={() => setIsAvailabilityOpen(false)}
+        doctors={doctorsList}
+        initialDoctorId={doctorFilter || undefined}
+      />
 
       {/* Appointment Details Modal */}
       <Dialog

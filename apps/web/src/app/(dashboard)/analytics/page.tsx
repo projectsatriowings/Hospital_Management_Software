@@ -719,11 +719,9 @@ export default function AnalyticsDashboardPage() {
             </div>
 
             <div className="bg-card border border-border rounded-xl p-5 space-y-2 text-sm">
-              <h3 className="text-base font-semibold text-foreground">Blood Bank, CSSD, Dialysis & Physio</h3>
+              <h3 className="text-base font-semibold text-foreground">Blood Bank &amp; CSSD</h3>
               <div>Blood Components: <strong>{specialized?.bloodBank?.totalComponents ?? 0}</strong> | Issues: <strong>{specialized?.bloodBank?.issuesCount ?? 0}</strong> | Quarantined: <strong>{specialized?.bloodBank?.quarantinedComponents ?? 0}</strong></div>
               <div>CSSD Cycles: <strong>{specialized?.cssd?.totalCycles ?? 0}</strong> | Passed/Released: <strong>{specialized?.cssd?.passedOrReleasedCycles ?? 0}</strong> | Failed: <strong>{specialized?.cssd?.failedCycles ?? 0}</strong></div>
-              <div>Dialysis Sessions: <strong>{specialized?.dialysis?.totalSessions ?? 0}</strong> (Completed: {specialized?.dialysis?.completed ?? 0})</div>
-              <div>Physiotherapy Plans: <strong>{specialized?.physiotherapy?.activeOrTotalPlans ?? 0}</strong> (Sessions Completed: {specialized?.physiotherapy?.completedSessions ?? 0})</div>
             </div>
           </div>
         </div>

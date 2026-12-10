@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { getHospitalProfile } from '../utils/hospitalProfile';
 import {
   validatePercentage,
   validateMoney,
@@ -43,6 +44,9 @@ async function listSettings(req: any, scope: 'system' | 'hospital') {
 }
 
 async function upsertSetting(req: any, scope: 'system' | 'hospital', key: string, value: string) {
+  if (scope === 'system' && isProtectedSettingKey(key)) {
+    throw AppError.forbidden(`Setting "${key}" is managed by the platform and cannot be changed here`);
+  }
   if (key === 'billing.gstPercent' && value !== '') {
     const err = validatePercentage(value, false, 'GST %');
     if (err) throw AppError.badRequest(err);
@@ -99,6 +103,13 @@ function isSensitiveSettingKey(key: string): boolean {
   return /(secret|password|token|private_?key|api_?key)/i.test(key);
 }
 
+// Keys managed only by the platform (license) or by internal workflows. Hospital users may
+// not create, overwrite or delete them through the generic settings API: deleting the
+// license, for example, would lift the read-only lock on an expired subscription.
+function isProtectedSettingKey(key: string): boolean {
+  return key.startsWith('license_') || isSensitiveSettingKey(key);
+}
+
 function toValuesMap(rows: any[]) {
   const values: Record<string, string> = {};
   for (const row of rows) {
@@ -108,6 +119,16 @@ function toValuesMap(rows: any[]) {
   }
   return values;
 }
+
+// GET /api/v1/settings/hospital-profile - the hospital's name, address and contact details for
+// headers, printouts and patient messages. Any signed-in staff member may read it.
+router.get('/hospital-profile', async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await getHospitalProfile(req) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // GET /api/v1/settings?scope=system|hospital - All settings as a key/value map
 router.get('/', requireAnyPermission(['settings.update', 'settings.read']), async (req, res, next) => {
@@ -180,6 +201,9 @@ router.put('/bulk', requirePermission('settings.update'), async (req, res, next)
 router.delete('/:key', requirePermission('settings.delete'), async (req, res, next) => {
   try {
     const scope = resolveScope(req);
+    if (scope === 'system' && isProtectedSettingKey(req.params.key)) {
+      return next(AppError.forbidden('This setting is managed by the platform and cannot be deleted'));
+    }
     const rows = await listSettings(req, scope);
     const row = rows.find((r: any) => r.key === req.params.key);
 

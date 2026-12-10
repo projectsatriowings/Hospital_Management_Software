@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
 import { authApi, settingsApi, enterpriseApi, hospitalsApi } from '@/lib/api';
+import { notifyHospitalProfileChanged } from '@/lib/hospitalProfile';
 import {
   validateOrgName,
   validatePersonName,
@@ -317,6 +318,7 @@ export default function HospitalSettingsPage() {
       const payload: Record<string, string> = {};
       for (const k of keys) payload[k] = values[k] || '';
       await settingsApi.updateSettings(payload, 'hospital');
+      notifyHospitalProfileChanged();
       setSavedSection(section);
     } catch (err: any) {
       setError(
@@ -355,6 +357,7 @@ export default function HospitalSettingsPage() {
         bankIfsc: (legal.bankIfsc || '').trim().toUpperCase(),
         establishedYear: legal.establishedYear ? Number(legal.establishedYear) : undefined,
       });
+      notifyHospitalProfileChanged();
       if (res?.data) {
         setLegal((prev: any) => ({
           ...prev,
@@ -640,7 +643,7 @@ export default function HospitalSettingsPage() {
           </div>
 
           <Link
-            href="/enterprise/modules"
+            href="/platform/modules"
             className="inline-flex items-center gap-1.5 text-sm font-semibold text-info hover:underline"
           >
             Fine-tune individual modules in Module Manager

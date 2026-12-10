@@ -18,7 +18,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
     id: 'opd-clinic',
     name: 'Outpatient Clinic Edition',
     description: 'OPD doctor consultations, appointment schedules, queue token display, and outpatient billing',
-    modules: ['opd', 'scheduling', 'billing', 'hr', 'analytics'],
+    modules: ['opd', 'scheduling', 'telemedicine', 'billing', 'hr', 'analytics'],
   },
   'diagnostic-centre': {
     id: 'diagnostic-centre',
@@ -48,10 +48,11 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
   'full-enterprise': {
     id: 'full-enterprise',
     name: 'Full Enterprise Edition',
-    description: 'All 24 modules enabled across clinical, diagnostic, operational, and financial hospital suites',
+    description: 'All modules enabled across clinical, diagnostic, operational, and financial hospital suites',
     modules: [
       'patients',
       'scheduling',
+      'telemedicine',
       'opd',
       'emergency',
       'ipd',

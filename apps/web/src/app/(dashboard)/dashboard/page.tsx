@@ -20,6 +20,57 @@ import {
 import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi } from '@/lib/api';
 import QuickActions from '@/components/QuickActions';
+import MyDayDashboard from '@/components/MyDayDashboard';
+
+const OVERVIEW_ROLES = ['Hospital Admin', 'Super Admin', 'System Administrator'];
+
+/**
+ * Admins (and anyone with analytics access) get the hospital-wide overview.
+ * Every other login (doctor, nurse, reception, pharmacy, lab, billing) gets its own work dashboard.
+ */
+export default function DashboardPage() {
+  const [view, setView] = useState<'loading' | 'overview' | 'my-day'>('loading');
+  const [userName, setUserName] = useState<string | undefined>();
+
+  useEffect(() => {
+    let cancelled = false;
+    const decide = (roles: string[], permissions: string[]) => {
+      const overview =
+        roles.some((r) => OVERVIEW_ROLES.includes(r)) ||
+        permissions.includes('*') ||
+        permissions.includes('analytics.view');
+      if (!cancelled) setView(overview ? 'overview' : 'my-day');
+    };
+    authApi
+      .getMe()
+      .then((res: any) => {
+        const d = res?.data || {};
+        setUserName(d.firstName || d.user?.firstName);
+        decide(Array.isArray(d.roles) ? d.roles : [], Array.isArray(d.permissions) ? d.permissions : []);
+      })
+      .catch(() => {
+        try {
+          const u = JSON.parse(localStorage.getItem('hms_user') || '{}');
+          decide(u.roles || [], u.permissions || []);
+        } catch {
+          decide([], []);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (view === 'loading') {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-40" />
+      </div>
+    );
+  }
+  return view === 'overview' ? <HospitalOverviewDashboard /> : <MyDayDashboard userName={userName} />;
+}
 
 function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: string } {
   const now = new Date();
@@ -35,7 +86,7 @@ function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: str
   return { from: start.toISOString(), to };
 }
 
-export default function DashboardPage() {
+function HospitalOverviewDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,6 +110,8 @@ export default function DashboardPage() {
   // Live DB-backed payload
   const [data, setData] = useState<any>(null);
   const requestSeqRef = useRef(0);
+  // Profile, modules and branch list are loaded once; the timer only refreshes live numbers.
+  const metaLoadedRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -81,17 +134,19 @@ export default function DashboardPage() {
             ? { from: new Date(customFrom).toISOString(), to: new Date(`${customTo}T23:59:59.999Z`).toISOString() }
             : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
         const { from, to } = bounds;
+        const needMeta = isManual || !metaLoadedRef.current;
         const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
           analyticsApi.getDashboard({ from, to, branchId, departmentId }),
-          authApi.getCapabilities().catch(() => null),
-          authApi.getMe().catch(() => null),
-          branchesApi.getAllowedBranches().catch(() => ({ data: [] })),
+          needMeta ? authApi.getCapabilities().catch(() => null) : Promise.resolve(null),
+          needMeta ? authApi.getMe().catch(() => null) : Promise.resolve(null),
+          needMeta ? branchesApi.getAllowedBranches().catch(() => ({ data: [] })) : Promise.resolve(null),
           departmentsApi
             .getDepartments({ branchId: branchId !== 'all' ? branchId : undefined })
             .catch(() => ({ data: [] })),
         ]);
 
         if (seq !== requestSeqRef.current) return;
+        if (needMeta) metaLoadedRef.current = true;
 
         if (capRes?.data) {
           if (capRes.data.editionName) setEditionName(capRes.data.editionName);
@@ -135,8 +190,8 @@ export default function DashboardPage() {
   useEffect(() => {
     loadData();
     const interval = setInterval(() => {
-      loadData(false);
-    }, 30000);
+      if (document.visibilityState === 'visible') loadData(false);
+    }, 60000);
     return () => clearInterval(interval);
   }, [loadData]);
 

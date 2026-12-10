@@ -63,15 +63,11 @@ export default function DietaryDashboard() {
 
     try {
       setSubmitting(true);
-      const encRes = await encountersApi.create({
-        patientId: selectedPatientId,
-        type: 'INPATIENT',
-        priority: 'ROUTINE',
-      });
+      const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
 
       await dietaryApi.createOrder({
         patientId: selectedPatientId,
-        encounterId: encRes.data.id,
+        encounterId: encRes.data.encounterId,
         dietTypeId: selectedDietTypeId,
         restrictions,
       });
@@ -290,6 +286,7 @@ export default function DietaryDashboard() {
             </button>
           </div>
 
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -348,6 +345,7 @@ export default function DietaryDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

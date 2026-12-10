@@ -5,6 +5,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
+import { ensurePermissionCatalog } from './utils/standardRoles';
 import { getEnv } from '@enterprise-hms/config';
 import { getJwtSecret } from './services/authService';
 import { getTrustedLicensePublicKey } from '@enterprise-hms/modules';
@@ -54,8 +55,6 @@ import platformRoutes from './routes/platform';
 import platformAdminRoutes from './routes/platformAdmin';
 import privacyRoutes from './routes/privacy';
 import telemedicineRoutes from './routes/telemedicine';
-import dialysisRoutes from './routes/dialysis';
-import physiotherapyRoutes from './routes/physiotherapy';
 import patientPortalRoutes from './routes/patientPortal';
 import approvalsRoutes from './routes/approvals';
 
@@ -176,8 +175,6 @@ app.use('/api/v1/platform', platformRoutes);
 app.use('/api/v1/platform-admin', platformAdminRoutes);
 app.use('/api/v1/privacy', privacyRoutes);
 app.use('/api/v1/telemedicine', telemedicineRoutes);
-app.use('/api/v1/dialysis', dialysisRoutes);
-app.use('/api/v1/physiotherapy', physiotherapyRoutes);
 app.use('/api/v1/patient-portal', patientPortalRoutes);
 app.use('/api/v1/approvals', approvalsRoutes);
 
@@ -198,6 +195,9 @@ app.use(errorHandler);
 const PORT = env.PORT || 4000;
 
 if (process.env.NODE_ENV !== 'test' && process.env.API_NO_LISTEN !== 'true') {
+  ensurePermissionCatalog(prisma).catch((err) =>
+    console.error('Permission catalog sync failed:', err?.message || err)
+  );
   app.listen(PORT, () => {
     console.log('\n🚀 Enterprise HMS API is running!');
     console.log(`👉 API Server: http://localhost:${PORT}`);

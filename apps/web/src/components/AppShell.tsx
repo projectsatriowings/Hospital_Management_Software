@@ -70,6 +70,7 @@ import {
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
 import { authApi, platformServiceApi, branchesApi } from '@/lib/api';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -142,9 +143,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
-      { id: 'telemedicine', label: 'Telemedicine', route: '/telemedicine', icon: 'Video', moduleId: 'scheduling', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update'] },
-      { id: 'dialysis', label: 'Dialysis Unit', route: '/dialysis', icon: 'Droplets', moduleId: 'opd', permissions: ['dialysis.read', 'opd.consultation.read'] },
-      { id: 'physiotherapy', label: 'Physiotherapy', route: '/physiotherapy', icon: 'Activity', moduleId: 'opd', permissions: ['physiotherapy.read', 'opd.consultation.read'] },
+      { id: 'telemedicine', label: 'Telemedicine', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
     ],
   },
@@ -203,13 +202,9 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'finance', label: 'General Ledger', route: '/finance/ledger', icon: 'BookOpen', moduleId: 'finance', permissions: ['finance.ledger.view', 'finance.journals.post'] },
       { id: 'crm', label: 'Patient CRM & Feedback', route: '/crm/feedback', icon: 'MessageSquare', moduleId: 'crm', permissions: ['crm.feedback.view'] },
       { id: 'analytics', label: 'Analytics & MIS', route: '/analytics', icon: 'BarChart3', moduleId: 'analytics', permissions: ['analytics.view'] },
-      { id: 'integrations', label: 'Integrations Hub', route: '/integrations', icon: 'Network', moduleId: 'integrations', permissions: ['integrations.manage'] },
       { id: 'import', label: 'Onboarding Import', route: '/settings/import', icon: 'FileSpreadsheet', moduleId: 'enterprise', permissions: ['settings.update', 'enterprise.modules.manage'] },
       { id: 'hospital-settings', label: 'Hospital Settings', route: '/settings/hospital', icon: 'Settings', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'privacy-dpdp', label: 'Privacy & DPDP Rights', route: '/settings/privacy', icon: 'ShieldCheck', moduleId: 'foundation', permissions: ['settings.update'] },
-      { id: 'enterprise', label: 'Enterprise Admin', route: '/enterprise/admin', icon: 'Building', moduleId: 'enterprise', platformOnly: true, permissions: ['enterprise.modules.manage', 'enterprise.manage'] },
-      { id: 'client-hospitals', label: 'Client Hospitals', route: '/enterprise/hospitals', icon: 'Building', moduleId: 'enterprise', platformOnly: true, permissions: ['enterprise.modules.manage'] },
-      { id: 'module-manager', label: 'Module Manager', route: '/enterprise/modules', icon: 'ShieldCheck', moduleId: 'enterprise', platformOnly: true, permissions: ['enterprise.modules.manage'] },
       { id: 'hospitals', label: 'Hospital Master', route: '/hospitals', icon: 'Building', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'users', label: 'Users & Roles', route: '/users', icon: 'Users', moduleId: 'foundation', permissions: ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'] },
     ],
@@ -354,6 +349,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Session data (user, modules, branches) is loaded once, then refreshed at most once a minute
+  // on navigation or when the tab regains focus, instead of on every page change.
+  const lastSessionSyncRef = useRef(0);
+  const [sessionSyncTick, setSessionSyncTick] = useState(0);
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastSessionSyncRef.current > 60_000) setSessionSyncTick((t) => t + 1);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
   // 1. Initial Load: Auth, User, Capabilities, Preferences
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -363,6 +370,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       window.location.href = '/login?redirect=' + encodeURIComponent(pathname);
       return;
     }
+    const isFirstSync = lastSessionSyncRef.current === 0;
+    if (!isFirstSync && Date.now() - lastSessionSyncRef.current < 60_000) return;
+    lastSessionSyncRef.current = Date.now();
 
     // Load cached user if available
     let cachedUserId = 'default';
@@ -482,7 +492,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     initUserSession();
-  }, [pathname]);
+  }, [pathname, sessionSyncTick]);
 
   // 2. Poll / Fetch Live Badges from API
   useEffect(() => {
@@ -502,7 +512,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     fetchBadges();
-    const interval = setInterval(fetchBadges, 30000); // 30s refresh
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
     return () => {
       isMounted = false;
       clearInterval(interval);
@@ -802,7 +812,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     : 'Staff User';
   const displayEmail = currentUser?.email || '';
   const displayRole = currentUser?.roles?.[0] || 'Staff';
-  const tenantName = currentUser?.tenantName || 'HMS';
+  const hospitalProfile = useHospitalProfile();
+  const tenantName = (!isPlatformTenant && hospitalProfile?.name) || currentUser?.tenantName || 'HMS';
   const initials = currentUser?.firstName
     ? `${currentUser.firstName[0]}${currentUser.lastName?.[0] || ''}`.toUpperCase()
     : 'U';
@@ -1584,7 +1595,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         {/* Dynamic Page Content with Fast Page Entrance Transition (<200ms) */}
-        <main className="flex-1 p-6">
+        <main className="flex-1 min-w-0 p-3 sm:p-4 lg:p-6">
           <motion.div
             key={pathname}
             initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}

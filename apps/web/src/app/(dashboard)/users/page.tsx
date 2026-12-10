@@ -14,7 +14,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
-import { userApi, rolesApi, permissionsApi, branchesApi, authApi } from '@/lib/api';
+import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
 
 interface RoleDef {
   id: string;
@@ -62,14 +62,19 @@ export default function UsersPage() {
 
   // Create user modal
   const [showCreateUser, setShowCreateUser] = useState(false);
-  const [newUser, setNewUser] = useState({
+  const emptyNewUser = {
     firstName: '',
     lastName: '',
     email: '',
     password: '',
     branchId: '',
+    departmentId: '',
+    specialization: '',
+    licenseNumber: '',
     roleIds: [] as string[],
-  });
+  };
+  const [newUser, setNewUser] = useState(emptyNewUser);
+  const [departments, setDepartments] = useState<Array<{ id: string; name: string; branchId?: string }>>([]);
   const [createUserError, setCreateUserError] = useState<string | null>(null);
   const [creatingUser, setCreatingUser] = useState(false);
 
@@ -170,21 +175,39 @@ export default function UsersPage() {
     }
   };
 
+  const doctorRoleId = roles.find((r) => r.name === 'Doctor')?.id;
+  const isDoctorSelected = Boolean(doctorRoleId && newUser.roleIds.includes(doctorRoleId));
+
+  useEffect(() => {
+    if (!showCreateUser) return;
+    departmentsApi
+      .getDepartments(newUser.branchId ? { branchId: newUser.branchId } : undefined)
+      .then((res: any) => setDepartments(Array.isArray(res?.data) ? res.data : []))
+      .catch(() => setDepartments([]));
+  }, [showCreateUser, newUser.branchId]);
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateUserError(null);
     setCreatingUser(true);
     try {
+      if (newUser.roleIds.length === 0) {
+        setCreateUserError('Select at least one role so the user can sign in to something useful.');
+        return;
+      }
       await userApi.createUser({
         firstName: newUser.firstName,
         lastName: newUser.lastName,
         email: newUser.email,
         password: newUser.password,
         ...(newUser.branchId ? { branchId: newUser.branchId } : {}),
+        ...(newUser.departmentId ? { departmentId: newUser.departmentId } : {}),
+        ...(isDoctorSelected && newUser.specialization ? { specialization: newUser.specialization } : {}),
+        ...(isDoctorSelected && newUser.licenseNumber ? { licenseNumber: newUser.licenseNumber } : {}),
         roleIds: newUser.roleIds,
       });
       setShowCreateUser(false);
-      setNewUser({ firstName: '', lastName: '', email: '', password: '', branchId: '', roleIds: [] });
+      setNewUser(emptyNewUser);
       await loadData();
     } catch (err: any) {
       setCreateUserError(err?.message || 'Failed to create user');
@@ -292,6 +315,7 @@ export default function UsersPage() {
               leftIcon={<UserPlus className="w-4 h-4" aria-hidden="true" />}
               onClick={() => {
                 setCreateUserError(null);
+                setNewUser({ ...emptyNewUser, branchId: branches[0]?.id || '' });
                 setShowCreateUser(true);
               }}
             >
@@ -676,16 +700,32 @@ export default function UsersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Assigned Branch (optional)</label>
+              <label className="block text-xs font-medium text-text mb-1">Branch</label>
               <select
+                required={branches.length > 0}
                 value={newUser.branchId}
-                onChange={(e) => setNewUser({ ...newUser, branchId: e.target.value })}
+                onChange={(e) => setNewUser({ ...newUser, branchId: e.target.value, departmentId: '' })}
                 className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
               >
-                <option value="">Organization-wide (No branch lock)</option>
+                {branches.length === 0 && <option value="">Your branch</option>}
                 {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Department</label>
+              <select
+                value={newUser.departmentId}
+                onChange={(e) => setNewUser({ ...newUser, departmentId: e.target.value })}
+                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+              >
+                <option value="">Not assigned</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
                   </option>
                 ))}
               </select>
@@ -710,6 +750,31 @@ export default function UsersPage() {
                 ))}
               </div>
             </div>
+            {isDoctorSelected && (
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-border p-3">
+                <p className="col-span-2 text-xs text-text-muted">
+                  Doctors appear in appointment booking and the OPD queue for the selected branch.
+                </p>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Specialization</label>
+                  <input
+                    value={newUser.specialization}
+                    placeholder="e.g. General Medicine"
+                    onChange={(e) => setNewUser({ ...newUser, specialization: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Registration No.</label>
+                  <input
+                    value={newUser.licenseNumber}
+                    placeholder="Medical council reg. no."
+                    onChange={(e) => setNewUser({ ...newUser, licenseNumber: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                  />
+                </div>
+              </div>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setShowCreateUser(false)}>
                 Cancel

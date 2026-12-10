@@ -98,6 +98,7 @@ export default function PlatformLicensesPage() {
       {error && <ErrorState title="Licenses Error" message={error} onRetry={loadLicenses} />}
 
       <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase font-semibold">
             <tr>
@@ -168,6 +169,7 @@ export default function PlatformLicensesPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
 
       {activeLic && (
@@ -181,7 +183,7 @@ export default function PlatformLicensesPage() {
             </div>
             <form onSubmit={handleRenew} className="space-y-3">
               <Input label="New Expiry Date *" type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <Input label="Grace Days" type="number" value={gracePeriodDays} onChange={(e) => setGracePeriodDays(e.target.value)} />
                 <Input label="Max Users" type="number" value={maxUsers} onChange={(e) => setMaxUsers(e.target.value)} />
                 <Input label="Max Beds" type="number" value={maxBeds} onChange={(e) => setMaxBeds(e.target.value)} />

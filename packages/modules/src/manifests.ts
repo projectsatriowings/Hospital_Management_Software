@@ -62,6 +62,25 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     events: { emits: ['appointment.booked', 'appointment.rescheduled', 'appointment.cancelled'] },
   },
 
+  telemedicine: {
+    id: 'telemedicine',
+    name: 'Telemedicine (Video Consultations)',
+    description: 'Video consultations booked as appointments, with a secure patient join link',
+    kind: 'clinical',
+    requires: ['patients', 'scheduling'],
+    integratesWith: ['opd', 'billing'],
+    permissions: [
+      { code: 'telemedicine.create', name: 'Schedule Video Consultation', category: 'telemedicine' },
+      { code: 'telemedicine.consult', name: 'Conduct Video Consultation', category: 'telemedicine' },
+      { code: 'telemedicine.update', name: 'Cancel / No-show Video Consultation', category: 'telemedicine' },
+    ],
+    nav: [
+      { id: 'telemedicine', label: 'Telemedicine', route: '/telemedicine', icon: 'Video', permission: 'telemedicine.consult' },
+    ],
+    web: { routes: ['/telemedicine'] },
+    events: { emits: [] },
+  },
+
   opd: {
     id: 'opd',
     name: 'Outpatient Care (OPD)',

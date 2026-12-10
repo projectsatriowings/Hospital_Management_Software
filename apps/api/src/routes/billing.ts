@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
@@ -1866,7 +1867,8 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
       throw AppError.notFound('Bill invoice not found');
     }
 
-    const pdfBuffer = await pdfService.generateInvoicePdf(withOutstanding(bill));
+    const profile = await getHospitalProfile(req);
+    const pdfBuffer = await pdfService.generateInvoicePdf({ ...withOutstanding(bill), hospitalName: profile.name });
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Invoice-${bill.billNumber}.pdf"`);
@@ -1893,7 +1895,8 @@ router.get('/payments/:id/receipt-pdf', requirePermission('billing.payments.read
       throw AppError.notFound('Payment record not found');
     }
 
-    const pdfBuffer = await pdfService.generateReceiptPdf(payment);
+    const profile = await getHospitalProfile(req);
+    const pdfBuffer = await pdfService.generateReceiptPdf({ ...payment, hospitalName: profile.name });
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Receipt-${payment.receiptNumber}.pdf"`);

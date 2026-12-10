@@ -346,6 +346,49 @@ router.get('/beds', requirePermission('ipd.beds.read'), async (req, res, next) =
 });
 
 // POST /api/v1/ipd/beds
+// PATCH /api/v1/ipd/beds/:id/status (housekeeping / maintenance status from the bed board)
+// OCCUPIED is set only by admission, transfer and discharge, never by hand.
+const BedStatusSchema = z.object({
+  status: z.enum(['AVAILABLE', 'CLEANING', 'MAINTENANCE', 'BLOCKED', 'RESERVED']),
+});
+router.patch(
+  '/beds/:id/status',
+  requireAnyPermission(['ipd.beds.create', 'ipd.nursing.create', 'ipd.admissions.edit']),
+  async (req, res, next) => {
+    try {
+      const { status } = BedStatusSchema.parse(req.body);
+      const bed = await req.prismaTenant.bed.findFirst({
+        where: { id: req.params.id, ward: { tenantId: req.tenantId! } },
+        select: { id: true, status: true, bedNumber: true },
+      });
+      if (!bed) throw AppError.notFound('Bed not found');
+      if (bed.status === 'OCCUPIED') {
+        throw AppError.conflict(
+          `Bed ${bed.bedNumber} is occupied. Discharge or transfer the patient first.`,
+          'BED_OCCUPIED'
+        );
+      }
+      const updated = await req.prismaTenant.bed.update({ where: { id: bed.id }, data: { status } });
+      await req.prismaTenant.auditLog
+        .create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user!.userId,
+            action: 'BED_STATUS_CHANGED',
+            entity: 'Bed',
+            entityId: bed.id,
+            before: { status: bed.status },
+            after: { status },
+          },
+        })
+        .catch(() => undefined);
+      res.json({ success: true, message: `Bed ${bed.bedNumber} is now ${status}`, data: updated });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 router.post('/beds', requirePermission('ipd.beds.create'), async (req, res, next) => {
   try {
     const body = CreateBedSchema.parse(req.body);

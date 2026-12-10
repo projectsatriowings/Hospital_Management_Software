@@ -6,6 +6,7 @@ import { authenticateToken, requireModule, requirePermission, requireAnyPermissi
 import { publicReportRateLimiter } from '../middleware/rateLimit';
 import { getJwtSecret } from '../services/authService';
 import { AppError } from '../utils/errors';
+import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
@@ -1256,7 +1257,8 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
 
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
-    const pdfBuffer = await pdfService.generateLabReportPdf(sample, hospital);
+    const profile = await getHospitalProfile(req).catch(() => null);
+    const pdfBuffer = await pdfService.generateLabReportPdf(sample, profile ? { ...(hospital || {}), name: profile.name } : hospital);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="LabReport-${sample.sampleId || sample.id}.pdf"`);

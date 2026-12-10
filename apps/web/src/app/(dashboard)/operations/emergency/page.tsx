@@ -112,7 +112,7 @@ export default function EmergencyDashboard() {
 
   useEffect(() => {
     fetchBoard();
-    const interval = setInterval(fetchBoard, 15000); // Polling every 15s for live board
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBoard(), 15000); // Polling every 15s for live board
     return () => clearInterval(interval);
   }, [fetchBoard]);
 
@@ -439,7 +439,7 @@ export default function EmergencyDashboard() {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Select
               label="Gender"
               value={fastRegForm.gender}
@@ -564,7 +564,7 @@ export default function EmergencyDashboard() {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Input
               label="Systolic BP"
               placeholder="120"

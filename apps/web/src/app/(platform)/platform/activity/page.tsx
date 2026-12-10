@@ -66,6 +66,7 @@ export default function PlatformActivityPage() {
       </div>
 
       <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase font-semibold">
             <tr>
@@ -107,6 +108,7 @@ export default function PlatformActivityPage() {
             )}
           </tbody>
         </table>
+        </div>
 
         {meta.totalPages > 1 && (
           <div className="p-3 border-t border-border flex items-center justify-between text-xs text-text-muted">

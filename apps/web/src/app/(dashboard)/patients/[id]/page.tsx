@@ -43,7 +43,7 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { patientsApi, opdApi, schedulingApi, ipdApi } from '@/lib/api';
+import { patientsApi, opdApi, schedulingApi, ipdApi, authApi } from '@/lib/api';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -99,14 +99,45 @@ export default function PatientDetailPage({
     }, 5000);
   };
 
+  // What this user may do here, and which modules the hospital has
+  const [access, setAccess] = useState<{
+    loaded: boolean;
+    modules: string[];
+    canConsult: boolean;
+    canBook: boolean;
+    userId?: string;
+  }>({ loaded: false, modules: [], canConsult: false, canBook: false });
+
+  useEffect(() => {
+    Promise.all([authApi.getMe().catch(() => null), authApi.getCapabilities().catch(() => null)]).then(
+      ([me, cap]: any[]) => {
+        const perms: string[] = me?.data?.permissions || [];
+        const roles: string[] = me?.data?.roles || [];
+        const modules: string[] = Array.isArray(cap?.data?.enabledModules) ? cap.data.enabledModules : [];
+        const has = (p: string) =>
+          perms.includes('*') || roles.includes('Super Admin') || roles.includes('System Administrator') || perms.includes(p);
+        setAccess({
+          loaded: true,
+          modules,
+          canConsult: modules.includes('opd') && has('opd.consultation.create'),
+          canBook: modules.includes('scheduling') && has('scheduling.appointments.create'),
+          userId: me?.data?.id,
+        });
+      }
+    );
+  }, []);
+  const ipdEnabled = access.modules.includes('ipd');
+
   useEffect(() => {
     schedulingApi.getDoctors().then((res) => {
       if (res?.data && res.data.length > 0) {
         setActiveDoctors(res.data);
-        setSelectedDoctorId(res.data[0].id);
+        // A doctor starting a consultation is usually consulting themselves
+        const own = access.userId ? res.data.find((d: any) => d.userId === access.userId) : undefined;
+        setSelectedDoctorId((own || res.data[0]).id);
       }
     }).catch(() => {});
-  }, []);
+  }, [access.userId]);
 
   // Form states
   const [allergyForm, setAllergyForm] = useState({
@@ -371,7 +402,8 @@ export default function PatientDetailPage({
       const [pSettled, tSettled, admSettled] = await Promise.allSettled([
         patientsApi.get(patientId),
         patientsApi.getTimeline(patientId),
-        ipdApi.getAdmissions({ patientId }),
+        // Skip the IPD call for hospitals without the IPD module
+        !ipdEnabled ? Promise.resolve({ data: [] }) : ipdApi.getAdmissions({ patientId }),
       ]);
 
       if (pSettled.status === 'rejected') {
@@ -392,7 +424,10 @@ export default function PatientDetailPage({
       } else {
         setAdmissions([]);
         const err = admSettled.reason;
-        if (err?.status === 403) {
+        if (err?.code === 'MODULE_NOT_ENABLED') {
+          setAdmissionsErrorKind(null);
+          setAdmissionsError(null);
+        } else if (err?.status === 403) {
           setAdmissionsErrorKind('forbidden');
           setAdmissionsError(
             err?.message || 'You do not have permission to view IPD admissions for this patient.'
@@ -407,11 +442,11 @@ export default function PatientDetailPage({
     } finally {
       setLoading(false);
     }
-  }, [patientId]);
+  }, [patientId, access.loaded, ipdEnabled]);
 
   useEffect(() => {
-    loadPatientData();
-  }, [loadPatientData]);
+    if (access.loaded) loadPatientData();
+  }, [loadPatientData, access.loaded]);
 
   const handleAddAllergy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -758,20 +793,24 @@ export default function PatientDetailPage({
       {/* Quick Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-surface border border-border rounded-xl shadow-sm">
         <div className="flex items-center gap-2">
-          <Button
-            variant="primary"
-            onClick={() => setIsDoctorSelectOpen(true)}
-            isLoading={isStartingEncounter}
-          >
-            <Stethoscope className="w-4 h-4 mr-2" />
-            Start OPD Consultation
-          </Button>
-          <Link href={`/appointments?patientId=${patient.id}`}>
-            <Button variant="outline">
-              <Calendar className="w-4 h-4 mr-2" />
-              Schedule Appointment
+          {access.canConsult && (
+            <Button
+              variant="primary"
+              onClick={() => setIsDoctorSelectOpen(true)}
+              isLoading={isStartingEncounter}
+            >
+              <Stethoscope className="w-4 h-4 mr-2" />
+              Start OPD Consultation
             </Button>
-          </Link>
+          )}
+          {access.canBook && (
+            <Link href={`/appointments?patientId=${patient.id}`}>
+              <Button variant={access.canConsult ? 'outline' : 'primary'}>
+                <Calendar className="w-4 h-4 mr-2" />
+                Schedule Appointment
+              </Button>
+            </Link>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -837,7 +876,7 @@ export default function PatientDetailPage({
           tabs={[
             { id: 'overview', label: 'Demographics & IDs' },
             { id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length },
-            { id: 'admissions', label: 'IPD Admissions', count: admissions.length },
+            ...(ipdEnabled ? [{ id: 'admissions', label: 'IPD Admissions', count: admissions.length }] : []),
             { id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length },
             { id: 'timeline', label: 'Clinical Timeline', count: timeline.length },
             { id: 'appointments', label: 'Appointments', count: patient.appointments?.length },
@@ -975,8 +1014,8 @@ export default function PatientDetailPage({
                 icon={<Stethoscope className="w-6 h-6" />}
                 title="No Clinical Encounters Recorded"
                 description="Start an outpatient consultation to capture SOAP notes, vitals, ICD diagnoses, and prescriptions."
-                actionLabel="Start Consultation"
-                onAction={handleStartConsultation}
+                actionLabel={access.canConsult ? 'Start Consultation' : undefined}
+                onAction={access.canConsult ? () => setIsDoctorSelectOpen(true) : undefined}
               />
             ) : (
               <div className="divide-y divide-border">

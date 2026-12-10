@@ -180,7 +180,7 @@ router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
 // Authenticated staff routes
 // ---------------------------------------------------------------------------
 router.use(authenticateToken);
-router.use(requireModule('scheduling'));
+router.use(requireModule('telemedicine'));
 // ---------------------------------------------------------------------------
 
 router.use(authenticateToken);

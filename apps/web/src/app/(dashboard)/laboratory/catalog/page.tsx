@@ -292,12 +292,12 @@ export default function LabCatalogPage() {
             </div>
             {params.map((p, idx) => (
               <div key={idx} className="border border-border rounded-lg p-3 space-y-2">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <Input value={p.name} onChange={(e) => updateParam(idx, 'name', e.target.value)} placeholder="Parameter name" />
                   <Input value={p.code} onChange={(e) => updateParam(idx, 'code', e.target.value)} placeholder="Code (e.g. HB)" />
                   <Input value={p.unit} onChange={(e) => updateParam(idx, 'unit', e.target.value)} placeholder="Unit (e.g. g/dL)" />
                 </div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <Input type="number" step="any" value={p.minRange} onChange={(e) => updateParam(idx, 'minRange', e.target.value)} placeholder="Normal min" />
                   <Input type="number" step="any" value={p.maxRange} onChange={(e) => updateParam(idx, 'maxRange', e.target.value)} placeholder="Normal max" />
                   <Input type="number" step="any" value={p.criticalLow} onChange={(e) => updateParam(idx, 'criticalLow', e.target.value)} placeholder="Critical low" />

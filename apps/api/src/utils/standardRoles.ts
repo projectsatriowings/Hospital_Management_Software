@@ -1,3 +1,5 @@
+import { HOSPITAL_ADMIN_PERMISSIONS } from './hospitalPermissions';
+
 export const STANDARD_ROLE_NAMES = [
   'Hospital Admin',
   'Doctor',
@@ -15,8 +17,11 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'analytics.export',
   'analytics.schedules.manage',
   'analytics.view',
+  'approvals.decide',
+  'approvals.view',
   'assets.manage',
   'audit.create',
+  'audit.read',
   'billing.bills.create',
   'billing.bills.edit',
   'billing.bills.finalize',
@@ -39,6 +44,7 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'cssd.cycles.create',
   'cssd.cycles.read',
   'cssd.cycles.update',
+  'dashboard.view',
   'departments.create',
   'departments.delete',
   'departments.read',
@@ -61,6 +67,8 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'housekeeping.tasks.update',
   'hr.employees.manage',
   'hr.roster.manage',
+  'icu.create',
+  'icu.read',
   'insurance.claims.create',
   'insurance.claims.read',
   'insurance.claims.settle',
@@ -82,6 +90,7 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'ipd.nursing.create',
   'ipd.nursing.read',
   'ipd.rounds.create',
+  'ipd.rounds.read',
   'ipd.wards.create',
   'ipd.wards.read',
   'laboratory.catalog.manage',
@@ -114,6 +123,9 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'patients.update',
   'permissions.create',
   'permissions.delete',
+  'permissions.read',
+  'pharmacy.dispense',
+  'pharmacy.pos',
   'privacy.audit.read',
   'privacy.consent.manage',
   'privacy.correction.approve',
@@ -127,8 +139,6 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'privacy.requests.resolve',
   'privacy.retention.manage',
   'privacy.subprocessors.manage',
-  'pharmacy.dispense',
-  'pharmacy.pos',
   'procurement.create_po',
   'procurement.receive_grn',
   'radiology.orders.create',
@@ -148,6 +158,7 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'scheduling.schedules.manage',
   'scheduling.schedules.read',
   'settings.delete',
+  'settings.read',
   'settings.update',
   'staff.create',
   'staff.delete',
@@ -160,9 +171,9 @@ export const ALL_PERMISSION_KEYS: string[] = [
 
 export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   'Super Admin': ALL_PERMISSION_KEYS,
-  'Hospital Admin': ALL_PERMISSION_KEYS.filter(
-    (k) => k !== 'enterprise.modules.manage'
-  ),
+  // Hospital Admin is administrative only: no prescribing, dispensing, result entry or
+  // module management. Must match what login grants (see buildRolePermissions).
+  'Hospital Admin': [...HOSPITAL_ADMIN_PERMISSIONS],
   Doctor: [
     'opd.',
     'patients.read',
@@ -187,6 +198,9 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'emergency.triage',
     'telemedicine.',
     'crm.feedback.view',
+    'ipd.rounds.read',
+    'icu.',
+    'dashboard.view',
   ],
   Nurse: [
     'patients.read',
@@ -207,6 +221,8 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'emergency.board.view',
     'emergency.triage',
     'telemedicine.update',
+    'icu.',
+    'dashboard.view',
   ],
   Receptionist: [
     'patients.create',
@@ -217,9 +233,14 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'scheduling.appointments.',
     'scheduling.queue.',
     'scheduling.schedules.read',
+    // Front desk collects consultation fees at booking
+    'billing.bills.read',
+    'billing.payments.create',
+    'billing.payments.read',
     'telemedicine.create',
     'telemedicine.update',
     'crm.feedback.view',
+    'dashboard.view',
   ],
   Pharmacist: [
     'pharmacy.',
@@ -228,6 +249,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'patients.read',
     'opd.consultation.read',
     'procurement.receive_grn',
+    'dashboard.view',
   ],
   'Billing Clerk': [
     'billing.',
@@ -236,8 +258,26 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'analytics.export',
     'analytics.view',
     'finance.ledger.view',
+    'dashboard.view',
   ],
 };
+
+/**
+ * Permission ids for a standard role, looked up from the permission catalog.
+ * Keys are stored as category = text before the last dot, action = last segment.
+ */
+export async function standardRolePermissionIds(
+  db: { permission: { findMany: (args: any) => Promise<Array<{ id: string; category: string; action: string }>> } },
+  roleName: string
+): Promise<string[]> {
+  const patterns = STANDARD_ROLE_PERMISSIONS[roleName];
+  if (!patterns) return [];
+  const all = await db.permission.findMany({ select: { id: true, category: true, action: true } });
+  const byKey = new Map(all.map((p) => [`${p.category}.${p.action}`, p.id]));
+  return expandRolePermissions(patterns)
+    .map((k) => byKey.get(k))
+    .filter((id): id is string => Boolean(id));
+}
 
 export function expandRolePermissions(patterns: string[]): string[] {
   const expanded = new Set<string>();
@@ -249,4 +289,26 @@ export function expandRolePermissions(patterns: string[]): string[] {
     }
   }
   return Array.from(expanded);
+}
+
+/** Expanded permission keys for a standard role name, or null for custom roles. */
+export function standardRolePermissionKeys(roleName: string): string[] | null {
+  const patterns = STANDARD_ROLE_PERMISSIONS[roleName];
+  return patterns ? expandRolePermissions(patterns) : null;
+}
+
+/**
+ * Makes sure every permission key the code checks exists in the permission catalog,
+ * so roles can be granted them from the Roles screen. Safe to run on every start.
+ */
+export async function ensurePermissionCatalog(db: {
+  permission: { createMany: (args: any) => Promise<unknown> };
+}): Promise<void> {
+  await db.permission.createMany({
+    data: ALL_PERMISSION_KEYS.map((key) => {
+      const lastDot = key.lastIndexOf('.');
+      return { category: key.slice(0, lastDot), action: key.slice(lastDot + 1) };
+    }),
+    skipDuplicates: true,
+  });
 }

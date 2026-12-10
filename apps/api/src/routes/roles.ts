@@ -8,6 +8,7 @@ import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { ROLE_TEMPLATES } from '../utils/hospitalPermissions';
 import { AppError } from '../utils/errors';
+import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
 
 const ROLE_READ_PERMISSIONS = ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'];
 const PROTECTED_PLATFORM_ROLES = new Set(['Platform Super Admin', 'System Administrator', 'Super Admin']);
@@ -385,6 +386,11 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       return next(AppError.conflict('User already has this role'));
     }
 
+    if (role.name === DOCTOR_ROLE_NAME) {
+      // Validate first so a missing branch does not leave a role without a doctor profile
+      await ensureDoctorProfile(req.prismaTenant, body.userId, {}, req.branchId);
+    }
+
     await req.prismaTenant.userRole.create({
       data: { userId: body.userId, roleId: req.params.id },
     });
@@ -432,6 +438,10 @@ router.delete(
         await tx.userRole.deleteMany({
           where: { userId: req.params.userId, roleId: req.params.id },
         });
+
+        if (role.name === DOCTOR_ROLE_NAME) {
+          await deactivateDoctorProfile(tx, req.params.userId);
+        }
 
         await tx.session.deleteMany({ where: { userId: req.params.userId } });
       });

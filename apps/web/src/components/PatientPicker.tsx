@@ -388,7 +388,7 @@ export function PatientPicker({
               onChange={(e) => setRegForm({ ...regForm, lastName: restrictPersonName(e.target.value) })}
             />
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Select
               label="Gender *"
               value={regForm.gender}
@@ -415,7 +415,7 @@ export function PatientPicker({
               onChange={(e) => setRegForm({ ...regForm, mobile: restrictDigits(e.target.value, 10) })}
             />
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="col-span-2">
               <Input
                 label="Street Address (min 10 chars) *"
@@ -429,7 +429,7 @@ export function PatientPicker({
               onChange={(e) => setRegForm({ ...regForm, city: e.target.value })}
             />
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Input
               label="PIN Code *"
               inputMode="numeric"

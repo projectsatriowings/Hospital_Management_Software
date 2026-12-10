@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireAnyPermission } from '../middleware/auth';
+import { getHospitalProfile } from '../utils/hospitalProfile';
 import { entitlementService } from '../services/entitlementService';
+import { resolveHospitalTimeZone, todayInTimeZone } from '../utils/hospitalTime';
 import { AppError } from '../utils/errors';
 import { authService } from '../services/authService';
 import { storageService } from '../services/storage';
@@ -460,10 +462,14 @@ router.post(
       if (!enabled) return next(AppError.moduleNotEnabled('laboratory'));
     }
 
+    // Header always comes from the hospital's own profile, never from the browser.
+    const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfEngine.generatePdf({
       template: input.template as PdfTemplateType,
-      hospitalName: input.hospitalName,
-      hospitalAddress: input.hospitalAddress,
+      hospitalName: profile.name,
+      hospitalAddress: [profile.address, profile.phone ? `Ph: ${profile.phone}` : '', profile.gstin ? `GSTIN: ${profile.gstin}` : '']
+        .filter(Boolean)
+        .join(' | '),
       data: input.data,
     });
 
@@ -553,8 +559,9 @@ router.get('/sidebar-badges', async (req, res, next) => {
     // 1. OPD queue badge: count only today's WAITING (and CALLED) entries for current branch using queueDate
     let queueCount: number | null = null;
     try {
-      const today = new Date();
-      today.setUTCHours(0, 0, 0, 0);
+      const today = new Date(
+        `${todayInTimeZone(await resolveHospitalTimeZone(req, branchId))}T00:00:00.000Z`
+      );
 
       const whereClause: any = {
         status: { in: ['WAITING', 'CALLED'] },

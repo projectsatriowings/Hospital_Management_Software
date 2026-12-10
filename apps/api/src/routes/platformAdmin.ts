@@ -29,6 +29,7 @@ import { authenticateToken, clearEntitlementsCache } from '../middleware/auth';
 import { requirePlatformTenant, PLATFORM_TENANT_CODE } from '../utils/platformTenant';
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
+import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
 
 const router = Router();
 const resolver = new ModuleResolver();
@@ -759,18 +760,12 @@ router.post('/customers/onboard', async (req, res, next) => {
     const enabledSet = new Set<string>(['foundation', ...resolved.enabled]);
     const allModules = resolver.getAllModules();
 
-    // Clone role permission templates from DEMO-TENANT (or fallback to full permission catalog)
-    const templateTenant = await prisma.tenant.findFirst({
-      where: { code: { not: PLATFORM_TENANT_CODE } },
-      include: {
-        roles: { include: { permissions: { select: { permissionId: true } } } },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-    const rolePermMap = new Map<string, string[]>(
-      (templateTenant?.roles || []).map((r) => [r.name, r.permissions.map((p) => p.permissionId)])
-    );
-    const allPermissions = await prisma.permission.findMany({ select: { id: true } });
+    // Role permissions come from the standard role definitions, never from another
+    // customer's tenant: the Hospital Admin gets the administrative set only.
+    const rolePermMap = new Map<string, string[]>();
+    for (const roleName of STANDARD_ROLE_NAMES) {
+      rolePermMap.set(roleName, await standardRolePermissionIds(prisma, roleName));
+    }
 
     const passwordHash = await authService.hashPassword(input.adminPassword);
     const keys = getPlatformSigningKeys();
@@ -804,14 +799,7 @@ router.post('/customers/onboard', async (req, res, next) => {
             { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' as const },
           ];
 
-    const standardRoleNames = [
-      'Hospital Admin',
-      'Doctor',
-      'Nurse',
-      'Receptionist',
-      'Pharmacist',
-      'Billing Clerk',
-    ];
+    const standardRoleNames = STANDARD_ROLE_NAMES;
 
     const created = await prisma.$transaction(async (tx) => {
       const tenant = await (tx.tenant as any).create({
@@ -905,9 +893,7 @@ router.post('/customers/onboard', async (req, res, next) => {
         if (roleName === 'Hospital Admin') {
           hospitalAdminRoleId = role.id;
         }
-        const permIds =
-          rolePermMap.get(roleName) ||
-          (roleName === 'Hospital Admin' ? allPermissions.map((p) => p.id) : []);
+        const permIds = rolePermMap.get(roleName) || [];
         if (permIds.length > 0) {
           await tx.rolePermission.createMany({
             data: permIds.map((permissionId) => ({ roleId: role.id, permissionId })),

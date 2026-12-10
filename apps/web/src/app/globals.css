@@ -61,6 +61,24 @@ body {
   color: var(--text);
   font-family: var(--font-family-sans);
   -webkit-font-smoothing: antialiased;
+  /* Never let one wide element push the whole page sideways on phones */
+  overflow-x: clip;
+}
+
+/* Phones: stop iOS zooming into form fields (it zooms when text is under 16px) */
+@media (max-width: 640px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Comfortable tap targets on touch screens */
+@media (pointer: coarse) {
+  button {
+    min-height: 36px;
+  }
 }
 
 /* Ensure tabular numerals for clinical & financial values */

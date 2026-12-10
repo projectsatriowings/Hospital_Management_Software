@@ -134,6 +134,9 @@ export default function PatientsDirectoryPage() {
     hasKnownAllergies: '' as '' | 'yes' | 'no',
     allergyDetails: '',
     confirmDuplicate: false,
+    consentTreatment: false,
+    consentBilling: true,
+    consentFeedback: false,
   });
 
   const [duplicates, setDuplicates] = useState<any[]>([]);
@@ -273,6 +276,12 @@ export default function PatientsDirectoryPage() {
       });
     }
 
+    if (!formData.consentTreatment) {
+      errs.consentTreatment = isMinor
+        ? "The guardian's consent for treatment is required to register a minor"
+        : "The patient's consent for treatment is required to register";
+    }
+
     return errs;
   }, [formData, dobMode, isMinor]);
 
@@ -319,6 +328,9 @@ export default function PatientsDirectoryPage() {
       hasKnownAllergies: '',
       allergyDetails: '',
       confirmDuplicate: false,
+      consentTreatment: false,
+      consentBilling: true,
+      consentFeedback: false,
     });
     setDuplicates([]);
     setTouched({});
@@ -379,6 +391,11 @@ export default function PatientsDirectoryPage() {
         hasKnownAllergies: formData.hasKnownAllergies === 'yes',
         allergyDetails: formData.hasKnownAllergies === 'yes' ? formData.allergyDetails.trim() : undefined,
         confirmDuplicate: formData.confirmDuplicate,
+        dpdpConsent: {
+          treatment: true as const,
+          billing: formData.consentBilling,
+          feedback: formData.consentFeedback,
+        },
       };
 
       const res = await patientsApi.create(payload);
@@ -394,6 +411,15 @@ export default function PatientsDirectoryPage() {
         router.push('/patients/' + res.data.id);
       }
     } catch (err: any) {
+      if (err?.code === 'DUPLICATE_PATIENT') {
+        // Show the matching record so the user can open it or confirm a new registration
+        try {
+          const match = JSON.parse(err?.details?.[0]?.message || 'null');
+          if (match?.id) setDuplicates([match]);
+        } catch {}
+        setFormError(`${err.message} Open the existing record, or tick the confirmation box to register anyway.`);
+        return;
+      }
       const detailMsg =
         Array.isArray(err?.details) && err.details.length > 0
           ? err.details.map((d: any) => `${d.field ? `${d.field}: ` : ''}${d.message}`).join(' · ')
@@ -1121,6 +1147,50 @@ export default function PatientsDirectoryPage() {
                 <FieldError msg={showErr('allergyDetails')} />
               </div>
             )}
+          </div>
+
+          {/* DPDP Act 2023: notice and consent, per purpose */}
+          <div className="p-3 rounded-lg border border-border bg-surface-subtle space-y-2 text-xs" data-field="consentTreatment">
+            <p className="font-semibold text-text">Data privacy consent (DPDP Act 2023)</p>
+            <p className="text-text-muted">
+              Read or explain the hospital&apos;s privacy notice to the {isMinor ? 'guardian' : 'patient'}. Their details are
+              used only for the purposes ticked below and they can withdraw consent or ask for a copy, correction or
+              erasure at any time.
+            </p>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={formData.consentTreatment}
+                onChange={(e) => {
+                  markTouched('consentTreatment');
+                  setFormData({ ...formData, consentTreatment: e.target.checked });
+                }}
+              />
+              <span className="text-text">
+                <strong>Treatment &amp; health records (required)</strong> — consultation, tests, prescriptions and
+                keeping the medical record.
+              </span>
+            </label>
+            <FieldError msg={showErr('consentTreatment')} />
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={formData.consentBilling}
+                onChange={(e) => setFormData({ ...formData, consentBilling: e.target.checked })}
+              />
+              <span className="text-text">Billing &amp; insurance claims (sharing with insurer / TPA)</span>
+            </label>
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={formData.consentFeedback}
+                onChange={(e) => setFormData({ ...formData, consentFeedback: e.target.checked })}
+              />
+              <span className="text-text">Feedback requests by SMS / WhatsApp after the visit</span>
+            </label>
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-border">

@@ -22,6 +22,9 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'departments.update',
   'departments.delete',
   'doctors.read',
+  'doctors.create',
+  'doctors.update',
+  'doctors.delete',
   'audit.read',
   'integrations.manage',
   'approvals.view',
@@ -80,8 +83,6 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'laboratory.worklist.read',
   'laboratory.results.read',
   'radiology.worklist.read',
-  'dialysis.read',
-  'physiotherapy.read',
 
   // Pharmacy, Inventory & Procurement Supervision
   'pharmacy.pos',
@@ -150,8 +151,6 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'ot.schedules.read',
       'laboratory.results.read',
       'radiology.worklist.read',
-      'dialysis.read',
-      'physiotherapy.read',
     ],
   },
   {

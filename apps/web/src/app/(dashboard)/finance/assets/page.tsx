@@ -342,6 +342,7 @@ export default function BiomedicalAssetsDashboard() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -413,6 +414,7 @@ export default function BiomedicalAssetsDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -428,6 +430,7 @@ export default function BiomedicalAssetsDashboard() {
               </div>
             </div>
 
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -494,6 +497,7 @@ export default function BiomedicalAssetsDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}

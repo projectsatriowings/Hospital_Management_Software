@@ -334,9 +334,7 @@ export default function RadiologyWorklist() {
                       ) : !pacsConfigured ? (
                         <div className="flex flex-col gap-1">
                           <span className="text-xs text-text-muted">PACS viewer not configured</span>
-                          <Link href="/enterprise/admin" className="text-xs text-brand hover:underline">
-                            Configure Integration
-                          </Link>
+                          <span className="text-[11px] text-text-muted">Ask your administrator to connect the PACS viewer.</span>
                         </div>
                       ) : (
                         <span className="text-xs text-text-muted">PACS unreachable</span>

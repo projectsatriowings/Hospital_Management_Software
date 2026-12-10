@@ -5,6 +5,7 @@ import { authenticateToken, requireAnyPermission, requirePermission } from '../m
 import { authService } from '../services/authService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
+import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
 
 const router = Router();
 
@@ -22,6 +23,9 @@ const CreateUserSchema = z.object({
   branchId: z.string().uuid().optional(),
   departmentId: z.string().uuid().optional(),
   designation: z.string().optional(),
+  // Used when the Doctor role is assigned
+  specialization: z.string().trim().max(120).optional(),
+  licenseNumber: z.string().trim().max(60).optional(),
 });
 
 const UpdateUserSchema = z.object({
@@ -110,6 +114,7 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
     }
 
     const isPlat = await isPlatformTenant(req.tenantId!);
+    let isDoctor = false;
     if (body.roleIds?.length) {
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
@@ -121,6 +126,17 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       if (!isPlat && roles.some((r: any) => PROTECTED_PLATFORM_ROLES.has(r.name))) {
         throw AppError.forbidden('Platform-level roles cannot be assigned in a hospital tenant');
       }
+      isDoctor = roles.some((r: any) => r.name === DOCTOR_ROLE_NAME);
+    }
+
+    // Clinical staff must belong to a branch so their work stays inside this hospital
+    if (!body.branchId && req.branchId && (isDoctor || req.hospitalId)) {
+      body.branchId = req.branchId;
+    }
+
+    if (body.departmentId) {
+      const dept = await req.prismaTenant.department.findFirst({ where: { id: body.departmentId } });
+      if (!dept) throw AppError.badRequest('Department not found');
     }
 
     if (body.branchId) {
@@ -161,10 +177,24 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
             userId: user.id,
             branchId: body.branchId,
             departmentId: body.departmentId || null,
-            designation: body.designation || null,
+            designation: body.designation || (isDoctor ? 'Doctor' : null),
             isActive: true,
           },
         });
+      }
+
+      if (isDoctor) {
+        await ensureDoctorProfile(
+          tx,
+          user.id,
+          {
+            branchId: body.branchId,
+            departmentId: body.departmentId,
+            specialization: body.specialization,
+            licenseNumber: body.licenseNumber,
+          },
+          req.branchId
+        );
       }
 
       return tx.user.findUnique({
@@ -229,6 +259,8 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     }
 
     let nextHasHospitalAdmin = targetUser.roles?.some((ur: any) => ur.role?.name === 'Hospital Admin');
+    const wasDoctor = targetUser.roles?.some((ur: any) => ur.role?.name === DOCTOR_ROLE_NAME);
+    let nextIsDoctor = wasDoctor;
     if (body.roleIds) {
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
@@ -241,6 +273,7 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
         throw AppError.forbidden('Platform-level roles cannot be assigned in a hospital tenant');
       }
       nextHasHospitalAdmin = roles.some((r: any) => r.name === 'Hospital Admin');
+      nextIsDoctor = roles.some((r: any) => r.name === DOCTOR_ROLE_NAME);
     }
 
     const currentlyHasHospitalAdmin = targetUser.roles?.some(
@@ -278,6 +311,11 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
           await tx.userRole.createMany({
             data: [...new Set(body.roleIds)].map((roleId) => ({ userId: req.params.id, roleId })),
           });
+        }
+        if (nextIsDoctor) {
+          await ensureDoctorProfile(tx, req.params.id, {}, req.branchId);
+        } else if (wasDoctor) {
+          await deactivateDoctorProfile(tx, req.params.id);
         }
       }
 

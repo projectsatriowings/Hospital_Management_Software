@@ -75,7 +75,7 @@ export function Dialog({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.15 }}
           className={cn(
-            'fixed inset-0 z-50 flex items-center justify-center p-4 bg-overlay backdrop-blur-xs',
+            'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-overlay backdrop-blur-xs',
             zIndex ? `z-[${zIndex}]` : ''
           )}
           style={zIndex ? { zIndex } : undefined}
@@ -98,7 +98,7 @@ export function Dialog({
             )}
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+            <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 sm:py-4 border-b border-border">
               <div>
                 <h2 id="dialog-title" className="text-base font-semibold text-text">
                   {title}
@@ -122,7 +122,7 @@ export function Dialog({
             {/* Body */}
             <div
               className={cn(
-                'p-5 max-h-[calc(85vh-130px)]',
+                'p-4 sm:p-5 max-h-[calc(92dvh-120px)] sm:max-h-[calc(85vh-130px)]',
                 bodyOverflowVisible ? 'overflow-visible' : 'overflow-y-auto'
               )}
             >
@@ -131,7 +131,7 @@ export function Dialog({
 
             {/* Footer */}
             {footer && (
-              <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 bg-surface-subtle border-t border-border">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 px-4 sm:px-5 py-3 sm:py-3.5 bg-surface-subtle border-t border-border">
                 {footer}
               </div>
             )}

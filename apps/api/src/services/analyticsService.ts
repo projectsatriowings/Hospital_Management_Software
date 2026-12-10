@@ -1127,7 +1127,7 @@ export async function getSpecializedDepartmentsAnalytics(
   const now = new Date();
   const thirtyDays = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
-  const [bloodComponents, bloodIssues, bloodDonations, cssdCycles, dialysisSettings, physioSettings] = await Promise.all([
+  const [bloodComponents, bloodIssues, bloodDonations, cssdCycles] = await Promise.all([
     prismaTenant.bloodComponent.findMany({
       where: { donation: { donor: { tenantId } } },
       select: { bloodGroup: true, componentType: true, status: true, expiryDate: true },
@@ -1141,14 +1141,6 @@ export async function getSpecializedDepartmentsAnalytics(
     prismaTenant.sterilizationCycle.findMany({
       where: { tenantId, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       select: { result: true, method: true },
-    }),
-    prismaTenant.systemSetting.findMany({
-      where: { tenantId, key: { startsWith: 'dialysis_sess_' } },
-      select: { value: true },
-    }),
-    prismaTenant.systemSetting.findMany({
-      where: { tenantId, key: { startsWith: 'physio_' } },
-      select: { key: true, value: true },
     }),
   ]);
 
@@ -1166,36 +1158,6 @@ export async function getSpecializedDepartmentsAnalytics(
   const cssdByStatus: Record<string, number> = {};
   for (const cy of cssdCycles) {
     cssdByStatus[cy.result] = (cssdByStatus[cy.result] || 0) + 1;
-  }
-
-  let dialysisScheduled = 0;
-  let dialysisCompleted = 0;
-  let dialysisInterrupted = 0;
-  let dialysisCancelled = 0;
-  for (const s of dialysisSettings) {
-    try {
-      const parsed = JSON.parse(s.value);
-      if (parsed.status === 'COMPLETED') dialysisCompleted++;
-      else if (parsed.status === 'INTERRUPTED') dialysisInterrupted++;
-      else if (parsed.status === 'CANCELLED') dialysisCancelled++;
-      else dialysisScheduled++;
-    } catch {
-      // ignore
-    }
-  }
-
-  let physioPlans = 0;
-  let physioCompleted = 0;
-  let physioScheduled = 0;
-  for (const p of physioSettings) {
-    try {
-      const parsed = JSON.parse(p.value);
-      if (p.key.startsWith('physio_plan_')) physioPlans++;
-      else if (parsed.status === 'COMPLETED') physioCompleted++;
-      else physioScheduled++;
-    } catch {
-      // ignore
-    }
   }
 
   return {
@@ -1217,18 +1179,6 @@ export async function getSpecializedDepartmentsAnalytics(
       failedCycles: cssdByStatus['FAILED'] || 0,
       quarantinedCycles: cssdByStatus['QUARANTINED'] || 0,
       byStatus: cssdByStatus,
-    },
-    dialysis: {
-      totalSessions: dialysisSettings.length,
-      scheduled: dialysisScheduled,
-      completed: dialysisCompleted,
-      interrupted: dialysisInterrupted,
-      cancelled: dialysisCancelled,
-    },
-    physiotherapy: {
-      activeOrTotalPlans: physioPlans,
-      scheduledSessions: physioScheduled,
-      completedSessions: physioCompleted,
     },
   };
 }

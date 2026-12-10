@@ -19,14 +19,16 @@ export class EntitlementService {
     try {
       let requestedModules: string[] = [];
 
-      // Check tenant_entitlements table first (Section 4.4)
+      // Entitlement rows set by the platform admin are authoritative once any exist, including
+      // rows that switch modules off: a tenant with every module disabled must not fall back
+      // to a preset.
       const entitlements = await prisma.tenantEntitlement.findMany({
-        where: { tenantId, enabled: true },
-        select: { moduleId: true },
+        where: { tenantId },
+        select: { moduleId: true, enabled: true },
       });
 
       if (entitlements.length > 0) {
-        requestedModules = entitlements.map((e: any) => e.moduleId);
+        requestedModules = entitlements.filter((e: any) => e.enabled).map((e: any) => e.moduleId);
       } else {
         // Look for custom module configuration stored in system_configurations
         const config = await prisma.systemConfiguration.findFirst({
@@ -54,9 +56,9 @@ export class EntitlementService {
 
       return enabled;
     } catch (err) {
-      // Fallback to hospital-standard preset if DB query fails
-      const fallback = resolvePresetModules('hospital-standard').enabled;
-      return fallback;
+      // Fail closed: a database error must not unlock modules the hospital never bought.
+      // The error surfaces as a 500 instead of silently granting hospital-standard.
+      throw err;
     }
   }
 

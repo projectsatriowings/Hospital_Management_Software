@@ -75,7 +75,7 @@ export class PdfService {
    */
   async generateInvoicePdf(rawData: any): Promise<Buffer> {
     const data: InvoicePdfData = {
-      hospitalName: rawData.hospital?.name || rawData.hospitalName || 'Metro Central Diagnostic Hospital',
+      hospitalName: rawData.hospitalName || rawData.hospital?.name || 'Hospital',
       billNumber: rawData.billNumber || 'INV-000000',
       billDate: rawData.billDate || rawData.createdAt || new Date(),
       status: rawData.status || 'FINALIZED',
@@ -211,7 +211,7 @@ export class PdfService {
    */
   async generateReceiptPdf(rawData: any): Promise<Buffer> {
     const data: ReceiptPdfData = {
-      hospitalName: rawData.bill?.hospital?.name || rawData.hospitalName || 'Metro Central Diagnostic Hospital',
+      hospitalName: rawData.hospitalName || rawData.bill?.hospital?.name || 'Hospital',
       receiptNumber: rawData.receiptNumber || 'RCPT-000000',
       paymentDate: rawData.paymentDate || rawData.createdAt || new Date(),
       billNumber: rawData.bill?.billNumber || rawData.billNumber || 'N/A',
@@ -302,7 +302,7 @@ export class PdfService {
     const pathologistObj = rawSample.pathologist || rawSample.verifiedBy || {};
 
     const data: LabReportPdfData = {
-      hospitalName: rawHospital?.name || 'Metro Central Diagnostic Hospital',
+      hospitalName: rawHospital?.name || 'Hospital',
       reportId: rawSample.id || 'REP-001',
       sampleId: rawSample.sampleId || rawSample.sampleNumber || 'LAB-001',
       collectionTime: rawSample.collectionTime || rawSample.createdAt || new Date(),

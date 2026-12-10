@@ -288,6 +288,7 @@ export default function PlatformBranchesPage() {
                 )}
               </div>
 
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-surface-subtle/60 border-b border-border text-text-muted uppercase font-semibold">
                   <tr>
@@ -323,6 +324,7 @@ export default function PlatformBranchesPage() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           ))}
         </div>

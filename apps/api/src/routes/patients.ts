@@ -144,7 +144,20 @@ const PatientBaseFieldsSchema = z.object({
     .optional(),
 });
 
-const CreatePatientSchema = PatientBaseFieldsSchema.superRefine((val, ctx) => {
+// DPDP Act 2023: consent the patient (or guardian) gave at the registration desk, per purpose.
+const RegistrationConsentSchema = z
+  .object({
+    treatment: z.literal(true, {
+      errorMap: () => ({ message: 'Patient consent for treatment and health records is required' }),
+    }),
+    billing: z.boolean().optional().default(false),
+    feedback: z.boolean().optional().default(false),
+  })
+  .optional();
+
+const CreatePatientSchema = PatientBaseFieldsSchema.extend({
+  dpdpConsent: RegistrationConsentSchema,
+}).superRefine((val, ctx) => {
   if (!val.dateOfBirth && val.age === undefined) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -405,10 +418,11 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
   try {
     const validatedData = CreatePatientSchema.parse(req.body);
 
-    // Auto-generate MRN if not provided
-    const mrn =
-      validatedData.mrn ||
-      `MRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+    // MRN is unique across the platform. Auto-generated ones use a 6-digit random suffix and are
+    // retried on collision below; a 4-digit suffix collided often enough to fail registrations.
+    const generateMrn = () =>
+      `MRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(100000, 1000000)}`;
+    let mrn = validatedData.mrn || generateMrn();
 
     const {
       emergencyContact: inputContact,
@@ -423,6 +437,7 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       hasKnownAllergies,
       allergyDetails,
       confirmDuplicate,
+      dpdpConsent,
       ...patientFields
     } = validatedData;
 
@@ -488,7 +503,7 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
 
     const maskedAadhaar = aadhaarNumber ? maskAadhaar(aadhaarNumber) : null;
 
-    const patient = await (req.prismaTenant.patient as any).create({
+    const createPatient = () => (req.prismaTenant.patient as any).create({
       data: {
         ...patientFields,
         email: patientFields.email || null,
@@ -538,6 +553,67 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
         alerts: true,
       },
     });
+
+    let patient: any;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        patient = await createPatient();
+        break;
+      } catch (err: any) {
+        const mrnClash = err?.code === 'P2002' && String(err?.meta?.target || '').includes('mrn');
+        if (!mrnClash) throw err;
+        if (validatedData.mrn) throw AppError.conflict(`MRN "${validatedData.mrn}" is already in use`);
+        if (attempt >= 4) throw err;
+        mrn = generateMrn();
+      }
+    }
+
+    // Record the DPDP consents captured at registration against the current privacy notice.
+    if (dpdpConsent) {
+      const notice = await req.prismaTenant.privacyNotice
+        .findFirst({ where: { isActive: true, archivedAt: null }, orderBy: { publishedAt: 'desc' }, select: { version: true } })
+        .catch(() => null);
+      const noticeVersion = notice?.version || '1.0';
+      const regAge = calculateAgeFromDob(patient.dateOfBirth);
+      const isMinor = regAge !== null && regAge < 18;
+      const purposes = [
+        'HEALTHCARE_DELIVERY',
+        ...(dpdpConsent.billing ? ['BILLING_INSURANCE'] : []),
+        ...(dpdpConsent.feedback ? ['PATIENT_FEEDBACK'] : []),
+      ];
+      await req.prismaTenant.patientConsent
+        .createMany({
+          data: purposes.map((purposeCode) => ({
+            tenantId: req.tenantId!,
+            patientId: patient.id,
+            consentType: purposeCode,
+            purposeCode,
+            noticeVersion,
+            legalBasis: 'CONSENT',
+            collectionMethod: 'RECEPTION',
+            collectedById: req.user?.userId || null,
+            collectedByName: req.user?.email || null,
+            status: 'GRANTED',
+            guardianVerified: false,
+            guardianName: isMinor ? patient.guardianName || null : null,
+            guardianRelation: isMinor ? patient.guardianRelation || null : null,
+            // A minor's guardian is verified later by the privacy officer (Privacy & DPDP screen)
+            guardianVerificationStatus: isMinor ? 'PENDING' : 'NOT_REQUIRED',
+          })),
+        })
+        .catch((err: any) => console.error('Registration consent not recorded:', err?.message));
+      await req.prismaTenant.auditLog
+        .create({
+          data: {
+            userId: req.user?.userId,
+            action: 'DPDP_CONSENT_GRANTED',
+            entity: 'Patient',
+            entityId: patient.id,
+            after: { purposes, noticeVersion, collectionMethod: 'RECEPTION', minor: isMinor },
+          },
+        })
+        .catch(() => undefined);
+    }
 
     res.status(201).json({
       success: true,
@@ -1240,6 +1316,44 @@ router.post('/:id/consents', requirePermission('patients.update'), async (req, r
       success: true,
       data: consent,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patients/:id/active-encounter
+// The patient's current care episode: the open admission first, else today's open visit.
+// Ward services (diet, blood issue, OT, ambulance) attach to it instead of creating new visits.
+router.get('/:id/active-encounter', requirePermission('patients.read'), async (req, res, next) => {
+  try {
+    const patient = await req.prismaTenant.patient.findFirst({ where: { id: req.params.id }, select: { id: true } });
+    if (!patient) throw AppError.notFound('Patient not found');
+
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { patientId: patient.id, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
+      orderBy: { admissionDate: 'desc' },
+      select: { id: true, encounterId: true, admissionNumber: true },
+    } as any).catch(() => null);
+    if (admission?.encounterId) {
+      return res.json({
+        success: true,
+        data: { encounterId: admission.encounterId, admissionId: admission.id, source: 'ADMISSION' },
+      });
+    }
+
+    const visit = await req.prismaTenant.encounter.findFirst({
+      where: { patientId: patient.id, status: { in: ['OPEN', 'IN_PROGRESS'] } },
+      orderBy: { startTime: 'desc' },
+      select: { id: true, type: true },
+    });
+    if (visit) {
+      return res.json({ success: true, data: { encounterId: visit.id, source: 'VISIT', type: visit.type } });
+    }
+
+    throw AppError.notFound(
+      'This patient has no current admission or open visit. Admit the patient or start a consultation first.',
+      'NO_ACTIVE_ENCOUNTER'
+    );
   } catch (error) {
     next(error);
   }

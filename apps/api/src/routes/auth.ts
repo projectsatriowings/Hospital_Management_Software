@@ -9,6 +9,7 @@ import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
+import { standardRolePermissionKeys } from '../utils/standardRoles';
 import { authenticateToken } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { AppError } from '../utils/errors';
@@ -60,9 +61,18 @@ function buildRolePermissions(user: any): { roles: string[]; permissions: string
     ) {
       permissionsSet.add('*');
     } else if (ur.role.name === 'Hospital Admin') {
+      // The Hospital Admin role is administrative only. Its stored permission rows are
+      // ignored, so older tenants seeded with every permission do not get clinical write access
+      // (prescribing, dispensing, result entry). Clinical work goes through clinical roles.
       for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
         permissionsSet.add(perm);
       }
+      continue;
+    }
+    // Standard roles always get their built-in permissions (even if the tenant's stored
+    // role rows are out of date); extra permissions granted in the Roles screen still apply.
+    for (const perm of standardRolePermissionKeys(ur.role.name) || []) {
+      permissionsSet.add(perm);
     }
     for (const rp of ur.role.permissions) {
       permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);

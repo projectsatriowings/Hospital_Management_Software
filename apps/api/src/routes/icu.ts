@@ -188,7 +188,17 @@ router.get(
         take: 100,
       });
 
-      res.json({ success: true, data: flowsheets });
+      // Acuity and alarms are stored inside vitalSigns; surface them for the ICU board.
+      const data = flowsheets.map((f: any) => {
+        const vs = (f.vitalSigns || {}) as any;
+        return {
+          ...f,
+          preliminaryAcuityIndicator: vs.preliminaryAcuityIndicator?.riskCategory || 'LOW',
+          acuityScore: vs.preliminaryAcuityIndicator?.score ?? null,
+          criticalAlarms: Array.isArray(vs.criticalAlarms) ? vs.criticalAlarms : [],
+        };
+      });
+      res.json({ success: true, data });
     } catch (err) {
       next(err);
     }

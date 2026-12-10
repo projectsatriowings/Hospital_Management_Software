@@ -141,16 +141,12 @@ export default function BloodBankDashboard() {
     }
     try {
       setIssueSubmitting(true);
-      const encRes = await encountersApi.create({
-        patientId: issuePatientId,
-        type: 'INPATIENT',
-        priority: 'URGENT',
-      });
+      const encRes = await encountersApi.getActiveForPatient(issuePatientId);
 
       await bloodBankApi.issueBlood({
         componentId: issueComponentId,
         patientId: issuePatientId,
-        encounterId: encRes.data.id,
+        encounterId: encRes.data.encounterId,
       });
 
       setNotice({ type: 'success', text: 'Blood component unit issued for transfusion' });
@@ -429,6 +425,7 @@ export default function BloodBankDashboard() {
             </button>
           </div>
 
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -466,6 +463,7 @@ export default function BloodBankDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -482,6 +480,7 @@ export default function BloodBankDashboard() {
             </button>
           </div>
 
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -518,6 +517,7 @@ export default function BloodBankDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -529,6 +529,7 @@ export default function BloodBankDashboard() {
             <span className="text-xs text-text-muted">{issues.length} issued units</span>
           </div>
 
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -571,6 +572,7 @@ export default function BloodBankDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

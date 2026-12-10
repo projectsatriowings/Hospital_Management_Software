@@ -404,6 +404,7 @@ export default function InventoryDashboard() {
           />
         ) : (
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -441,10 +442,12 @@ export default function InventoryDashboard() {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )
       ) : activeTab === 'batches' ? (
         <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -508,6 +511,7 @@ export default function InventoryDashboard() {
               })}
             </tbody>
           </table>
+          </div>
           {valuation && (
             <div className="px-5 py-3 bg-surface-subtle border-t border-border flex flex-wrap gap-6 text-xs">
               <div>Active Stock Cost: <span className="font-mono font-bold text-text">₹{Number(valuation.activeStockValue || 0).toFixed(2)}</span></div>
@@ -518,6 +522,7 @@ export default function InventoryDashboard() {
         </div>
       ) : (
         <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -553,6 +558,7 @@ export default function InventoryDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -664,7 +670,7 @@ export default function InventoryDashboard() {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Input
               label="Received Qty"
               type="number"

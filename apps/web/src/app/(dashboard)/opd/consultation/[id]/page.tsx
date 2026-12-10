@@ -28,7 +28,8 @@ import {
   Trash2,
   MessageCircle,
 } from 'lucide-react';
-import { opdApi, authApi, settingsApi } from '@/lib/api';
+import { opdApi, authApi } from '@/lib/api';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
 import { getMissingRxFields, type ParsedRxItem } from '@/lib/rxParser';
 import {
@@ -89,17 +90,7 @@ export default function ConsultationWorkspacePage({
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
   const [overrideRationale, setOverrideRationale] = useState('');
-  const [hospitalName, setHospitalName] = useState('our hospital');
-
-  useEffect(() => {
-    settingsApi
-      .getSettings('hospital')
-      .then((res: any) => {
-        const name = res?.data?.values?.['hospital.displayName'];
-        if (name) setHospitalName(name);
-      })
-      .catch(() => null);
-  }, []);
+  const hospitalName = useHospitalProfile()?.name || 'our hospital';
 
   const [overrideAllergyAlerts, setOverrideAllergyAlerts] = useState(false);
   const [allergyConflictWarning, setAllergyConflictWarning] = useState<string | null>(null);

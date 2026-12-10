@@ -772,7 +772,9 @@ router.post('/client-hospitals', requirePlatformTenant, requirePermission('enter
         if (roleName === 'Hospital Admin') {
           hospitalAdminRoleId = role.id;
         }
-        let permIds = callerRolePermMap.get(roleName) || [];
+        // Standard role definitions win; the caller's (platform) role rows are only a fallback
+        // for role names that have no standard definition.
+        let permIds: string[] = STANDARD_ROLE_PERMISSIONS[roleName] ? [] : callerRolePermMap.get(roleName) || [];
         if (permIds.length === 0 && STANDARD_ROLE_PERMISSIONS[roleName]) {
           permIds = expandRolePermissions(STANDARD_ROLE_PERMISSIONS[roleName])
             .map((k) => dbPermByKey.get(k))

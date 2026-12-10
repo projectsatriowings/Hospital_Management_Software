@@ -99,12 +99,9 @@ export default function AmbulanceDashboard() {
       setDispatchSubmitting(true);
       let encId = undefined;
       if (selectedPatientId) {
-        const encRes = await encountersApi.create({
-          patientId: selectedPatientId,
-          type: 'EMERGENCY',
-          priority: 'URGENT',
-        });
-        encId = encRes.data.id;
+        // Link to the patient's current admission/visit when there is one (optional for a trip)
+        const encRes = await encountersApi.getActiveForPatient(selectedPatientId).catch(() => null);
+        encId = encRes?.data?.encounterId;
       }
 
       await ambulanceApi.dispatchTrip({
@@ -312,6 +309,7 @@ export default function AmbulanceDashboard() {
             <span className="text-xs text-text-muted">{trips.length} dispatch trips</span>
           </div>
 
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
               <tr>
@@ -398,6 +396,7 @@ export default function AmbulanceDashboard() {
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

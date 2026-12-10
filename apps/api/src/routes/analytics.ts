@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission, requireAnyPermissi
 import { entitlementService } from '../services/entitlementService';
 import { roundMoney } from '../utils/money';
 import { AppError } from '../utils/errors';
+import { resolveHospitalTimeZone, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 import {
   parseAnalyticsFilter,
   getCachedAnalytics,
@@ -67,6 +68,233 @@ function getTimeZoneDayStart(now: Date, timeZone: string): Date {
     return d;
   }
 }
+
+// GET /api/v1/analytics/my-day
+// Role-aware "my work today" dashboard for every hospital login (doctor, nurse, reception,
+// pharmacy, lab, radiology, billing). Only returns sections the user has both the module and
+// the permission for; every number comes from the database.
+router.get('/my-day', async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const perms = req.user?.permissions || [];
+    const roles = req.user?.roles || [];
+    const isAll = perms.includes('*') || roles.includes('Super Admin') || roles.includes('System Administrator');
+    const can = (p: string) =>
+      isAll || perms.includes(p) || perms.some((up) => up.endsWith('.*') && p.startsWith(up.slice(0, -1)));
+    const modules = await entitlementService.getTenantModules(tenantId);
+    const has = (m: string) => modules.includes(m);
+    const db = req.prismaTenant as any;
+    const branchId = req.branchId || undefined;
+
+    const tz = await resolveHospitalTimeZone(req, branchId);
+    const today = todayInTimeZone(tz);
+    const dayStart = zonedWallTimeToUtc(today, '00:00', tz);
+    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+    const queueDate = new Date(`${today}T00:00:00.000Z`);
+    const todayRange = { gte: dayStart, lt: dayEnd };
+
+    // A doctor login sees only their own patients
+    const doctor = await db.doctor
+      .findFirst({ where: { userId: req.user!.userId, isActive: true }, select: { id: true } })
+      .catch(() => null);
+    const doctorId: string | undefined = doctor?.id;
+    const branchWhere = branchId ? { branchId } : {};
+    const mine = doctorId ? { doctorId } : branchWhere;
+
+    const sections: Array<{ id: string; title: string; href: string; items: Array<{ label: string; value: number; href?: string; tone?: string }> }> = [];
+    let upcoming: any[] = [];
+
+    if (has('scheduling') && can('scheduling.appointments.read')) {
+      const base = { ...mine, startTime: todayRange };
+      const [total, waiting, done, cancelled, next] = await Promise.all([
+        db.appointment.count({ where: { ...base, status: { notIn: ['CANCELLED'] } } }),
+        db.appointment.count({ where: { ...base, status: { in: ['SCHEDULED', 'CONFIRMED', 'ARRIVED'] } } }),
+        db.appointment.count({ where: { ...base, status: 'COMPLETED' } }),
+        db.appointment.count({ where: { ...base, status: { in: ['CANCELLED', 'NO_SHOW'] } } }),
+        db.appointment.findMany({
+          where: { ...base, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
+          orderBy: { startTime: 'asc' },
+          take: 8,
+          select: {
+            id: true,
+            startTime: true,
+            status: true,
+            patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
+            doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+          },
+        }),
+      ]);
+      upcoming = next;
+      sections.push({
+        id: 'appointments',
+        title: doctorId ? 'My appointments today' : "Today's appointments",
+        href: '/appointments',
+        items: [
+          { label: 'Booked', value: total },
+          { label: 'Yet to be seen', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
+          { label: 'Completed', value: done, tone: 'stable' },
+          { label: 'Cancelled / no-show', value: cancelled },
+        ],
+      });
+    }
+
+    if (has('scheduling') && can('scheduling.queue.read')) {
+      const base = { ...mine, queueDate };
+      const [waiting, inConsult, done] = await Promise.all([
+        db.queue.count({ where: { ...base, status: { in: ['WAITING', 'CALLED'] } } }),
+        db.queue.count({ where: { ...base, status: 'IN_CONSULTATION' } }),
+        db.queue.count({ where: { ...base, status: 'COMPLETED' } }),
+      ]);
+      sections.push({
+        id: 'queue',
+        title: doctorId ? 'My queue' : 'Patient queue',
+        href: '/queue',
+        items: [
+          { label: 'Waiting', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
+          { label: 'In consultation', value: inConsult },
+          { label: 'Seen today', value: done, tone: 'stable' },
+        ],
+      });
+    }
+
+    if (has('opd') && can('opd.consultation.create')) {
+      const [open, closedToday, rxToday] = await Promise.all([
+        db.encounter.count({ where: { ...mine, status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+        db.encounter.count({ where: { ...mine, status: 'COMPLETED', updatedAt: todayRange } }),
+        db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
+      ]);
+      sections.push({
+        id: 'opd',
+        title: 'Consultations',
+        href: '/opd',
+        items: [
+          { label: 'Open consultations', value: open, tone: open > 0 ? 'warning' : undefined },
+          { label: 'Completed today', value: closedToday, tone: 'stable' },
+          { label: 'Prescriptions today', value: rxToday },
+        ],
+      });
+    }
+
+    if (has('patients') && can('patients.create')) {
+      const registered = await db.patient.count({ where: { createdAt: todayRange } });
+      sections.push({
+        id: 'patients',
+        title: 'Registrations',
+        href: '/patients',
+        items: [{ label: 'New patients today', value: registered }],
+      });
+    }
+
+    if (has('ipd') && (can('ipd.nursing.read') || can('ipd.admissions.read'))) {
+      const [admitted, admittedToday, freeBeds] = await Promise.all([
+        db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
+        db.admission.count({ where: { ...branchWhere, admissionDate: todayRange } }),
+        db.bed.count({ where: { status: 'AVAILABLE' } }).catch(() => 0),
+      ]);
+      sections.push({
+        id: 'ipd',
+        title: 'Inpatients',
+        href: '/ipd',
+        items: [
+          { label: 'Currently admitted', value: admitted },
+          { label: 'Admitted today', value: admittedToday },
+          { label: 'Free beds', value: freeBeds, tone: freeBeds === 0 ? 'critical' : 'stable' },
+        ],
+      });
+    }
+
+    if (has('pharmacy') && can('pharmacy.dispense')) {
+      const [pending, dispensedToday] = await Promise.all([
+        db.prescription.count({ where: { status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED'] } } }),
+        db.pharmacyDispensing.count({ where: { createdAt: todayRange } }),
+      ]);
+      sections.push({
+        id: 'pharmacy',
+        title: 'Pharmacy',
+        href: '/pharmacy/prescriptions',
+        items: [
+          { label: 'Prescriptions to dispense', value: pending, tone: pending > 0 ? 'warning' : undefined },
+          { label: 'Dispensed today', value: dispensedToday, tone: 'stable' },
+        ],
+      });
+    }
+
+    if (has('laboratory') && (can('laboratory.samples.collect') || can('laboratory.results.enter'))) {
+      const [toCollect, inLab, resultsToday] = await Promise.all([
+        db.labSample.count({ where: { status: 'PENDING' } }),
+        db.labSample.count({ where: { status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } } }),
+        db.labResult.count({ where: { createdAt: todayRange } }).catch(() => 0),
+      ]);
+      sections.push({
+        id: 'laboratory',
+        title: 'Laboratory',
+        href: '/laboratory/worklist',
+        items: [
+          { label: 'Samples to collect', value: toCollect, tone: toCollect > 0 ? 'warning' : undefined },
+          { label: 'In processing', value: inLab },
+          { label: 'Results today', value: resultsToday, tone: 'stable' },
+        ],
+      });
+    }
+
+    if (has('radiology') && (can('radiology.perform') || can('radiology.report.create') || can('radiology.worklist.read'))) {
+      const [scheduled, toReport] = await Promise.all([
+        db.radiologyStudy.count({ where: { status: { in: ['SCHEDULED', 'ARRIVED', 'IN_PROGRESS'] } } }),
+        db.radiologyStudy.count({ where: { status: 'COMPLETED' } }),
+      ]);
+      sections.push({
+        id: 'radiology',
+        title: 'Radiology',
+        href: '/radiology/worklist',
+        items: [
+          { label: 'Studies to perform', value: scheduled, tone: scheduled > 0 ? 'warning' : undefined },
+          { label: 'Awaiting report', value: toReport },
+        ],
+      });
+    }
+
+    if (has('billing') && (can('billing.bills.read') || can('billing.payments.read'))) {
+      const [collected, unpaid, billsToday] = await Promise.all([
+        db.payment.aggregate({ where: { paymentDate: todayRange, status: 'SUCCESS' }, _sum: { amount: true } }),
+        db.bill.count({ where: { ...branchWhere, status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] } } }),
+        db.bill.count({ where: { ...branchWhere, createdAt: todayRange, status: { not: 'CANCELLED' } } }),
+      ]);
+      sections.push({
+        id: 'billing',
+        title: 'Billing',
+        href: '/billing',
+        items: [
+          { label: 'Collected today (₹)', value: roundMoney(collected?._sum?.amount || 0), tone: 'stable' },
+          { label: 'Bills raised today', value: billsToday },
+          { label: 'Unpaid bills', value: unpaid, tone: unpaid > 0 ? 'warning' : undefined },
+        ],
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        date: today,
+        timeZone: tz,
+        isDoctor: Boolean(doctorId),
+        roles,
+        sections,
+        upcomingAppointments: upcoming.map((a: any) => ({
+          id: a.id,
+          startTime: a.startTime,
+          status: a.status,
+          patientId: a.patient?.id,
+          patientName: [a.patient?.firstName, a.patient?.lastName].filter(Boolean).join(' '),
+          mrn: a.patient?.mrn,
+          doctorName: a.doctor?.user ? `Dr. ${[a.doctor.user.firstName, a.doctor.user.lastName].filter(Boolean).join(' ')}` : undefined,
+        })),
+        lastUpdated: new Date().toISOString(),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // GET /api/v1/analytics/dashboard (Live DB-backed Hospital Admin operational dashboard)
 router.get(

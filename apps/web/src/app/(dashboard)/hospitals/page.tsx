@@ -128,12 +128,12 @@ export default function HospitalsPage() {
         <div className="flex items-center gap-2">
           {isPlatformTenant ? (
             <>
-              <Link href="/enterprise/hospitals">
+              <Link href="/platform/hospitals">
                 <Button variant="outline" size="sm" leftIcon={<Building2 className="w-4 h-4" aria-hidden="true" />}>
                   Client Hospitals
                 </Button>
               </Link>
-              <Link href="/enterprise/hospitals?provision=1">
+              <Link href="/platform/onboarding">
                 <Button variant="primary" size="sm" leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}>
                   Add Hospital
                 </Button>

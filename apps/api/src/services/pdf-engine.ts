@@ -34,8 +34,8 @@ export class PdfEngine {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', (err) => reject(err));
 
-      const hospital = options.hospitalName || 'City General Hospital';
-      const address = options.hospitalAddress || '100 Medical Center Blvd, Metro City';
+      const hospital = options.hospitalName || 'Hospital';
+      const address = options.hospitalAddress || '';
 
       switch (options.template) {
         case 'invoice':

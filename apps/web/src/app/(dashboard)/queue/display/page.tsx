@@ -2,13 +2,14 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Volume2, Clock, Users } from 'lucide-react';
-import { schedulingApi, settingsApi } from '@/lib/api';
+import { schedulingApi } from '@/lib/api';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // Waiting-room TV display: open this page on the TV browser (staff login once).
 // Auto-refreshes every 10 seconds. Big tokens, readable from a distance.
 export default function QueueTvDisplayPage() {
   const [board, setBoard] = useState<any>(null);
-  const [hospitalName, setHospitalName] = useState('Hospital');
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
@@ -28,13 +29,6 @@ export default function QueueTvDisplayPage() {
     loadBoard();
     const refresh = setInterval(loadBoard, 10000);
     const clock = setInterval(() => setNow(new Date()), 1000);
-    settingsApi
-      .getSettings('hospital')
-      .then((res: any) => {
-        const name = res?.data?.values?.['hospital.displayName'];
-        if (name) setHospitalName(name);
-      })
-      .catch(() => null);
     return () => {
       clearInterval(refresh);
       clearInterval(clock);

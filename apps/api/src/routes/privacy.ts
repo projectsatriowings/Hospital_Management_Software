@@ -30,7 +30,8 @@ const DEFAULT_PURPOSES = [
   {
     code: 'HEALTHCARE_DELIVERY',
     name: 'Clinical Care & Treatment',
-    description: 'Providing outpatient, inpatient, emergency, diagnostic, and pharmacy care.',
+    description:
+      'Providing outpatient, inpatient, emergency, diagnostic, and pharmacy care. When a doctor dictates a prescription, the text (never the audio) is processed by an AI service (Anthropic) only to draft it for the doctor to review.',
     legalBasis: 'MEDICAL_EMERGENCY',
     isMandatoryForCare: true,
   },

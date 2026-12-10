@@ -45,6 +45,7 @@ export function clearClientSessionState() {
     localStorage.removeItem('hms_selected_branch_id');
     localStorage.removeItem('hms_selected_branch');
     localStorage.removeItem('hms_enabled_modules');
+    window.dispatchEvent(new Event('hms:session-cleared'));
   }
 }
 
@@ -399,6 +400,11 @@ export const patientsApi = {
 // ==========================================
 
 export const encountersApi = {
+  /** Current admission or open visit for the patient (never creates a new one). */
+  getActiveForPatient: async (patientId: string) =>
+    request<{ encounterId: string; admissionId?: string; source: 'ADMISSION' | 'VISIT' }>(
+      '/patients/' + patientId + '/active-encounter'
+    ),
   create: async (data: any) => request('/opd/encounters', { method: 'POST', body: JSON.stringify(data) }),
   get: async (id: string) => request('/opd/encounters/' + id),
   list: async (params?: any) => {
@@ -426,6 +432,9 @@ export const schedulingApi = {
       body: JSON.stringify(data),
     });
   },
+
+  deleteSchedule: async (id: string) =>
+    request(`/scheduling/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getSlots: async (doctorId: string, date: string, branchId?: string) => {
     const qs = new URLSearchParams({ doctorId, date });
@@ -1582,41 +1591,6 @@ export const cssdApi = {
 };
 
 // ==========================================
-// DIALYSIS & PHYSIOTHERAPY APIS
-// ==========================================
-
-export const dialysisApi = {
-  getSessions: async (params?: { patientId?: string; status?: string }) => {
-    const qs = new URLSearchParams(toCleanParams(params)).toString();
-    return request('/dialysis/sessions' + (qs ? '?' + qs : ''));
-  },
-  createSession: async (data: any) =>
-    request('/dialysis/sessions', { method: 'POST', body: JSON.stringify(data) }),
-  startSession: async (id: string, data?: any) =>
-    request(`/dialysis/sessions/${id}/start`, { method: 'POST', body: JSON.stringify(data || {}) }),
-  completeSession: async (id: string, data?: any) =>
-    request(`/dialysis/sessions/${id}/complete`, { method: 'POST', body: JSON.stringify(data || {}) }),
-  interruptSession: async (id: string, reason: string) =>
-    request(`/dialysis/sessions/${id}/interrupt`, { method: 'POST', body: JSON.stringify({ reason }) }),
-};
-
-export const physiotherapyApi = {
-  getPlans: async (params?: { patientId?: string }) => {
-    const qs = new URLSearchParams(toCleanParams(params)).toString();
-    return request('/physiotherapy/plans' + (qs ? '?' + qs : ''));
-  },
-  createPlan: async (data: any) =>
-    request('/physiotherapy/plans', { method: 'POST', body: JSON.stringify(data) }),
-  logSession: async (planId: string, data: any) =>
-    request(`/physiotherapy/plans/${planId}/sessions`, { method: 'POST', body: JSON.stringify(data) }),
-  dischargePlan: async (planId: string, dischargeSummary?: string) =>
-    request(`/physiotherapy/plans/${planId}/discharge`, {
-      method: 'POST',
-      body: JSON.stringify({ dischargeSummary }),
-    }),
-};
-
-// ==========================================
 // DIETARY API
 // ==========================================
 
@@ -1900,6 +1874,30 @@ export const analyticsApi = {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/dashboard' + (qs === '?' ? '' : qs));
   },
+  /** Role-aware "my work today" summary for staff logins. */
+  getMyDay: async () =>
+    request<{
+      date: string;
+      timeZone: string;
+      isDoctor: boolean;
+      roles: string[];
+      sections: Array<{
+        id: string;
+        title: string;
+        href: string;
+        items: Array<{ label: string; value: number; href?: string; tone?: string }>;
+      }>;
+      upcomingAppointments: Array<{
+        id: string;
+        startTime: string;
+        status: string;
+        patientId?: string;
+        patientName: string;
+        mrn?: string;
+        doctorName?: string;
+      }>;
+      lastUpdated: string;
+    }>('/analytics/my-day'),
   getMisPack: async () => request('/analytics/mis-pack'),
   getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
   getFinancial: async (params?: { from?: string; to?: string; branchId?: string; granularity?: string }) => {
@@ -2094,6 +2092,8 @@ export const userApi = {
     branchId?: string;
     departmentId?: string;
     designation?: string;
+    specialization?: string;
+    licenseNumber?: string;
   }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: async (id: string, data: {
     firstName?: string;
@@ -2245,6 +2245,8 @@ export const telemedicineApi = {
 // ==========================================
 
 export const settingsApi = {
+  /** Hospital name, address and contact details; readable by every signed-in staff member. */
+  getHospitalProfile: async () => request('/settings/hospital-profile'),
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
     return request(`/settings?scope=${scope}`);
   },

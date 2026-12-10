@@ -435,6 +435,7 @@ export default function HumanResourcesDashboard() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -494,6 +495,7 @@ export default function HumanResourcesDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -539,6 +541,7 @@ export default function HumanResourcesDashboard() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -597,6 +600,7 @@ export default function HumanResourcesDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -618,6 +622,7 @@ export default function HumanResourcesDashboard() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -665,6 +670,7 @@ export default function HumanResourcesDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -686,6 +692,7 @@ export default function HumanResourcesDashboard() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -749,6 +756,7 @@ export default function HumanResourcesDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -775,6 +783,7 @@ export default function HumanResourcesDashboard() {
             <div className="p-4 border-b border-border font-semibold text-sm text-text">
               Processed Payroll Cycles
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                 <tr>
@@ -838,6 +847,7 @@ export default function HumanResourcesDashboard() {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
 
           {/* Payslips table */}
@@ -846,6 +856,7 @@ export default function HumanResourcesDashboard() {
               <div className="p-4 border-b border-border font-semibold text-sm text-text">
                 Generated Employee Payslips
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-sm text-text-muted">
                 <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
                   <tr>
@@ -873,6 +884,7 @@ export default function HumanResourcesDashboard() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
         </div>

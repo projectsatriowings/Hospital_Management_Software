@@ -54,7 +54,7 @@ export default function PlatformOverviewPage() {
 
   useEffect(() => {
     loadOverview();
-    const interval = setInterval(loadOverview, 30000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadOverview(), 30000);
     return () => clearInterval(interval);
   }, [loadOverview]);
 

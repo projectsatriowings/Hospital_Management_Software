@@ -72,7 +72,7 @@ export default function TelemedicinePage() {
 
   useEffect(() => {
     loadData();
-    const interval = setInterval(loadData, 20000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadData(), 20000);
     return () => clearInterval(interval);
   }, [loadData]);
 

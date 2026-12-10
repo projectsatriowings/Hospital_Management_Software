@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
-import { laboratoryApi, settingsApi } from '@/lib/api';
+import { laboratoryApi } from '@/lib/api';
+import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
 
@@ -68,13 +69,7 @@ export default function LaboratoryDashboard() {
 
   const handleShareReport = async (s: any) => {
     const reportLink = `${window.location.origin}/report/${s.sampleId}`;
-    let hospitalName = 'Hospital';
-    try {
-      const res = await settingsApi.getSettings('hospital');
-      if (res.data?.values?.['hospital.displayName']) hospitalName = res.data.values['hospital.displayName'];
-    } catch {
-      // keep default
-    }
+    const hospitalName = (await loadHospitalProfile())?.name || 'Hospital';
     const patientName = `${s.patient?.firstName || ''} ${s.patient?.lastName || ''}`.trim() || 'Patient';
     const testName = s.orderItem?.testName || 'Laboratory';
     const link = whatsAppLink(s.patient?.mobile, reportWhatsAppMessage(patientName, testName, reportLink, hospitalName));
