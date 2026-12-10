@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
+import { tryAutoPostJournal } from '../services/glPostingService';
 
 const router = Router();
 
@@ -682,10 +683,21 @@ router.post('/goods-receipts', requirePermission('procurement.receive_grn'), asy
           }
         }
         for (const it of receiptItemsData) {
-          receivedByProduct.set(
-            it.productId,
-            (receivedByProduct.get(it.productId) || 0) + it.quantity
-          );
+          const poItem = linkedPo.items.find((p: any) => p.productId === it.productId);
+          if (!poItem) {
+            throw AppError.badRequest(
+              `Product ${it.productId} is not part of Purchase Order ${linkedPo.poNumber}`,
+              'PO_ITEM_MISMATCH'
+            );
+          }
+          const newTotalReceived = (receivedByProduct.get(it.productId) || 0) + it.quantity;
+          if (newTotalReceived > poItem.quantity) {
+            throw AppError.badRequest(
+              `Over-receipt not allowed for product ${it.productId}: ordered ${poItem.quantity}, total received would be ${newTotalReceived}`,
+              'OVER_RECEIPT_NOT_ALLOWED'
+            );
+          }
+          receivedByProduct.set(it.productId, newTotalReceived);
         }
         const fullyReceived = linkedPo.items.every(
           (poItem: any) => (receivedByProduct.get(poItem.productId) || 0) >= poItem.quantity
@@ -694,6 +706,19 @@ router.post('/goods-receipts', requirePermission('procurement.receive_grn'), asy
           where: { id: linkedPo.id },
           data: { status: fullyReceived ? 'COMPLETED' : 'PARTIAL' },
         });
+      }
+
+      await tryAutoPostJournal(tx, {
+        tenantId,
+        userId,
+        eventType: 'GRN_RECEIVED',
+        sourceModule: 'PROCUREMENT',
+        sourceRefId: receipt.id,
+        amount: totalAmount,
+        description: `Goods Receipt ${invoiceNumber}`,
+      });
+
+      if (linkedPo) {
         await tx.auditLog.create({
           data: {
             tenantId,

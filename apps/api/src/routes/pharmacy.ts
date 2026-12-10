@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
+import { tryAutoPostJournal } from '../services/glPostingService';
 
 const router = Router();
 
@@ -599,15 +600,59 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         tx
       );
 
-      return { dispensing, itemsProcessed, totalAmount, charge, patientId };
+      let paymentRecord: any = null;
+      if (charge.billId && totalAmount > 0) {
+        const rand = crypto.randomInt(1000, 10000);
+        const receiptNumber = `RCPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${rand}`;
+        paymentRecord = await tx.payment.create({
+          data: {
+            tenantId,
+            billId: charge.billId,
+            patientId,
+            receiptNumber,
+            paymentMethod: body.paymentMethod,
+            amount: totalAmount,
+            transactionRef: `POS-${dispensing.id.slice(0, 8).toUpperCase()}`,
+            status: 'SUCCESS',
+            paymentType: 'BILL_PAYMENT',
+            receivedById: userId,
+          },
+        });
+
+        await tx.bill.update({
+          where: { id: charge.billId },
+          data: {
+            status: 'PAID',
+            paidAmount: totalAmount,
+            outstandingAmount: 0,
+            patientPayable: 0,
+          },
+        });
+
+        await tryAutoPostJournal(tx, {
+          tenantId,
+          userId,
+          eventType: 'PAYMENT_RECEIVED',
+          sourceModule: 'PHARMACY',
+          sourceRefId: paymentRecord.id,
+          amount: totalAmount,
+          description: `Pharmacy POS Sale (${receiptNumber})`,
+        });
+      }
+
+      return { dispensing, itemsProcessed, totalAmount, charge, patientId, paymentRecord };
     });
 
-    const receiptNumber = `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+    const receiptNumber =
+      result.paymentRecord?.receiptNumber ||
+      `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
 
     res.status(201).json({
       success: true,
       data: {
         receiptNumber,
+        paymentId: result.paymentRecord?.id || null,
+        billId: result.charge?.billId || null,
         dispensingId: result.dispensing.id,
         customerName: body.customerName,
         paymentMethod: body.paymentMethod,
@@ -781,10 +826,40 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       });
 
       const nextStatus = allReturned ? 'RETURNED' : 'PARTIAL';
-      await tx.pharmacyDispensing.update({
-        where: { id: dispensing.id },
+      const dispClaim = await tx.pharmacyDispensing.updateMany({
+        where: { id: dispensing.id, status: dispensing.status },
         data: { status: nextStatus },
       });
+      if (dispClaim.count === 0) {
+        throw AppError.conflict('Dispensing return was processed concurrently');
+      }
+
+      if (returnCreditAmount > 0) {
+        const linkedItem = await tx.billItem.findFirst({
+          where: {
+            sourceModule: 'PHARMACY',
+            sourceRefId: dispensing.id,
+            bill: { tenantId, status: { not: 'CANCELLED' } },
+          },
+          include: { bill: true },
+        });
+        if (linkedItem?.bill) {
+          const bill = linkedItem.bill;
+          const newGross = Math.max(0, roundMoney((bill.grossTotal || 0) - returnCreditAmount));
+          const newDiscount = roundMoney((bill.totalDiscount || 0) + returnCreditAmount);
+          const newOutstanding = Math.max(0, roundMoney(newGross - (bill.paidAmount || 0)));
+          await tx.bill.updateMany({
+            where: { id: bill.id, grossTotal: bill.grossTotal },
+            data: {
+              totalDiscount: newDiscount,
+              grossTotal: newGross,
+              outstandingAmount: newOutstanding,
+              patientPayable: Math.max(0, roundMoney(newOutstanding - (bill.payerExpected || 0))),
+              status: newOutstanding <= 0.009 && (bill.paidAmount || 0) > 0 ? 'PAID' : bill.status,
+            },
+          });
+        }
+      }
 
       await tx.auditLog.create({
         data: {

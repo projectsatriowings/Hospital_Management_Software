@@ -453,7 +453,13 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
         select: { amount: true },
       }),
       req.prismaTenant.journalLine.findMany({
-        where: { journal: { tenantId } },
+        where: {
+          journal: {
+            tenantId,
+            status: 'POSTED',
+            ...(hasDate ? { date: dateFilter } : {}),
+          },
+        },
         select: { debit: true, credit: true },
       }),
     ]);
@@ -472,10 +478,9 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
       const amt = roundMoney(p.amount || 0);
       if (p.paymentType === 'ADVANCE') {
         advancesCollected = roundMoney(advancesCollected + amt);
+      } else if (p.paymentType === 'ADVANCE_APPLICATION') {
+        advancesApplied = roundMoney(advancesApplied + amt);
       } else {
-        if (p.paymentType === 'ADVANCE_APPLICATION') {
-          advancesApplied = roundMoney(advancesApplied + amt);
-        }
         totalCollected = roundMoney(totalCollected + amt);
         byMethod[p.paymentMethod] = roundMoney((byMethod[p.paymentMethod] || 0) + amt);
       }
@@ -638,6 +643,8 @@ router.get('/reports/summary', requirePermission('finance.ledger.view'), async (
       const amt = roundMoney(p.amount || 0);
       if (p.paymentType === 'ADVANCE') {
         advancesCollected = roundMoney(advancesCollected + amt);
+      } else if (p.paymentType === 'ADVANCE_APPLICATION') {
+        // Already counted at deposit time
       } else {
         collectedRevenue = roundMoney(collectedRevenue + amt);
         byPaymentMethod[p.paymentMethod] = roundMoney((byPaymentMethod[p.paymentMethod] || 0) + amt);

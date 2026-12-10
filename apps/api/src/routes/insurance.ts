@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { roundMoney } from '../utils/money';
+import { tryAutoPostJournal } from '../services/glPostingService';
 
 const router = Router();
 
@@ -62,8 +63,8 @@ const CreateClaimSchema = z.object({
 const SettleClaimSchema = z.object({
   approvedAmount: z.number().nonnegative().optional(),
   settledAmount: z.number().nonnegative().optional(),
-  deductionAmount: z.number().nonnegative().default(0),
-  coPayAmount: z.number().nonnegative().default(0),
+  deductionAmount: z.number().nonnegative().optional(),
+  coPayAmount: z.number().nonnegative().optional(),
   transactionRef: z.string().optional(),
   paymentReference: z.string().optional(),
   settlementDate: z.string().optional(),
@@ -542,6 +543,16 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
         throw AppError.badRequest('Cannot submit insurance claim for a cancelled bill');
       }
 
+      const existingActiveClaim = await tx.claim.findFirst({
+        where: { tenantId, billId: bill.id, status: { notIn: ['REJECTED', 'CANCELLED'] } },
+      });
+      if (existingActiveClaim) {
+        throw AppError.conflict(
+          `An active insurance claim (${existingActiveClaim.claimNumber}) already exists for this bill`,
+          'DUPLICATE_CLAIM'
+        );
+      }
+
       const provider = await tx.insuranceProvider.findFirst({
         where: { tenantId, id: body.providerId },
       });
@@ -632,6 +643,20 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
       const finalStatus = settled < claim.claimedAmount ? 'PARTIALLY_SETTLED' : 'SETTLED';
       const settleDate = body.settlementDate ? new Date(body.settlementDate) : new Date();
 
+      const claimUpdate = await tx.claim.updateMany({
+        where: { id: claim.id, status: claim.status },
+        data: {
+          approvedAmount: settled,
+          patientResponsibility: deduction,
+          settlementDate: settleDate,
+          status: finalStatus,
+          ...(body.notes || body.remarks ? { remarks: body.notes || body.remarks } : {}),
+        },
+      });
+      if (claimUpdate.count === 0) {
+        throw AppError.conflict('Claim was settled concurrently');
+      }
+
       const settlement = await tx.claimSettlement.create({
         data: {
           claimId: claim.id,
@@ -642,15 +667,8 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         },
       });
 
-      const updatedClaim = await tx.claim.update({
+      const updatedClaim = await tx.claim.findUnique({
         where: { id: claim.id },
-        data: {
-          approvedAmount: settled,
-          patientResponsibility: deduction,
-          settlementDate: settleDate,
-          status: finalStatus,
-          ...(body.notes || body.remarks ? { remarks: body.notes || body.remarks } : {}),
-        },
         include: { provider: true, tpa: true, settlements: true },
       });
 
@@ -664,8 +682,8 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
           ? 'PAID'
           : 'PARTIALLY_PAID';
 
-      await tx.bill.update({
-        where: { id: claim.billId },
+      await tx.bill.updateMany({
+        where: { id: claim.billId, paidAmount: claim.bill.paidAmount },
         data: {
           paidAmount: newPaid,
           outstandingAmount: newOutstanding,
@@ -673,6 +691,16 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
           payerExpected: Math.max(0, roundMoney((claim.bill.payerExpected || 0) - settled)),
           status: nextBillStatus,
         },
+      });
+
+      await tryAutoPostJournal(tx, {
+        tenantId,
+        userId,
+        eventType: 'INSURANCE_SETTLED',
+        sourceModule: 'INSURANCE',
+        sourceRefId: settlement.id,
+        amount: settled,
+        description: `Insurance Claim Settlement (${claim.claimNumber})`,
       });
 
       return { updatedClaim, settlement, settled };

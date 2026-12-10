@@ -1196,7 +1196,7 @@ router.get('/reorder-plan', requirePermission('inventory.view'), async (req, res
       }),
       req.prismaTenant.purchaseOrderItem.findMany({
         where: {
-          po: { tenantId, status: { in: ['PENDING', 'APPROVED', 'PARTIALLY_RECEIVED'] } },
+          po: { tenantId, status: { in: ['DRAFT', 'SENT', 'PARTIAL'] } },
         },
         select: { productId: true, quantity: true },
       }),

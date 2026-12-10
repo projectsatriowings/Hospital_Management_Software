@@ -8,6 +8,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
 import { roundMoney, calculateLineTotal, computeBillTotals } from '../utils/money';
+import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import {
   getPaymentGateway,
@@ -89,18 +90,26 @@ router.post('/payments/webhook', async (req, res) => {
 
         if (!pending) return;
 
-        await tx.payment.update({
-          where: { id: pending.id },
+        const claimed = await tx.payment.updateMany({
+          where: { id: pending.id, status: 'PENDING' },
           data: { status: 'SUCCESS', transactionRef: paymentEntity.id },
         });
+        if (claimed.count === 0) return;
+
+        if (typeof paymentEntity.amount === 'number') {
+          const expectedPaise = Math.round(pending.amount * 100);
+          if (Math.abs(paymentEntity.amount - expectedPaise) > 100) {
+            return;
+          }
+        }
 
         if (pending.billId) {
           const bill = await tx.bill.findUnique({ where: { id: pending.billId } });
           if (bill && bill.status !== 'CANCELLED') {
             const newPaidAmount = roundMoney(bill.paidAmount + pending.amount);
             const newBalance = Math.max(0, roundMoney(bill.grossTotal - newPaidAmount));
-            await tx.bill.update({
-              where: { id: bill.id },
+            const billUpd = await tx.bill.updateMany({
+              where: { id: bill.id, paidAmount: bill.paidAmount },
               data: {
                 paidAmount: newPaidAmount,
                 outstandingAmount: newBalance,
@@ -110,6 +119,17 @@ router.post('/payments/webhook', async (req, res) => {
                   roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
                 ),
               },
+            });
+            if (billUpd.count === 0) {
+              throw AppError.conflict('Bill was updated concurrently during webhook settlement');
+            }
+            await tryAutoPostJournal(tx, {
+              tenantId: pending.tenantId,
+              eventType: 'PAYMENT_RECEIVED',
+              sourceModule: 'BILLING',
+              sourceRefId: pending.id,
+              amount: pending.amount,
+              description: `Online Payment Receipt (${pending.receiptNumber})`,
             });
           }
         }
@@ -682,8 +702,22 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
         },
       });
 
+      const itemDiscountSum = roundMoney(
+        bill.items.reduce((s: number, it: any) => s + (it.discountAmount || 0), 0)
+      );
+      const extraBillDiscount = Math.max(0, roundMoney((bill.totalDiscount || 0) - itemDiscountSum));
       const allItems = [...bill.items, newItem];
-      const totals = computeBillTotals(allItems, bill.paidAmount || 0, bill.payerExpected || 0);
+      const itemTotals = computeBillTotals(allItems, bill.paidAmount || 0, bill.payerExpected || 0);
+      const totalDiscount = roundMoney(itemTotals.totalDiscount + extraBillDiscount);
+      const grossTotal = Math.max(0, roundMoney(itemTotals.subTotal - totalDiscount + itemTotals.totalTax));
+      const outstandingAmount = Math.max(0, roundMoney(grossTotal - (bill.paidAmount || 0)));
+      const totals = {
+        ...itemTotals,
+        totalDiscount,
+        grossTotal,
+        outstandingAmount,
+        patientPayable: Math.max(0, roundMoney(outstandingAmount - (bill.payerExpected || 0))),
+      };
 
       return tx.bill.update({
         where: { id: bill.id },
@@ -759,7 +793,7 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
           ? 'PARTIALLY_PAID'
           : 'INVOICED';
 
-      return tx.bill.update({
+      const finalizedBill = await tx.bill.update({
         where: { id: bill.id },
         data: {
           billNumber: invoiceNumber,
@@ -773,6 +807,18 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
         },
         include: { items: true, patient: true },
       });
+
+      await tryAutoPostJournal(tx, {
+        tenantId,
+        userId: req.user!.userId,
+        eventType: 'BILL_FINALIZED',
+        sourceModule: 'BILLING',
+        sourceRefId: finalizedBill.id,
+        amount: finalizedBill.grossTotal,
+        description: `Finalized Invoice ${invoiceNumber}`,
+      });
+
+      return finalizedBill;
     });
 
     res.json({
@@ -958,15 +1004,31 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
       );
 
-      const updatedBill = await tx.bill.update({
-        where: { id: bill.id },
+      const billClaim = await tx.bill.updateMany({
+        where: { id: bill.id, paidAmount: bill.paidAmount, grossTotal: bill.grossTotal },
         data: {
           paidAmount: newPaidAmount,
           outstandingAmount: newBalance,
           status: newStatus,
           patientPayable: newPatientPayable,
         },
+      });
+      if (billClaim.count === 0) {
+        throw AppError.badRequest('Bill was updated concurrently; payment rejected to prevent overpayment', 'CONCURRENT_PAYMENT');
+      }
+      const updatedBill = await tx.bill.findUnique({
+        where: { id: bill.id },
         include: { items: true, patient: true },
+      });
+
+      await tryAutoPostJournal(tx, {
+        tenantId,
+        userId,
+        eventType: 'PAYMENT_RECEIVED',
+        sourceModule: 'BILLING',
+        sourceRefId: payment.id,
+        amount: payAmount,
+        description: `Payment Receipt ${receiptNumber} for Bill ${bill.billNumber}`,
       });
 
       if (idempotencyKey) {
@@ -1071,10 +1133,14 @@ router.post('/payments/:id/refund', requirePermission('billing.payments.create')
           ? 'REFUNDED'
           : 'PARTIALLY_REFUNDED';
 
-      const updatedPayment = await tx.payment.update({
-        where: { id: payment.id },
+      const payClaim = await tx.payment.updateMany({
+        where: { id: payment.id, status: payment.status },
         data: { status: nextPaymentStatus },
       });
+      if (payClaim.count === 0) {
+        throw AppError.badRequest('Payment was refunded concurrently; please retry', 'CONCURRENT_REFUND');
+      }
+      const updatedPayment = await tx.payment.findUnique({ where: { id: payment.id } });
 
       let updatedBill: any = null;
       if (payment.billId && payment.bill && payment.paymentType !== 'ADVANCE') {
@@ -1102,6 +1168,16 @@ router.post('/payments/:id/refund', requirePermission('billing.payments.create')
           },
         });
       }
+
+      await tryAutoPostJournal(tx, {
+        tenantId,
+        userId,
+        eventType: 'REFUND_ISSUED',
+        sourceModule: 'BILLING',
+        sourceRefId: refund.id,
+        amount: refundAmount,
+        description: `Refund for Payment ${payment.receiptNumber}`,
+      });
 
       await tx.auditLog.create({
         data: {
@@ -1505,10 +1581,18 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
         return { payment, bill: existingBill, alreadyProcessed: true };
       }
 
-      const updatedPayment = await tx.payment.update({
-        where: { id: payment.id },
+      const claimed = await tx.payment.updateMany({
+        where: { id: payment.id, status: 'PENDING' },
         data: { status: 'SUCCESS', transactionRef: body.paymentId },
       });
+      if (claimed.count === 0) {
+        const existingBill = await tx.bill.findFirst({
+          where: { tenantId, id: req.params.id },
+          include: { items: true, patient: true },
+        });
+        return { payment, bill: existingBill, alreadyProcessed: true };
+      }
+      const updatedPayment = await tx.payment.findUnique({ where: { id: payment.id } });
 
       const bill = await tx.bill.findFirst({
         where: { tenantId, id: req.params.id },
@@ -1519,8 +1603,8 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
         const newPaidAmount = roundMoney(bill.paidAmount + payment.amount);
         const rawBal = roundMoney(bill.grossTotal - newPaidAmount);
         const newBalance = rawBal <= 0.009 ? 0 : rawBal;
-        updatedBill = await tx.bill.update({
-          where: { id: bill.id },
+        const billUpd = await tx.bill.updateMany({
+          where: { id: bill.id, paidAmount: bill.paidAmount },
           data: {
             paidAmount: newPaidAmount,
             outstandingAmount: newBalance,
@@ -1530,7 +1614,22 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
               roundMoney(bill.grossTotal - newPaidAmount - (bill.payerExpected || 0))
             ),
           },
+        });
+        if (billUpd.count === 0) {
+          throw AppError.conflict('Bill was updated concurrently during payment verification');
+        }
+        updatedBill = await tx.bill.findUnique({
+          where: { id: bill.id },
           include: { items: true, patient: true },
+        });
+        await tryAutoPostJournal(tx, {
+          tenantId,
+          userId: req.user!.userId,
+          eventType: 'PAYMENT_RECEIVED',
+          sourceModule: 'BILLING',
+          sourceRefId: payment.id,
+          amount: payment.amount,
+          description: `Verified Online Payment ${payment.receiptNumber}`,
         });
       }
 
@@ -1680,6 +1779,7 @@ router.post('/cashier/shifts/close', requirePermission('billing.cashier'), async
         tenantId,
         receivedById: userId,
         paymentDate: { gte: openedAt },
+        paymentType: { not: 'ADVANCE_APPLICATION' },
         status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
       },
       select: { amount: true, paymentMethod: true },
@@ -2183,7 +2283,21 @@ router.post('/bills/consolidate-admission/:admissionId', requirePermission('bill
       }
 
       const allItems = await tx.billItem.findMany({ where: { billId: primary.id } });
-      const totals = computeBillTotals(allItems, primary.paidAmount || 0, primary.payerExpected || 0);
+      const itemDiscSum = roundMoney(
+        allItems.reduce((s: number, it: any) => s + (it.discountAmount || 0), 0)
+      );
+      const extraBillDisc = Math.max(0, roundMoney((primary.totalDiscount || 0) - itemDiscSum));
+      const itemTotals = computeBillTotals(allItems, primary.paidAmount || 0, primary.payerExpected || 0);
+      const totalDiscount = roundMoney(itemTotals.totalDiscount + extraBillDisc);
+      const grossTotal = Math.max(0, roundMoney(itemTotals.subTotal - totalDiscount + itemTotals.totalTax));
+      const outstandingAmount = Math.max(0, roundMoney(grossTotal - (primary.paidAmount || 0)));
+      const totals = {
+        ...itemTotals,
+        totalDiscount,
+        grossTotal,
+        outstandingAmount,
+        patientPayable: Math.max(0, roundMoney(outstandingAmount - (primary.payerExpected || 0))),
+      };
 
       const updatedPrimary = await tx.bill.update({
         where: { id: primary.id },
