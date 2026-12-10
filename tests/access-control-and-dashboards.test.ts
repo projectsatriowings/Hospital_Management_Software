@@ -13,7 +13,11 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
 
   let tenantAId: string;
   let hospAId: string;
+  let hospA2Id: string;
   let branchAId: string;
+  let branchA2Id: string;
+  let deptAId: string;
+  let docAId: string;
   let userAId: string;
   let hospitalAdminTokenA: string;
   let encounterAId: string;
@@ -77,6 +81,17 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
     const deptA = await prisma.department.create({
       data: { branchId: branchAId, name: 'General Medicine', code: `GM-${ts}`, isActive: true },
     });
+    deptAId = deptA.id;
+
+    // Second hospital under the same Tenant A to test multi-hospital isolation
+    const hA2 = await prisma.hospital.create({
+      data: { tenantId: tenantAId, name: `Hospital A2 ${ts}`, isActive: true },
+    });
+    hospA2Id = hA2.id;
+    const bA2 = await prisma.branch.create({
+      data: { hospitalId: hospA2Id, name: 'Hospital A2 Branch', code: `BRA2-${ts}`, isActive: true },
+    });
+    branchA2Id = bA2.id;
 
     const uA = await prisma.user.create({
       data: {
@@ -138,6 +153,7 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
         specialization: 'General',
       },
     });
+    docAId = docA.id;
 
     const patA = await prisma.patient.create({
       data: {
@@ -375,7 +391,368 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
         .get('/api/v1/platform-admin/health')
         .set('Authorization', `Bearer ${platformToken}`);
       expect(healthRes.status).toBe(200);
-      expect(healthRes.body.data.database.status).toBe('UP');
+      expect(healthRes.body.data.database.status).toBe('OPERATIONAL');
+    });
+  });
+
+  describe('4. Multi-Hospital Isolation, Immediate Revocation, Dashboard Auth, Privacy & Public Telemedicine', () => {
+    it('Hospital A1 admin cannot access Hospital A2 branches under the same Tenant A, and x-branch-id: all stays in A1', async () => {
+      const branchesRes = await request(app)
+        .get('/api/v1/branches')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(branchesRes.status).toBe(200);
+      const ids = (branchesRes.body.data || []).map((b: any) => b.id);
+      expect(ids).toContain(branchAId);
+      expect(ids).not.toContain(branchA2Id);
+
+      const crossHospRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .set('x-branch-id', branchA2Id);
+      expect(crossHospRes.status).toBe(403);
+    });
+
+    it('System role permissions cannot be modified by Hospital Admin, and last active Hospital Admin cannot be deactivated', async () => {
+      const permRes = await request(app)
+        .put(`/api/v1/roles/${systemRoleAId}`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ permissionIds: [patReadPermId] });
+      expect(permRes.status).toBe(403);
+
+      const lastAdminRes = await request(app)
+        .delete(`/api/v1/roles/${systemRoleAId}/assign/${userAId}`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(lastAdminRes.status).toBe(409);
+    });
+
+    it('Role assignment revocation immediately invalidates already-issued access JWT', async () => {
+      const u = await prisma.user.create({
+        data: {
+          tenantId: tenantAId,
+          email: `rev-${ts}@hosp.demo`,
+          passwordHash: await authService.hashPassword('Password123!'),
+          firstName: 'Rev',
+          lastName: 'User',
+          isActive: true,
+        },
+      });
+      await prisma.userRole.create({ data: { userId: u.id, roleId: customRoleAId } });
+
+      const token = authService.generateAccessToken({
+        userId: u.id,
+        tenantId: tenantAId,
+        email: u.email,
+        roles: [`FrontDesk-${ts}`],
+        permissions: ['patients.read'],
+        hospitalId: hospAId,
+        branchId: branchAId,
+      });
+
+      const okRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${token}`);
+      expect(okRes.status).toBe(200);
+
+      const revokeRes = await request(app)
+        .delete(`/api/v1/roles/${customRoleAId}/assign/${u.id}`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(revokeRes.status).toBe(200);
+
+      const blockedRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${token}`);
+      expect(blockedRes.status).toBe(401);
+      expect(blockedRes.body.error.code).toBe('TOKEN_REVOKED');
+    });
+
+    it('Patients-only user cannot access hospital dashboard, and dashboard.view + patients.read omits financial/HR', async () => {
+      const patOnlyToken = authService.generateAccessToken({
+        userId: userAId,
+        tenantId: tenantAId,
+        email: `patonly-${ts}@hosp.demo`,
+        roles: ['FrontDesk'],
+        permissions: ['patients.read'],
+        hospitalId: hospAId,
+        branchId: branchAId,
+      });
+      const deniedRes = await request(app)
+        .get('/api/v1/analytics/dashboard')
+        .set('Authorization', `Bearer ${patOnlyToken}`);
+      expect(deniedRes.status).toBe(403);
+
+      const scopedToken = authService.generateAccessToken({
+        userId: userAId,
+        tenantId: tenantAId,
+        email: `scoped-${ts}@hosp.demo`,
+        roles: ['FrontDesk'],
+        permissions: ['dashboard.view', 'patients.read'],
+        hospitalId: hospAId,
+        branchId: branchAId,
+      });
+      const okRes = await request(app)
+        .get('/api/v1/analytics/dashboard')
+        .set('Authorization', `Bearer ${scopedToken}`);
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.data.patientOverview).not.toBeNull();
+      expect(okRes.body.data.financialOverview).toBeNull();
+      expect(okRes.body.data.hrOverview).toBeNull();
+    });
+
+    it('Privacy export omits radiologyStudies when radiology module is disabled', async () => {
+      const exportRes = await request(app)
+        .get(`/api/v1/privacy/patients/${patientAId}/export`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(exportRes.status).toBe(200);
+      expect(exportRes.body.data.radiologyStudies).toEqual([]);
+    });
+
+    it('Public telemedicine join works without staff auth, enforces consent, and staff routes remain protected', async () => {
+      const appt = await prisma.appointment.create({
+        data: {
+          tenantId: tenantAId,
+          branchId: branchAId,
+          departmentId: deptAId,
+          doctorId: docAId,
+          patientId: patientAId,
+          type: 'TELECONSULT',
+          appointmentDate: new Date(),
+          startTime: new Date(),
+          endTime: new Date(Date.now() + 30 * 60_000),
+          status: 'SCHEDULED',
+        },
+      });
+      const joinToken = `tok-${ts}-abcdefghijklmnop`;
+      await prisma.telemedicineSession.create({
+        data: {
+          tenantId: tenantAId,
+          appointmentId: appt.id,
+          patientId: patientAId,
+          doctorId: docAId,
+          roomName: `hms-room-${ts}`,
+          joinToken,
+          status: 'SCHEDULED',
+        },
+      });
+
+      const staffDenied = await request(app).get('/api/v1/telemedicine');
+      expect(staffDenied.status).toBe(401);
+
+      const joinRes = await request(app).get(`/api/v1/telemedicine/join/${joinToken}`);
+      expect(joinRes.status).toBe(200);
+      expect(joinRes.body.data.patientFirstName).toBe('Patient');
+
+      const joinWithoutConsent = await request(app).post(`/api/v1/telemedicine/join/${joinToken}/joined`);
+      expect(joinWithoutConsent.status).toBe(400);
+
+      const consentRes = await request(app).post(`/api/v1/telemedicine/join/${joinToken}/consent`);
+      expect(consentRes.status).toBe(200);
+      expect(consentRes.body.data.consentGiven).toBe(true);
+
+      const joinedRes = await request(app).post(`/api/v1/telemedicine/join/${joinToken}/joined`);
+      expect(joinedRes.status).toBe(200);
+      expect(joinedRes.body.data.patientJoinedAt).toBeTruthy();
+    });
+  });
+
+  describe('5. Multi-Hospital Data Isolation, Clinical Read-Only Hospital Admin, Approvals Maker-Checker & Persistent tokenVersion', () => {
+    it('Hospital A1 admin cannot list or read Hospital A2 patients or bills under the same Tenant A', async () => {
+      const patA2 = await prisma.patient.create({
+        data: {
+          tenantId: tenantAId,
+          hospitalId: hospA2Id,
+          mrn: `MRN-A2-${ts}`,
+          firstName: 'Secret',
+          lastName: 'HospitalA2',
+          gender: 'MALE',
+          dateOfBirth: new Date('1990-05-05'),
+          mobile: `97${String(ts).slice(-8)}`,
+        },
+      });
+
+      const listRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(listRes.status).toBe(200);
+      const ids = (listRes.body.data || []).map((p: any) => p.id);
+      expect(ids).toContain(patientAId);
+      expect(ids).not.toContain(patA2.id);
+
+      const detailRes = await request(app)
+        .get(`/api/v1/patients/${patA2.id}`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect([403, 404]).toContain(detailRes.status);
+    });
+
+    it('Real Hospital Admin login grants supervisory/admin permissions without clinical write authority', async () => {
+      const loginRes = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: `admin-a-${ts}@hosp.demo`, password: 'Password123!' });
+      expect(loginRes.status).toBe(200);
+      const userPerms: string[] = loginRes.body.data.user.permissions || [];
+      expect(userPerms).not.toContain('*');
+      expect(userPerms).toContain('opd.consultation.read');
+      expect(userPerms).not.toContain('opd.diagnoses.create');
+      expect(userPerms).not.toContain('opd.prescriptions.create');
+
+      const realAdminToken = authService.generateAccessToken({
+        userId: userAId,
+        tenantId: tenantAId,
+        email: `admin-a-${ts}@hosp.demo`,
+        roles: ['Hospital Admin'],
+        permissions: userPerms,
+        hospitalId: hospAId,
+        branchId: branchAId,
+        tokenVersion: 1,
+      });
+
+      // Supervisory read succeeds
+      const readRes = await request(app)
+        .get('/api/v1/opd/encounters')
+        .set('Authorization', `Bearer ${realAdminToken}`);
+      expect(readRes.status).toBe(200);
+
+      // Clinical write (diagnosis) is denied (403)
+      const diagRes = await request(app)
+        .post(`/api/v1/opd/encounters/${encounterAId}/diagnoses`)
+        .set('Authorization', `Bearer ${realAdminToken}`)
+        .send({ icdCode: 'J06.9', description: 'Acute URI', type: 'PRIMARY' });
+      expect(diagRes.status).toBe(403);
+    });
+
+    it('Central approvals inbox & discount >25% enforce strict maker-checker and prevent double-approval', async () => {
+      const submitRes = await request(app)
+        .post('/api/v1/approvals')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({
+          type: 'DISCOUNT_ABOVE_25',
+          entityId: `BILL-${ts}`,
+          amount: 1500,
+          reason: 'Senior citizen hardship discount 30%',
+        });
+      expect(submitRes.status).toBe(201);
+      const aprId = submitRes.body.data.id;
+
+      // Self-approval blocked
+      const selfApproveRes = await request(app)
+        .post(`/api/v1/approvals/DISCOUNT_ABOVE_25/${aprId}/decide`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ decision: 'APPROVED', comments: 'Trying self approve' });
+      expect(selfApproveRes.status).toBe(403);
+      expect(selfApproveRes.body.error.code).toBe('MAKER_CHECKER_VIOLATION');
+
+      // Second independent approver in same hospital succeeds
+      const checkerUser = await prisma.user.create({
+        data: {
+          tenantId: tenantAId,
+          email: `checker-${ts}@hosp.demo`,
+          passwordHash: await authService.hashPassword('Password123!'),
+          firstName: 'Checker',
+          lastName: 'Admin',
+          isActive: true,
+        },
+      });
+      const checkerToken = authService.generateAccessToken({
+        userId: checkerUser.id,
+        tenantId: tenantAId,
+        email: checkerUser.email,
+        roles: ['Billing Manager'],
+        permissions: ['approvals.view', 'approvals.decide'],
+        hospitalId: hospAId,
+        branchId: branchAId,
+      });
+
+      const approveRes = await request(app)
+        .post(`/api/v1/approvals/DISCOUNT_ABOVE_25/${aprId}/decide`)
+        .set('Authorization', `Bearer ${checkerToken}`)
+        .send({ decision: 'APPROVED', comments: 'Verified hardship' });
+      expect(approveRes.status).toBe(200);
+      expect(approveRes.body.data.status).toBe('APPROVED');
+
+      // Duplicate approval rejected
+      const dupRes = await request(app)
+        .post(`/api/v1/approvals/DISCOUNT_ABOVE_25/${aprId}/decide`)
+        .set('Authorization', `Bearer ${checkerToken}`)
+        .send({ decision: 'APPROVED' });
+      expect(dupRes.status).toBe(409);
+
+      // Bill discount >25% by bill creator is blocked
+      const bill = await prisma.bill.create({
+        data: {
+          tenantId: tenantAId,
+          hospitalId: hospAId,
+          branchId: branchAId,
+          patientId: patientAId,
+          billNumber: `BL-MC-${ts}`,
+          billType: 'OPD',
+          subTotal: 1000,
+          grossTotal: 1000,
+          outstandingAmount: 1000,
+          createdById: userAId,
+        },
+      });
+      const selfDiscountRes = await request(app)
+        .post(`/api/v1/billing/bills/${bill.id}/apply-discount`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ discountType: 'PERCENTAGE', value: 30, category: 'HARDSHIP', reason: 'Self discount' });
+      expect(selfDiscountRes.status).toBe(403);
+      expect(selfDiscountRes.body.error.code).toBe('MAKER_CHECKER_VIOLATION');
+    });
+
+    it('Persistent User.tokenVersion invalidates stale JWTs on password change', async () => {
+      const u = await prisma.user.create({
+        data: {
+          tenantId: tenantAId,
+          email: `tv-${ts}@hosp.demo`,
+          passwordHash: await authService.hashPassword('Password123!'),
+          firstName: 'Token',
+          lastName: 'Ver',
+          isActive: true,
+          tokenVersion: 1,
+        },
+      });
+      const oldToken = authService.generateAccessToken({
+        userId: u.id,
+        tenantId: tenantAId,
+        email: u.email,
+        roles: ['Staff'],
+        permissions: ['patients.read'],
+        hospitalId: hospAId,
+        branchId: branchAId,
+        tokenVersion: 1,
+      });
+
+      const chgRes = await request(app)
+        .post('/api/v1/auth/change-password')
+        .set('Authorization', `Bearer ${oldToken}`)
+        .send({ currentPassword: 'Password123!', newPassword: 'NewPassword123!' });
+      expect(chgRes.status).toBe(200);
+
+      const staleRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${oldToken}`);
+      expect(staleRes.status).toBe(401);
+      expect(staleRes.body.error.code).toBe('TOKEN_REVOKED');
+    });
+
+    it('Role templates & dashboard departmentComparison + warnings work as expected', async () => {
+      const tplRes = await request(app)
+        .get('/api/v1/roles/templates')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(tplRes.status).toBe(200);
+      expect(tplRes.body.data.length).toBeGreaterThanOrEqual(10);
+
+      const createTplRes = await request(app)
+        .post('/api/v1/roles/from-template')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ templateKey: 'medical_superintendent', name: `MedSup-${ts}` });
+      expect(createTplRes.status).toBe(201);
+
+      const dashRes = await request(app)
+        .get('/api/v1/analytics/dashboard?branchId=all')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
+      expect(dashRes.status).toBe(200);
+      expect(Array.isArray(dashRes.body.data.departmentComparison)).toBe(true);
+      expect(Array.isArray(dashRes.body.data.warnings)).toBe(true);
     });
   });
 });

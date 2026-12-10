@@ -2039,11 +2039,28 @@ router.post('/bills/:id/apply-discount', requirePermission('billing.bills.edit')
           : roundMoney(body.value);
 
       const discountPercent = baseAmount > 0 ? (discountAmount / baseAmount) * 100 : 0;
-      if (discountPercent > 25 && !body.approvedBy) {
-        throw AppError.forbidden(
-          'Discounts exceeding 25% require supervisor approval (approvedBy)',
-          'DISCOUNT_APPROVAL_REQUIRED'
-        );
+      if (discountPercent > 25) {
+        const userPerms = req.user?.permissions || [];
+        const userRoles = req.user?.roles || [];
+        const canApproveDiscount =
+          userPerms.includes('*') ||
+          userPerms.includes('approvals.decide') ||
+          userRoles.includes('Hospital Admin') ||
+          userRoles.includes('Billing Manager') ||
+          userRoles.includes('System Administrator') ||
+          userRoles.includes('Super Admin');
+        if (!canApproveDiscount) {
+          throw AppError.forbidden(
+            'Discounts exceeding 25% require authenticated supervisor approval (approvals.decide)',
+            'DISCOUNT_APPROVAL_REQUIRED'
+          );
+        }
+        if (bill.createdById && bill.createdById === userId) {
+          throw AppError.forbidden(
+            'Maker-checker violation: bill creator cannot self-approve a discount exceeding 25%',
+            'MAKER_CHECKER_VIOLATION'
+          );
+        }
       }
 
       const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + discountAmount);

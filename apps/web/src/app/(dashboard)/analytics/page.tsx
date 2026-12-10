@@ -30,7 +30,7 @@ import {
   Package,
   Building2,
 } from 'lucide-react';
-import { analyticsApi } from '@/lib/api';
+import { analyticsApi, branchesApi } from '@/lib/api';
 
 type AnalyticsTab =
   | 'executive'
@@ -46,6 +46,8 @@ export default function AnalyticsDashboardPage() {
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('executive');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
+  const [branchId, setBranchId] = useState<string>('');
+  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
   const [departmentId, setDepartmentId] = useState<string>('');
   const [granularity, setGranularity] = useState<string>('daily');
   const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
@@ -102,8 +104,14 @@ export default function AnalyticsDashboardPage() {
       const filterParams = {
         ...(fromDate ? { from: fromDate } : {}),
         ...(toDate ? { to: toDate } : {}),
+        ...(branchId ? { branchId } : {}),
         ...(departmentId ? { departmentId } : {}),
       };
+
+      const branchRes = await branchesApi.getAllowedBranches().catch(() => ({ data: [] }));
+      if (Array.isArray(branchRes?.data)) {
+        setBranches(branchRes.data);
+      }
 
       const [
         execRes,
@@ -161,7 +169,7 @@ export default function AnalyticsDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, departmentId, granularity]);
+  }, [fromDate, toDate, branchId, departmentId, granularity]);
 
   useEffect(() => {
     loadData();
@@ -190,6 +198,7 @@ export default function AnalyticsDashboardPage() {
         filters: {
           ...(fromDate ? { from: fromDate } : {}),
           ...(toDate ? { to: toDate } : {}),
+          ...(branchId ? { branchId } : {}),
           ...(departmentId ? { departmentId } : {}),
         },
         page: 1,
@@ -299,6 +308,7 @@ export default function AnalyticsDashboardPage() {
         async: exportAsync,
         ...(fromDate ? { from: fromDate } : {}),
         ...(toDate ? { to: toDate } : {}),
+        ...(branchId ? { branchId } : {}),
         ...(departmentId ? { departmentId } : {}),
       });
 
@@ -410,6 +420,20 @@ export default function AnalyticsDashboardPage() {
             onChange={(e) => setToDate(e.target.value)}
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           />
+        </div>
+        <div>
+          <label className="text-xs font-medium text-muted-foreground block mb-1">Branch</label>
+          <select
+            value={branchId}
+            onChange={(e) => setBranchId(e.target.value)}
+            aria-label="Filter analytics by branch"
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>{b.name}</option>
+            ))}
+          </select>
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">Department</label>

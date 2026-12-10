@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { MODULE_CATALOG } from '@enterprise-hms/modules';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenant } from '../utils/platformTenant';
+import { ROLE_TEMPLATES } from '../utils/hospitalPermissions';
 import { AppError } from '../utils/errors';
 
 const ROLE_READ_PERMISSIONS = ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'];
@@ -104,6 +106,79 @@ router.get('/', requireAnyPermission(ROLE_READ_PERMISSIONS), async (req, res, ne
   }
 });
 
+// GET /api/v1/roles/templates - Reusable hospital role templates filtered to enabled modules
+router.get('/templates', requireAnyPermission(ROLE_READ_PERMISSIONS), async (req, res, next) => {
+  try {
+    const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
+    const templates = ROLE_TEMPLATES.map((tpl) => {
+      const allowedPerms = tpl.permissions.filter((p) => {
+        const cat = p.split('.')[0];
+        if (cat in MODULE_CATALOG) {
+          return enabledModules.includes(cat);
+        }
+        return true;
+      });
+      return { ...tpl, permissions: allowedPerms };
+    });
+    res.json({ success: true, data: templates });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/roles/from-template - Create a hospital role from a reusable template
+router.post('/from-template', requirePermission('roles.create'), async (req, res, next) => {
+  try {
+    const { templateKey, name } = z
+      .object({ templateKey: z.string().min(1), name: z.string().min(1).optional() })
+      .parse(req.body);
+    const tpl = ROLE_TEMPLATES.find((t) => t.key === templateKey);
+    if (!tpl) {
+      return next(AppError.notFound('Role template not found'));
+    }
+
+    const roleName = (name || tpl.name).trim();
+    const existing = await req.prismaTenant.role.findFirst({ where: { name: roleName } });
+    if (existing) {
+      return next(AppError.conflict(`A role named "${roleName}" already exists`));
+    }
+
+    const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
+    const allowedCodes = tpl.permissions.filter((p) => {
+      const cat = p.split('.')[0];
+      return !(cat in MODULE_CATALOG) || enabledModules.includes(cat);
+    });
+
+    const allPerms = await prisma.permission.findMany({ select: { id: true, category: true, action: true } });
+    const permIds = allPerms
+      .filter((p) => allowedCodes.includes(`${p.category}.${p.action}`))
+      .map((p) => p.id);
+
+    const role = await req.prismaTenant.role.create({
+      data: { name: roleName, description: tpl.description },
+    });
+    if (permIds.length > 0) {
+      await req.prismaTenant.rolePermission.createMany({
+        data: permIds.map((permissionId) => ({ roleId: role.id, permissionId })),
+      });
+    }
+
+    const created = await req.prismaTenant.role.findUnique({
+      where: { id: role.id },
+      include: roleInclude,
+    });
+    await recordRoleAudit(req, 'ROLE_CREATED_FROM_TEMPLATE', role.id, {
+      templateKey,
+      name: roleName,
+      permissionCount: permIds.length,
+    });
+
+    res.status(201).json({ success: true, data: mapRole(created) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/v1/roles/:id
 router.get('/:id', requireAnyPermission(ROLE_READ_PERMISSIONS), async (req, res, next) => {
   try {
@@ -188,6 +263,10 @@ router.put('/:id', requirePermission('roles.update'), async (req, res, next) => 
       return next(AppError.forbidden('System roles cannot be renamed'));
     }
 
+    if (!isPlat && existing.isSystem && body.permissionIds !== undefined) {
+      return next(AppError.forbidden('System role permissions cannot be modified by hospital administrators'));
+    }
+
     if (!isPlat && body.name && PROTECTED_PLATFORM_ROLES.has(body.name)) {
       return next(AppError.forbidden('Cannot use a reserved platform role name'));
     }
@@ -229,9 +308,9 @@ router.put('/:id', requirePermission('roles.update'), async (req, res, next) => 
         select: { userId: true },
       });
       if (assignedUsers.length > 0) {
-        await prisma.session.deleteMany({
-          where: { userId: { in: assignedUsers.map((u: any) => u.userId) } },
-        });
+        for (const u of assignedUsers) {
+          await authService.revokeUserTokensPersistent(u.userId);
+        }
       }
     }
 
@@ -310,7 +389,7 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       data: { userId: body.userId, roleId: req.params.id },
     });
 
-    await prisma.session.deleteMany({ where: { userId: body.userId } });
+    await authService.revokeUserTokensPersistent(body.userId);
     await recordRoleAudit(req, 'ROLE_ASSIGNED', req.params.id, {
       userId: body.userId,
       roleName: role.name,
@@ -336,18 +415,27 @@ router.delete(
         return next(AppError.notFound('Role not found'));
       }
 
-      if (role.name === 'Hospital Admin') {
-        const adminCount = await req.prismaTenant.userRole.count({ where: { roleId: role.id } });
-        if (adminCount <= 1) {
-          return next(AppError.conflict('Cannot remove the last Hospital Admin from the organization'));
+      await prisma.$transaction(async (tx) => {
+        if (role.name === 'Hospital Admin') {
+          const otherActiveAdmins = await tx.userRole.count({
+            where: {
+              roleId: role.id,
+              userId: { not: req.params.userId },
+              user: { isActive: true },
+            },
+          });
+          if (otherActiveAdmins === 0) {
+            throw AppError.conflict('Cannot remove the last active Hospital Admin from the organization');
+          }
         }
-      }
 
-      await req.prismaTenant.userRole.deleteMany({
-        where: { userId: req.params.userId, roleId: req.params.id },
+        await tx.userRole.deleteMany({
+          where: { userId: req.params.userId, roleId: req.params.id },
+        });
+
+        await tx.session.deleteMany({ where: { userId: req.params.userId } });
       });
-
-      await prisma.session.deleteMany({ where: { userId: req.params.userId } });
+      await authService.revokeUserTokensPersistent(req.params.userId);
       await recordRoleAudit(req, 'ROLE_REVOKED', req.params.id, {
         userId: req.params.userId,
         roleName: role.name,

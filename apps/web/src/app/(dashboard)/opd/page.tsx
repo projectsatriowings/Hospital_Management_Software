@@ -1,0 +1,162 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight } from 'lucide-react';
+import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
+import { opdApi } from '@/lib/api';
+
+export default function OpdOverviewPage() {
+  const [encounters, setEncounters] = useState<any[]>([]);
+  const [statusFilter, setStatusFilter] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadEncounters = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await opdApi.getEncounters(statusFilter ? { status: statusFilter } : undefined);
+      setEncounters(Array.isArray(res?.data) ? res.data : []);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load OPD consultations');
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    loadEncounters();
+  }, [loadEncounters]);
+
+  const inProgress = encounters.filter((e) => e.status === 'IN_PROGRESS' || e.status === 'OPEN').length;
+  const completed = encounters.filter((e) => e.status === 'COMPLETED').length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-text tracking-tight flex items-center gap-2">
+            <Stethoscope className="w-5 h-5 text-brand" />
+            OPD Supervisory Overview
+          </h1>
+          <p className="text-xs text-text-muted mt-0.5">
+            Monitor outpatient consultations, doctor workload, and active visit statuses.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter OPD encounters by status"
+            className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="">All Statuses</option>
+            <option value="OPEN">Open</option>
+            <option value="IN_PROGRESS">In Progress</option>
+            <option value="COMPLETED">Completed</option>
+          </select>
+          <Button variant="outline" size="sm" onClick={loadEncounters} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+          <Link href="/queue">
+            <Button variant="outline" size="sm">
+              <ListOrdered className="w-4 h-4 mr-1.5" />
+              Queue Board
+            </Button>
+          </Link>
+          <Link href="/appointments">
+            <Button variant="primary" size="sm">
+              <Calendar className="w-4 h-4 mr-1.5" />
+              Appointments
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {error && <ErrorState title="OPD overview unavailable" message={error} onRetry={loadEncounters} />}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-surface border border-border rounded-xl p-4">
+          <div className="text-xs text-text-muted">Total Encounters</div>
+          <div className="text-2xl font-bold font-mono text-text mt-1">{encounters.length}</div>
+        </div>
+        <div className="bg-surface border border-border rounded-xl p-4">
+          <div className="text-xs text-text-muted">Active / Pending</div>
+          <div className="text-2xl font-bold font-mono text-brand mt-1">{inProgress}</div>
+        </div>
+        <div className="bg-surface border border-border rounded-xl p-4">
+          <div className="text-xs text-text-muted">Completed Consultations</div>
+          <div className="text-2xl font-bold font-mono text-stable-text mt-1">{completed}</div>
+        </div>
+      </div>
+
+      <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-text">OPD Encounters</h2>
+          <span className="text-xs text-text-muted">{encounters.length} visits</span>
+        </div>
+        {loading ? (
+          <div className="p-6 space-y-3">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ) : encounters.length === 0 ? (
+          <div className="p-8 text-center text-xs text-text-muted">
+            No OPD encounters found for the selected filter.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-text-muted">
+              <thead className="bg-surface-subtle border-b border-border uppercase font-semibold">
+                <tr>
+                  <th className="px-4 py-3">Patient</th>
+                  <th className="px-4 py-3">Doctor</th>
+                  <th className="px-4 py-3">Department</th>
+                  <th className="px-4 py-3">Started</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Consultation</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {encounters.map((enc) => (
+                  <tr key={enc.id} className="hover:bg-surface-subtle/50">
+                    <td className="px-4 py-3 font-semibold text-text">
+                      {enc.patient ? `${enc.patient.firstName} ${enc.patient.lastName}` : enc.patientId}
+                    </td>
+                    <td className="px-4 py-3">
+                      {enc.doctor?.user
+                        ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
+                        : 'Assigned Doctor'}
+                    </td>
+                    <td className="px-4 py-3">{enc.department?.name || 'OPD'}</td>
+                    <td className="px-4 py-3 font-mono text-[11px]">
+                      {new Date(enc.startTime || enc.createdAt).toLocaleString()}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge
+                        variant={enc.status === 'COMPLETED' ? 'stable' : enc.status === 'CANCELLED' ? 'critical' : 'info'}
+                        size="sm"
+                      >
+                        {enc.status}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <Link
+                        href={`/opd/consultation/${enc.id}`}
+                        className="inline-flex items-center gap-1 text-brand hover:underline font-medium"
+                      >
+                        View <ArrowRight className="w-3 h-3" />
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

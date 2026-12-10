@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
@@ -67,6 +68,7 @@ router.get(
     const departments = await req.prismaTenant.department.findMany({
       where: {
         ...(branchId ? { branchId } : {}),
+        ...(req.hospitalId ? { branch: { hospitalId: req.hospitalId } } : {}),
         ...(includeInactive ? {} : { isActive: true }),
       },
       include: departmentInclude,
@@ -118,10 +120,14 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
     }
 
     const branch = await req.prismaTenant.branch.findFirst({
-      where: { id: branchId, isActive: true },
+      where: {
+        id: branchId,
+        isActive: true,
+        ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
+      },
     });
     if (!branch) {
-      return next(AppError.badRequest('Invalid or inactive branch'));
+      return next(AppError.badRequest('Invalid or inactive branch for this hospital'));
     }
 
     const department = await req.prismaTenant.department.create({
@@ -134,6 +140,21 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
       },
       include: departmentInclude,
     });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'DEPARTMENT_CREATED',
+          entity: 'Department',
+          entityId: department.id,
+          after: { name: department.name, code: department.code, branchId },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
 
     res.status(201).json({ success: true, data: mapDepartment(department) });
   } catch (err) {
@@ -148,8 +169,9 @@ router.put('/:id', requirePermission('departments.update'), async (req, res, nex
 
     const existing = await req.prismaTenant.department.findUnique({
       where: { id: req.params.id },
+      include: { branch: { select: { hospitalId: true } } },
     });
-    if (!existing) {
+    if (!existing || (req.hospitalId && existing.branch?.hospitalId !== req.hospitalId)) {
       return next(AppError.notFound('Department not found'));
     }
 
@@ -159,6 +181,21 @@ router.put('/:id', requirePermission('departments.update'), async (req, res, nex
       data,
       include: departmentInclude,
     });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'DEPARTMENT_UPDATED',
+          entity: 'Department',
+          entityId: department.id,
+          after: data,
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
 
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {
@@ -171,8 +208,9 @@ router.delete('/:id', requirePermission('departments.delete'), async (req, res, 
   try {
     const existing = await req.prismaTenant.department.findUnique({
       where: { id: req.params.id },
+      include: { branch: { select: { hospitalId: true } } },
     });
-    if (!existing) {
+    if (!existing || (req.hospitalId && existing.branch?.hospitalId !== req.hospitalId)) {
       return next(AppError.notFound('Department not found'));
     }
 
@@ -180,6 +218,21 @@ router.delete('/:id', requirePermission('departments.delete'), async (req, res, 
       where: { id: req.params.id },
       data: { isActive: false },
     });
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'DEPARTMENT_DEACTIVATED',
+          entity: 'Department',
+          entityId: req.params.id,
+          after: { isActive: false },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
 
     res.json({ success: true, data: { id: req.params.id, isActive: false } });
   } catch (err) {

@@ -14,6 +14,7 @@ import {
   pinCodeSchema,
 } from '@enterprise-hms/types';
 import { ensureDefaultRetentionPolicies, runRetentionSweep } from '../services/retentionService';
+import { entitlementService } from '../services/entitlementService';
 
 const router = Router();
 router.use(authenticateToken);
@@ -562,6 +563,19 @@ async function buildComprehensivePatientExport(tenantId: string, patientId: stri
     },
   });
 
+  const enabledModules = await entitlementService.getTenantModules(tenantId);
+  const hasLab = enabledModules.includes('laboratory');
+  const hasRad = enabledModules.includes('radiology');
+
+  const filteredInvestigationOrders = (patient.investigationOrders || []).map((order: any) => ({
+    ...order,
+    items: (order.items || []).filter((item: any) => {
+      if (item.category === 'RADIOLOGY' && !hasRad) return false;
+      if (item.category === 'LABORATORY' && !hasLab) return false;
+      return true;
+    }),
+  }));
+
   const payload = {
     exportedAt: new Date().toISOString(),
     personalInformation: {
@@ -598,10 +612,10 @@ async function buildComprehensivePatientExport(tenantId: string, patientId: stri
     appointments: patient.appointments,
     encounters: patient.encounters,
     prescriptions: patient.prescriptions,
-    investigationOrders: patient.investigationOrders,
-    labSamples: patient.labSamples,
-    criticalResults: patient.criticalResults,
-    radiologyStudies: patient.radiologyStudies,
+    investigationOrders: filteredInvestigationOrders,
+    labSamples: hasLab ? patient.labSamples : [],
+    criticalResults: hasLab ? patient.criticalResults : [],
+    radiologyStudies: hasRad ? patient.radiologyStudies : [],
     admissions: patient.admissions,
     certificates: patient.certificates,
     documents: patient.documents,
@@ -739,7 +753,29 @@ router.get(
         },
       });
 
-      res.json({ success: true, data: job.exportPayload });
+      // Revalidate module entitlements at download time so revoked modules are never exposed from stale export jobs
+      const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
+      const hasLab = enabledModules.includes('laboratory');
+      const hasRad = enabledModules.includes('radiology');
+      const rawPayload = (job.exportPayload || {}) as Record<string, any>;
+      const sanitizedPayload = {
+        ...rawPayload,
+        labSamples: hasLab ? rawPayload.labSamples || [] : [],
+        criticalResults: hasLab ? rawPayload.criticalResults || [] : [],
+        radiologyStudies: hasRad ? rawPayload.radiologyStudies || [] : [],
+        investigationOrders: Array.isArray(rawPayload.investigationOrders)
+          ? rawPayload.investigationOrders.map((order: any) => ({
+              ...order,
+              items: (order.items || []).filter((item: any) => {
+                if (item.category === 'RADIOLOGY' && !hasRad) return false;
+                if (item.category === 'LABORATORY' && !hasLab) return false;
+                return true;
+              }),
+            }))
+          : rawPayload.investigationOrders,
+      };
+
+      res.json({ success: true, data: sanitizedPayload });
     } catch (err) {
       next(err);
     }

@@ -42,6 +42,9 @@ router.get('/sessions', requireAnyPermission(['dialysis.read', 'opd.consultation
       })
       .filter(Boolean);
 
+    if (req.hospitalId) {
+      sessions = sessions.filter((s: any) => !s.hospitalId || s.hospitalId === req.hospitalId);
+    }
     if (patientId && patientId !== 'undefined') {
       sessions = sessions.filter((s: any) => s.patientId === String(patientId));
     }
@@ -69,6 +72,7 @@ router.post('/sessions', requireAnyPermission(['dialysis.manage', 'opd.consultat
     const id = `DIA-${Date.now()}-${crypto.randomInt(100, 1000)}`;
     const session = {
       id,
+      hospitalId: req.hospitalId || null,
       ...body,
       status: 'SCHEDULED',
       scheduledAt: body.scheduledAt || new Date().toISOString(),

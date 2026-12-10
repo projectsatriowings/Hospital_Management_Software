@@ -136,13 +136,15 @@ async function request<T = any>(
         cleanEndpoint.includes('/auth/refresh') ||
         cleanEndpoint.includes('/auth/demo-login') ||
         cleanEndpoint.includes('/auth/logout');
-      if (res.status === 401 && typeof window !== 'undefined' && !isRetried && !isAuthEndpoint) {
-        const refreshed = await refreshSession();
-        if (refreshed) {
-          return request<T>(endpoint, {
-            ...options,
-            _retried: true,
-          } as any);
+      if (res.status === 401 && typeof window !== 'undefined' && !isAuthEndpoint) {
+        if (!isRetried) {
+          const refreshed = await refreshSession();
+          if (refreshed) {
+            return request<T>(endpoint, {
+              ...options,
+              _retried: true,
+            } as any);
+          }
         }
 
         clearClientSessionState();
@@ -2122,6 +2124,9 @@ export const hospitalsApi = {
 
 export const rolesApi = {
   getRoles: async () => request('/roles'),
+  getTemplates: async () => request('/roles/templates'),
+  createFromTemplate: async (templateKey: string, name?: string) =>
+    request('/roles/from-template', { method: 'POST', body: JSON.stringify({ templateKey, name }) }),
   createRole: async (data: { name: string; description?: string; permissionIds?: string[] }) =>
     request('/roles', { method: 'POST', body: JSON.stringify(data) }),
   updateRole: async (id: string, data: { name?: string; description?: string; permissionIds?: string[] }) =>
@@ -2164,6 +2169,29 @@ export const departmentsApi = {
     request('/departments', { method: 'POST', body: JSON.stringify(data) }),
   updateDepartment: async (id: string, data: { name?: string; type?: string; description?: string; isActive?: boolean }) =>
     request(`/departments/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+};
+
+export const icuApi = {
+  getFlowsheets: async (encounterId?: string) => {
+    const qs = encounterId ? `?encounterId=${encodeURIComponent(encounterId)}` : '';
+    return request('/icu/flowsheets' + qs);
+  },
+  createFlowsheet: async (data: Record<string, any>) =>
+    request('/icu/flowsheets', { method: 'POST', body: JSON.stringify(data) }),
+};
+
+export const approvalsApi = {
+  list: async (params?: { status?: string; type?: string; mine?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/approvals' + (qs ? '?' + qs : ''));
+  },
+  submit: async (data: { type: string; entityId: string; amount?: number; reason: string; metadata?: Record<string, any> }) =>
+    request('/approvals', { method: 'POST', body: JSON.stringify(data) }),
+  decide: async (type: string, id: string, data: { decision: 'APPROVED' | 'REJECTED'; comments?: string }) =>
+    request(`/approvals/${encodeURIComponent(type)}/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 };
 
 // ==========================================

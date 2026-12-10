@@ -56,6 +56,7 @@ import telemedicineRoutes from './routes/telemedicine';
 import dialysisRoutes from './routes/dialysis';
 import physiotherapyRoutes from './routes/physiotherapy';
 import patientPortalRoutes from './routes/patientPortal';
+import approvalsRoutes from './routes/approvals';
 
 const rootEnv = path.resolve(__dirname, '../../../.env');
 if (fs.existsSync(rootEnv)) {
@@ -171,6 +172,7 @@ app.use('/api/v1/telemedicine', telemedicineRoutes);
 app.use('/api/v1/dialysis', dialysisRoutes);
 app.use('/api/v1/physiotherapy', physiotherapyRoutes);
 app.use('/api/v1/patient-portal', patientPortalRoutes);
+app.use('/api/v1/approvals', approvalsRoutes);
 
 // Fallback 404 handler
 app.use((req, res) => {

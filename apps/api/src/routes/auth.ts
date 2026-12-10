@@ -8,6 +8,7 @@ import {
 import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
+import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
 import { authenticateToken } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { AppError } from '../utils/errors';
@@ -55,16 +56,22 @@ function buildRolePermissions(user: any): { roles: string[]; permissions: string
     if (
       ur.role.name === 'System Administrator' ||
       ur.role.name === 'Super Admin' ||
-      ur.role.name === 'Hospital Admin' ||
       (isPlatTenant && ur.role.name === 'Platform Super Admin')
     ) {
       permissionsSet.add('*');
+    } else if (ur.role.name === 'Hospital Admin') {
+      for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
+        permissionsSet.add(perm);
+      }
     }
     for (const rp of ur.role.permissions) {
       permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
     }
   }
-  return { roles, permissions: Array.from(permissionsSet) };
+  return {
+    roles,
+    permissions: permissionsSet.has('*') ? ['*'] : Array.from(permissionsSet),
+  };
 }
 
 function isDemoLoginEnabled(): boolean {
@@ -157,6 +164,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
       permissions,
       hospitalId: user.staffRecord?.branch?.hospitalId,
       branchId: user.staffRecord?.branchId,
+      tokenVersion: (user as any).tokenVersion ?? 1,
     });
 
     const refreshToken = authService.generateRefreshToken();
@@ -252,6 +260,7 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
       permissions,
       hospitalId: user.staffRecord?.branch?.hospitalId,
       branchId: user.staffRecord?.branchId,
+      tokenVersion: (user as any).tokenVersion ?? 1,
     });
 
     await authService.logSecurityEvent(
@@ -444,8 +453,10 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: modernHash },
+      data: { passwordHash: modernHash, tokenVersion: { increment: 1 } },
     });
+    await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
+    authService.revokeUserTokens(user.id);
 
     await authService.logSecurityEvent(
       user.tenantId,
@@ -612,6 +623,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       permissions,
       hospitalId: user.staffRecord?.branch?.hospitalId,
       branchId: user.staffRecord?.branchId,
+      tokenVersion: (user as any).tokenVersion ?? 1,
     });
 
     const refreshToken = authService.generateRefreshToken();

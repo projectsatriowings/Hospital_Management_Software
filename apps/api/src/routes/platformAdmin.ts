@@ -289,18 +289,65 @@ router.get('/overview', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/platform-admin/health — Real database & background job health
+// GET /api/v1/platform-admin/health — Real database, Redis, storage & background job health
 router.get('/health', async (_req, res, next) => {
   try {
     const dbStart = Date.now();
-    let dbStatus: 'UP' | 'DOWN' = 'DOWN';
+    let dbStatus: 'OPERATIONAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
     let dbLatencyMs = 0;
     try {
       await prisma.$queryRaw`SELECT 1`;
-      dbStatus = 'UP';
+      dbStatus = 'OPERATIONAL';
       dbLatencyMs = Date.now() - dbStart;
     } catch {
-      dbStatus = 'DOWN';
+      dbStatus = 'UNAVAILABLE';
+    }
+
+    // Check real Redis TCP connectivity if REDIS_URL is set
+    let redisStatus: 'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED' = 'NOT_CONFIGURED';
+    if (process.env.REDIS_URL) {
+      redisStatus = await new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
+        try {
+          const parsed = new URL(process.env.REDIS_URL!);
+          const host = parsed.hostname || '127.0.0.1';
+          const port = Number(parsed.port || 6379);
+          const net = require('net');
+          const socket = net.createConnection({ host, port });
+          const timer = setTimeout(() => {
+            socket.destroy();
+            resolve('UNAVAILABLE');
+          }, 1000);
+          socket.on('connect', () => {
+            clearTimeout(timer);
+            socket.end();
+            resolve('CONNECTED');
+          });
+          socket.on('error', () => {
+            clearTimeout(timer);
+            resolve('UNAVAILABLE');
+          });
+        } catch {
+          resolve('UNAVAILABLE');
+        }
+      });
+    }
+
+    // Check real storage availability
+    const storageProvider = process.env.S3_BUCKET ? 'S3' : 'LOCAL';
+    let storageStatus: 'OPERATIONAL' | 'DEGRADED' | 'CONFIGURED' = 'DEGRADED';
+    if (storageProvider === 'S3') {
+      storageStatus = process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY ? 'CONFIGURED' : 'DEGRADED';
+    } else {
+      try {
+        const fs = require('fs');
+        const path = require('path');
+        const uploadDir = process.env.LOCAL_STORAGE_DIR || path.join(process.cwd(), 'uploads');
+        await fs.promises.mkdir(uploadDir, { recursive: true });
+        await fs.promises.access(uploadDir, fs.constants.R_OK | fs.constants.W_OK);
+        storageStatus = 'OPERATIONAL';
+      } catch {
+        storageStatus = 'DEGRADED';
+      }
     }
 
     const last24h = new Date(Date.now() - 24 * 3600_000);
@@ -309,7 +356,7 @@ router.get('/health', async (_req, res, next) => {
         where: { status: 'FAILED', startedAt: { gte: last24h } },
       }).catch(() => 0),
       prisma.integration.count({
-        where: { status: 'ERROR' },
+        where: { status: 'ERROR', createdAt: { gte: last24h } },
       }).catch(() => 0),
     ]);
 
@@ -318,8 +365,10 @@ router.get('/health', async (_req, res, next) => {
       data: {
         checkedAt: new Date().toISOString(),
         database: { status: dbStatus, latencyMs: dbLatencyMs },
+        redis: { configured: Boolean(process.env.REDIS_URL), status: redisStatus },
+        storage: { provider: storageProvider, status: storageStatus },
         redisConfigured: Boolean(process.env.REDIS_URL),
-        storageProvider: process.env.S3_BUCKET ? 'S3' : 'LOCAL',
+        storageProvider,
         failedScheduledReports24h: failedScheduledReports,
         failedIntegrations24h: failedIntegrations,
       },

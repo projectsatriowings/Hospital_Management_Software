@@ -496,21 +496,156 @@ function toDelegateName(model: string): string {
   return model.charAt(0).toLowerCase() + model.slice(1);
 }
 
+const DIRECT_HOSPITAL_MODELS = new Set([
+  'Branch',
+  'HospitalSetting',
+  'Patient',
+  'Encounter',
+  'Admission',
+  'InventoryLocation',
+  'Bill',
+  'DataPrincipalRequest',
+]);
+
+export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Record<string, any>> = {
+  Hospital: (h) => ({ id: h }),
+  Branch: (h) => ({ hospitalId: h }),
+  HospitalSetting: (h) => ({ hospitalId: h }),
+  Patient: (h) => ({ hospitalId: h }),
+  Encounter: (h) => ({ hospitalId: h }),
+  Admission: (h) => ({ hospitalId: h }),
+  InventoryLocation: (h) => ({ hospitalId: h }),
+  Bill: (h) => ({ hospitalId: h }),
+  Payment: (h) => ({ bill: { hospitalId: h } }),
+  Department: (h) => ({ branch: { hospitalId: h } }),
+  Staff: (h) => ({ branch: { hospitalId: h } }),
+  Doctor: (h) => ({ branch: { hospitalId: h } }),
+  Appointment: (h) => ({ branch: { hospitalId: h } }),
+  Queue: (h) => ({ branch: { hospitalId: h } }),
+  Ward: (h) => ({ branch: { hospitalId: h } }),
+  NurseAssignment: (h) => ({
+    nurse: {
+      OR: [
+        { staffRecord: { branch: { hospitalId: h } } },
+        { doctorRecord: { branch: { hospitalId: h } } },
+      ],
+    },
+  }),
+  SurgeryRequest: (h) => ({ patient: { hospitalId: h } }),
+  HousekeepingTask: (h) => ({ branch: { hospitalId: h } }),
+  Employee: (h) => ({
+    OR: [
+      { department: { branch: { hospitalId: h } } },
+      { user: { staffRecord: { branch: { hospitalId: h } } } },
+      { user: { doctorRecord: { branch: { hospitalId: h } } } },
+    ],
+  }),
+  Room: (h) => ({ ward: { branch: { hospitalId: h } } }),
+  Bed: (h) => ({ ward: { branch: { hospitalId: h } } }),
+  PatientIdentifier: (h) => ({ patient: { hospitalId: h } }),
+  EmergencyContact: (h) => ({ patient: { hospitalId: h } }),
+  PatientAllergy: (h) => ({ patient: { hospitalId: h } }),
+  PatientAlert: (h) => ({ patient: { hospitalId: h } }),
+  BedReservation: (h) => ({ patient: { hospitalId: h } }),
+  ImplantRecord: (h) => ({ patient: { hospitalId: h } }),
+  LabSample: (h) => ({ patient: { hospitalId: h } }),
+  RadiologyStudy: (h) => ({ patient: { hospitalId: h } }),
+  InvestigationOrder: (h) => ({ patient: { hospitalId: h } }),
+  Prescription: (h) => ({ patient: { hospitalId: h } }),
+  PharmacyDispensing: (h) => ({ patient: { hospitalId: h } }),
+  PatientInsurance: (h) => ({ patient: { hospitalId: h } }),
+  Claim: (h) => ({ bill: { hospitalId: h } }),
+  PatientFeedback: (h) => ({ patient: { hospitalId: h } }),
+  DataPrincipalRequest: (h) => ({ hospitalId: h }),
+  EncounterNote: (h) => ({ encounter: { hospitalId: h } }),
+  ClinicalHistory: (h) => ({ encounter: { hospitalId: h } }),
+  VitalRecord: (h) => ({ encounter: { hospitalId: h } }),
+  ClinicalExamination: (h) => ({ encounter: { hospitalId: h } }),
+  EncounterDiagnosis: (h) => ({ encounter: { hospitalId: h } }),
+  FollowUp: (h) => ({ encounter: { hospitalId: h } }),
+  EncounterReferral: (h) => ({ encounter: { hospitalId: h } }),
+  CareTeam: (h) => ({ encounter: { hospitalId: h } }),
+  TriageAssessment: (h) => ({ encounter: { hospitalId: h } }),
+  EmergencyResuscitationEvent: (h) => ({ encounter: { hospitalId: h } }),
+  ICUFlowsheet: (h) => ({ encounter: { hospitalId: h } }),
+  BloodIssue: (h) => ({ encounter: { hospitalId: h } }),
+  DietOrder: (h) => ({ encounter: { hospitalId: h } }),
+  BedAllocation: (h) => ({ admission: { hospitalId: h } }),
+  NursingAssessment: (h) => ({ admission: { hospitalId: h } }),
+  NursingNote: (h) => ({ admission: { hospitalId: h } }),
+  IntakeOutputRecord: (h) => ({ admission: { hospitalId: h } }),
+  CarePlan: (h) => ({ admission: { hospitalId: h } }),
+  DoctorRound: (h) => ({ admission: { hospitalId: h } }),
+  ClinicalProcedure: (h) => ({ admission: { hospitalId: h } }),
+  InpatientOrder: (h) => ({ admission: { hospitalId: h } }),
+  MedicationOrder: (h) => ({ admission: { hospitalId: h } }),
+  Transfer: (h) => ({ admission: { hospitalId: h } }),
+  DischargePlan: (h) => ({ admission: { hospitalId: h } }),
+  DischargeSummary: (h) => ({ admission: { hospitalId: h } }),
+  BillItem: (h) => ({ bill: { hospitalId: h } }),
+  Refund: (h) => ({ payment: { bill: { hospitalId: h } } }),
+  Attendance: (h) => ({
+    employee: {
+      OR: [
+        { department: { branch: { hospitalId: h } } },
+        { user: { staffRecord: { branch: { hospitalId: h } } } },
+        { user: { doctorRecord: { branch: { hospitalId: h } } } },
+      ],
+    },
+  }),
+  LeaveRequest: (h) => ({
+    employee: {
+      OR: [
+        { department: { branch: { hospitalId: h } } },
+        { user: { staffRecord: { branch: { hospitalId: h } } } },
+        { user: { doctorRecord: { branch: { hospitalId: h } } } },
+      ],
+    },
+  }),
+  Payslip: (h) => ({
+    employee: {
+      OR: [
+        { department: { branch: { hospitalId: h } } },
+        { user: { staffRecord: { branch: { hospitalId: h } } } },
+        { user: { doctorRecord: { branch: { hospitalId: h } } } },
+      ],
+    },
+  }),
+};
+
 async function getScopeWhere(
   model: string,
   tenantId: string,
-  basePrisma: PrismaClient
+  basePrisma: PrismaClient,
+  hospitalId?: string
 ): Promise<Record<string, any> | null> {
   if (GLOBAL_OR_PLATFORM_MODELS.has(model)) return null;
+  let tenantScope: Record<string, any>;
   if (model === 'SalaryStructure') {
     const employees = await basePrisma.employee.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(hospitalId
+          ? {
+              OR: [
+                { department: { branch: { hospitalId } } },
+                { user: { staffRecord: { branch: { hospitalId } } } },
+                { user: { doctorRecord: { branch: { hospitalId } } } },
+              ],
+            }
+          : {}),
+      },
       select: { id: true },
     });
     return { employeeId: { in: employees.map((e) => e.id) } };
+  } else {
+    const builder = PARENT_OWNERSHIP_PATH[model];
+    tenantScope = builder ? builder(tenantId) : { tenantId };
   }
-  const builder = PARENT_OWNERSHIP_PATH[model];
-  return builder ? builder(tenantId) : { tenantId };
+  if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+    return mergeWhere(tenantScope, HOSPITAL_OWNERSHIP_PATH[model](hospitalId));
+  }
+  return tenantScope;
 }
 
 function mergeWhere(existingWhere: any, scopeWhere: Record<string, any>): Record<string, any> {
@@ -872,7 +1007,7 @@ function cacheCreatedRelations(
   }
 }
 
-export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
+export function createTenantClient(tenantId: string, basePrisma: PrismaClient, hospitalId?: string) {
   if (!tenantId || typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     throw new TenantViolationError('Tenant context required: tenantId must be provided.');
   }
@@ -884,7 +1019,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
     query: {
       $allModels: {
         async findMany({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findMany');
           args.where = mergeWhere(args.where, scope);
@@ -892,7 +1027,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findFirst({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findFirst');
           args.where = mergeWhere(args.where, scope);
@@ -900,7 +1035,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findFirstOrThrow({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findFirstOrThrow');
           args.where = mergeWhere(args.where, scope);
@@ -908,11 +1043,11 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async findUnique({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'findUnique');
 
-          if (PARENT_OWNERSHIP_PATH[model]) {
+          if (PARENT_OWNERSHIP_PATH[model] || (hospitalId && HOSPITAL_OWNERSHIP_PATH[model])) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
             const rec = await delegate.findUnique({ where: args.where, select: { id: true } });
             if (!rec) return null;
@@ -963,7 +1098,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async count({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'count');
           args.where = mergeWhere(args.where, scope);
@@ -971,7 +1106,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async aggregate({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'aggregate');
           args.where = mergeWhere(args.where, scope);
@@ -979,7 +1114,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async groupBy({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'groupBy');
           args.where = mergeWhere(args.where, scope);
@@ -987,12 +1122,20 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async create({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           const data = args.data as any;
           await validateNestedRelations(data, tenantId, basePrisma, model, ownedCache);
           if (!PARENT_OWNERSHIP_PATH[model]) {
             data.tenantId = tenantId;
+          }
+          if (hospitalId && DIRECT_HOSPITAL_MODELS.has(model)) {
+            if (data.hospitalId && data.hospitalId !== hospitalId) {
+              throw new TenantViolationError(
+                `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospitalId}"`
+              );
+            }
+            data.hospitalId = hospitalId;
           }
           const created = await query(args);
           cacheCreatedRelations(model, created, ownedCache);
@@ -1018,7 +1161,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async update({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'update');
           if (args.data?.tenantId && args.data.tenantId !== tenantId) {
@@ -1031,11 +1174,18 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
           }
           await validateNestedRelations(args.data, tenantId, basePrisma, model, ownedCache);
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'update', ownedCache);
+          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+            const delegate = (basePrisma as any)[toDelegateName(model)];
+            const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
+            if (ownedCount === 0) {
+              throw new TenantViolationError(`Cross-hospital update blocked on ${model}`);
+            }
+          }
           return query(args);
         },
 
         async updateMany({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'updateMany');
           if (args.data?.tenantId && args.data.tenantId !== tenantId) {
@@ -1052,10 +1202,17 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async delete({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'delete');
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete', ownedCache);
+          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+            const delegate = (basePrisma as any)[toDelegateName(model)];
+            const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
+            if (ownedCount === 0) {
+              throw new TenantViolationError(`Cross-hospital delete blocked on ${model}`);
+            }
+          }
           if (typeof args.where?.id === 'string') {
             ownedCache.delete(`${model}:${args.where.id}`);
           }
@@ -1063,7 +1220,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async deleteMany({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'deleteMany');
           for (const key of ownedCache) {
@@ -1074,7 +1231,7 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient) {
         },
 
         async upsert({ model, args, query }: any) {
-          const scope = await getScopeWhere(model, tenantId, basePrisma);
+          const scope = await getScopeWhere(model, tenantId, basePrisma, hospitalId);
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'upsert');
           await validateNestedRelations(args.create, tenantId, basePrisma, model, ownedCache);

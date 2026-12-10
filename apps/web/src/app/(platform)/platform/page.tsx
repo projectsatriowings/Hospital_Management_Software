@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
   Building2,
@@ -28,8 +28,10 @@ export default function PlatformOverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [orgTypeFilter, setOrgTypeFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const requestSeqRef = useRef(0);
 
   const loadOverview = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
     try {
       setLoading(true);
       setError(null);
@@ -40,6 +42,7 @@ export default function PlatformOverviewPage() {
         }),
         platformAdminApi.getHealth().catch(() => null),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setData(overviewRes.data);
       if (healthRes?.data) setHealth(healthRes.data);
     } catch (err: any) {
@@ -175,7 +178,7 @@ export default function PlatformOverviewPage() {
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">PostgreSQL Database</div>
               <div className="mt-1 flex items-center gap-2">
-                <Badge variant={health?.database?.status === 'UP' ? 'stable' : 'critical'} size="sm">
+                <Badge variant={health?.database?.status === 'OPERATIONAL' ? 'stable' : 'critical'} size="sm">
                   {health?.database?.status || 'UNKNOWN'}
                 </Badge>
                 {typeof health?.database?.latencyMs === 'number' && (
@@ -186,7 +189,7 @@ export default function PlatformOverviewPage() {
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">Queue / Storage</div>
               <div className="mt-1 font-semibold text-text">
-                Redis: {health?.redisConfigured ? 'Configured' : 'Local Mode'} · {health?.storageProvider || 'LOCAL'}
+                Redis: {health?.redis?.status || 'NOT_CONFIGURED'} · {health?.storage?.provider || 'LOCAL'} ({health?.storage?.status || 'UNKNOWN'})
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">

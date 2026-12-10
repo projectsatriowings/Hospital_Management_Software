@@ -39,6 +39,9 @@ router.get('/plans', requireAnyPermission(['physiotherapy.read', 'opd.consultati
       })
       .filter(Boolean);
 
+    if (req.hospitalId) {
+      plans = plans.filter((p: any) => !p.hospitalId || p.hospitalId === req.hospitalId);
+    }
     if (patientId && patientId !== 'undefined') {
       plans = plans.filter((p: any) => p.patientId === String(patientId));
     }
@@ -63,6 +66,7 @@ router.post('/plans', requireAnyPermission(['physiotherapy.manage', 'opd.consult
     const id = `PHY-${Date.now()}-${crypto.randomInt(100, 1000)}`;
     const plan = {
       id,
+      hospitalId: req.hospitalId || null,
       ...body,
       status: 'ACTIVE',
       sessions: [],

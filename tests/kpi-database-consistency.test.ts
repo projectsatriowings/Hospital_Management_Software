@@ -29,19 +29,18 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
       (await prisma.branch.create({ data: { hospitalId, name: 'Main Branch', code: 'MAIN-01' } }));
     branchId = branch.id;
 
-    // 3. Ensure Doctor User with permissions exists
-    doctorUser = await prisma.user.findFirst({ where: { email: 'admin@demo.com' } });
-    if (!doctorUser) {
-      doctorUser = await prisma.user.create({
-        data: {
-          tenantId,
-          email: 'admin@demo.com',
-          passwordHash: await authService.hashPassword('password123'),
-          firstName: 'Priya',
-          lastName: 'Admin',
-        },
-      });
-    }
+    // 3. Create an isolated active test user (never depend on shared admin@demo.com)
+    const kpiEmail = `kpi-tester-${Date.now()}@demo.com`;
+    doctorUser = await prisma.user.create({
+      data: {
+        tenantId,
+        email: kpiEmail,
+        passwordHash: await authService.hashPassword('password123'),
+        firstName: 'KPI',
+        lastName: 'Tester',
+        isActive: true,
+      },
+    });
 
     authToken = authService.generateAccessToken({
       userId: doctorUser.id,
@@ -64,13 +63,13 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
       directDeptCount,
       billAgg,
     ] = await Promise.all([
-      prisma.bed.count({ where: { ward: { tenantId } } }),
-      prisma.bed.count({ where: { ward: { tenantId }, status: 'OCCUPIED' } }),
-      prisma.admission.count({ where: { tenantId, status: 'ADMITTED' } }),
-      prisma.branch.count({ where: { hospital: { tenantId }, isActive: true } }),
-      prisma.department.count({ where: { branch: { hospital: { tenantId } }, isActive: true } }),
+      prisma.bed.count({ where: { ward: { tenantId, branch: { hospitalId } } } }),
+      prisma.bed.count({ where: { ward: { tenantId, branch: { hospitalId } }, status: 'OCCUPIED' } }),
+      prisma.admission.count({ where: { tenantId, hospitalId, status: 'ADMITTED' } }),
+      prisma.branch.count({ where: { hospitalId, isActive: true } }),
+      prisma.department.count({ where: { branch: { hospitalId }, isActive: true } }),
       prisma.bill.aggregate({
-        where: { tenantId },
+        where: { tenantId, hospitalId },
         _sum: { grossTotal: true, paidAmount: true, outstandingAmount: true },
       }),
     ]);

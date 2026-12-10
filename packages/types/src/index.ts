@@ -87,6 +87,7 @@ export interface AuthTokenPayload {
   hospitalId?: string;
   branchId?: string;
   sessionId?: string;
+  tokenVersion?: number;
 }
 
 export const AuthUserSummarySchema = z.object({

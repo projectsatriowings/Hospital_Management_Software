@@ -26,10 +26,9 @@ const UpdateBranchSchema = z.object({
 router.get('/', async (req, res, next) => {
   try {
     const branches = await req.prismaTenant.branch.findMany({
-      // Scope to the caller's tenant (Branch is not tenant-auto-scoped);
-      // Hospital has no `code` field — selecting it crashed this route.
       where: {
         isActive: true,
+        ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
         hospital: { tenantId: req.tenantId },
       },
       include: {
@@ -73,6 +72,7 @@ router.get('/allowed', async (req, res, next) => {
       branches = await req.prismaTenant.branch.findMany({
         where: {
           isActive: true,
+          ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
           hospital: { tenantId: req.tenantId! },
         },
         include: { hospital: { select: { id: true, name: true } } },
@@ -131,7 +131,10 @@ router.get('/allowed', async (req, res, next) => {
 router.post('/', requirePermission('settings.update'), async (req, res, next) => {
   try {
     const body = CreateBranchSchema.parse(req.body);
-    const targetHospitalId = body.hospitalId || req.hospitalId;
+    if (req.hospitalId && body.hospitalId && body.hospitalId !== req.hospitalId) {
+      return next(AppError.forbidden('Cannot create a branch in another hospital'));
+    }
+    const targetHospitalId = req.hospitalId || body.hospitalId;
 
     const hospital = targetHospitalId
       ? await req.prismaTenant.hospital.findFirst({
@@ -204,7 +207,11 @@ router.put('/:id', requirePermission('settings.update'), async (req, res, next) 
   try {
     const body = UpdateBranchSchema.parse(req.body);
     const existing = await prisma.branch.findFirst({
-      where: { id: req.params.id, hospital: { tenantId: req.tenantId! } },
+      where: {
+        id: req.params.id,
+        ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
+        hospital: { tenantId: req.tenantId! },
+      },
     });
     if (!existing) {
       return next(AppError.notFound('Branch not found'));

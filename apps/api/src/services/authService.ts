@@ -34,6 +34,29 @@ interface FailedAttemptTracker {
 
 export class AuthService {
   private failedAttempts = new Map<string, FailedAttemptTracker>();
+  private revokedUsersBeforeMs = new Map<string, number>();
+
+  revokeUserTokens(userId: string) {
+    this.revokedUsersBeforeMs.set(userId, Date.now());
+  }
+
+  async revokeUserTokensPersistent(userId: string) {
+    this.revokedUsersBeforeMs.set(userId, Date.now());
+    await prisma.user
+      .update({
+        where: { id: userId },
+        data: { tokenVersion: { increment: 1 } },
+      })
+      .catch(() => {});
+    await prisma.session.deleteMany({ where: { userId } }).catch(() => {});
+  }
+
+  isTokenRevoked(userId: string, issuedAtMs?: number): boolean {
+    const cutoff = this.revokedUsersBeforeMs.get(userId);
+    if (!cutoff) return false;
+    if (!issuedAtMs) return true;
+    return issuedAtMs <= cutoff;
+  }
 
   async hashPassword(password: string): Promise<string> {
     return argon2.hash(password, {
@@ -89,6 +112,12 @@ export class AuthService {
     if (tracker.attempts >= MAX_FAILED_ATTEMPTS) {
       tracker.lockedUntil = Date.now() + LOCKOUT_DURATION_MS;
       this.failedAttempts.set(key, tracker);
+      prisma.user
+        .findUnique({ where: { email: key }, select: { id: true } })
+        .then((u) => {
+          if (u) this.revokeUserTokens(u.id);
+        })
+        .catch(() => {});
       throw AppError.locked(
         'Account locked: 5 consecutive failed login attempts. Account is locked for 15 minutes.'
       );
@@ -102,7 +131,7 @@ export class AuthService {
   }
 
   generateAccessToken(payload: AuthTokenPayload): string {
-    return jwt.sign(payload, getJwtSecret(), {
+    return jwt.sign({ ...payload, issuedAtMs: Date.now() }, getJwtSecret(), {
       expiresIn: ACCESS_TOKEN_EXPIRY,
       issuer: 'enterprise-hms',
       subject: payload.userId,

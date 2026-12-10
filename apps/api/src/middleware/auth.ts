@@ -58,6 +58,10 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
   try {
     const payload = authService.verifyAccessToken(token);
 
+    if (authService.isTokenRevoked(payload.userId, (payload as any).issuedAtMs)) {
+      return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
+    }
+
     // Enforce tenant active/suspended lifecycle on every authenticated request
     const tenant: any = await prisma.tenant.findUnique({
       where: { id: payload.tenantId },
@@ -84,14 +88,52 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
       );
     }
 
-    // Enforce active user status immediately on every request
+    // Enforce active user status, persistent tokenVersion, and reconstruct trusted hospital/branch scope from DB
     const userRecord = await prisma.user.findUnique({
       where: { id: payload.userId },
-      select: { isActive: true },
+      select: {
+        isActive: true,
+        tenantId: true,
+        tokenVersion: true,
+        staffRecord: {
+          select: {
+            branchId: true,
+            isActive: true,
+            branch: { select: { hospitalId: true, isActive: true } },
+          },
+        },
+        doctorRecord: {
+          select: {
+            branchId: true,
+            isActive: true,
+            branch: { select: { hospitalId: true, isActive: true } },
+          },
+        },
+      },
     });
     if (userRecord && !userRecord.isActive) {
       return next(AppError.unauthorized('User account has been deactivated.'));
     }
+    if (userRecord && userRecord.tenantId !== payload.tenantId) {
+      return next(AppError.unauthorized('Tenant mismatch on session token.'));
+    }
+    if (
+      userRecord &&
+      payload.tokenVersion !== undefined &&
+      userRecord.tokenVersion !== payload.tokenVersion
+    ) {
+      return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
+    }
+
+    const trustedHospitalId = isPlatformTenantCode(tenant.code)
+      ? undefined
+      : userRecord?.staffRecord?.branch?.hospitalId ||
+        userRecord?.doctorRecord?.branch?.hospitalId ||
+        payload.hospitalId;
+    const trustedBranchId =
+      userRecord?.staffRecord?.branchId ||
+      userRecord?.doctorRecord?.branchId ||
+      payload.branchId;
 
     // Backend license enforcement for customer tenants on write operations
     const isWriteMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
@@ -134,13 +176,13 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
     req.user = payload;
     req.tenantId = payload.tenantId;
-    req.hospitalId = payload.hospitalId;
-    req.branchId = payload.branchId;
+    req.hospitalId = trustedHospitalId;
+    req.branchId = trustedBranchId;
 
-    // Attach tenant-scoped Prisma client
-    req.prismaTenant = createTenantClient(payload.tenantId, prisma);
+    // Attach tenant- and hospital-scoped Prisma client
+    req.prismaTenant = createTenantClient(payload.tenantId, prisma, trustedHospitalId);
 
-    // Support dynamic branch switcher via x-branch-id header ("all" allowed for admins)
+    // Support dynamic branch switcher via x-branch-id header ("all" allowed for admins within their hospital)
     const requestedBranchId = (req.headers['x-branch-id'] as string)?.trim();
     if (requestedBranchId) {
       const isSystemAdmin =
@@ -157,8 +199,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
         }
         req.branchId = undefined;
       } else {
-        // Security check: Validate that the requested branch belongs to the user's tenant
-        // And verify user is allowed to act on this branch
+        // Security check: Validate that the requested branch belongs to the user's tenant & hospital
         const branch = await req.prismaTenant.branch.findFirst({
           where: { id: requestedBranchId, isActive: true },
           include: { hospital: true },
@@ -168,11 +209,15 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
           return next(AppError.forbidden(`Invalid branch ID or branch is inactive: "${requestedBranchId}"`));
         }
 
-        // Tenant isolation: a branch switch may never cross into another tenant,
-        // not even for Hospital Admins (each hospital's admin holds that role).
         if (branch.hospital.tenantId !== payload.tenantId) {
           return next(
             AppError.forbidden('Unauthorized branch access. Branch belongs to another organization.')
+          );
+        }
+
+        if (trustedHospitalId && branch.hospitalId !== trustedHospitalId) {
+          return next(
+            AppError.forbidden('Unauthorized branch access. Branch belongs to another hospital.')
           );
         }
 

@@ -49,10 +49,12 @@ function mapUser(u: any) {
 
 router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Request, res: Response) => {
   try {
-    const branchId = req.query.branchId as string | undefined;
+    const branchId = (req.query.branchId as string | undefined)?.trim();
+    const departmentId = (req.query.departmentId as string | undefined)?.trim();
     const users = await req.prismaTenant.user.findMany({
       where: {
-        ...(branchId ? { staffRecord: { branchId } } : {}),
+        ...(branchId && branchId !== 'all' ? { staffRecord: { branchId } } : {}),
+        ...(departmentId && departmentId !== 'all' ? { staffRecord: { departmentId } } : {}),
       },
       include: {
         roles: {
@@ -62,16 +64,29 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
         },
         staffRecord: {
           include: {
-            branch: { select: { id: true, name: true } },
+            branch: { select: { id: true, name: true, hospitalId: true } },
+          },
+        },
+        doctorRecord: {
+          include: {
+            branch: { select: { id: true, name: true, hospitalId: true } },
           },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    const scopedUsers = req.hospitalId
+      ? users.filter((u: any) => {
+          const userHospitalId =
+            u.staffRecord?.branch?.hospitalId || u.doctorRecord?.branch?.hospitalId;
+          return !userHospitalId || userHospitalId === req.hospitalId;
+        })
+      : users;
+
     res.json({
       success: true,
-      data: users.map(mapUser),
+      data: scopedUsers.map(mapUser),
     });
   } catch (error: any) {
     res.status(500).json({
@@ -110,10 +125,14 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
 
     if (body.branchId) {
       const branch = await req.prismaTenant.branch.findFirst({
-        where: { id: body.branchId, hospital: { tenantId: req.tenantId! } },
+        where: {
+          id: body.branchId,
+          ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
+          hospital: { tenantId: req.tenantId! },
+        },
       });
       if (!branch) {
-        throw AppError.badRequest('Invalid branchId for this organization');
+        throw AppError.forbidden('Invalid branchId for this hospital');
       }
     }
 
@@ -184,17 +203,32 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     const body = UpdateUserSchema.parse(req.body);
     const targetUser = await req.prismaTenant.user.findUnique({
       where: { id: req.params.id },
-      include: { roles: { include: { role: true } } },
+      include: {
+        roles: { include: { role: true } },
+        staffRecord: { include: { branch: { select: { hospitalId: true } } } },
+        doctorRecord: { include: { branch: { select: { hospitalId: true } } } },
+      },
     });
     if (!targetUser) {
       throw AppError.notFound('User not found');
+    }
+
+    const targetHospitalId =
+      targetUser.staffRecord?.branch?.hospitalId || targetUser.doctorRecord?.branch?.hospitalId;
+    if (req.hospitalId && targetHospitalId && targetHospitalId !== req.hospitalId) {
+      throw AppError.notFound('User not found');
+    }
+
+    const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat && targetUser.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
+      throw AppError.forbidden('Cannot modify platform administrator accounts');
     }
 
     if (body.isActive === false && req.params.id === req.user?.userId) {
       throw AppError.badRequest('You cannot deactivate your own active account');
     }
 
-    const isPlat = await isPlatformTenant(req.tenantId!);
+    let nextHasHospitalAdmin = targetUser.roles?.some((ur: any) => ur.role?.name === 'Hospital Admin');
     if (body.roleIds) {
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
@@ -206,9 +240,29 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
       if (!isPlat && roles.some((r: any) => PROTECTED_PLATFORM_ROLES.has(r.name))) {
         throw AppError.forbidden('Platform-level roles cannot be assigned in a hospital tenant');
       }
+      nextHasHospitalAdmin = roles.some((r: any) => r.name === 'Hospital Admin');
     }
 
+    const currentlyHasHospitalAdmin = targetUser.roles?.some(
+      (ur: any) => ur.role?.name === 'Hospital Admin'
+    );
+    const removingLastAdmin =
+      currentlyHasHospitalAdmin && (body.isActive === false || !nextHasHospitalAdmin);
+
     const updated = await prisma.$transaction(async (tx) => {
+      if (removingLastAdmin) {
+        const otherActiveAdmins = await tx.userRole.count({
+          where: {
+            userId: { not: req.params.id },
+            role: { tenantId: req.tenantId!, name: 'Hospital Admin' },
+            user: { isActive: true },
+          },
+        });
+        if (otherActiveAdmins === 0) {
+          throw AppError.conflict('Cannot deactivate or remove the last active Hospital Admin');
+        }
+      }
+
       await tx.user.update({
         where: { id: req.params.id },
         data: {
@@ -240,6 +294,10 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
       });
     });
 
+    if (body.isActive === false || body.roleIds !== undefined) {
+      await authService.revokeUserTokensPersistent(req.params.id);
+    }
+
     await prisma.auditLog
       .create({
         data: {
@@ -269,22 +327,60 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
       throw AppError.badRequest('You cannot deactivate your own active account');
     }
 
-    const existing = await req.prismaTenant.user.findUnique({ where: { id: req.params.id } });
+    const existing = await req.prismaTenant.user.findUnique({
+      where: { id: req.params.id },
+      include: {
+        roles: { include: { role: true } },
+        staffRecord: { include: { branch: { select: { hospitalId: true } } } },
+        doctorRecord: { include: { branch: { select: { hospitalId: true } } } },
+      },
+    });
     if (!existing) {
       throw AppError.notFound('User not found');
     }
 
-    const updated = await prisma.user.update({
-      where: { id: req.params.id },
-      data: { isActive },
-      include: {
-        roles: { include: { role: true } },
-        staffRecord: { include: { branch: { select: { id: true, name: true } } } },
-      },
+    const existingHospitalId =
+      existing.staffRecord?.branch?.hospitalId || existing.doctorRecord?.branch?.hospitalId;
+    if (req.hospitalId && existingHospitalId && existingHospitalId !== req.hospitalId) {
+      throw AppError.notFound('User not found');
+    }
+
+    const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat && existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
+      throw AppError.forbidden('Cannot modify platform administrator accounts');
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (!isActive && existing.roles?.some((ur: any) => ur.role?.name === 'Hospital Admin')) {
+        const otherActiveAdmins = await tx.userRole.count({
+          where: {
+            userId: { not: req.params.id },
+            role: { tenantId: req.tenantId!, name: 'Hospital Admin' },
+            user: { isActive: true },
+          },
+        });
+        if (otherActiveAdmins === 0) {
+          throw AppError.conflict('Cannot deactivate the last active Hospital Admin');
+        }
+      }
+
+      const u = await tx.user.update({
+        where: { id: req.params.id },
+        data: { isActive },
+        include: {
+          roles: { include: { role: true } },
+          staffRecord: { include: { branch: { select: { id: true, name: true } } } },
+        },
+      });
+
+      if (!isActive) {
+        await tx.session.deleteMany({ where: { userId: req.params.id } });
+      }
+      return u;
     });
 
     if (!isActive) {
-      await prisma.session.deleteMany({ where: { userId: req.params.id } });
+      await authService.revokeUserTokensPersistent(req.params.id);
     }
 
     await prisma.auditLog

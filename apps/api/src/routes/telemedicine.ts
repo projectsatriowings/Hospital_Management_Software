@@ -3,11 +3,39 @@ import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { authRateLimiter } from '../middleware/rateLimit';
+import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 
 const router = Router();
-router.use(authenticateToken);
-router.use(requireModule('scheduling'));
+const JOIN_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function validatePublicJoinSession(token: string) {
+  if (!token || token.length < 16) {
+    throw AppError.notFound('Consultation link not found');
+  }
+  const session = await prisma.telemedicineSession.findUnique({
+    where: { joinToken: token },
+    include: {
+      ...sessionInclude,
+      tenant: { select: { id: true, isActive: true, status: true } },
+    },
+  });
+  if (!session) {
+    throw AppError.notFound('Consultation link not found');
+  }
+  if (!session.tenant?.isActive || session.tenant?.status === 'SUSPENDED') {
+    throw AppError.forbidden('Organization account is inactive or suspended');
+  }
+  const enabled = await entitlementService.isModuleEnabled(session.tenantId, 'scheduling');
+  if (!enabled) {
+    throw AppError.moduleNotEnabled('scheduling');
+  }
+  if (Date.now() - new Date(session.createdAt).getTime() > JOIN_TOKEN_MAX_AGE_MS) {
+    throw AppError.badRequest('Consultation link has expired', 'TELEMEDICINE_TOKEN_EXPIRED');
+  }
+  return session;
+}
 
 // Video runs on free Jitsi Meet (no paid provider). Room names are unguessable
 // UUIDs. For production privacy, self-host Jitsi or swap the base URL via env.
@@ -76,17 +104,10 @@ function mapSession(s: any) {
 // ---------------------------------------------------------------------------
 
 // GET /api/v1/telemedicine/join/:token - Patient join page data
-router.get('/join/:token', async (req, res, next) => {
+router.get('/join/:token', authRateLimiter, async (req, res, next) => {
   try {
-    const session = await prisma.telemedicineSession.findUnique({
-      where: { joinToken: req.params.token },
-      include: sessionInclude,
-    });
-
-    if (!session) {
-      return next(AppError.notFound('Consultation link not found'));
-    }
-    if (session.status === 'CANCELLED') {
+    const session = await validatePublicJoinSession(req.params.token);
+    if (session.status === 'CANCELLED' || session.status === 'NO_SHOW') {
       return next(AppError.badRequest('This consultation was cancelled'));
     }
 
@@ -111,16 +132,10 @@ router.get('/join/:token', async (req, res, next) => {
 });
 
 // POST /api/v1/telemedicine/join/:token/consent - Patient records consent
-router.post('/join/:token/consent', async (req, res, next) => {
+router.post('/join/:token/consent', authRateLimiter, async (req, res, next) => {
   try {
-    const session = await prisma.telemedicineSession.findUnique({
-      where: { joinToken: req.params.token },
-    });
-
-    if (!session) {
-      return next(AppError.notFound('Consultation link not found'));
-    }
-    if (session.status === 'CANCELLED' || session.status === 'COMPLETED') {
+    const session = await validatePublicJoinSession(req.params.token);
+    if (session.status === 'CANCELLED' || session.status === 'COMPLETED' || session.status === 'NO_SHOW') {
       return next(AppError.badRequest('This consultation is no longer active'));
     }
 
@@ -140,14 +155,14 @@ router.post('/join/:token/consent', async (req, res, next) => {
 });
 
 // POST /api/v1/telemedicine/join/:token/joined - Patient entered the video room
-router.post('/join/:token/joined', async (req, res, next) => {
+router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
   try {
-    const session = await prisma.telemedicineSession.findUnique({
-      where: { joinToken: req.params.token },
-    });
-
-    if (!session) {
-      return next(AppError.notFound('Consultation link not found'));
+    const session = await validatePublicJoinSession(req.params.token);
+    if (session.status === 'CANCELLED' || session.status === 'COMPLETED' || session.status === 'NO_SHOW') {
+      return next(AppError.badRequest('This consultation is no longer active'));
+    }
+    if (!session.consentGiven) {
+      return next(AppError.badRequest('Consent must be recorded before joining the consultation'));
     }
 
     const updated = await prisma.telemedicineSession.update({
@@ -163,6 +178,9 @@ router.post('/join/:token/joined', async (req, res, next) => {
 
 // ---------------------------------------------------------------------------
 // Authenticated staff routes
+// ---------------------------------------------------------------------------
+router.use(authenticateToken);
+router.use(requireModule('scheduling'));
 // ---------------------------------------------------------------------------
 
 router.use(authenticateToken);

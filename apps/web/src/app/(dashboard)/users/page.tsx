@@ -45,6 +45,7 @@ export default function UsersPage() {
   const [activeTab, setActiveTab] = useState<'users' | 'roles'>('users');
   const [users, setUsers] = useState<any[]>([]);
   const [roles, setRoles] = useState<RoleDef[]>([]);
+  const [templates, setTemplates] = useState<Array<{ key: string; name: string; description: string; permissions: string[] }>>([]);
   const [permissions, setPermissions] = useState<PermissionDef[]>([]);
   const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
@@ -87,15 +88,17 @@ export default function UsersPage() {
     try {
       setLoading(true);
       setError(null);
-      const [usersRes, rolesRes, permsRes, branchesRes, capRes] = await Promise.all([
+      const [usersRes, rolesRes, permsRes, branchesRes, capRes, tplRes] = await Promise.all([
         userApi.getUsers(branchFilter),
         rolesApi.getRoles(),
         permissionsApi.getPermissions().catch(() => ({ data: [] })),
         branchesApi.getBranches().catch(() => ({ data: [] })),
         authApi.getCapabilities().catch(() => null),
+        rolesApi.getTemplates().catch(() => ({ data: [] })),
       ]);
       setUsers(Array.isArray(usersRes?.data) ? usersRes.data : []);
       setRoles(Array.isArray(rolesRes?.data) ? rolesRes.data : []);
+      setTemplates(Array.isArray(tplRes?.data) ? tplRes.data : []);
       setPermissions(Array.isArray(permsRes?.data) ? permsRes.data : []);
       setBranches(Array.isArray(branchesRes?.data) ? branchesRes.data : []);
       if (Array.isArray(capRes?.data?.enabledModules)) {
@@ -208,6 +211,28 @@ export default function UsersPage() {
     setRoleModalOpen(true);
   };
 
+  const openCloneRole = (role: RoleDef) => {
+    setEditingRole(null);
+    setRoleForm({
+      name: `${role.name} Copy`,
+      description: role.description || '',
+      permissionIds: (role.permissions || []).map((p) => p.id),
+    });
+    setRoleModalError(null);
+    setRoleModalOpen(true);
+  };
+
+  const handleApplyTemplate = async (templateKey: string) => {
+    if (!templateKey) return;
+    try {
+      setError(null);
+      await rolesApi.createFromTemplate(templateKey);
+      await loadData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to create role from template');
+    }
+  };
+
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
     setRoleModalError(null);
@@ -273,14 +298,37 @@ export default function UsersPage() {
               Add User
             </Button>
           ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
-              onClick={openCreateRole}
-            >
-              Create Role
-            </Button>
+            <div className="flex items-center gap-2">
+              {templates.length > 0 && (
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    e.target.value = '';
+                    handleApplyTemplate(val);
+                  }}
+                  aria-label="Create role from template"
+                  className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+                >
+                  <option value="" disabled>
+                    + From Role Template...
+                  </option>
+                  {templates.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.name} ({t.permissions.length} perms)
+                    </option>
+                  ))}
+                </select>
+              )}
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+                onClick={openCreateRole}
+              >
+                Create Role
+              </Button>
+            </div>
           )}
         </div>
       </div>
@@ -476,6 +524,13 @@ export default function UsersPage() {
                 </div>
               </div>
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openCloneRole(role)}
+                >
+                  Clone
+                </Button>
                 <Button
                   variant="outline"
                   size="sm"

@@ -139,9 +139,12 @@ export const NAV_SECTIONS: NavSectionDef[] = [
     title: 'Clinical Services',
     items: [
       { id: 'patients', label: 'Patients', route: '/patients', icon: 'Users', moduleId: 'patients', permissions: ['patients.read', 'patients.create'] },
+      { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Telemedicine', route: '/telemedicine', icon: 'Video', moduleId: 'scheduling', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update'] },
+      { id: 'dialysis', label: 'Dialysis Unit', route: '/dialysis', icon: 'Droplets', moduleId: 'opd', permissions: ['dialysis.read', 'opd.consultation.read'] },
+      { id: 'physiotherapy', label: 'Physiotherapy', route: '/physiotherapy', icon: 'Activity', moduleId: 'opd', permissions: ['physiotherapy.read', 'opd.consultation.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
     ],
   },
@@ -153,6 +156,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'] },
       { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
       { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create', 'ipd.admissions.read'] },
+      { id: 'icu', label: 'Intensive Care (ICU)', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
       { id: 'ot', label: 'Operating Theatre (OT)', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },
     ],
   },
@@ -195,6 +199,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
     title: 'Workforce & Administration',
     items: [
       { id: 'hr', label: 'Employee Master', route: '/hr/employees', icon: 'UserCheck', moduleId: 'hr', permissions: ['hr.employees.manage', 'hr.roster.manage'] },
+      { id: 'approvals', label: 'Approvals Inbox', route: '/approvals', icon: 'FileCheck', moduleId: 'foundation', permissions: ['approvals.view', 'approvals.decide', 'settings.update'] },
       { id: 'finance', label: 'General Ledger', route: '/finance/ledger', icon: 'BookOpen', moduleId: 'finance', permissions: ['finance.ledger.view', 'finance.journals.post'] },
       { id: 'crm', label: 'Patient CRM & Feedback', route: '/crm/feedback', icon: 'MessageSquare', moduleId: 'crm', permissions: ['crm.feedback.view'] },
       { id: 'analytics', label: 'Analytics & MIS', route: '/analytics', icon: 'BarChart3', moduleId: 'analytics', permissions: ['analytics.view'] },
@@ -234,8 +239,7 @@ function userHasAnyPermission(
     userPermissions.includes('*') ||
     userPermissions.includes('superadmin') ||
     Boolean(roles?.includes('System Administrator')) ||
-    Boolean(roles?.includes('Super Admin')) ||
-    Boolean(roles?.includes('Hospital Admin'));
+    Boolean(roles?.includes('Super Admin'));
 
   if (isSuper) return true;
   if (required.length === 0) return true;
@@ -948,6 +952,26 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="px-2 py-1 text-[10px] font-semibold text-text-muted uppercase tracking-wider">
                     Hospital Branches
                   </div>
+                  {(currentUser?.roles?.includes('Hospital Admin') ||
+                    currentUser?.roles?.includes('System Administrator') ||
+                    currentUser?.roles?.includes('Super Admin')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+                        setIsHospitalMenuOpen(false);
+                        localStorage.setItem('hms_selected_branch', 'All Branches');
+                        localStorage.setItem('hms_selected_branch_id', 'all');
+                        window.location.reload();
+                      }}
+                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                    >
+                      <span className="truncate text-[11px] font-medium">All Branches</span>
+                      {selectedBranch.id === 'all' && (
+                        <Check className="w-3 h-3 text-brand" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
                   {allowedBranches.map((branch) => (
                     <button
                       key={branch.id}
@@ -1308,7 +1332,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="overflow-hidden">
                   <div className="text-xs font-semibold text-text truncate">{displayName}</div>
                   <div className="text-[10px] text-text-muted truncate">
-                    {displayRole} • Main Campus
+                    {displayRole} • {selectedBranch.displayName || 'All Branches'}
                   </div>
                 </div>
               )}

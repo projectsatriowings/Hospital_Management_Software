@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
   Users,
@@ -48,7 +48,9 @@ export default function DashboardPage() {
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   // Filters
-  const [datePreset, setDatePreset] = useState<'today' | '7d' | '30d'>('today');
+  const [datePreset, setDatePreset] = useState<'today' | '7d' | '30d' | 'custom'>('today');
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
   const [branchId, setBranchId] = useState<string>('all');
   const [departmentId, setDepartmentId] = useState<string>('all');
   const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
@@ -56,6 +58,7 @@ export default function DashboardPage() {
 
   // Live DB-backed payload
   const [data, setData] = useState<any>(null);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -69,10 +72,15 @@ export default function DashboardPage() {
 
   const loadData = useCallback(
     async (isManual = false) => {
+      const seq = ++requestSeqRef.current;
       if (isManual) setRefreshing(true);
       setError(null);
       try {
-        const { from, to } = getRangeBounds(datePreset);
+        const bounds =
+          datePreset === 'custom' && customFrom && customTo
+            ? { from: new Date(customFrom).toISOString(), to: new Date(`${customTo}T23:59:59.999Z`).toISOString() }
+            : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
+        const { from, to } = bounds;
         const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
           analyticsApi.getDashboard({ from, to, branchId, departmentId }),
           authApi.getCapabilities().catch(() => null),
@@ -82,6 +90,8 @@ export default function DashboardPage() {
             .getDepartments({ branchId: branchId !== 'all' ? branchId : undefined })
             .catch(() => ({ data: [] })),
         ]);
+
+        if (seq !== requestSeqRef.current) return;
 
         if (capRes?.data) {
           if (capRes.data.editionName) setEditionName(capRes.data.editionName);
@@ -119,7 +129,7 @@ export default function DashboardPage() {
         setRefreshing(false);
       }
     },
-    [datePreset, branchId, departmentId]
+    [datePreset, customFrom, customTo, branchId, departmentId]
   );
 
   useEffect(() => {
@@ -151,6 +161,8 @@ export default function DashboardPage() {
   const io = data?.inventoryOverview;
   const hro = data?.hrOverview;
   const pendingActions = data?.pendingActions || [];
+  const departmentComparison: any[] = data?.departmentComparison || [];
+  const warnings: string[] = data?.warnings || [];
   const hourlyDistribution: number[] = data?.hourlyDistribution || [];
   const recentAudit: any[] = data?.recentAudit || [];
 
@@ -189,14 +201,34 @@ export default function DashboardPage() {
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={datePreset}
-            onChange={(e) => setDatePreset(e.target.value as 'today' | '7d' | '30d')}
+            onChange={(e) => setDatePreset(e.target.value as 'today' | '7d' | '30d' | 'custom')}
             aria-label="Date range filter"
             className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
           >
             <option value="today">Today</option>
             <option value="7d">Last 7 Days</option>
             <option value="30d">Last 30 Days</option>
+            <option value="custom">Custom Range</option>
           </select>
+
+          {datePreset === 'custom' && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+                aria-label="Custom start date"
+                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+              />
+              <input
+                type="date"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+                aria-label="Custom end date"
+                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+              />
+            </div>
+          )}
 
           <select
             value={branchId}
@@ -257,6 +289,20 @@ export default function DashboardPage() {
       </div>
 
       {error && <ErrorState title="Dashboard data unavailable" message={error} onRetry={() => loadData(true)} />}
+
+      {warnings.length > 0 && (
+        <div className="rounded-xl border border-warning-border bg-warning-bg px-4 py-3 flex items-center justify-between gap-3 text-xs text-warning-text">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Partial data warning: some dashboard metrics could not be loaded ({warnings.join(', ')}).
+            </span>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => loadData(true)}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       <QuickActions />
 
@@ -331,7 +377,11 @@ export default function DashboardPage() {
                 <MiniMetric label="OPD Encounters" value={co.opdIntake} sub={`${data?.onTimePercent ?? 0}% on time`} />
               )}
               {hasModule('ipd') && co?.activeAdmissions !== null && (
-                <MiniMetric label="Inpatient Census" value={co.activeAdmissions} sub={`${co.bedOccupancy ?? 0}% bed occ.`} />
+                <MiniMetric
+                  label="Inpatient Census"
+                  value={co.activeAdmissions}
+                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} beds (${co.bedOccupancy ?? 0}%)`}
+                />
               )}
               {hasModule('emergency') && co?.erVisits !== null && (
                 <MiniMetric label="Emergency Visits" value={co.erVisits} sub="ER intake" />
@@ -459,6 +509,55 @@ export default function DashboardPage() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Department Performance Comparison */}
+      {departmentComparison.length > 0 && (
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border flex items-center justify-between">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
+              <Layers className="w-4 h-4 text-brand" />
+              Department Performance Comparison
+            </h2>
+            <span className="text-[11px] text-text-muted">{departmentComparison.length} active departments</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-text-muted">
+              <thead className="bg-surface-subtle border-b border-border uppercase font-semibold">
+                <tr>
+                  <th className="px-4 py-2.5">Department</th>
+                  <th className="px-4 py-2.5">Type</th>
+                  <th className="px-4 py-2.5">Encounters</th>
+                  <th className="px-4 py-2.5">Waiting / Pending</th>
+                  <th className="px-4 py-2.5">Completed</th>
+                  <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5 text-right">Drill Down</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {departmentComparison.map((dept) => (
+                  <tr key={dept.departmentId} className="hover:bg-surface-subtle/50">
+                    <td className="px-4 py-2.5 font-semibold text-text">
+                      {dept.departmentName} <span className="font-mono text-[11px] text-text-muted">({dept.code})</span>
+                    </td>
+                    <td className="px-4 py-2.5">{dept.type}</td>
+                    <td className="px-4 py-2.5 font-mono text-text">{dept.workload}</td>
+                    <td className="px-4 py-2.5 font-mono text-text">{dept.pendingTasks}</td>
+                    <td className="px-4 py-2.5 font-mono text-text">{dept.completedTasks}</td>
+                    <td className="px-4 py-2.5">
+                      <Badge variant="stable" size="sm">{dept.status}</Badge>
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <Link href={dept.drilldownHref} className="text-brand hover:underline font-medium">
+                        Open
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

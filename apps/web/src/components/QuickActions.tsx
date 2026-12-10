@@ -66,7 +66,7 @@ const ACTIONS: QuickAction[] = [
     description: 'Pick the next patient from queue',
     href: '/queue',
     icon: <Stethoscope className="w-6 h-6" />,
-    moduleId: 'scheduling',
+    moduleId: 'opd',
     permissions: ['opd.consultation.create', 'opd.consultation.read'],
   },
   {
@@ -190,7 +190,6 @@ export default function QuickActions() {
   const isSuperAdmin =
     roles.includes('System Administrator') ||
     roles.includes('Super Admin') ||
-    roles.includes('Hospital Admin') ||
     permissions.includes('*');
 
   const visible = ACTIONS.filter((a) => {
