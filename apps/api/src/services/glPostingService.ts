@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { roundMoney } from '../utils/money';
 
 export type GlEventType =
@@ -97,7 +98,7 @@ export async function tryAutoPostJournal(
   }
 
   const count = await tx.journal.count({ where: { tenantId: input.tenantId } });
-  const journalNumber = `JRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(count + 1).padStart(4, '0')}-${Math.floor(Math.random() * 900 + 100)}`;
+  const journalNumber = `JRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(count + 1).padStart(4, '0')}-${crypto.randomInt(100, 1000)}`;
 
   const journal = await tx.journal.create({
     data: {

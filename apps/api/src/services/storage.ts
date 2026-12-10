@@ -278,6 +278,10 @@ export class S3StorageProvider implements IFileStorageService {
   getFile(_key: string): { buffer: Buffer; meta: FileMetadata } | null {
     return null;
   }
+
+  isSimulator(): boolean {
+    return false;
+  }
 }
 
 class StorageManager {
