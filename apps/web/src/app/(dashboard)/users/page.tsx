@@ -290,22 +290,20 @@ export default function UsersPage() {
         <button
           type="button"
           onClick={() => setActiveTab('users')}
-          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors ${
-            activeTab === 'users'
-              ? 'border-brand text-brand'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors ${activeTab === 'users'
+            ? 'border-brand text-brand'
+            : 'border-transparent text-text-muted hover:text-text'
+            }`}
         >
           Hospital Users ({users.length})
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('roles')}
-          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors ${
-            activeTab === 'roles'
-              ? 'border-brand text-brand'
-              : 'border-transparent text-text-muted hover:text-text'
-          }`}
+          className={`px-4 py-2 text-xs font-semibold border-b-2 transition-colors ${activeTab === 'roles'
+            ? 'border-brand text-brand'
+            : 'border-transparent text-text-muted hover:text-text'
+            }`}
         >
           Roles &amp; Permissions ({roles.length})
         </button>
@@ -418,11 +416,11 @@ export default function UsersPage() {
                       <td className="px-6 py-3.5 text-text-muted font-mono text-[11px]">
                         {user.lastLoginAt
                           ? new Date(user.lastLoginAt).toLocaleDateString([], {
-                              month: 'short',
-                              day: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
                           : 'Never'}
                       </td>
                       <td className="px-6 py-3.5 text-right space-x-3">

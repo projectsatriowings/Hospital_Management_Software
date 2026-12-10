@@ -33,38 +33,38 @@ router.get(
   '/',
   requireAnyPermission(['roles.create', 'roles.update', 'roles.assign', 'permissions.read']),
   async (req, res, next) => {
-  try {
-    const category = req.query.category as string | undefined;
+    try {
+      const category = req.query.category as string | undefined;
 
-    const permissions = await prisma.permission.findMany({
-      where: { ...(category ? { category } : {}) },
-      include: { _count: { select: { roles: true } } },
-      orderBy: [{ category: 'asc' }, { action: 'asc' }],
-    });
+      const permissions = await prisma.permission.findMany({
+        where: { ...(category ? { category } : {}) },
+        include: { _count: { select: { roles: true } } },
+        orderBy: [{ category: 'asc' }, { action: 'asc' }],
+      });
 
-    res.json({ success: true, data: permissions.map(mapPermission) });
-  } catch (err) {
-    next(err);
-  }
-});
+      res.json({ success: true, data: permissions.map(mapPermission) });
+    } catch (err) {
+      next(err);
+    }
+  });
 
 // GET /api/v1/permissions/categories - Distinct categories in the catalog
 router.get(
   '/categories',
   requireAnyPermission(['roles.create', 'roles.update', 'roles.assign', 'permissions.read']),
   async (req, res, next) => {
-  try {
-    const rows = await prisma.permission.findMany({
-      select: { category: true },
-      distinct: ['category'],
-      orderBy: { category: 'asc' },
-    });
+    try {
+      const rows = await prisma.permission.findMany({
+        select: { category: true },
+        distinct: ['category'],
+        orderBy: { category: 'asc' },
+      });
 
-    res.json({ success: true, data: rows.map((r) => r.category) });
-  } catch (err) {
-    next(err);
-  }
-});
+      res.json({ success: true, data: rows.map((r) => r.category) });
+    } catch (err) {
+      next(err);
+    }
+  });
 
 // POST /api/v1/permissions (Platform Admin only — global catalog)
 router.post('/', requirePlatformTenant, requirePermission('permissions.create'), async (req, res, next) => {

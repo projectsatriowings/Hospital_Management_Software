@@ -64,7 +64,7 @@ export default function DashboardPage() {
         const parsedModules = JSON.parse(rawModules);
         if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
       }
-    } catch {}
+    } catch { }
   }, []);
 
   const loadData = useCallback(

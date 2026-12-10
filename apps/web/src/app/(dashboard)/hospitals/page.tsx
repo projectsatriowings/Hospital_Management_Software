@@ -277,9 +277,8 @@ export default function HospitalsPage() {
                 <div
                   key={b.id}
                   onClick={() => setSelectedBranchId(b.id)}
-                  className={`p-4 flex items-center justify-between cursor-pointer hover:bg-surface-subtle/50 ${
-                    selectedBranchId === b.id ? 'bg-surface-subtle/70' : ''
-                  }`}
+                  className={`p-4 flex items-center justify-between cursor-pointer hover:bg-surface-subtle/50 ${selectedBranchId === b.id ? 'bg-surface-subtle/70' : ''
+                    }`}
                 >
                   <div>
                     <div className="text-xs font-semibold text-text">

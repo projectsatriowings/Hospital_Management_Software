@@ -255,8 +255,8 @@ export default function PlatformOverviewPage() {
                         c.status === 'ACTIVE'
                           ? 'stable'
                           : c.status === 'SUSPENDED'
-                          ? 'critical'
-                          : 'neutral'
+                            ? 'critical'
+                            : 'neutral'
                       }
                       size="sm"
                     >
