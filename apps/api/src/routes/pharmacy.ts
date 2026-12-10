@@ -641,7 +641,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
       }
 
       return { dispensing, itemsProcessed, totalAmount, charge, patientId, paymentRecord };
-    });
+    }, { timeout: 20000 });
 
     const receiptNumber =
       result.paymentRecord?.receiptNumber ||

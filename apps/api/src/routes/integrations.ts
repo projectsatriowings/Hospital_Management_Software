@@ -342,11 +342,17 @@ router.get('/fhir/r4/DiagnosticReport/:sampleId', requirePermission('integration
       },
     });
     if (!sample) throw AppError.notFound('Lab sample not found');
+    if (sample.status !== 'VERIFIED') {
+      throw AppError.forbidden(
+        'Only verified laboratory reports can be exported via FHIR DiagnosticReport',
+        'REPORT_NOT_VERIFIED'
+      );
+    }
 
     const report = {
       resourceType: 'DiagnosticReport',
       id: sample.id,
-      status: sample.status === 'VERIFIED' ? 'final' : 'preliminary',
+      status: 'final',
       code: { text: sample.orderItem?.testName || 'Laboratory Panel' },
       subject: {
         reference: `Patient/${sample.patient.id}`,
