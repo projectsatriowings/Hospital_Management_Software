@@ -60,7 +60,7 @@ export default function HumanResourcesDashboard() {
 
   const [credentialForm, setCredentialForm] = useState({
     employeeId: '',
-    credentialType: 'STATE_MEDICAL_LICENSE',
+    credentialType: 'LICENSE',
     credentialNumber: '',
     issuingAuthority: 'National Medical Commission',
     validFrom: new Date().toISOString().split('T')[0],
@@ -135,7 +135,10 @@ export default function HumanResourcesDashboard() {
       return;
     }
     try {
-      await hrApi.createEmployee(employeeForm);
+      await hrApi.createEmployee({
+        ...employeeForm,
+        joiningDate: employeeForm.dateOfJoining,
+      });
       setIsAddEmployeeOpen(false);
       setEmployeeForm({
         firstName: '',
@@ -148,7 +151,7 @@ export default function HumanResourcesDashboard() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error creating employee profile');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error creating employee profile');
     }
   };
 
@@ -162,15 +165,15 @@ export default function HumanResourcesDashboard() {
     try {
       await hrApi.addCredential(credentialForm.employeeId, {
         credentialType: credentialForm.credentialType,
-        credentialNumber: credentialForm.credentialNumber,
-        issuingAuthority: credentialForm.issuingAuthority,
-        validFrom: credentialForm.validFrom,
-        validTo: credentialForm.validTo,
+        registrationNumber: credentialForm.credentialNumber,
+        authority: credentialForm.issuingAuthority,
+        issueDate: credentialForm.validFrom,
+        expiryDate: credentialForm.validTo,
       });
       setIsAddCredentialOpen(false);
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error recording credential');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error recording credential');
     }
   };
 
@@ -187,14 +190,14 @@ export default function HumanResourcesDashboard() {
       await hrApi.logAttendance({
         employeeId: attendanceForm.employeeId,
         date: attendanceForm.date,
-        checkInTime: checkInDateTime,
-        checkOutTime: checkOutDateTime,
+        checkIn: checkInDateTime,
+        checkOut: checkOutDateTime,
         status: attendanceForm.status,
       });
       setIsLogAttendanceOpen(false);
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error logging biometric attendance');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error logging biometric attendance');
     }
   };
 
@@ -210,7 +213,7 @@ export default function HumanResourcesDashboard() {
       setIsRequestLeaveOpen(false);
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error submitting leave request');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error submitting leave request');
     }
   };
 
@@ -220,7 +223,7 @@ export default function HumanResourcesDashboard() {
       await hrApi.reviewLeave(id, { status, reviewNotes: `Reviewed and ${status.toLowerCase()} by HR Desk` });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error updating leave status');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error updating leave status');
     }
   };
 
@@ -232,7 +235,7 @@ export default function HumanResourcesDashboard() {
       setIsRunPayrollOpen(false);
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error processing payroll cycle');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error processing payroll cycle');
     }
   };
 
@@ -558,16 +561,16 @@ export default function HumanResourcesDashboard() {
                   filteredCredentials.map((cred) => (
                     <tr key={cred.id} className="hover:bg-surface-subtle/80">
                       <td className="px-6 py-4 font-medium text-text">
-                        {cred.employee?.user?.firstName} {cred.employee?.user?.lastName}
+                        {cred.employeeName || `${cred.employee?.user?.firstName || ''} ${cred.employee?.user?.lastName || ''}`.trim() || '—'}
                         <span className="block text-xs font-normal text-text-muted font-mono">
-                          {cred.employee?.employeeCode}
+                          {cred.employeeCode || cred.employee?.employeeCode}
                         </span>
                       </td>
                       <td className="px-6 py-4 font-semibold text-text">{cred.credentialType}</td>
-                      <td className="px-6 py-4 font-mono text-text">{cred.credentialNumber}</td>
-                      <td className="px-6 py-4">{cred.issuingAuthority}</td>
+                      <td className="px-6 py-4 font-mono text-text">{cred.registrationNumber || cred.credentialNumber || '—'}</td>
+                      <td className="px-6 py-4">{cred.authority || cred.issuingAuthority || '—'}</td>
                       <td className="px-6 py-4 font-medium">
-                        {new Date(cred.validTo).toLocaleDateString()}
+                        {cred.expiryDate || cred.validTo ? new Date(cred.expiryDate || cred.validTo).toLocaleDateString() : '—'}
                         {cred.daysUntilExpiry !== undefined && (
                           <span className="block text-xs text-text-muted font-normal">
                             {cred.daysUntilExpiry > 0 ? `${cred.daysUntilExpiry} days left` : 'Expired'}
@@ -643,10 +646,10 @@ export default function HumanResourcesDashboard() {
                       </td>
                       <td className="px-6 py-4">{new Date(att.date).toLocaleDateString()}</td>
                       <td className="px-6 py-4 font-mono text-stable-text">
-                        {att.checkInTime ? new Date(att.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                        {att.checkIn || att.checkInTime ? new Date(att.checkIn || att.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
                       </td>
                       <td className="px-6 py-4 font-mono text-text">
-                        {att.checkOutTime ? new Date(att.checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active'}
+                        {att.checkOut || att.checkOutTime ? new Date(att.checkOut || att.checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ att.status ==='PRESENT' ? 'bg-stable-bg text-stable-text' :
@@ -862,10 +865,10 @@ export default function HumanResourcesDashboard() {
                           {slip.employee?.employeeCode}
                         </span>
                       </td>
-                      <td className="px-6 py-4 font-mono">₹{Number(slip.basicSalary).toLocaleString()}</td>
-                      <td className="px-6 py-4 font-mono text-stable">+${Number(slip.allowances).toLocaleString()}</td>
-                      <td className="px-6 py-4 font-mono text-critical">-${Number(slip.deductions).toLocaleString()}</td>
-                      <td className="px-6 py-4 font-mono font-bold text-text">₹{Number(slip.netSalary).toLocaleString()}</td>
+                      <td className="px-6 py-4 font-mono">₹{Number(slip.basicPay ?? slip.basicSalary ?? 0).toLocaleString()}</td>
+                      <td className="px-6 py-4 font-mono text-stable">+₹{Number(slip.totalAllowances ?? slip.allowances ?? 0).toLocaleString()}</td>
+                      <td className="px-6 py-4 font-mono text-critical">-₹{Number(slip.totalDeductions ?? slip.deductions ?? 0).toLocaleString()}</td>
+                      <td className="px-6 py-4 font-mono font-bold text-text">₹{Number(slip.netPay ?? slip.netSalary ?? 0).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -998,11 +1001,11 @@ export default function HumanResourcesDashboard() {
                   onChange={(e) => setCredentialForm({ ...credentialForm, credentialType: e.target.value })}
                   className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
                 >
-                  <option value="STATE_MEDICAL_LICENSE">State Medical License (MD/MBBS)</option>
-                  <option value="NURSING_BOARD_REG">Nursing Board Registration (RN)</option>
-                  <option value="DEA_REGISTRATION">DEA Controlled Substances Reg</option>
+                  <option value="LICENSE">State Medical License (MD/MBBS)</option>
+                  <option value="REGISTRATION">Nursing Board Registration (RN)</option>
+                  <option value="DEGREE">Academic / Clinical Degree</option>
                   <option value="BOARD_CERTIFICATION">Specialty Board Certification</option>
-                  <option value="ACLS_CERTIFICATE">ACLS / BLS Certificate</option>
+                  <option value="BLS_ACLS">ACLS / BLS Certificate</option>
                 </Select>
               </div>
 
@@ -1195,7 +1198,8 @@ export default function HumanResourcesDashboard() {
                   <option value="CASUAL">Casual Leave</option>
                   <option value="SICK">Medical / Sick Leave</option>
                   <option value="EARNED">Earned / Privilege Leave</option>
-                  <option value="UNPAID">Loss of Pay (Unpaid)</option>
+                  <option value="MATERNITY">Maternity Leave</option>
+                  <option value="COMPENSATORY">Compensatory Off</option>
                 </Select>
               </div>
 

@@ -81,7 +81,7 @@ export const REPORT_FIELD_REGISTRY: Record<ReportCategory, FieldDefinition[]> = 
     { key: 'joiningDate', label: 'Joining Date', type: 'date' },
   ],
   ASSETS: [
-    { key: 'assetTag', label: 'Asset Tag', type: 'string' },
+    { key: 'assetCode', label: 'Asset Code', type: 'string' },
     { key: 'name', label: 'Asset Name', type: 'string' },
     { key: 'category', label: 'Category', type: 'string' },
     { key: 'status', label: 'Status', type: 'string' },
@@ -242,7 +242,7 @@ export async function executeCustomReport(
     case 'ASSETS': {
       const w = { ...whereBase };
       [rows, totalCount] = await Promise.all([
-        prismaTenant.asset.findMany({ where: w, select, orderBy: orderBy || { assetTag: 'asc' }, take: limit, skip }),
+        prismaTenant.asset.findMany({ where: w, select, orderBy: orderBy || { assetCode: 'asc' }, take: limit, skip }),
         prismaTenant.asset.count({ where: w }),
       ]);
       break;

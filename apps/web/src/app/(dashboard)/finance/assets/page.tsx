@@ -41,7 +41,7 @@ export default function BiomedicalAssetsDashboard() {
   const [assetForm, setAssetForm] = useState({
     assetCode: '',
     name: '',
-    category: 'BIOMEDICAL',
+    category: 'BIOMEDICAL_LIFE_SUPPORT',
     model: '',
     serialNumber: '',
     department: 'Intensive Care Unit (ICU)',
@@ -76,7 +76,7 @@ export default function BiomedicalAssetsDashboard() {
       setTasks(tasksRes.data || []);
     } catch (err: any) {
       console.error('Failed to load asset data:', err);
-      setError(err?.response?.data?.error?.message || 'Failed to load Biomedical Engineering assets.');
+      setError(err?.message || err?.response?.data?.error?.message || 'Failed to load Biomedical Engineering assets.');
     } finally {
       setLoading(false);
     }
@@ -91,14 +91,17 @@ export default function BiomedicalAssetsDashboard() {
     e.preventDefault();
     try {
       await assetsApi.createAsset({
-        ...assetForm,
+        name: assetForm.name,
+        category: assetForm.category,
+        assetCode: assetForm.assetCode || undefined,
+        purchaseDate: assetForm.purchaseDate,
         purchaseCost: parseFloat(assetForm.purchaseCost) || 0,
       });
       setIsRegisterAssetOpen(false);
       setAssetForm({
         assetCode: '',
         name: '',
-        category: 'BIOMEDICAL',
+        category: 'BIOMEDICAL_LIFE_SUPPORT',
         model: '',
         serialNumber: '',
         department: 'Intensive Care Unit (ICU)',
@@ -108,7 +111,7 @@ export default function BiomedicalAssetsDashboard() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error registering biomedical asset');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error registering biomedical asset');
     }
   };
 
@@ -120,7 +123,11 @@ export default function BiomedicalAssetsDashboard() {
       return;
     }
     try {
-      await assetsApi.reportBreakdown(breakdownForm);
+      await assetsApi.reportBreakdown({
+        assetId: breakdownForm.assetId,
+        description: breakdownForm.breakdownReason,
+        priority: breakdownForm.priority,
+      });
       setIsReportBreakdownOpen(false);
       setBreakdownForm({
         assetId: '',
@@ -129,7 +136,7 @@ export default function BiomedicalAssetsDashboard() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error logging equipment breakdown');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error logging equipment breakdown');
     }
   };
 
@@ -138,12 +145,15 @@ export default function BiomedicalAssetsDashboard() {
     e.preventDefault();
     if (!selectedTask) return;
     try {
-      await assetsApi.completeMaintenanceTask(selectedTask.id, completeForm);
+      await assetsApi.completeMaintenanceTask(selectedTask.id, {
+        resolutionNotes: completeForm.completionNotes,
+        calibrationPassed: completeForm.calibrationPassed,
+      });
       setIsCompleteTaskOpen(false);
       setSelectedTask(null);
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error completing maintenance work order');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error completing maintenance work order');
     }
   };
 
@@ -195,7 +205,7 @@ export default function BiomedicalAssetsDashboard() {
           </button>
           <button
             onClick={() => setIsRegisterAssetOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-surface rounded-lg hover:bg-surface-raised shadow-sm"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow-sm"
           >
             <Plus className="w-4 h-4" />
             Register Device
@@ -312,7 +322,7 @@ export default function BiomedicalAssetsDashboard() {
               <span className="text-xs font-semibold text-text-muted uppercase">Status:</span>
               <button
                 onClick={() => setStatusFilter('ALL')}
-                className={`px-3 py-1 text-xs rounded-lg font-medium ${statusFilter ==='ALL' ? 'bg-surface text-brand-foreground' : 'bg-surface-subtle text-text'}`}
+                className={`px-3 py-1 text-xs rounded-lg font-medium ${statusFilter ==='ALL' ? 'bg-brand text-brand-foreground' : 'bg-surface-subtle text-text'}`}
               >
                 All
               </button>
@@ -444,7 +454,7 @@ export default function BiomedicalAssetsDashboard() {
                         <div className="text-xs text-text-muted">{task.asset?.name}</div>
                       </td>
                       <td className="px-6 py-4">
-                        <div className="font-semibold text-text">{task.taskType}</div>
+                        <div className="font-semibold text-text">{task.taskType || 'CORRECTIVE'}</div>
                         <div className="text-xs text-text-muted max-w-xs">{task.description}</div>
                       </td>
                       <td className="px-6 py-4">
@@ -456,7 +466,7 @@ export default function BiomedicalAssetsDashboard() {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-mono text-xs">
-                        {new Date(task.scheduledDate).toLocaleDateString()}
+                        {task.scheduledDate || task.createdAt ? new Date(task.scheduledDate || task.createdAt).toLocaleDateString() : '—'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${ task.status ==='COMPLETED' ? 'bg-stable-bg text-stable-text' :
@@ -473,7 +483,7 @@ export default function BiomedicalAssetsDashboard() {
                               setSelectedTask(task);
                               setIsCompleteTaskOpen(true);
                             }}
-                            className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg shadow-sm"
+                            className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow-sm"
                           >
                             Resolve & Certify
                           </button>
@@ -490,7 +500,7 @@ export default function BiomedicalAssetsDashboard() {
 
       {/* MODAL 1: REGISTER ASSET */}
       {isRegisterAssetOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4" role="dialog" aria-modal="true" aria-label="Register Biomedical Equipment">
           <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
             <h2 className="text-lg font-bold text-text">Register Biomedical Equipment</h2>
             <form onSubmit={handleRegisterAsset} className="space-y-3">
@@ -513,10 +523,12 @@ export default function BiomedicalAssetsDashboard() {
                     onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })}
                     className="w-full px-3 py-1.5 text-sm border rounded-lg"
                   >
-                    <option value="BIOMEDICAL">BIOMEDICAL</option>
-                    <option value="DIAGNOSTIC">DIAGNOSTIC</option>
-                    <option value="SURGICAL">SURGICAL</option>
-                    <option value="FACILITY">FACILITY</option>
+                    <option value="BIOMEDICAL_LIFE_SUPPORT">BIOMEDICAL LIFE SUPPORT</option>
+                    <option value="DIAGNOSTIC_IMAGING">DIAGNOSTIC IMAGING</option>
+                    <option value="SURGICAL_PERIOPERATIVE">SURGICAL PERIOPERATIVE</option>
+                    <option value="LABORATORY_ANALYZER">LABORATORY ANALYZER</option>
+                    <option value="FACILITY_INFRASTRUCTURE">FACILITY INFRASTRUCTURE</option>
+                    <option value="IT_HARDWARE">IT HARDWARE</option>
                   </Select>
                 </div>
               </div>
@@ -585,7 +597,7 @@ export default function BiomedicalAssetsDashboard() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg shadow"
+                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow"
                 >
                   Save Asset
                 </button>

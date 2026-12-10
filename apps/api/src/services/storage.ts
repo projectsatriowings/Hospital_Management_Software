@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -210,15 +212,81 @@ export class LocalStorageSimulator implements IFileStorageService {
   }
 }
 
+export class S3StorageProvider implements IFileStorageService {
+  private client: S3Client;
+  private bucket: string;
+
+  constructor(bucket: string) {
+    this.bucket = bucket;
+    this.client = new S3Client({
+      region: process.env.AWS_REGION || 'ap-south-1',
+      ...(process.env.S3_ENDPOINT ? { endpoint: process.env.S3_ENDPOINT, forcePathStyle: true } : {}),
+    });
+  }
+
+  private assertSafeKey(key: string) {
+    if (!key || key.includes('\0') || key.includes('\\') || key.split('/').some((s) => !s || s === '.' || s === '..')) {
+      throw new Error('Invalid S3 object key');
+    }
+  }
+
+  async generateUploadUrl(tenantId: string, filename: string, mimeType: string, sizeBytes: number) {
+    if (sizeBytes > MAX_FILE_SIZE_BYTES) throw new Error('File size exceeds maximum 10MB');
+    if (!PERMITTED_MIME_TYPES.includes(mimeType.toLowerCase())) throw new Error('Unsupported MIME type');
+    const token = crypto.randomBytes(16).toString('hex');
+    const ext = path.extname(path.basename(filename));
+    const key = `tenants/${tenantId}/uploads/${Date.now()}-${token}${ext}`;
+    this.assertSafeKey(key);
+    const cmd = new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: mimeType });
+    const uploadUrl = await getSignedUrl(this.client, cmd, { expiresIn: 900 });
+    return { uploadUrl, key, headers: { 'Content-Type': mimeType, 'X-Tenant-Id': tenantId } };
+  }
+
+  async uploadFile(tenantId: string, filename: string, mimeType: string, buffer: Buffer): Promise<FileMetadata> {
+    if (buffer.length > MAX_FILE_SIZE_BYTES) throw new Error('File size exceeds maximum 10MB');
+    if (!PERMITTED_MIME_TYPES.includes(mimeType.toLowerCase())) throw new Error('Unsupported MIME type');
+    if (buffer.toString('utf-8').includes(EICAR_SIGNATURE)) {
+      const err: any = new Error('Antivirus Scanner flagged file as infected (EICAR signature detected)');
+      err.code = 'VIRUS_DETECTED';
+      throw err;
+    }
+    const token = crypto.randomBytes(16).toString('hex');
+    const ext = path.extname(path.basename(filename));
+    const key = `tenants/${tenantId}/files/${Date.now()}-${token}${ext}`;
+    this.assertSafeKey(key);
+    await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: buffer, ContentType: mimeType }));
+    return {
+      key,
+      originalName: path.basename(filename),
+      mimeType,
+      sizeBytes: buffer.length,
+      tenantId,
+      uploadedAt: new Date().toISOString(),
+      virusScanPassed: true,
+      publicUrl: `/api/v1/platform/files/download/${encodeURIComponent(key)}`,
+    };
+  }
+
+  async generateDownloadUrl(key: string, tenantId: string): Promise<{ downloadUrl: string; expiresInSeconds: number }> {
+    this.assertSafeKey(key);
+    if (!key.startsWith(`tenants/${tenantId}/`)) throw new Error('Cross-tenant object key access denied');
+    const cmd = new GetObjectCommand({ Bucket: this.bucket, Key: key });
+    const downloadUrl = await getSignedUrl(this.client, cmd, { expiresIn: 3600 });
+    return { downloadUrl, expiresInSeconds: 3600 };
+  }
+
+  getFile(_key: string): { buffer: Buffer; meta: FileMetadata } | null {
+    return null;
+  }
+}
+
 class StorageManager {
   private service: IFileStorageService;
 
   constructor() {
-    // S3 configuration check
     const bucket = process.env.S3_BUCKET;
     if (bucket && process.env.AWS_ACCESS_KEY_ID) {
-      // Production AWS S3 / MinIO adapter can be loaded
-      this.service = new LocalStorageSimulator(); // Defaulting to simulator if environment is local dev
+      this.service = new S3StorageProvider(bucket);
     } else {
       this.service = new LocalStorageSimulator();
     }

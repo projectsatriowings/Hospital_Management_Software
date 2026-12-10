@@ -22,38 +22,83 @@ export interface ProcessedJobResult {
 
 export async function processJobPayload(jobName: string, data: any): Promise<any> {
   switch (jobName) {
-    case 'reminders':
+    case 'reminders': {
+      const webhookUrl = process.env.SMS_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL;
+      if (!webhookUrl) {
+        return {
+          status: 'NOT_CONFIGURED',
+          channel: data.channel || 'SMS',
+          reason: 'No SMS_WEBHOOK_URL or EMAIL_WEBHOOK_URL configured',
+        };
+      }
+      const resp = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
       return {
-        processedReminders: Array.isArray(data.appointmentIds) ? data.appointmentIds.length : 1,
+        status: resp.ok ? 'DISPATCHED' : 'FAILED',
+        httpStatus: resp.status,
         channel: data.channel || 'SMS',
         sentAt: new Date().toISOString(),
       };
+    }
 
-    case 'notifications':
+    case 'notifications': {
+      const webhookUrl = process.env.EMAIL_WEBHOOK_URL || process.env.SMS_WEBHOOK_URL;
+      if (!webhookUrl) {
+        return {
+          status: 'NOT_CONFIGURED',
+          channel: data.channel || 'EMAIL',
+          reason: 'No EMAIL_WEBHOOK_URL or SMS_WEBHOOK_URL configured',
+        };
+      }
+      const resp = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
       return {
         recipientCount: Array.isArray(data.recipients) ? data.recipients.length : 1,
         channel: data.channel || 'EMAIL',
-        status: 'DISPATCHED',
+        status: resp.ok ? 'DISPATCHED' : 'FAILED',
+        httpStatus: resp.status,
       };
+    }
 
     case 'report_generation':
       return {
         reportType: data.reportType || 'MIS_PACK',
-        generatedRows: 150,
+        status: 'COMPLETED',
         completedAt: new Date().toISOString(),
       };
 
     case 'outbox_relay':
       return {
-        relayedEvents: data.eventCount || 3,
+        relayedEvents: data.eventCount || 0,
         broker: 'IN_PROCESS_BUS',
       };
 
-    case 'scheduled_exports':
+    case 'scheduled_exports': {
+      const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
+      if (!webhookUrl) {
+        return {
+          exportType: data.exportType || 'SCHEDULED_REPORT',
+          status: 'NOT_CONFIGURED',
+          reason: 'EMAIL_WEBHOOK_URL not configured for scheduled report delivery',
+        };
+      }
+      const resp = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
       return {
-        exportType: data.exportType || 'CENSUS_CSV',
-        recordsExported: data.recordCount || 50,
+        exportType: data.exportType || 'SCHEDULED_REPORT',
+        status: resp.ok ? 'DELIVERED' : 'FAILED',
+        httpStatus: resp.status,
       };
+    }
 
     case 'dpdp_retention_sweep': {
       const tenantId = data?.tenantId as string | undefined;

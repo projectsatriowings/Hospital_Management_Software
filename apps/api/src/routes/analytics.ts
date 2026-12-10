@@ -1138,25 +1138,45 @@ router.post(
       ]);
 
       const dateRangeStr = `${from || 'Start'} to ${to || 'Present'}`;
-      const dataset: ExportDataset = {
-        reportTitle: `Enterprise HMS — ${reportType.replace(/_/g, ' ')}`,
-        hospitalName: hospital?.name || 'Enterprise HMS Hospital',
-        hospitalAddress: hospital?.address || '',
-        dateRange: dateRangeStr,
-        appliedFilters: [departmentId ? `Dept=${departmentId}` : null, branchId ? `Branch=${branchId}` : null]
-          .filter(Boolean)
-          .join(', '),
-        generatedBy: req.user!.email,
-        summaryItems: [
+      let columns: string[] = ['Metric', 'Value', 'Category'];
+      let rows: Array<Array<string | number>> = [];
+      let summaryItems: Array<{ label: string; value: string }> = [];
+      let totalsLine = '';
+
+      if (reportType === 'FINANCIAL_SUMMARY') {
+        summaryItems = [
+          { label: 'Total Billed Revenue (INR)', value: execData.financialOverview.totalBilledRevenue.toFixed(2) },
+          { label: 'Total Collected Revenue (INR)', value: execData.financialOverview.totalCollectedRevenue.toFixed(2) },
+          { label: 'Net Collections (INR)', value: execData.financialOverview.netCollections.toFixed(2) },
+          { label: 'Outstanding Receivables (INR)', value: execData.financialOverview.outstandingReceivables.toFixed(2) },
+        ];
+        rows = [
+          ['Total Billed Revenue', execData.financialOverview.totalBilledRevenue, 'Billing'],
+          ['Total Collected Revenue', execData.financialOverview.totalCollectedRevenue, 'Collections'],
+          ['Net Collections', execData.financialOverview.netCollections, 'Collections'],
+          ['Outstanding Receivables', execData.financialOverview.outstandingReceivables, 'AR'],
+        ];
+        totalsLine = `Billed: INR ${execData.financialOverview.totalBilledRevenue.toFixed(2)} | Net Collected: INR ${execData.financialOverview.netCollections.toFixed(2)}`;
+      } else if (reportType === 'INVENTORY_SUMMARY' || reportType === 'PHARMACY_SUMMARY') {
+        summaryItems = [
+          { label: 'Inventory Valuation (INR)', value: execData.inventoryOverview.currentInventoryValuation.toFixed(2) },
+          { label: 'Low Stock SKUs', value: String(execData.inventoryOverview.lowStockItems) },
+        ];
+        rows = [
+          ['Inventory Cost Valuation', execData.inventoryOverview.currentInventoryValuation, 'Inventory'],
+          ['Low Stock SKUs', execData.inventoryOverview.lowStockItems, 'Inventory'],
+        ];
+        totalsLine = `Inventory Valuation: INR ${execData.inventoryOverview.currentInventoryValuation.toFixed(2)}`;
+      } else {
+        summaryItems = [
           { label: 'Active Admissions (Census)', value: String(execData.hospitalOverview.currentAdmissions) },
           { label: 'Bed Occupancy Rate', value: `${execData.hospitalOverview.occupancyRatePercent}%` },
           { label: 'Total Billed Revenue (INR)', value: execData.financialOverview.totalBilledRevenue.toFixed(2) },
           { label: 'Total Collected Revenue (INR)', value: execData.financialOverview.totalCollectedRevenue.toFixed(2) },
           { label: 'Net Collections (INR)', value: execData.financialOverview.netCollections.toFixed(2) },
           { label: 'Inventory Valuation (INR)', value: execData.inventoryOverview.currentInventoryValuation.toFixed(2) },
-        ],
-        columns: ['Metric', 'Value', 'Category'],
-        rows: [
+        ];
+        rows = [
           ['ReportType', reportType, 'Metadata'],
           ['Total Registered Patients', execData.hospitalOverview.totalRegisteredPatients, 'Hospital'],
           ['New Registrations', execData.hospitalOverview.newPatientRegistrations, 'Hospital'],
@@ -1168,8 +1188,23 @@ router.post(
           ['Outstanding Receivables', execData.financialOverview.outstandingReceivables, 'Financial'],
           ['Inventory Cost Valuation', execData.inventoryOverview.currentInventoryValuation, 'Inventory'],
           ['Low Stock SKUs', execData.inventoryOverview.lowStockItems, 'Inventory'],
-        ],
-        totalsLine: `Billed: INR ${execData.financialOverview.totalBilledRevenue.toFixed(2)} | Collected: INR ${execData.financialOverview.totalCollectedRevenue.toFixed(2)}`,
+        ];
+        totalsLine = `Billed: INR ${execData.financialOverview.totalBilledRevenue.toFixed(2)} | Collected: INR ${execData.financialOverview.totalCollectedRevenue.toFixed(2)}`;
+      }
+
+      const dataset: ExportDataset = {
+        reportTitle: `Enterprise HMS — ${reportType.replace(/_/g, ' ')}`,
+        hospitalName: hospital?.name || 'Enterprise HMS Hospital',
+        hospitalAddress: hospital?.address || '',
+        dateRange: dateRangeStr,
+        appliedFilters: [departmentId ? `Dept=${departmentId}` : null, branchId ? `Branch=${branchId}` : null]
+          .filter(Boolean)
+          .join(', '),
+        generatedBy: req.user!.email,
+        summaryItems,
+        columns,
+        rows,
+        totalsLine,
       };
 
       await req.prismaTenant.auditLog.create({

@@ -383,6 +383,9 @@ model AuditLog {
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
 
+  @@index([tenantId, createdAt])
+  @@index([entity, entityId])
+  @@index([userId])
   @@map("audit_logs")
 }
 
@@ -1981,6 +1984,7 @@ model Bill {
   payments Payment[]
   claims   Claim[]
 
+  @@index([tenantId])
   @@map("bills")
 }
 
@@ -2022,6 +2026,7 @@ model Payment {
   receivedBy User     @relation("PaymentReceivedBy", fields: [receivedById], references: [id])
   refunds    Refund[]
 
+  @@index([tenantId])
   @@map("payments")
 }
 

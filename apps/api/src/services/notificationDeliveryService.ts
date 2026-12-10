@@ -19,10 +19,11 @@ export function resolveConfiguredProvider(channel: string): {
       webhookUrl: process.env.DPDP_INCIDENT_WEBHOOK_URL,
     };
   }
-  if (channel === 'EMAIL' && process.env.SMTP_HOST && process.env.SMTP_FROM) {
+  if (channel === 'EMAIL' && process.env.EMAIL_WEBHOOK_URL) {
     return {
       configured: true,
-      providerName: 'SMTP',
+      providerName: 'EMAIL_WEBHOOK',
+      webhookUrl: process.env.EMAIL_WEBHOOK_URL,
     };
   }
   if (channel === 'SMS' && process.env.SMS_WEBHOOK_URL) {

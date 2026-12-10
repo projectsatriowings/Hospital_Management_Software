@@ -49,8 +49,8 @@ jobs:
       - name: Generate Prisma client
         run: npm run db:generate --workspace=@enterprise-hms/database
 
-      - name: Push Prisma schema to CI Postgres
-        run: npx prisma db push --skip-generate --accept-data-loss
+      - name: Deploy Prisma migrations to CI Postgres
+        run: npx prisma migrate deploy
         working-directory: packages/database
 
       - name: Seed minimal baseline data for CI
