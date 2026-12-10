@@ -370,6 +370,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (u.permissions) setUserPermissions(u.permissions);
         if (typeof u.isPlatformTenant === 'boolean') setIsPlatformTenant(u.isPlatformTenant);
       }
+      const rawModules = localStorage.getItem('hms_enabled_modules');
+      if (rawModules) {
+        const parsedModules = JSON.parse(rawModules);
+        if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
+      }
     } catch {}
 
     // Synchronously restore sidebar preferences for cached user to avoid reload race conditions
@@ -420,8 +425,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           }
         }
 
-        if (capRes?.data?.enabledModules) {
+        if (Array.isArray(capRes?.data?.enabledModules)) {
           setEnabledModules(capRes.data.enabledModules);
+          localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
         }
         if (typeof capRes?.data?.isPlatformTenant === 'boolean') {
           setIsPlatformTenant(capRes.data.isPlatformTenant);
@@ -507,7 +513,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         // Foundation and platform-only items are not hidden if enabledModules omits enterprise
         if (!item.platformOnly && item.moduleId !== 'foundation') {
-          if (enabledModules && !enabledModules.includes(item.moduleId)) {
+          if (!enabledModules || !enabledModules.includes(item.moduleId)) {
             return false;
           }
         }
@@ -554,8 +560,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (
       !matchedRule.platformOnly &&
       matchedRule.moduleId !== 'foundation' &&
-      enabledModules &&
-      !enabledModules.includes(matchedRule.moduleId)
+      (!enabledModules || !enabledModules.includes(matchedRule.moduleId))
     ) {
       return 'module';
     }

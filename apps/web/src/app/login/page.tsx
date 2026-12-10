@@ -62,6 +62,11 @@ export default function LoginPage() {
     if (data.accessToken) setSessionAccessToken(data.accessToken);
     if (data.user?.tenantId) localStorage.setItem('hms_tenant_id', data.user.tenantId);
     if (data.user) localStorage.setItem('hms_user', JSON.stringify(data.user));
+    if (Array.isArray(data.enabledModules)) {
+      localStorage.setItem('hms_enabled_modules', JSON.stringify(data.enabledModules));
+    } else {
+      localStorage.removeItem('hms_enabled_modules');
+    }
     localStorage.removeItem('hms_access_token');
     localStorage.removeItem('hms_refresh_token');
     localStorage.removeItem('hms_selected_branch_id');

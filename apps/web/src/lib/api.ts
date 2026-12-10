@@ -44,6 +44,7 @@ export function clearClientSessionState() {
     localStorage.removeItem('hms_user');
     localStorage.removeItem('hms_selected_branch_id');
     localStorage.removeItem('hms_selected_branch');
+    localStorage.removeItem('hms_enabled_modules');
   }
 }
 

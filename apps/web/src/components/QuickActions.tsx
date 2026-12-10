@@ -157,6 +157,11 @@ export default function QuickActions() {
         setUser(u);
         if (u.permissions) setPermissions(u.permissions);
       }
+      const rawModules = localStorage.getItem('hms_enabled_modules');
+      if (rawModules) {
+        const parsedModules = JSON.parse(rawModules);
+        if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
+      }
     } catch {}
 
     // Refresh from server
@@ -173,8 +178,9 @@ export default function QuickActions() {
     authApi
       .getCapabilities()
       .then((res: any) => {
-        if (res?.data?.enabledModules) {
+        if (Array.isArray(res?.data?.enabledModules)) {
           setEnabledModules(res.data.enabledModules);
+          localStorage.setItem('hms_enabled_modules', JSON.stringify(res.data.enabledModules));
         }
       })
       .catch(() => null);
@@ -188,7 +194,7 @@ export default function QuickActions() {
     permissions.includes('*');
 
   const visible = ACTIONS.filter((a) => {
-    if (enabledModules && !enabledModules.includes(a.moduleId)) {
+    if (!enabledModules || !enabledModules.includes(a.moduleId)) {
       return false;
     }
     return isSuperAdmin || a.permissions.some((p) => permissions.includes(p));

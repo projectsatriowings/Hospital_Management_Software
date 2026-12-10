@@ -60,6 +60,14 @@ export default function DashboardPage() {
       }
     }
 
+    try {
+      const rawModules = localStorage.getItem('hms_enabled_modules');
+      if (rawModules) {
+        const parsedModules = JSON.parse(rawModules);
+        if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
+      }
+    } catch {}
+
     async function loadData() {
       try {
         const [dashRes, capRes, meRes] = await Promise.all([
@@ -70,7 +78,10 @@ export default function DashboardPage() {
 
         if (capRes?.data) {
           if (capRes.data.editionName) setEditionName(capRes.data.editionName);
-          if (Array.isArray(capRes.data.enabledModules)) setEnabledModules(capRes.data.enabledModules);
+          if (Array.isArray(capRes.data.enabledModules)) {
+            setEnabledModules(capRes.data.enabledModules);
+            localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
+          }
           if (typeof capRes.data.isPlatformTenant === 'boolean') setIsPlatformTenant(capRes.data.isPlatformTenant);
         }
         if (meRes?.data) {
@@ -129,11 +140,11 @@ export default function DashboardPage() {
     roles.includes('Hospital Admin');
 
   const canViewAppointments =
-    (!enabledModules || enabledModules.includes('scheduling')) &&
+    Boolean(enabledModules?.includes('scheduling')) &&
     (isAdminUser || permissions.includes('scheduling.appointments.read') || permissions.includes('scheduling.appointments.create'));
 
   const canRegisterPatient =
-    (!enabledModules || enabledModules.includes('patients')) &&
+    Boolean(enabledModules?.includes('patients')) &&
     (isAdminUser || permissions.includes('patients.create') || permissions.includes('patients.read'));
 
   return (
