@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
+import { parseDictatedPrescription } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/modules';
 
@@ -620,6 +621,69 @@ function checkDrugAllergies(
 }
 
 // POST /api/v1/opd/encounters/:id/prescriptions (E-Prescribing with automated Allergy & Interaction Checks)
+const VoiceRxParseSchema = z.object({
+  transcript: z.string().trim().min(3, 'Transcript is empty').max(5000, 'Transcript is too long'),
+});
+
+// POST /api/v1/opd/encounters/:id/prescriptions/voice-parse
+// Converts a dictated (English) transcript into DRAFT prescription items using AI.
+// Nothing is saved: the doctor reviews the items and signs through the normal route.
+router.post(
+  '/encounters/:id/prescriptions/voice-parse',
+  requirePermission('opd.prescriptions.create'),
+  async (req, res, next) => {
+    try {
+      const { transcript } = VoiceRxParseSchema.parse(req.body);
+
+      const encounter = await req.prismaTenant.encounter.findFirst({
+        where: { id: req.params.id },
+        include: { patient: { include: { allergies: { where: { status: 'ACTIVE' } } } } },
+      });
+      if (!encounter) throw AppError.notFound('Encounter not found');
+      if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+        throw AppError.badRequest(
+          `Encounter is already ${encounter.status} and cannot be modified`,
+          'ENCOUNTER_CLOSED'
+        );
+      }
+
+      const result = await parseDictatedPrescription(transcript);
+      const conflicts = checkDrugAllergies(result.items, encounter.patient.allergies);
+
+      // Audit the AI draft (transcript length only, not the text: it may hold PHI).
+      await req.prismaTenant.auditLog
+        .create({
+          data: {
+            tenantId: req.tenantId,
+            userId: req.user!.userId,
+            action: 'OPD_VOICE_RX_PARSED',
+            entity: 'Encounter',
+            entityId: encounter.id,
+            after: {
+              itemCount: result.items.length,
+              transcriptChars: transcript.length,
+              allergyConflicts: conflicts.length,
+              model: result.model,
+            },
+          },
+        })
+        .catch(() => {});
+
+      res.json({
+        success: true,
+        data: {
+          items: result.items,
+          notes: result.notes,
+          allergyConflicts: conflicts,
+          source: 'ai',
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 router.post('/encounters/:id/prescriptions', requirePermission('opd.prescriptions.create'), async (req, res, next) => {
   try {
     const validatedData = CreatePrescriptionSchema.parse(req.body);

@@ -12,23 +12,38 @@ import {
   Wand2,
   ShieldCheck,
 } from 'lucide-react';
-import { parsePrescriptionText, ParsedRxItem } from '@/lib/rxParser';
+import { parsePrescriptionText, ParsedRxItem, getMissingRxFields } from '@/lib/rxParser';
+import { opdApi, ApiClientError } from '@/lib/api';
 
 interface AiPrescriptionPanelProps {
   onItemsParsed: (items: ParsedRxItem[]) => void;
+  /** When set, dictation is converted by the server-side AI (with allergy check). */
+  encounterId?: string;
 }
+
+interface AllergyConflict {
+  medicationName: string;
+  allergen: string;
+  severity: string;
+  warning: string;
+}
+
+// English (India) only. Tamil dictation is out of scope for now.
+const DICTATION_LANG = 'en-IN';
 
 type Mode = 'voice' | 'photo';
 type VoiceStage = 'idle' | 'listening' | 'review';
 
-export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPanelProps) {
+export default function AiPrescriptionPanel({ onItemsParsed, encounterId }: AiPrescriptionPanelProps) {
   const [mode, setMode] = useState<Mode>('voice');
   const [stage, setStage] = useState<VoiceStage>('idle');
   const [text, setText] = useState('');
   const [interimText, setInterimText] = useState('');
   const [listening, setListening] = useState(false);
   const [speechSupported, setSpeechSupported] = useState(true);
-  const [lang, setLang] = useState<'en-IN' | 'ta-IN'>('en-IN');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotes, setAiNotes] = useState<string | null>(null);
+  const [allergyConflicts, setAllergyConflicts] = useState<AllergyConflict[]>([]);
   const [micConsent, setMicConsent] = useState(true);
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -61,7 +76,59 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
     };
   }, []);
 
-  const applyParsedItems = (sourceText: string, fromAutoStop: boolean) => {
+  const toParsedItem = (raw: any): ParsedRxItem => {
+    const item: ParsedRxItem = {
+      medicationName: [raw.medicationName, raw.strength].filter(Boolean).join(' ').trim(),
+      strength: raw.strength || undefined,
+      dosage: raw.dosage || '',
+      route: raw.route || '',
+      frequency: raw.frequency || '',
+      duration: raw.duration || '',
+      durationDays: typeof raw.durationDays === 'number' ? raw.durationDays : undefined,
+      timing: raw.timing || '',
+      instructions: raw.instructions || undefined,
+    };
+    item.incompleteFields = getMissingRxFields(item);
+    return item;
+  };
+
+  const applyParsedItems = async (sourceText: string, fromAutoStop: boolean) => {
+    setAiNotes(null);
+    setAllergyConflicts([]);
+
+    // Preferred path: server-side AI with the patient's allergy check.
+    if (encounterId && sourceText.trim()) {
+      setAiBusy(true);
+      try {
+        const res = await opdApi.voiceParsePrescription(encounterId, sourceText);
+        const aiItems = (res.data?.items || []).map(toParsedItem);
+        setAllergyConflicts(res.data?.allergyConflicts || []);
+        setAiNotes(res.data?.notes?.trim() ? res.data.notes.trim() : null);
+        if (aiItems.length === 0) {
+          setError('The AI found no medicines in this dictation. Edit the transcript below or add medicines manually.');
+          setStage('review');
+          return;
+        }
+        onItemsParsed(aiItems);
+        setStage('review');
+        setMessage(
+          `AI drafted ${aiItems.length} medicine${aiItems.length > 1 ? 's' : ''} below. Review and complete any missing fields before signing.`
+        );
+        return;
+      } catch (err) {
+        const code = err instanceof ApiClientError ? err.code : '';
+        // Clinical/validation errors are shown as-is; service problems fall back to the basic parser.
+        if (code === 'ENCOUNTER_CLOSED' || code === 'VALIDATION_ERROR' || code === 'FORBIDDEN') {
+          setError((err as Error).message);
+          setStage('review');
+          return;
+        }
+        setMessage(null);
+      } finally {
+        setAiBusy(false);
+      }
+    }
+
     const items = parsePrescriptionText(sourceText);
     if (items.length === 0) {
       setError(
@@ -75,7 +142,7 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
     onItemsParsed(items);
     setStage('review');
     setMessage(
-      `${items.length} medicine${items.length > 1 ? 's' : ''} populated below. Review and complete any missing fields before signing.`
+      `${items.length} medicine${items.length > 1 ? 's' : ''} populated below using the basic parser (AI unavailable). Review and complete any missing fields before signing.`
     );
   };
 
@@ -99,7 +166,7 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
     pendingAutoConvertRef.current = true;
 
     const recognition = new SR();
-    recognition.lang = lang;
+    recognition.lang = DICTATION_LANG;
     recognition.continuous = true;
     recognition.interimResults = true;
 
@@ -257,16 +324,7 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
         <div className="space-y-2">
           {speechSupported ? (
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Dictation language"
-                className="px-2 py-1.5 rounded-md border border-border bg-surface text-text text-xs"
-                value={lang}
-                onChange={(e) => setLang(e.target.value as 'en-IN' | 'ta-IN')}
-                disabled={listening}
-              >
-                <option value="en-IN">English (India)</option>
-                <option value="ta-IN">Tamil</option>
-              </select>
+              <span className="text-text-muted">English (India)</span>
               {listening ? (
                 <Button variant="destructive" size="sm" onClick={stopListening}>
                   <MicOff className="w-3.5 h-3.5 mr-1" />
@@ -310,7 +368,8 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
             />
             <span className="flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-stable shrink-0" />
-              I consent to browser speech recognition. Raw audio is never recorded or stored.
+              I consent to browser speech recognition. Raw audio is never recorded or stored; the
+              text transcript is sent to the hospital&apos;s AI service only to draft this prescription.
             </span>
           </label>
         </div>
@@ -371,12 +430,38 @@ export default function AiPrescriptionPanel({ onItemsParsed }: AiPrescriptionPan
         variant="outline"
         size="sm"
         className="w-full"
-        disabled={!text.trim() || listening}
+        disabled={!text.trim() || listening || aiBusy}
         onClick={handleManualConvert}
       >
-        <Wand2 className="w-3.5 h-3.5 mr-1" />
-        Apply Edited Transcript to Medicines
+        {aiBusy ? (
+          <>
+            <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+            AI is drafting the prescription…
+          </>
+        ) : (
+          <>
+            <Wand2 className="w-3.5 h-3.5 mr-1" />
+            Apply Edited Transcript to Medicines
+          </>
+        )}
       </Button>
+
+      {allergyConflicts.length > 0 && (
+        <div role="alert" className="p-2 rounded-lg bg-critical-bg text-critical-text border border-critical-border space-y-1">
+          <p className="font-semibold flex items-center gap-1">
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Allergy alert
+          </p>
+          {allergyConflicts.map((c, i) => (
+            <p key={i}>{c.warning}</p>
+          ))}
+        </div>
+      )}
+      {aiNotes && (
+        <p className="p-2 rounded-lg bg-info-bg/40 text-info-text border border-info-border">
+          <span className="font-semibold">Advice heard (not added as medicine):</span> {aiNotes}
+        </p>
+      )}
 
       {message && (
         <p className="p-2 rounded-lg bg-stable-bg text-stable-text border border-stable-border">

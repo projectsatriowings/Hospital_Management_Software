@@ -74,10 +74,11 @@ function buildRolePermissions(user: any): { roles: string[]; permissions: string
   };
 }
 
-function isDemoLoginEnabled(): boolean {
-  if (process.env.ENABLE_DEMO_LOGIN === 'true') return true;
-  if (process.env.ENABLE_DEMO_LOGIN === 'false') return false;
-  return process.env.NODE_ENV !== 'production';
+// Demo login signs in without a password, so it must be switched on explicitly
+// (never by default) and can never run in production.
+export function isDemoLoginEnabled(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  return process.env.ENABLE_DEMO_LOGIN === 'true';
 }
 
 // POST /api/v1/auth/login

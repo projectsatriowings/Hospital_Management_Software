@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { publicFeedbackRateLimiter } from '../middleware/rateLimit';
 
 const router = Router();
 
@@ -12,7 +13,7 @@ const router = Router();
 // authenticateToken on purpose; uses the base prisma client.
 // ---------------------------------------------------------------------------
 
-router.get('/feedback/public/:patientId', async (req, res, next) => {
+router.get('/feedback/public/:patientId', publicFeedbackRateLimiter, async (req, res, next) => {
   try {
     const patient = await prisma.patient.findUnique({
       where: { id: req.params.patientId },
@@ -55,7 +56,7 @@ const PublicFeedbackSchema = z.object({
   comments: z.string().max(2000).optional(),
 });
 
-router.post('/feedback/public', async (req, res, next) => {
+router.post('/feedback/public', publicFeedbackRateLimiter, async (req, res, next) => {
   try {
     const body = PublicFeedbackSchema.parse(req.body);
 

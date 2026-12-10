@@ -23,7 +23,8 @@
     "seed:demo": "npm run seed:demo --workspace=@enterprise-hms/database",
     "provision": "tsx scripts/provision.ts",
     "build:edition": "tsx scripts/build-edition.ts",
-    "issue:license": "tsx scripts/issue-license.ts"
+    "issue:license": "tsx scripts/issue-license.ts",
+    "resign:licenses": "tsx scripts/resign-licenses.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",

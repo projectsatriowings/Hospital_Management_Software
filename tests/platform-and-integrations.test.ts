@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { ensureTestUser } from './helpers/testUser';
 import request from 'supertest';
 import { app } from '../apps/api/src/index';
 import { prisma } from '../packages/database/src/index';
@@ -438,10 +439,10 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
   describe('Enterprise Multi-Hospital Admin Module', () => {
     const prevPlatformCode = process.env.PLATFORM_TENANT_CODE;
     let platformAdminToken: string;
-    beforeAll(() => {
+    beforeAll(async () => {
       process.env.PLATFORM_TENANT_CODE = 'TEST-PLATFORM-TENANT';
       platformAdminToken = authService.generateAccessToken({
-        userId: 'platform-admin-test-user',
+        userId: await ensureTestUser(tenantId, 'platform.admin@test.com'),
         tenantId,
         email: 'platform.admin@test.com',
         roles: ['Platform Super Admin'],

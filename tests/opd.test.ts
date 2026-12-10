@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { ensureTestUser } from './helpers/testUser';
 import request from 'supertest';
 import { app } from './apps/api/src/index';
 import { prisma } from './packages/database/src/index';
@@ -387,7 +388,7 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
     });
 
     const otherToken = authService.generateAccessToken({
-      userId: 'other-doc-id',
+      userId: await ensureTestUser(otherTenant.id, 'other@hospital.org'),
       tenantId: otherTenant.id,
       email: 'other@hospital.org',
       roles: ['Doctor'],

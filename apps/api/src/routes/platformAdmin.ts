@@ -46,6 +46,13 @@ function getPlatformSigningKeys(): { privateKey: string; publicKey: string } {
   if (envPriv && envPub) {
     return { privateKey: envPriv, publicKey: envPub };
   }
+  if (process.env.NODE_ENV === 'production') {
+    // A throwaway key would produce a license nobody can verify against the platform key.
+    throw AppError.internal(
+      'License signing keys are not configured. Set PLATFORM_LICENSE_PRIVATE_KEY and PLATFORM_LICENSE_PUBLIC_KEY.',
+      'LICENSE_KEYS_NOT_CONFIGURED'
+    );
+  }
   return generateEd25519KeyPair();
 }
 
@@ -107,6 +114,8 @@ function evaluateTenantLicense(licenseJson?: string | null) {
       limits: parsed.payload?.limits || null,
       modules: parsed.payload?.modules || [],
       revoked: false,
+      // Legacy-format license: nested limits were not signed. Re-issue it.
+      needsReissue: Boolean(v.legacySignature),
     };
   } catch {
     return {

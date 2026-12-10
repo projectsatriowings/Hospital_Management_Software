@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { ensureTestUser } from './helpers/testUser';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { app } from './apps/api/src/index';
@@ -549,7 +550,7 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
 
     // Different user in same tenant (without manage permission) cannot mark userA's notification read
     const otherUserInAToken = authService.generateAccessToken({
-      userId: 'other-user-in-tenant-a',
+      userId: await ensureTestUser(tenantAId, 'other@hospitala.org'),
       tenantId: tenantAId,
       email: 'other@hospitala.org',
       roles: ['Nurse'],

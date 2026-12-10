@@ -123,6 +123,14 @@ export const authRateLimiter = createRateLimiter({
   message: 'Too many authentication attempts. Please wait before trying again.',
 });
 
+// Public patient feedback links (no login): low limit to stop scraping and spam.
+export const publicFeedbackRateLimiter = createRateLimiter({
+  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
+  max: Number(process.env.RATE_LIMIT_FEEDBACK_MAX || 10),
+  keyPrefix: 'public_feedback',
+  message: 'Too many feedback requests. Please try again later.',
+});
+
 export const publicReportRateLimiter = createRateLimiter({
   windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
   max: Number(process.env.RATE_LIMIT_PUBLIC_MAX || 60),

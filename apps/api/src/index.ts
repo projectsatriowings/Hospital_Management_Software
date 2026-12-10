@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
 import { getEnv } from '@enterprise-hms/config';
 import { getJwtSecret } from './services/authService';
+import { getTrustedLicensePublicKey } from '@enterprise-hms/modules';
 import { requestIdMiddleware } from './middleware/requestId';
 import { getTrustedOrigins } from './utils/sessionCookies';
 import { errorHandler } from './middleware/errorHandler';
@@ -67,6 +68,12 @@ if (fs.existsSync(rootEnv)) {
 
 const env = getEnv();
 getJwtSecret();
+if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
+  console.error(
+    '⚠️  SECURITY: PLATFORM_LICENSE_PUBLIC_KEY is not set. Licenses are verified with the key embedded ' +
+      'in each license, so a forged license would be accepted. Set the platform key pair and run `npm run resign:licenses`.'
+  );
+}
 export const app = express();
 
 app.use(helmet());

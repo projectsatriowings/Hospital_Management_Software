@@ -24,6 +24,47 @@ export interface SignedLicense {
   payload: LicensePayload;
   signature: string; // base64
   publicKey: string; // SPKI PEM format or base64 DER
+  /**
+   * Signature format. 2 = deep canonical JSON (every nested key signed).
+   * Missing/1 = legacy format, which only covered top-level keys and left
+   * nested objects such as `limits` unsigned. Legacy licenses must be re-issued.
+   */
+  sigVersion?: number;
+}
+
+export const CURRENT_LICENSE_SIG_VERSION = 2;
+
+/**
+ * Deterministic JSON: object keys sorted recursively at every depth, so every
+ * nested field (e.g. limits.maxUsers) is part of the signed bytes.
+ */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const entries = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+/** Legacy (v1) bytes: replacer array drops nested keys. Kept only to detect old licenses. */
+function legacyCanonicalBytes(payload: LicensePayload): Buffer {
+  return Buffer.from(JSON.stringify(payload, Object.keys(payload).sort()));
+}
+
+/**
+ * The platform's trusted license public key. When set, the public key embedded in a
+ * license is ignored, so a license signed with any other key is rejected.
+ */
+export function getTrustedLicensePublicKey(): string | undefined {
+  const key = process.env.PLATFORM_LICENSE_PUBLIC_KEY?.replace(/\\n/g, '\n').trim();
+  return key ? key : undefined;
 }
 
 export interface LicenseVerificationResult {
@@ -36,6 +77,8 @@ export interface LicenseVerificationResult {
   error?: string;
   reason?: string; // alias for error
   payload?: LicensePayload;
+  /** True when the license uses the legacy signature format and must be re-issued. */
+  legacySignature?: boolean;
 }
 
 /**
@@ -57,13 +100,14 @@ export function issueLicense(
   privateKeyPem: string,
   publicKeyPem?: string
 ): SignedLicense {
-  const canonicalData = Buffer.from(JSON.stringify(payload, Object.keys(payload).sort()));
+  const canonicalData = Buffer.from(canonicalJson(payload));
   const signature = crypto.sign(null, canonicalData, privateKeyPem).toString('base64');
 
   return {
     payload,
     signature,
     publicKey: publicKeyPem || '',
+    sigVersion: CURRENT_LICENSE_SIG_VERSION,
   };
 }
 
@@ -75,8 +119,21 @@ export function verifyLicense(
   signedLicense: SignedLicense,
   trustedPublicKeyPem?: string
 ): LicenseVerificationResult {
+  const result = verifyLicenseCore(signedLicense, trustedPublicKeyPem);
+  if ((signedLicense?.sigVersion ?? 1) < CURRENT_LICENSE_SIG_VERSION) {
+    result.legacySignature = true;
+  }
+  return result;
+}
+
+function verifyLicenseCore(
+  signedLicense: SignedLicense,
+  trustedPublicKeyPem?: string
+): LicenseVerificationResult {
   try {
-    const keyToUse = trustedPublicKeyPem || signedLicense.publicKey;
+    // Prefer the platform's trusted key. The key embedded in the license is only a
+    // fallback for installs that have not configured PLATFORM_LICENSE_PUBLIC_KEY yet.
+    const keyToUse = trustedPublicKeyPem || getTrustedLicensePublicKey() || signedLicense.publicKey;
     if (!keyToUse) {
       return {
         isValid: false,
@@ -90,10 +147,14 @@ export function verifyLicense(
       };
     }
 
-    const canonicalData = Buffer.from(
-      JSON.stringify(signedLicense.payload, Object.keys(signedLicense.payload).sort())
-    );
     const signatureBuffer = Buffer.from(signedLicense.signature, 'base64');
+    const isLegacy = (signedLicense.sigVersion ?? 1) < CURRENT_LICENSE_SIG_VERSION;
+    // Legacy licenses are still honoured (so existing hospitals are not locked out),
+    // but they are flagged `legacySignature` and must be re-issued: their nested
+    // limits were never covered by the signature.
+    const canonicalData = isLegacy
+      ? legacyCanonicalBytes(signedLicense.payload)
+      : Buffer.from(canonicalJson(signedLicense.payload));
 
     const isSignatureValid = crypto.verify(null, canonicalData, keyToUse, signatureBuffer);
     if (!isSignatureValid) {

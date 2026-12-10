@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { ensureTestUser } from './helpers/testUser';
 import request from 'supertest';
 import { app } from './apps/api/src/index';
 import { prisma } from './packages/database/src/index';
@@ -157,7 +158,7 @@ describe('Workstream B: Entitlements, RBAC & Route-Level Tenancy', () => {
   it('requirePermission should reject user missing required permission with 403 FORBIDDEN', async () => {
     // Issue token with no 'patients.create' permission
     const readOnlyToken = authService.generateAccessToken({
-      userId: 'readonly-user',
+      userId: await ensureTestUser(tenantAId, 'readonly@alpha.com'),
       tenantId: tenantAId,
       email: 'readonly@alpha.com',
       roles: ['Viewer'],

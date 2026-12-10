@@ -19,6 +19,27 @@ import {
 import { patientsApi, ApiClientError } from '../apps/web/src/lib/api';
 
 describe('Agent 2 — Patient Management Module Tests', () => {
+  // These tests mock the tenant lookups and sign tokens for made-up users. The auth
+  // middleware now rejects tokens whose user row is missing, so mock those users too.
+  const MOCK_USER_IDS = new Set(['user-no-perm', 'user-1', 'user-upd-1']);
+  let userSpy: ReturnType<typeof vi.spyOn> | undefined;
+  beforeEach(() => {
+    const realFindUnique = prisma.user.findUnique.bind(prisma.user);
+    userSpy = vi.spyOn(prisma.user, 'findUnique').mockImplementation(((args: any) =>
+      MOCK_USER_IDS.has(args?.where?.id)
+        ? Promise.resolve({
+            isActive: true,
+            tenantId: 'tenant-a',
+            tokenVersion: 1,
+            staffRecord: null,
+            doctorRecord: null,
+          })
+        : realFindUnique(args)) as any);
+  });
+  afterEach(() => {
+    userSpy?.mockRestore();
+  });
+
   describe('1. Patient Registration & Required-Field Validation', () => {
     it('validates mandatory demographic, contact, address, and emergency contact fields', () => {
       expect(validatePersonName('', 'First name')).toBeTruthy();

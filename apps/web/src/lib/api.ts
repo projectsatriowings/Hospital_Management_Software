@@ -550,6 +550,19 @@ export const opdApi = {
     });
   },
 
+  /** AI: turn a dictated transcript into draft prescription items (nothing is saved). */
+  voiceParsePrescription: async (encounterId: string, transcript: string) => {
+    return request<{
+      items: any[];
+      notes: string;
+      allergyConflicts: Array<{ medicationName: string; allergen: string; severity: string; warning: string }>;
+      source: 'ai';
+    }>('/opd/encounters/' + encounterId + '/prescriptions/voice-parse', {
+      method: 'POST',
+      body: JSON.stringify({ transcript }),
+    });
+  },
+
   createInvestigation: async (encounterId: string, data: { items: any[]; priority?: string; notes?: string }) => {
     return request('/opd/encounters/' + encounterId + '/investigations', {
       method: 'POST',

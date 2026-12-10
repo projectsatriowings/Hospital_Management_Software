@@ -111,17 +111,19 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
         },
       },
     });
-    if (userRecord && !userRecord.isActive) {
+    if (!userRecord) {
+      // User was deleted after the token was issued.
+      return next(AppError.unauthorized('User account no longer exists.'));
+    }
+    if (!userRecord.isActive) {
       return next(AppError.unauthorized('User account has been deactivated.'));
     }
-    if (userRecord && userRecord.tenantId !== payload.tenantId) {
+    if (userRecord.tenantId !== payload.tenantId) {
       return next(AppError.unauthorized('Tenant mismatch on session token.'));
     }
-    if (
-      userRecord &&
-      payload.tokenVersion !== undefined &&
-      userRecord.tokenVersion !== payload.tokenVersion
-    ) {
+    // A token without tokenVersion counts as version 1 (the column default), so it
+    // stops working as soon as the user's sessions are revoked once.
+    if (userRecord.tokenVersion !== (payload.tokenVersion ?? 1)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
     }
 

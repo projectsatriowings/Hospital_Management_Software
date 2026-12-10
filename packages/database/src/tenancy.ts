@@ -1130,12 +1130,23 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
             data.tenantId = tenantId;
           }
           if (hospitalId && DIRECT_HOSPITAL_MODELS.has(model)) {
-            if (data.hospitalId && data.hospitalId !== hospitalId) {
-              throw new TenantViolationError(
-                `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospitalId}"`
-              );
+            if (data.hospital !== undefined) {
+              // Relation form (`hospital: { connect: { id } }`). Prisma rejects mixing it with
+              // the scalar `hospitalId`, so verify the connected hospital instead of injecting.
+              const connectedId = data.hospital?.connect?.id;
+              if (connectedId !== hospitalId) {
+                throw new TenantViolationError(
+                  `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${connectedId ?? 'unknown'}"`
+                );
+              }
+            } else {
+              if (data.hospitalId && data.hospitalId !== hospitalId) {
+                throw new TenantViolationError(
+                  `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospitalId}"`
+                );
+              }
+              data.hospitalId = hospitalId;
             }
-            data.hospitalId = hospitalId;
           }
           const created = await query(args);
           cacheCreatedRelations(model, created, ownedCache);
@@ -1174,7 +1185,11 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
           }
           await validateNestedRelations(args.data, tenantId, basePrisma, model, ownedCache);
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'update', ownedCache);
-          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+          // Records created through this client already passed the hospital check on create.
+          // They may also be uncommitted (inside a transaction), so basePrisma cannot see them.
+          const createdHere =
+            typeof args.where?.id === 'string' && ownedCache.has(`${model}:${args.where.id}`);
+          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model] && !createdHere) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
             const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
             if (ownedCount === 0) {
@@ -1206,7 +1221,11 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'delete');
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete', ownedCache);
-          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+          // Records created through this client already passed the hospital check on create.
+          // They may also be uncommitted (inside a transaction), so basePrisma cannot see them.
+          const createdHere =
+            typeof args.where?.id === 'string' && ownedCache.has(`${model}:${args.where.id}`);
+          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model] && !createdHere) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
             const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
             if (ownedCount === 0) {
