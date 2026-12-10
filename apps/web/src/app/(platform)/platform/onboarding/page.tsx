@@ -14,6 +14,8 @@ import {
   Plus,
   Trash2,
   AlertCircle,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
@@ -66,26 +68,29 @@ export default function OnboardingWizardPage() {
   const [organizationName, setOrganizationName] = useState('');
   const [organizationType, setOrganizationType] = useState<'HOSPITAL' | 'CLINIC' | 'DIAGNOSTIC_CENTRE'>('HOSPITAL');
   const [customerCode, setCustomerCode] = useState('');
+  const [customerCodeEdited, setCustomerCodeEdited] = useState(false);
+  const [existingCodes, setExistingCodes] = useState<Set<string>>(() => new Set());
   const [contactPerson, setContactPerson] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [country, setCountry] = useState('India');
-  const [state, setState] = useState('Tamil Nadu');
+  const [country, setCountry] = useState('INDIA');
+  const [state, setState] = useState('TAMIL NADU');
   const [city, setCity] = useState('');
   const [postalCode, setPostalCode] = useState('');
-  const [timezone, setTimezone] = useState('Asia/Kolkata');
-  const [currency, setCurrency] = useState('INR');
-  const [brandColor, setBrandColor] = useState('');
+  const [pinLookupStatus, setPinLookupStatus] = useState<string | null>(null);
+  const [pinAreas, setPinAreas] = useState<string[]>([]);
+  const timezone = 'Asia/Kolkata';
+  const currency = 'INR';
 
   // Step 2: Hospital & Branches & Departments
   const [hospitalName, setHospitalName] = useState('');
   const [branches, setBranches] = useState<Array<{ name: string; code: string; city: string; address: string }>>([
-    { name: 'Main Branch', code: 'MAIN-01', city: '', address: '' },
+    { name: 'MAIN BRANCH', code: 'MAIN-01', city: '', address: '' },
   ]);
   const [departments, setDepartments] = useState<Array<{ name: string; code: string; type: 'CLINICAL' | 'DIAGNOSTIC' | 'EMERGENCY' | 'ADMINISTRATIVE' }>>([
-    { name: 'General Medicine', code: 'GEN', type: 'CLINICAL' },
-    { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' },
+    { name: 'GENERAL MEDICINE', code: 'GEN', type: 'CLINICAL' },
+    { name: 'EMERGENCY DEPARTMENT', code: 'ER', type: 'EMERGENCY' },
   ]);
 
   // Step 3: Modules
@@ -97,6 +102,9 @@ export default function OnboardingWizardPage() {
   const [adminLastName, setAdminLastName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [showAdminConfirmPassword, setShowAdminConfirmPassword] = useState(false);
 
   // Step 5: License
   const defaultExpiry = useMemo(() => {
@@ -108,7 +116,9 @@ export default function OnboardingWizardPage() {
   const [licenseExpiryDate, setLicenseExpiryDate] = useState(defaultExpiry);
   const [gracePeriodDays, setGracePeriodDays] = useState('14');
   const [maxUsers, setMaxUsers] = useState('100');
+  const [maxUsersEdited, setMaxUsersEdited] = useState(false);
   const [maxBeds, setMaxBeds] = useState('200');
+  const [maxBedsEdited, setMaxBedsEdited] = useState(false);
   const [maxHospitals, setMaxHospitals] = useState('1');
   const [activateImmediately, setActivateImmediately] = useState(true);
 
@@ -127,7 +137,135 @@ export default function OnboardingWizardPage() {
       })
       .catch((err: any) => setError(err.message || 'Failed to load module catalog'))
       .finally(() => setLoadingCatalog(false));
+
+    platformAdminApi
+      .getCustomers({ limit: 100 })
+      .then((res: any) => {
+        const codes = new Set<string>(
+          (res?.data || [])
+            .map((c: any) => String(c.tenantCode || '').trim().toUpperCase())
+            .filter(Boolean)
+        );
+        setExistingCodes(codes);
+      })
+      .catch(() => {});
   }, []);
+
+  const generateCustomerCode = (orgName: string, takenCodes: Set<string>): string => {
+    const words = orgName
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length === 0) return '';
+    let prefix = words[0];
+    if (prefix.length < 3 && words.length > 1) {
+      prefix = (words[0] + words[1]).slice(0, 20);
+    }
+    prefix = prefix.slice(0, 20);
+    if (prefix.length < 3) prefix = prefix.padEnd(3, 'X');
+
+    for (let i = 1; i <= 99; i++) {
+      const candidate = `${prefix}-${String(i).padStart(2, '0')}`;
+      if (!takenCodes.has(candidate)) {
+        return candidate;
+      }
+    }
+    return `${prefix}-${Date.now().toString().slice(-4)}`;
+  };
+
+  // Auto-fetch City, State, Country, and area suggestions from 6-digit Indian PIN code
+  useEffect(() => {
+    const pin = postalCode.trim();
+    if (!/^[1-9][0-9]{5}$/.test(pin)) {
+      setPinAreas([]);
+      setPinLookupStatus(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setPinLookupStatus('Looking up PIN code...');
+    fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((json) => {
+        const entry = Array.isArray(json) ? json[0] : null;
+        if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
+          const po = entry.PostOffice[0];
+          const fetchedCity = String(po.District || po.Block || po.Name || '').trim().toUpperCase();
+          const fetchedState = String(po.State || '').trim().toUpperCase();
+          const fetchedCountry = String(po.Country || 'INDIA').trim().toUpperCase();
+          const areas = Array.from(
+            new Set<string>(
+              entry.PostOffice.map((p: any) => String(p.Name || '').trim().toUpperCase()).filter(Boolean)
+            )
+          ).slice(0, 6);
+
+          if (fetchedCity) setCity(fetchedCity);
+          if (fetchedState) setState(fetchedState);
+          if (fetchedCountry) setCountry(fetchedCountry);
+          setPinAreas(areas);
+          setAddress((prev) => {
+            if (prev.trim().length > 0) return prev;
+            const areaPart = [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
+              .filter(Boolean)
+              .join(', ')
+              .toUpperCase();
+            return areaPart;
+          });
+          setPinLookupStatus(`Auto-filled from PIN ${pin}: ${fetchedCity}, ${fetchedState}`);
+        } else {
+          setPinAreas([]);
+          setPinLookupStatus('PIN code not found — please verify or enter City/State manually.');
+        }
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          setPinLookupStatus(null);
+        }
+      });
+
+    return () => controller.abort();
+  }, [postalCode]);
+
+  // Auto-fetch PIN code and State when City is typed and PIN Code is empty
+  useEffect(() => {
+    const cleanCity = city.trim();
+    if (postalCode.trim().length > 0 || cleanCity.length < 3) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetch(`https://api.postalpincode.in/postoffice/${encodeURIComponent(cleanCity)}`, {
+        signal: controller.signal,
+      })
+        .then((r) => r.json())
+        .then((json) => {
+          const entry = Array.isArray(json) ? json[0] : null;
+          if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
+            const cleanState = state.trim().toUpperCase();
+            const matched =
+              entry.PostOffice.find(
+                (p: any) => !cleanState || String(p.State || '').trim().toUpperCase() === cleanState
+              ) || entry.PostOffice[0];
+            if (matched?.Pincode) {
+              setPostalCode(String(matched.Pincode));
+            }
+            if (matched?.State) {
+              setState(String(matched.State).trim().toUpperCase());
+            }
+            if (matched?.Country) {
+              setCountry(String(matched.Country).trim().toUpperCase());
+            }
+          }
+        })
+        .catch(() => {});
+    }, 600);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [city, state, postalCode]);
 
   // Client-side dependency preview matching backend ModuleResolver
   const resolvedModules = useMemo(() => {
@@ -206,7 +344,8 @@ export default function OnboardingWizardPage() {
         validatePersonName(adminFirstName, 'Admin first name') ||
         validatePersonName(adminLastName, 'Admin last name') ||
         validateEmail(adminEmail, true, 'Admin email') ||
-        (adminPassword.length < 8 ? 'Admin password must be at least 8 characters' : null)
+        (adminPassword.length < 8 ? 'Admin password must be at least 8 characters' : null) ||
+        (adminPassword !== adminConfirmPassword ? 'Passwords do not match' : null)
       );
     }
     if (s === 5) {
@@ -259,7 +398,6 @@ export default function OnboardingWizardPage() {
         postalCode: postalCode.trim() || undefined,
         timezone,
         currency,
-        brandColor,
         hospitalName: hospitalName.trim(),
         branches: branches.map((b) => ({
           name: b.name.trim(),
@@ -277,9 +415,9 @@ export default function OnboardingWizardPage() {
         licenseStartDate,
         licenseExpiryDate,
         gracePeriodDays: Number(gracePeriodDays) || 14,
-        maxUsers: Number(maxUsers) || 100,
-        maxBeds: Number(maxBeds) || 200,
-        maxHospitals: Number(maxHospitals) || 1,
+        maxUsers: maxUsers.trim() !== '' ? Number(maxUsers) : 100,
+        maxBeds: maxBeds.trim() !== '' ? Number(maxBeds) : 0,
+        maxHospitals: maxHospitals.trim() !== '' ? Number(maxHospitals) : 1,
         activateImmediately,
       });
       setResult(res.data);
@@ -397,14 +535,29 @@ export default function OnboardingWizardPage() {
                 <Input
                   label="Organization Name *"
                   value={organizationName}
-                  onChange={(e) => setOrganizationName(restrictPersonName(e.target.value))}
-                  placeholder="e.g. Meenakshi Healthcare Group"
+                  onChange={(e) => {
+                    const nextName = restrictPersonName(e.target.value).toUpperCase();
+                    setOrganizationName(nextName);
+                    if (!customerCodeEdited) {
+                      setCustomerCode(generateCustomerCode(nextName, existingCodes));
+                    }
+                  }}
+                  placeholder="e.g. MEENAKSHI HEALTHCARE GROUP"
                 />
               </div>
               <Select
                 label="Organization Type *"
                 value={organizationType}
-                onChange={(e) => setOrganizationType(e.target.value as any)}
+                onChange={(e) => {
+                  const nextType = e.target.value as 'HOSPITAL' | 'CLINIC' | 'DIAGNOSTIC_CENTRE';
+                  setOrganizationType(nextType);
+                  if (!maxBedsEdited) {
+                    setMaxBeds(nextType === 'HOSPITAL' ? '200' : nextType === 'CLINIC' ? '1' : '0');
+                  }
+                  if (!maxUsersEdited) {
+                    setMaxUsers(nextType === 'HOSPITAL' ? '100' : '25');
+                  }
+                }}
                 options={[
                   { value: 'HOSPITAL', label: 'Hospital' },
                   { value: 'CLINIC', label: 'Clinic' },
@@ -414,18 +567,20 @@ export default function OnboardingWizardPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <Input
-                label="Unique Customer Code *"
+                label="Unique Customer Code (Auto-generated)"
                 value={customerCode}
-                onChange={(e) =>
-                  setCustomerCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 30))
-                }
-                placeholder="e.g. MEENAKSHI-01"
+                onChange={(e) => {
+                  const nextCode = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 30);
+                  setCustomerCode(nextCode);
+                  setCustomerCodeEdited(nextCode.length > 0);
+                }}
+                placeholder="Auto-fills from organization name"
               />
               <Input
                 label="Contact Person *"
                 value={contactPerson}
-                onChange={(e) => setContactPerson(restrictPersonName(e.target.value))}
-                placeholder="Dr. Ramesh Kumar"
+                onChange={(e) => setContactPerson(restrictPersonName(e.target.value).toUpperCase())}
+                placeholder="DR. RAMESH KUMAR"
               />
               <Input
                 label="Contact Phone (10 digits) *"
@@ -444,41 +599,63 @@ export default function OnboardingWizardPage() {
                 onChange={(e) => setContactEmail(e.target.value)}
                 placeholder="info@hospital.org"
               />
-              <Input
-                label="Street Address (min 10 chars) *"
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="No. 14, Anna Salai, Teynampet"
-              />
+              <div>
+                <Input
+                  label="Street Address (min 10 chars) *"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value.toUpperCase())}
+                  placeholder="NO. 14, ANNA SALAI, TEYNAMPET"
+                />
+                {pinAreas.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                    <span className="text-[11px] text-text-muted">Area suggestions:</span>
+                    {pinAreas.map((area) => (
+                      <button
+                        key={area}
+                        type="button"
+                        onClick={() =>
+                          setAddress((prev) =>
+                            prev.includes(area) ? prev : prev.trim() ? `${prev.trim()}, ${area}` : area
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-surface-subtle border border-border text-text hover:border-brand"
+                      >
+                        + {area}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <Input label="City *" value={city} onChange={(e) => setCity(e.target.value)} placeholder="Chennai" />
-              <Input label="State *" value={state} onChange={(e) => setState(e.target.value)} />
-              <Input label="Country *" value={country} onChange={(e) => setCountry(e.target.value)} />
               <Input
-                label="PIN Code"
-                inputMode="numeric"
-                maxLength={6}
-                value={postalCode}
-                onChange={(e) => setPostalCode(restrictDigits(e.target.value, 6))}
-                placeholder="600018"
+                label="City *"
+                value={city}
+                onChange={(e) => setCity(e.target.value.toUpperCase())}
+                placeholder="CHENNAI"
               />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Input label="Timezone" value={timezone} onChange={(e) => setTimezone(e.target.value)} />
-              <Input label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)} />
+              <Input
+                label="State *"
+                value={state}
+                onChange={(e) => setState(e.target.value.toUpperCase())}
+              />
+              <Input
+                label="Country *"
+                value={country}
+                onChange={(e) => setCountry(e.target.value.toUpperCase())}
+              />
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Brand Theme Accent</label>
-                <Select
-                  value={brandColor}
-                  onChange={(e) => setBrandColor(e.target.value)}
-                  options={[
-                    { value: '', label: 'Default Atriowings Blue' },
-                    { value: 'emerald', label: 'Clinical Emerald' },
-                    { value: 'indigo', label: 'Enterprise Indigo' },
-                    { value: 'slate', label: 'Neutral Slate' },
-                  ]}
+                <Input
+                  label="PIN Code"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(restrictDigits(e.target.value, 6))}
+                  placeholder="600018"
                 />
+                {pinLookupStatus && (
+                  <p className="text-[11px] text-text-muted mt-1">{pinLookupStatus}</p>
+                )}
               </div>
             </div>
           </div>
@@ -491,7 +668,7 @@ export default function OnboardingWizardPage() {
             <Input
               label="Primary Hospital / Clinic Name *"
               value={hospitalName}
-              onChange={(e) => setHospitalName(restrictPersonName(e.target.value))}
+              onChange={(e) => setHospitalName(restrictPersonName(e.target.value).toUpperCase())}
               placeholder="e.g. Meenakshi Multi-Specialty Hospital"
             />
 
@@ -508,7 +685,7 @@ export default function OnboardingWizardPage() {
                     setBranches((prev) => [
                       ...prev,
                       {
-                        name: `Branch ${prev.length + 1}`,
+                        name: `BRANCH ${prev.length + 1}`,
                         code: `BR-0${prev.length + 1}`,
                         city,
                         address,
@@ -526,7 +703,7 @@ export default function OnboardingWizardPage() {
                     value={b.name}
                     onChange={(e) => {
                       const next = [...branches];
-                      next[idx].name = e.target.value;
+                      next[idx].name = e.target.value.toUpperCase();
                       setBranches(next);
                     }}
                   />
@@ -544,7 +721,7 @@ export default function OnboardingWizardPage() {
                     value={b.city}
                     onChange={(e) => {
                       const next = [...branches];
-                      next[idx].city = e.target.value;
+                      next[idx].city = e.target.value.toUpperCase();
                       setBranches(next);
                     }}
                   />
@@ -576,7 +753,7 @@ export default function OnboardingWizardPage() {
                   onClick={() =>
                     setDepartments((prev) => [
                       ...prev,
-                      { name: 'Pediatrics', code: `DEPT${prev.length + 1}`, type: 'CLINICAL' },
+                      { name: 'PEDIATRICS', code: `DEPT${prev.length + 1}`, type: 'CLINICAL' },
                     ])
                   }
                 >
@@ -590,7 +767,7 @@ export default function OnboardingWizardPage() {
                     value={d.name}
                     onChange={(e) => {
                       const next = [...departments];
-                      next[idx].name = e.target.value;
+                      next[idx].name = e.target.value.toUpperCase();
                       setDepartments(next);
                     }}
                   />
@@ -729,27 +906,69 @@ export default function OnboardingWizardPage() {
               <Input
                 label="Admin First Name *"
                 value={adminFirstName}
-                onChange={(e) => setAdminFirstName(restrictPersonName(e.target.value))}
+                onChange={(e) => setAdminFirstName(restrictPersonName(e.target.value).toUpperCase())}
               />
               <Input
                 label="Admin Last Name *"
                 value={adminLastName}
-                onChange={(e) => setAdminLastName(restrictPersonName(e.target.value))}
+                onChange={(e) => setAdminLastName(restrictPersonName(e.target.value).toUpperCase())}
               />
-              <Input
-                label="Admin Email *"
-                type="email"
-                value={adminEmail}
-                onChange={(e) => setAdminEmail(e.target.value)}
-                placeholder="admin@hospital.org"
-              />
-              <Input
-                label="Initial Password (min 8 chars) *"
-                type="password"
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                placeholder="Min 8 characters"
-              />
+              <div className="sm:col-span-2">
+                <Input
+                  label="Admin Email *"
+                  type="email"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="admin@hospital.org"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">
+                  Initial Password (min 8 chars) *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showAdminPassword ? 'text' : 'password'}
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Min 8 characters"
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 pr-10 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowAdminPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+                  >
+                    {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">
+                  Confirm Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showAdminConfirmPassword ? 'text' : 'password'}
+                    value={adminConfirmPassword}
+                    onChange={(e) => setAdminConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 pr-10 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showAdminConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    onClick={() => setShowAdminConfirmPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+                  >
+                    {showAdminConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {adminConfirmPassword.length > 0 && adminPassword !== adminConfirmPassword && (
+                  <p className="text-xs text-critical mt-1">Passwords do not match</p>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -785,14 +1004,20 @@ export default function OnboardingWizardPage() {
                 type="text"
                 inputMode="numeric"
                 value={maxUsers}
-                onChange={(e) => setMaxUsers(restrictDigits(e.target.value, 5))}
+                onChange={(e) => {
+                  setMaxUsersEdited(true);
+                  setMaxUsers(restrictDigits(e.target.value, 5));
+                }}
               />
               <Input
-                label="Max Beds"
+                label={organizationType === 'HOSPITAL' ? 'Max Beds' : 'Max Beds (Clinic / Diagnostic)'}
                 type="text"
                 inputMode="numeric"
                 value={maxBeds}
-                onChange={(e) => setMaxBeds(restrictDigits(e.target.value, 5))}
+                onChange={(e) => {
+                  setMaxBedsEdited(true);
+                  setMaxBeds(restrictDigits(e.target.value, 5));
+                }}
               />
               <Input
                 label="Max Hospitals"

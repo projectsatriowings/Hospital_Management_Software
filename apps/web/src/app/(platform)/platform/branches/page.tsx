@@ -4,6 +4,12 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { GitBranch, Plus, RefreshCw, X } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
+import {
+  validateFreeText,
+  validateIndianMobile,
+  validatePinCode,
+  restrictDigits,
+} from '@/lib/validation';
 
 export default function PlatformBranchesPage() {
   const [branches, setBranches] = useState<any[]>([]);
@@ -16,8 +22,42 @@ export default function PlatformBranchesPage() {
   const [targetTenantId, setTargetTenantId] = useState('');
   const [branchName, setBranchName] = useState('');
   const [branchCode, setBranchCode] = useState('');
+  const [branchCodeEdited, setBranchCodeEdited] = useState(false);
+  const [branchPhone, setBranchPhone] = useState('');
+  const [branchAddress, setBranchAddress] = useState('');
   const [branchCity, setBranchCity] = useState('');
+  const [branchState, setBranchState] = useState('TAMIL NADU');
+  const [branchPinCode, setBranchPinCode] = useState('');
+  const [pinStatus, setPinStatus] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const generateBranchCode = (name: string, tenantId: string): string => {
+    const words = name
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (words.length === 0) return '';
+    let prefix = words[0];
+    if (prefix.length < 3 && words.length > 1) {
+      prefix = (words[0] + words[1]).slice(0, 16);
+    }
+    prefix = prefix.slice(0, 16);
+    if (prefix.length < 2) prefix = prefix.padEnd(2, 'X');
+
+    const taken = new Set(
+      branches
+        .filter((b) => !tenantId || b.hospital?.tenantId === tenantId || b.hospital?.tenant?.id === tenantId)
+        .map((b) => String(b.code || '').trim().toUpperCase())
+    );
+    for (let i = 1; i <= 99; i++) {
+      const candidate = `${prefix}-${String(i).padStart(2, '0')}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${prefix}-${Date.now().toString().slice(-3)}`;
+  };
 
   const load = useCallback(async () => {
     try {
@@ -44,23 +84,89 @@ export default function PlatformBranchesPage() {
     load();
   }, [load]);
 
+  // Auto-fetch City and State when 6-digit PIN code is entered
+  useEffect(() => {
+    const pin = branchPinCode.trim();
+    if (!/^[1-9][0-9]{5}$/.test(pin)) {
+      setPinStatus(null);
+      return;
+    }
+    const controller = new AbortController();
+    setPinStatus('Looking up PIN code...');
+    fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((json) => {
+        const entry = Array.isArray(json) ? json[0] : null;
+        if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
+          const po = entry.PostOffice[0];
+          const fetchedCity = String(po.District || po.Block || po.Name || '').trim().toUpperCase();
+          const fetchedState = String(po.State || '').trim().toUpperCase();
+          if (fetchedCity) setBranchCity(fetchedCity);
+          if (fetchedState) setBranchState(fetchedState);
+          setBranchAddress((prev) => {
+            if (prev.trim().length > 0) return prev;
+            return [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
+              .filter(Boolean)
+              .join(', ')
+              .toUpperCase();
+          });
+          setPinStatus(`Auto-filled from PIN ${pin}: ${fetchedCity}, ${fetchedState}`);
+        } else {
+          setPinStatus('PIN code not found.');
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [branchPinCode]);
+
   const handleAddBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetTenantId) return;
+    setFormError(null);
+
+    const validationErr =
+      validateFreeText(branchName, { min: 2, max: 100, required: true, label: 'Branch name' }) ||
+      (!/^[A-Za-z0-9_-]{2,20}$/.test(branchCode.trim())
+        ? 'Branch code must be 2-20 alphanumeric/hyphen characters'
+        : null) ||
+      validateIndianMobile(branchPhone, 'Branch contact phone') ||
+      validateFreeText(branchAddress, { min: 10, max: 300, required: true, label: 'Branch address' }) ||
+      validateFreeText(branchCity, { min: 2, max: 80, required: true, label: 'City' }) ||
+      validateFreeText(branchState, { min: 2, max: 80, required: true, label: 'State' }) ||
+      (branchPinCode ? validatePinCode(branchPinCode, false) : null);
+
+    if (validationErr) {
+      setFormError(validationErr);
+      return;
+    }
+
+    const fullAddress = [branchAddress.trim(), branchCity.trim(), branchState.trim(), branchPinCode.trim()]
+      .filter(Boolean)
+      .join(', ');
+
     try {
       setSaving(true);
       await platformAdminApi.addCustomerBranch(targetTenantId, {
         name: branchName.trim(),
         code: branchCode.trim().toUpperCase(),
-        city: branchCity.trim() || undefined,
+        phone: branchPhone.trim(),
+        address: fullAddress,
+        city: branchCity.trim(),
       });
       setAddOpen(false);
       setBranchName('');
       setBranchCode('');
+      setBranchCodeEdited(false);
+      setBranchPhone('');
+      setBranchAddress('');
       setBranchCity('');
+      setBranchState('TAMIL NADU');
+      setBranchPinCode('');
+      setPinStatus(null);
+      setFormError(null);
       await load();
     } catch (err: any) {
-      setError(err.message || 'Failed to add branch');
+      setFormError(err.message || 'Failed to add branch');
     } finally {
       setSaving(false);
     }
@@ -107,7 +213,7 @@ export default function PlatformBranchesPage() {
             <tr>
               <th className="px-4 py-3">Branch</th>
               <th className="px-4 py-3">Customer / Hospital</th>
-              <th className="px-4 py-3">City</th>
+              <th className="px-4 py-3">Address &amp; Contact</th>
               <th className="px-4 py-3">Departments / Staff</th>
               <th className="px-4 py-3">Status</th>
             </tr>
@@ -126,7 +232,10 @@ export default function PlatformBranchesPage() {
                   <div className="font-medium text-text">{b.hospital?.tenant?.name}</div>
                   <div className="text-[11px] text-text-muted">{b.hospital?.name}</div>
                 </td>
-                <td className="px-4 py-3 text-text-muted">{b.city || '—'}</td>
+                <td className="px-4 py-3 text-text-muted">
+                  <div>{b.address || b.city || '—'}</div>
+                  {b.contact && <div className="text-[11px] font-mono">{b.contact}</div>}
+                </td>
                 <td className="px-4 py-3 text-text-muted">
                   {b._count?.departments ?? 0} depts &middot; {b._count?.staff ?? 0} staff &middot; {b._count?.doctors ?? 0} doctors
                 </td>
@@ -143,23 +252,93 @@ export default function PlatformBranchesPage() {
 
       {addOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">Add Branch to Customer</h2>
               <Button variant="ghost" size="sm" onClick={() => setAddOpen(false)}>
                 <X className="w-4 h-4" />
               </Button>
             </div>
+            {formError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {formError}
+              </div>
+            )}
             <form onSubmit={handleAddBranch} className="space-y-3">
               <Select
                 label="Customer Organization *"
                 value={targetTenantId}
-                onChange={(e) => setTargetTenantId(e.target.value)}
+                onChange={(e) => {
+                  const nextTid = e.target.value;
+                  setTargetTenantId(nextTid);
+                  if (!branchCodeEdited && branchName.trim()) {
+                    setBranchCode(generateBranchCode(branchName, nextTid));
+                  }
+                }}
                 options={customers.map((c) => ({ value: c.tenantId, label: c.organizationName }))}
               />
-              <Input label="Branch Name *" value={branchName} onChange={(e) => setBranchName(e.target.value)} placeholder="South Campus" />
-              <Input label="Branch Code *" value={branchCode} onChange={(e) => setBranchCode(e.target.value.toUpperCase())} placeholder="SOUTH-02" />
-              <Input label="City" value={branchCity} onChange={(e) => setBranchCity(e.target.value)} placeholder="Madurai" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Branch Name *"
+                  value={branchName}
+                  onChange={(e) => {
+                    const nextName = e.target.value.toUpperCase();
+                    setBranchName(nextName);
+                    if (!branchCodeEdited) {
+                      setBranchCode(generateBranchCode(nextName, targetTenantId));
+                    }
+                  }}
+                  placeholder="SOUTH CAMPUS"
+                />
+                <Input
+                  label="Branch Code (Auto-generated)"
+                  value={branchCode}
+                  onChange={(e) => {
+                    const nextCode = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20);
+                    setBranchCode(nextCode);
+                    setBranchCodeEdited(nextCode.length > 0);
+                  }}
+                  placeholder="Auto-fills from branch name"
+                />
+              </div>
+              <Input
+                label="Contact Phone (10 digits) *"
+                inputMode="numeric"
+                maxLength={10}
+                value={branchPhone}
+                onChange={(e) => setBranchPhone(restrictDigits(e.target.value, 10))}
+                placeholder="9876543210"
+              />
+              <Input
+                label="Street Address (min 10 chars) *"
+                value={branchAddress}
+                onChange={(e) => setBranchAddress(e.target.value.toUpperCase())}
+                placeholder="NO. 14, ANNA SALAI, TEYNAMPET"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label="City *"
+                  value={branchCity}
+                  onChange={(e) => setBranchCity(e.target.value.toUpperCase())}
+                  placeholder="MADURAI"
+                />
+                <Input
+                  label="State *"
+                  value={branchState}
+                  onChange={(e) => setBranchState(e.target.value.toUpperCase())}
+                />
+                <div>
+                  <Input
+                    label="PIN Code"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={branchPinCode}
+                    onChange={(e) => setBranchPinCode(restrictDigits(e.target.value, 6))}
+                    placeholder="600001"
+                  />
+                  {pinStatus && <p className="text-[11px] text-text-muted mt-1">{pinStatus}</p>}
+                </div>
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
                 <Button type="submit" variant="primary" isLoading={saving}>Create Branch</Button>

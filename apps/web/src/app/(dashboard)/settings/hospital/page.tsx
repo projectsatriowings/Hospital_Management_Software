@@ -15,7 +15,7 @@ import {
   Upload,
   ExternalLink,
 } from 'lucide-react';
-import { Button, Input, Badge } from '@enterprise-hms/ui';
+import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
 import { authApi, settingsApi, enterpriseApi, hospitalsApi } from '@/lib/api';
 import {
   validateOrgName,
@@ -432,6 +432,7 @@ export default function HospitalSettingsPage() {
           'hospital.phone',
           'hospital.email',
           'hospital.address',
+          'hospital.brandColor',
         ]}
       >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -475,6 +476,19 @@ export default function HospitalSettingsPage() {
               placeholder="Full hospital address"
               value={values['hospital.address'] || ''}
               onChange={(e) => set('hospital.address', e.target.value)}
+            />
+          </div>
+          <div>
+            <Select
+              label="Brand Theme Accent"
+              value={values['hospital.brandColor'] || ''}
+              onChange={(e) => set('hospital.brandColor', e.target.value)}
+              options={[
+                { value: '', label: 'Default Atriowings Blue' },
+                { value: 'emerald', label: 'Clinical Emerald' },
+                { value: 'indigo', label: 'Enterprise Indigo' },
+                { value: 'slate', label: 'Neutral Slate' },
+              ]}
             />
           </div>
         </div>

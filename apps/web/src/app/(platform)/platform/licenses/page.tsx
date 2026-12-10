@@ -15,6 +15,9 @@ export default function PlatformLicensesPage() {
   const [maxUsers, setMaxUsers] = useState('100');
   const [maxBeds, setMaxBeds] = useState('200');
   const [saving, setSaving] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<any>(null);
+  const [revokeReason, setRevokeReason] = useState('License revoked by Platform Admin');
+  const [revoking, setRevoking] = useState(false);
 
   const loadLicenses = useCallback(async () => {
     try {
@@ -41,8 +44,8 @@ export default function PlatformLicensesPage() {
       await platformAdminApi.updateCustomerLicense(activeLic.tenantId, {
         expiresAt,
         gracePeriodDays: Number(gracePeriodDays) || 14,
-        maxUsers: Number(maxUsers) || 100,
-        maxBeds: Number(maxBeds) || 200,
+        maxUsers: maxUsers.trim() !== '' ? Number(maxUsers) : 100,
+        maxBeds: maxBeds.trim() !== '' ? Number(maxBeds) : 0,
       });
       setActiveLic(null);
       await loadLicenses();
@@ -53,18 +56,27 @@ export default function PlatformLicensesPage() {
     }
   };
 
-  const handleRevoke = async (lic: any) => {
-    const reason = window.prompt(`Revoke license for ${lic.organizationName}? Enter reason:`, 'License revoked by Platform Admin');
-    if (reason === null) return;
+  const openRevokeModal = (lic: any) => {
+    setRevokeTarget(lic);
+    setRevokeReason('License revoked by Platform Admin');
+  };
+
+  const handleConfirmRevoke = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!revokeTarget) return;
     try {
-      await platformAdminApi.updateCustomerLicense(lic.tenantId, {
-        expiresAt: lic.expiresAt || new Date().toISOString(),
+      setRevoking(true);
+      await platformAdminApi.updateCustomerLicense(revokeTarget.tenantId, {
+        expiresAt: revokeTarget.expiresAt || new Date().toISOString(),
         revoke: true,
-        revokeReason: reason,
+        revokeReason: revokeReason.trim() || 'License revoked by Platform Admin',
       });
+      setRevokeTarget(null);
       await loadLicenses();
     } catch (err: any) {
       setError(err.message || 'Failed to revoke license');
+    } finally {
+      setRevoking(false);
     }
   };
 
@@ -147,7 +159,7 @@ export default function PlatformLicensesPage() {
                     Renew / Edit
                   </Button>
                   {l.status !== 'REVOKED' && l.status !== 'MISSING' && (
-                    <Button variant="destructive" size="sm" onClick={() => handleRevoke(l)}>
+                    <Button variant="destructive" size="sm" onClick={() => openRevokeModal(l)}>
                       Revoke
                     </Button>
                   )}
@@ -177,6 +189,41 @@ export default function PlatformLicensesPage() {
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="outline" onClick={() => setActiveLic(null)}>Cancel</Button>
                 <Button type="submit" variant="primary" isLoading={saving}>Sign &amp; Issue License</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {revokeTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-text">
+                Revoke License: {revokeTarget.organizationName}
+              </h2>
+              <Button variant="ghost" size="sm" disabled={revoking} onClick={() => setRevokeTarget(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              Revoking this license will block write operations for {revokeTarget.organizationName} until a new license is issued.
+            </div>
+            <form onSubmit={handleConfirmRevoke} className="space-y-3">
+              <Input
+                label="Revocation Reason *"
+                required
+                value={revokeReason}
+                onChange={(e) => setRevokeReason(e.target.value)}
+                placeholder="Enter reason for revoking this license"
+              />
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" disabled={revoking} onClick={() => setRevokeTarget(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="destructive" isLoading={revoking} disabled={!revokeReason.trim()}>
+                  Confirm Revoke
+                </Button>
               </div>
             </form>
           </div>

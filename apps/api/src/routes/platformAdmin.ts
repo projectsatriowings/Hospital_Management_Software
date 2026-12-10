@@ -1288,12 +1288,14 @@ router.post('/customers/:tenantId/branches', async (req, res, next) => {
       throw AppError.notFound('Hospital not found for this customer');
     }
 
+    const branchAddress = [input.address, input.city].filter(Boolean).join(', ') || hospital.address;
     const branch = await prisma.branch.create({
       data: {
         hospitalId: hospital.id,
         name: input.name,
         code: input.code,
-        address: input.address || hospital.address,
+        address: branchAddress,
+        contact: input.phone || hospital.phone || null,
         isActive: true,
       },
     });

@@ -349,6 +349,31 @@ router.get('/beds', requirePermission('ipd.beds.read'), async (req, res, next) =
 router.post('/beds', requirePermission('ipd.beds.create'), async (req, res, next) => {
   try {
     const body = CreateBedSchema.parse(req.body);
+
+    // Enforce licensed maxBeds quota if configured on tenant's signed license
+    const licSetting = await prisma.systemSetting.findFirst({
+      where: { tenantId: req.tenantId!, key: 'license_signed_json' },
+    });
+    if (licSetting?.value) {
+      try {
+        const parsedLic = JSON.parse(licSetting.value);
+        const maxBeds = parsedLic?.payload?.limits?.maxBeds;
+        if (typeof maxBeds === 'number' && maxBeds >= 0) {
+          const currentBeds = await req.prismaTenant.bed.count({
+            where: { ward: { tenantId: req.tenantId! } },
+          });
+          if (currentBeds >= maxBeds) {
+            throw AppError.forbidden(
+              `Licensed bed limit reached (${currentBeds}/${maxBeds} beds). Upgrade your license to add more beds.`,
+              'BED_LIMIT_EXCEEDED'
+            );
+          }
+        }
+      } catch (e: any) {
+        if (e instanceof AppError) throw e;
+      }
+    }
+
     const bed = await req.prismaTenant.bed.create({
       data: {
         wardId: body.wardId,
