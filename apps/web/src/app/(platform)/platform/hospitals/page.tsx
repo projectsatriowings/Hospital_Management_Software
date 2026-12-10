@@ -13,6 +13,7 @@ import {
   PlayCircle,
   PowerOff,
   Edit3,
+  GitBranch,
   X,
 } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState, Skeleton } from '@enterprise-hms/ui';
@@ -51,6 +52,15 @@ export default function PlatformHospitalsPage() {
     action: 'suspend' | 'deactivate';
   } | null>(null);
   const [lifecycleReason, setLifecycleReason] = useState('');
+  const [editBranchModal, setEditBranchModal] = useState<any>(null);
+  const [editBranchForm, setEditBranchForm] = useState({
+    name: '',
+    code: '',
+    contact: '',
+    address: '',
+    isActive: true,
+  });
+  const [editBranchError, setEditBranchError] = useState<string | null>(null);
 
   const loadCustomers = useCallback(async () => {
     try {
@@ -582,6 +592,64 @@ export default function PlatformHospitalsPage() {
             </div>
 
             <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-text">
+                  Branches ({detailCustomer.usage?.branchCount ?? 0})
+                </div>
+                <Link href="/platform/branches" className="text-[11px] font-medium text-brand hover:underline">
+                  Manage All Branches
+                </Link>
+              </div>
+              <div className="divide-y divide-border border border-border rounded-lg">
+                {(detailCustomer.hospitals || []).flatMap((h: any) => h.branches || []).map((b: any) => (
+                  <div key={b.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <GitBranch className="w-3.5 h-3.5 text-brand" />
+                        <span className="font-semibold text-text">{b.name}</span>
+                        <span className="font-mono text-[11px] text-text-muted">({b.code})</span>
+                        <Badge variant={b.isActive ? 'stable' : 'neutral'} size="sm">
+                          {b.isActive ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </div>
+                      <div className="text-text-muted">
+                        {b.address || 'No address'}
+                        {b.contact ? ` · ${b.contact}` : ''}
+                      </div>
+                      <div className="text-[11px] text-text-muted">
+                        Departments ({b.departments?.length ?? 0}):{' '}
+                        {b.departments && b.departments.length > 0
+                          ? b.departments.map((d: any) => d.name).join(', ')
+                          : 'None'}
+                      </div>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setEditBranchError(null);
+                        setEditBranchForm({
+                          name: b.name || '',
+                          code: b.code || '',
+                          contact: b.contact || '',
+                          address: b.address || '',
+                          isActive: Boolean(b.isActive),
+                        });
+                        setEditBranchModal(b);
+                      }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5 mr-1" />
+                      Edit
+                    </Button>
+                  </div>
+                ))}
+                {(detailCustomer.hospitals || []).flatMap((h: any) => h.branches || []).length === 0 && (
+                  <div className="p-3 text-text-muted">No branches configured yet.</div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs">
               <div className="font-semibold text-text">Admin &amp; Staff Accounts</div>
               <div className="divide-y divide-border border border-border rounded-lg">
                 {(detailCustomer.users || []).map((u: any) => (
@@ -595,6 +663,114 @@ export default function PlatformHospitalsPage() {
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT BRANCH MODAL */}
+      {editBranchModal && detailCustomer && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold">Edit Branch — {editBranchModal.name}</h2>
+              <Button variant="ghost" size="sm" onClick={() => setEditBranchModal(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            {editBranchError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {editBranchError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setEditBranchError(null);
+                try {
+                  setActionBusy(true);
+                  await platformAdminApi.updateCustomerBranch(
+                    detailCustomer.tenantId,
+                    editBranchModal.id,
+                    {
+                      name: editBranchForm.name.trim(),
+                      code: editBranchForm.code.trim().toUpperCase(),
+                      contact: editBranchForm.contact.trim(),
+                      address: editBranchForm.address.trim(),
+                      isActive: editBranchForm.isActive,
+                    }
+                  );
+                  setEditBranchModal(null);
+                  await openDetails(detailCustomer.tenantId);
+                  await loadCustomers();
+                } catch (err: any) {
+                  setEditBranchError(err.message || 'Failed to update branch');
+                } finally {
+                  setActionBusy(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Branch Name *"
+                  value={editBranchForm.name}
+                  onChange={(e) =>
+                    setEditBranchForm((prev) => ({ ...prev, name: e.target.value.toUpperCase() }))
+                  }
+                  required
+                />
+                <Input
+                  label="Branch Code *"
+                  value={editBranchForm.code}
+                  onChange={(e) =>
+                    setEditBranchForm((prev) => ({
+                      ...prev,
+                      code: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20),
+                    }))
+                  }
+                  required
+                />
+              </div>
+              <Input
+                label="Contact Phone"
+                inputMode="numeric"
+                maxLength={10}
+                value={editBranchForm.contact}
+                onChange={(e) =>
+                  setEditBranchForm((prev) => ({
+                    ...prev,
+                    contact: e.target.value.replace(/\D/g, '').slice(0, 10),
+                  }))
+                }
+              />
+              <Input
+                label="Address *"
+                value={editBranchForm.address}
+                onChange={(e) =>
+                  setEditBranchForm((prev) => ({ ...prev, address: e.target.value.toUpperCase() }))
+                }
+                required
+              />
+              <label className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editBranchForm.isActive}
+                  onChange={(e) =>
+                    setEditBranchForm((prev) => ({ ...prev, isActive: e.target.checked }))
+                  }
+                  className="rounded border-border text-brand focus:ring-brand"
+                />
+                <span>Branch Active</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setEditBranchModal(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" isLoading={actionBusy}>
+                  Save Branch
+                </Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

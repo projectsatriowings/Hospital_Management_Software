@@ -482,6 +482,33 @@ router.get('/customers/:tenantId', async (req, res, next) => {
 // 4. COMPLETE ONBOARDING WIZARD ENDPOINT
 // ==========================================
 
+const BranchDepartmentInputSchema = z.object({
+  name: freeTextSchema(2, 80, 'Department name'),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(16)
+    .regex(/^[A-Za-z0-9_-]+$/, 'Department code must be alphanumeric/hyphens')
+    .transform((v) => v.toUpperCase()),
+  type: z.enum(['CLINICAL', 'DIAGNOSTIC', 'EMERGENCY', 'PHARMACY', 'ADMIN']).optional().default('CLINICAL'),
+});
+
+const BranchUpdateSchema = z.object({
+  name: freeTextSchema(2, 100, 'Branch name').optional(),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .regex(/^[A-Za-z0-9_-]+$/, 'Branch code must be alphanumeric/hyphens')
+    .transform((v) => v.toUpperCase())
+    .optional(),
+  address: z.string().trim().min(5, 'Address must be at least 5 characters').max(300).transform((v) => sanitizeText(v)).optional(),
+  contact: z.string().trim().max(50).transform((v) => sanitizeText(v)).optional(),
+  isActive: z.boolean().optional(),
+});
+
 const BranchInputSchema = z.object({
   name: freeTextSchema(2, 100, 'Branch name'),
   code: z
@@ -494,6 +521,8 @@ const BranchInputSchema = z.object({
   address: z.string().optional().transform((v) => (v ? sanitizeText(v) : undefined)),
   city: z.string().optional().transform((v) => (v ? sanitizeText(v) : undefined)),
   phone: z.string().optional().transform((v) => (v ? sanitizeText(v) : undefined)),
+  isActive: z.boolean().optional().default(true),
+  departments: z.array(BranchDepartmentInputSchema).optional(),
 });
 
 const OnboardCustomerSchema = z
@@ -1288,16 +1317,44 @@ router.post('/customers/:tenantId/branches', async (req, res, next) => {
       throw AppError.notFound('Hospital not found for this customer');
     }
 
-    const branchAddress = [input.address, input.city].filter(Boolean).join(', ') || hospital.address;
-    const branch = await prisma.branch.create({
-      data: {
-        hospitalId: hospital.id,
-        name: input.name,
-        code: input.code,
-        address: branchAddress,
-        contact: input.phone || hospital.phone || null,
-        isActive: true,
-      },
+    const existingCode = await prisma.branch.findFirst({
+      where: { hospitalId: hospital.id, code: input.code },
+      select: { id: true },
+    });
+    if (existingCode) {
+      throw AppError.conflict(`Branch code "${input.code}" already exists for this organization`);
+    }
+
+    const branchAddress =
+      input.address && input.city && !input.address.toUpperCase().includes(input.city.toUpperCase())
+        ? `${input.address}, ${input.city}`
+        : input.address || input.city || hospital.address;
+
+    const branch = await prisma.$transaction(async (tx) => {
+      const createdBranch = await tx.branch.create({
+        data: {
+          hospitalId: hospital.id,
+          name: input.name,
+          code: input.code,
+          address: branchAddress,
+          contact: input.phone || hospital.phone || null,
+          isActive: input.isActive ?? true,
+        },
+      });
+
+      if (input.departments && input.departments.length > 0) {
+        await tx.department.createMany({
+          data: input.departments.map((d) => ({
+            branchId: createdBranch.id,
+            name: d.name,
+            code: d.code,
+            type: d.type,
+            isActive: true,
+          })),
+        });
+      }
+
+      return createdBranch;
     });
 
     await recordPlatformAudit(
@@ -1306,7 +1363,14 @@ router.post('/customers/:tenantId/branches', async (req, res, next) => {
       'PLATFORM_BRANCH_CREATED',
       'Branch',
       branch.id,
-      { tenantId, hospitalId: hospital.id, name: branch.name, code: branch.code },
+      {
+        tenantId,
+        hospitalId: hospital.id,
+        name: branch.name,
+        code: branch.code,
+        isActive: branch.isActive,
+        departmentsCount: input.departments?.length ?? 0,
+      },
       undefined,
       req.ip,
       req.headers['user-agent'] as string
@@ -1318,104 +1382,65 @@ router.post('/customers/:tenantId/branches', async (req, res, next) => {
   }
 });
 
-router.get('/users', async (req, res, next) => {
+router.put('/customers/:tenantId/branches/:branchId', async (req, res, next) => {
   try {
-    const platformTenantId = req.tenantId!;
-    const users = await prisma.user.findMany({
-      where: { tenantId: platformTenantId },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        isActive: true,
-        lastLoginAt: true,
-        createdAt: true,
-        roles: { include: { role: { select: { id: true, name: true } } } },
+    const { tenantId, branchId } = req.params;
+    const input = BranchUpdateSchema.parse(req.body);
+
+    const existing = await prisma.branch.findFirst({
+      where: {
+        id: branchId,
+        hospital: { tenantId },
       },
-      orderBy: { createdAt: 'desc' },
     });
-
-    res.json({
-      success: true,
-      data: users.map((u) => ({
-        ...u,
-        roles: u.roles.map((r) => r.role.name),
-      })),
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-const CreatePlatformUserSchema = z.object({
-  firstName: personNameSchema('First name'),
-  lastName: personNameSchema('Last name'),
-  email: emailSchema('Email'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-});
-
-router.post('/users', async (req, res, next) => {
-  try {
-    const input = CreatePlatformUserSchema.parse(req.body);
-    const existing = await prisma.user.findUnique({ where: { email: input.email } });
-    if (existing) {
-      throw AppError.conflict(`User with email "${input.email}" already exists`);
+    if (!existing) {
+      throw AppError.notFound('Branch not found for this customer');
     }
 
-    const platformTenantId = req.tenantId!;
-    let role = await prisma.role.findFirst({
-      where: { tenantId: platformTenantId, name: 'Platform Super Admin' },
-    });
-    if (!role) {
-      role = await prisma.role.create({
-        data: {
-          tenantId: platformTenantId,
-          name: 'Platform Super Admin',
-          description: 'Atriowings Company Platform Super Admin',
-          isSystem: true,
+    if (input.code && input.code !== existing.code) {
+      const duplicate = await prisma.branch.findFirst({
+        where: {
+          hospitalId: existing.hospitalId,
+          code: input.code,
+          id: { not: existing.id },
         },
+        select: { id: true },
       });
+      if (duplicate) {
+        throw AppError.conflict(`Branch code "${input.code}" already exists for this organization`);
+      }
     }
 
-    const passwordHash = await authService.hashPassword(input.password);
-    const user = await prisma.user.create({
+    const updated = await prisma.branch.update({
+      where: { id: existing.id },
       data: {
-        tenantId: platformTenantId,
-        email: input.email,
-        passwordHash,
-        firstName: input.firstName,
-        lastName: input.lastName,
-        isActive: true,
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.code !== undefined ? { code: input.code } : {}),
+        ...(input.address !== undefined ? { address: input.address } : {}),
+        ...(input.contact !== undefined ? { contact: input.contact || null } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
       },
-    });
-    await prisma.userRole.create({
-      data: { userId: user.id, roleId: role.id },
     });
 
     await recordPlatformAudit(
-      platformTenantId,
+      req.tenantId!,
       req.user?.userId,
-      'PLATFORM_USER_CREATED',
-      'User',
-      user.id,
-      { email: user.email, firstName: user.firstName, lastName: user.lastName },
+      'PLATFORM_BRANCH_UPDATED',
+      'Branch',
+      updated.id,
+      {
+        tenantId,
+        hospitalId: existing.hospitalId,
+        name: updated.name,
+        code: updated.code,
+        isActive: updated.isActive,
+      },
       undefined,
       req.ip,
       req.headers['user-agent'] as string
     );
 
-    res.status(201).json({
-      success: true,
-      data: {
-        id: user.id,
-        email: user.email,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        isActive: user.isActive,
-        roles: [role.name],
-      },
-    });
+    res.json({ success: true, data: updated });
   } catch (err) {
     next(err);
   }
@@ -1457,55 +1482,6 @@ router.get('/activity', async (req, res, next) => {
       })),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.get('/settings', async (req, res, next) => {
-  try {
-    const settings = await prisma.systemSetting.findMany({
-      where: { tenantId: req.tenantId! },
-      orderBy: { key: 'asc' },
-    });
-    const values: Record<string, string> = {};
-    for (const s of settings) {
-      values[s.key] = s.value;
-    }
-    res.json({ success: true, data: { values } });
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.put('/settings', async (req, res, next) => {
-  try {
-    const body = z.record(z.string(), z.string()).parse(req.body?.values || req.body);
-    const tenantId = req.tenantId!;
-
-    for (const [key, val] of Object.entries(body)) {
-      const cleanVal = sanitizeText(val);
-      const existing = await prisma.systemSetting.findFirst({ where: { tenantId, key } });
-      if (existing) {
-        await prisma.systemSetting.update({ where: { id: existing.id }, data: { value: cleanVal } });
-      } else {
-        await prisma.systemSetting.create({ data: { tenantId, key, value: cleanVal } });
-      }
-    }
-
-    await recordPlatformAudit(
-      tenantId,
-      req.user?.userId,
-      'PLATFORM_SETTINGS_UPDATED',
-      'SystemSetting',
-      tenantId,
-      { keys: Object.keys(body) },
-      undefined,
-      req.ip,
-      req.headers['user-agent'] as string
-    );
-
-    res.json({ success: true, data: { values: body } });
   } catch (err) {
     next(err);
   }

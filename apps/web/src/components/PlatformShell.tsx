@@ -10,9 +10,7 @@ import {
   Boxes,
   KeyRound,
   GitBranch,
-  Users,
   Activity,
-  Settings,
   LogOut,
   Menu,
   X,
@@ -33,9 +31,7 @@ const PLATFORM_NAV = [
   { id: 'modules', label: 'Module Management', href: '/platform/modules', icon: Boxes },
   { id: 'licenses', label: 'Licenses & Subscriptions', href: '/platform/licenses', icon: KeyRound },
   { id: 'branches', label: 'Branch Management', href: '/platform/branches', icon: GitBranch },
-  { id: 'users', label: 'Platform Users', href: '/platform/users', icon: Users },
   { id: 'activity', label: 'Activity Logs', href: '/platform/activity', icon: Activity },
-  { id: 'settings', label: 'Platform Settings', href: '/platform/settings', icon: Settings },
   { id: 'privacy', label: 'DPDP Privacy & Breaches', href: '/platform/privacy', icon: ShieldCheck },
 ];
 

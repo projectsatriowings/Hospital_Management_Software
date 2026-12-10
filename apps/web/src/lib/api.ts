@@ -2259,27 +2259,15 @@ export const platformAdminApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  getUsers: async () => request('/platform-admin/users'),
-  createUser: async (data: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    password: string;
-  }) =>
-    request('/platform-admin/users', {
-      method: 'POST',
+  updateCustomerBranch: async (tenantId: string, branchId: string, data: Record<string, any>) =>
+    request(`/platform-admin/customers/${tenantId}/branches/${branchId}`, {
+      method: 'PUT',
       body: JSON.stringify(data),
     }),
   getActivity: async (params?: { page?: number; limit?: number; action?: string }) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
     return request('/platform-admin/activity' + (qs ? `?${qs}` : ''));
   },
-  getSettings: async () => request('/platform-admin/settings'),
-  updateSettings: async (values: Record<string, string>) =>
-    request('/platform-admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ values }),
-    }),
   getPrivacyOverview: async () => request('/platform-admin/privacy/overview'),
   getIncidents: async () => request('/platform-admin/privacy/incidents'),
   createIncident: async (data: Record<string, unknown>) =>

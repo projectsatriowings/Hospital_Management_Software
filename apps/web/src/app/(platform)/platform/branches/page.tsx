@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { GitBranch, Plus, RefreshCw, X } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Building2, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 import {
@@ -10,6 +10,15 @@ import {
   validatePinCode,
   restrictDigits,
 } from '@/lib/validation';
+
+const DEFAULT_BRANCH_DEPARTMENTS = [
+  { name: 'General Medicine', code: 'GEN', type: 'CLINICAL' },
+  { name: 'Outpatient Department (OPD)', code: 'OPD', type: 'CLINICAL' },
+  { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' },
+  { name: 'Laboratory', code: 'LAB', type: 'DIAGNOSTIC' },
+  { name: 'Pharmacy', code: 'PHARM', type: 'PHARMACY' },
+  { name: 'Radiology', code: 'RAD', type: 'DIAGNOSTIC' },
+] as const;
 
 export default function PlatformBranchesPage() {
   const [branches, setBranches] = useState<any[]>([]);
@@ -28,6 +37,8 @@ export default function PlatformBranchesPage() {
   const [branchCity, setBranchCity] = useState('');
   const [branchState, setBranchState] = useState('TAMIL NADU');
   const [branchPinCode, setBranchPinCode] = useState('');
+  const [branchIsActive, setBranchIsActive] = useState(true);
+  const [selectedDeptCodes, setSelectedDeptCodes] = useState<string[]>(['GEN', 'OPD', 'ER']);
   const [pinStatus, setPinStatus] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -133,7 +144,8 @@ export default function PlatformBranchesPage() {
       validateFreeText(branchAddress, { min: 10, max: 300, required: true, label: 'Branch address' }) ||
       validateFreeText(branchCity, { min: 2, max: 80, required: true, label: 'City' }) ||
       validateFreeText(branchState, { min: 2, max: 80, required: true, label: 'State' }) ||
-      (branchPinCode ? validatePinCode(branchPinCode, false) : null);
+      validatePinCode(branchPinCode, true) ||
+      (selectedDeptCodes.length === 0 ? 'Select at least one initial department for this branch' : null);
 
     if (validationErr) {
       setFormError(validationErr);
@@ -144,6 +156,8 @@ export default function PlatformBranchesPage() {
       .filter(Boolean)
       .join(', ');
 
+    const departments = DEFAULT_BRANCH_DEPARTMENTS.filter((d) => selectedDeptCodes.includes(d.code));
+
     try {
       setSaving(true);
       await platformAdminApi.addCustomerBranch(targetTenantId, {
@@ -152,6 +166,8 @@ export default function PlatformBranchesPage() {
         phone: branchPhone.trim(),
         address: fullAddress,
         city: branchCity.trim(),
+        isActive: branchIsActive,
+        departments,
       });
       setAddOpen(false);
       setBranchName('');
@@ -162,6 +178,8 @@ export default function PlatformBranchesPage() {
       setBranchCity('');
       setBranchState('TAMIL NADU');
       setBranchPinCode('');
+      setBranchIsActive(true);
+      setSelectedDeptCodes(['GEN', 'OPD', 'ER']);
       setPinStatus(null);
       setFormError(null);
       await load();
@@ -171,6 +189,25 @@ export default function PlatformBranchesPage() {
       setSaving(false);
     }
   };
+
+  const groupedBranches = useMemo(() => {
+    const map = new Map<
+      string,
+      { tenantId: string; organizationName: string; hospitalName: string; items: any[] }
+    >();
+    for (const b of branches) {
+      const tenantId = b.hospital?.tenant?.id || b.hospital?.tenantId || b.hospital?.id || 'unknown';
+      const organizationName = b.hospital?.tenant?.name || b.hospital?.name || 'Unknown Organization';
+      const hospitalName = b.hospital?.name || '';
+      const existing = map.get(tenantId);
+      if (existing) {
+        existing.items.push(b);
+      } else {
+        map.set(tenantId, { tenantId, organizationName, hospitalName, items: [b] });
+      }
+    }
+    return Array.from(map.values());
+  }, [branches]);
 
   return (
     <div className="space-y-6">
@@ -207,48 +244,89 @@ export default function PlatformBranchesPage() {
         />
       </div>
 
-      <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
-        <table className="w-full text-left text-xs">
-          <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase font-semibold">
-            <tr>
-              <th className="px-4 py-3">Branch</th>
-              <th className="px-4 py-3">Customer / Hospital</th>
-              <th className="px-4 py-3">Address &amp; Contact</th>
-              <th className="px-4 py-3">Departments / Staff</th>
-              <th className="px-4 py-3">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {branches.map((b) => (
-              <tr key={b.id} className="hover:bg-surface-subtle/50">
-                <td className="px-4 py-3">
-                  <div className="font-semibold text-text flex items-center gap-1.5">
-                    <GitBranch className="w-3.5 h-3.5 text-brand" />
-                    {b.name}
+      {!loading && groupedBranches.length === 0 ? (
+        <div className="bg-surface border border-border rounded-xl p-8 text-center text-sm text-text-muted">
+          No branches found for the selected customer organization.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {groupedBranches.map((group) => (
+            <div
+              key={group.tenantId}
+              className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden"
+            >
+              <div className="bg-surface-subtle border-b border-border px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-brand/10 text-brand flex items-center justify-center">
+                    <Building2 className="w-4 h-4" />
                   </div>
-                  <div className="font-mono text-[11px] text-text-muted">{b.code}</div>
-                </td>
-                <td className="px-4 py-3">
-                  <div className="font-medium text-text">{b.hospital?.tenant?.name}</div>
-                  <div className="text-[11px] text-text-muted">{b.hospital?.name}</div>
-                </td>
-                <td className="px-4 py-3 text-text-muted">
-                  <div>{b.address || b.city || '—'}</div>
-                  {b.contact && <div className="text-[11px] font-mono">{b.contact}</div>}
-                </td>
-                <td className="px-4 py-3 text-text-muted">
-                  {b._count?.departments ?? 0} depts &middot; {b._count?.staff ?? 0} staff &middot; {b._count?.doctors ?? 0} doctors
-                </td>
-                <td className="px-4 py-3">
-                  <Badge variant={b.isActive ? 'stable' : 'neutral'} size="sm">
-                    {b.isActive ? 'Active' : 'Inactive'}
-                  </Badge>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-text">{group.organizationName}</span>
+                      <Badge variant="neutral" size="sm">
+                        {group.items.length} {group.items.length === 1 ? 'Branch' : 'Branches'}
+                      </Badge>
+                    </div>
+                    {group.hospitalName && group.hospitalName !== group.organizationName && (
+                      <div className="text-[11px] text-text-muted">{group.hospitalName}</div>
+                    )}
+                  </div>
+                </div>
+                {group.tenantId !== 'unknown' && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setTargetTenantId(group.tenantId);
+                      setFormError(null);
+                      setAddOpen(true);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1" />
+                    Add Branch
+                  </Button>
+                )}
+              </div>
+
+              <table className="w-full text-left text-xs">
+                <thead className="bg-surface-subtle/60 border-b border-border text-text-muted uppercase font-semibold">
+                  <tr>
+                    <th className="px-4 py-2.5">Branch</th>
+                    <th className="px-4 py-2.5">Address &amp; Contact</th>
+                    <th className="px-4 py-2.5">Departments / Staff</th>
+                    <th className="px-4 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {group.items.map((b) => (
+                    <tr key={b.id} className="hover:bg-surface-subtle/50">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold text-text flex items-center gap-1.5">
+                          <GitBranch className="w-3.5 h-3.5 text-brand" />
+                          {b.name}
+                        </div>
+                        <div className="font-mono text-[11px] text-text-muted">{b.code}</div>
+                      </td>
+                      <td className="px-4 py-3 text-text-muted">
+                        <div>{b.address || b.city || '—'}</div>
+                        {b.contact && <div className="text-[11px] font-mono">{b.contact}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-text-muted">
+                        {b._count?.departments ?? 0} depts &middot; {b._count?.staff ?? 0} staff &middot; {b._count?.doctors ?? 0} doctors
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge variant={b.isActive ? 'stable' : 'neutral'} size="sm">
+                          {b.isActive ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      )}
 
       {addOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
@@ -291,7 +369,7 @@ export default function PlatformBranchesPage() {
                   placeholder="SOUTH CAMPUS"
                 />
                 <Input
-                  label="Branch Code (Auto-generated)"
+                  label="Branch Code (Auto-generated) *"
                   value={branchCode}
                   onChange={(e) => {
                     const nextCode = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20);
@@ -329,7 +407,7 @@ export default function PlatformBranchesPage() {
                 />
                 <div>
                   <Input
-                    label="PIN Code"
+                    label="PIN Code *"
                     inputMode="numeric"
                     maxLength={6}
                     value={branchPinCode}
@@ -339,6 +417,47 @@ export default function PlatformBranchesPage() {
                   {pinStatus && <p className="text-[11px] text-text-muted mt-1">{pinStatus}</p>}
                 </div>
               </div>
+
+              <div>
+                <label className="block text-xs font-medium text-text mb-1.5">
+                  Initial Departments *
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {DEFAULT_BRANCH_DEPARTMENTS.map((dept) => {
+                    const checked = selectedDeptCodes.includes(dept.code);
+                    return (
+                      <label
+                        key={dept.code}
+                        className="flex items-center gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-2 text-xs text-text cursor-pointer hover:border-brand/50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedDeptCodes((prev) =>
+                              checked ? prev.filter((c) => c !== dept.code) : [...prev, dept.code]
+                            )
+                          }
+                          className="rounded border-border text-brand focus:ring-brand"
+                        />
+                        <span className="font-medium">{dept.name}</span>
+                        <span className="ml-auto font-mono text-[10px] text-text-muted">{dept.code}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={branchIsActive}
+                  onChange={(e) => setBranchIsActive(e.target.checked)}
+                  className="rounded border-border text-brand focus:ring-brand"
+                />
+                <span>Activate branch immediately</span>
+              </label>
+
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
                 <Button type="submit" variant="primary" isLoading={saving}>Create Branch</Button>
