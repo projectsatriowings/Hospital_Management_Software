@@ -9,6 +9,7 @@ import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { authenticateToken } from '../middleware/auth';
+import { authRateLimiter } from '../middleware/rateLimit';
 import { AppError } from '../utils/errors';
 import {
   isPlatformTenant,
@@ -73,7 +74,7 @@ function isDemoLoginEnabled(): boolean {
 }
 
 // POST /api/v1/auth/login
-router.post('/login', async (req, res, next) => {
+router.post('/login', authRateLimiter, async (req, res, next) => {
   try {
     const { email, password } = LoginInputSchema.parse(req.body);
 
@@ -208,7 +209,7 @@ router.post('/login', async (req, res, next) => {
 });
 
 // POST /api/v1/auth/refresh
-router.post('/refresh', async (req, res, next) => {
+router.post('/refresh', authRateLimiter, async (req, res, next) => {
   try {
     const cookieRefresh = getCookieValue(req.headers.cookie, 'hms_refresh_token');
     if (cookieRefresh) {
@@ -280,6 +281,19 @@ router.post('/refresh', async (req, res, next) => {
 // POST /api/v1/auth/logout
 router.post('/logout', async (req, res, next) => {
   try {
+    const hasCookieSession =
+      Boolean(getCookieValue(req.headers.cookie, 'hms_refresh_token')) ||
+      Boolean(getCookieValue(req.headers.cookie, 'hms_access_token'));
+    if (hasCookieSession && !req.headers['authorization']?.startsWith('Bearer ')) {
+      const requestedWith = req.headers['x-requested-with'];
+      const sourceOrigin = (req.headers.origin as string | undefined) || (req.headers.referer as string | undefined);
+      if (requestedWith !== 'XMLHttpRequest') {
+        throw AppError.forbidden('Missing required CSRF header for logout.', 'CSRF_FAILED');
+      }
+      if (sourceOrigin && !isTrustedOrigin(sourceOrigin)) {
+        throw AppError.forbidden('Untrusted origin for logout.', 'CSRF_FAILED');
+      }
+    }
     const refreshToken = req.body?.refreshToken || getCookieValue(req.headers.cookie, 'hms_refresh_token');
 
     if (refreshToken) {
@@ -529,7 +543,7 @@ router.get('/demo-status', async (_req, res, next) => {
 });
 
 // POST /api/v1/auth/demo-login (authenticates a genuine demo account via real JWT + session)
-router.post('/demo-login', async (req, res, next) => {
+router.post('/demo-login', authRateLimiter, async (req, res, next) => {
   try {
     if (!isDemoLoginEnabled()) {
       throw AppError.forbidden(

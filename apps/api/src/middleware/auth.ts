@@ -278,7 +278,10 @@ export function requireRole(roleName: string) {
     }
 
     const roles = req.user.roles || [];
-    const hasRole = roles.includes('SuperAdmin') || roles.includes(roleName);
+    const hasRole =
+      roles.includes('Super Admin') ||
+      roles.includes('System Administrator') ||
+      roles.includes(roleName);
 
     if (!hasRole) {
       return next(AppError.forbidden(`Missing required role: "${roleName}"`));

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { validateSafeExternalUrl } from '../utils/urlSafety';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
@@ -77,22 +78,31 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
     const baseUrl = setting?.value || process.env.PACS_VIEWER_URL || null;
 
     let isReachable = false;
+    let safeBaseUrl: string | null = null;
     if (baseUrl) {
-      const url = new URL(baseUrl);
-      if (url.protocol === 'http:' || url.protocol === 'https:') {
+      try {
+        const url = await validateSafeExternalUrl(baseUrl);
+        safeBaseUrl = url.toString();
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(), 1500);
         try {
-          const res = await fetch(url.origin, { method: 'HEAD', signal: controller.signal });
+          const res = await fetch(url.origin, {
+            method: 'HEAD',
+            signal: controller.signal,
+            redirect: 'error',
+          });
           if (res.status < 500) isReachable = true;
         } catch {
           isReachable = false;
         } finally {
           clearTimeout(id);
         }
+      } catch {
+        safeBaseUrl = null;
+        isReachable = false;
       }
     }
-    return { baseUrl, isReachable };
+    return { baseUrl: safeBaseUrl, isReachable };
   } catch {
     return { baseUrl: null, isReachable: false };
   }

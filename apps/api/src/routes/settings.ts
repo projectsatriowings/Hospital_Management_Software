@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import {
   validatePercentage,
@@ -81,14 +81,36 @@ async function upsertSetting(req: any, scope: 'system' | 'hospital', key: string
   return req.prismaTenant.systemSetting.create({ data: { key, value } });
 }
 
+const SENSITIVE_SETTING_PREFIXES = [
+  'portal_acct_',
+  'portal_guardian_',
+  'portal_support_',
+  'webhook_evt_',
+  'license_signed_json',
+  'int_log_',
+  'hr_fin_',
+  'revoked_lab_report_',
+];
+
+function isSensitiveSettingKey(key: string): boolean {
+  if (SENSITIVE_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+    return true;
+  }
+  return /(secret|password|token|private_?key|api_?key)/i.test(key);
+}
+
 function toValuesMap(rows: any[]) {
   const values: Record<string, string> = {};
-  for (const row of rows) values[row.key] = row.value;
+  for (const row of rows) {
+    if (!isSensitiveSettingKey(row.key)) {
+      values[row.key] = row.value;
+    }
+  }
   return values;
 }
 
 // GET /api/v1/settings?scope=system|hospital - All settings as a key/value map
-router.get('/', async (req, res, next) => {
+router.get('/', requireAnyPermission(['settings.update', 'settings.read']), async (req, res, next) => {
   try {
     const scope = resolveScope(req);
     const rows = await listSettings(req, scope);
@@ -99,8 +121,11 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/settings/:key?scope=system|hospital
-router.get('/:key', async (req, res, next) => {
+router.get('/:key', requireAnyPermission(['settings.update', 'settings.read']), async (req, res, next) => {
   try {
+    if (isSensitiveSettingKey(req.params.key)) {
+      return next(AppError.forbidden('Access to internal or sensitive setting key is restricted'));
+    }
     const scope = resolveScope(req);
     const rows = await listSettings(req, scope);
     const row = rows.find((r: any) => r.key === req.params.key);

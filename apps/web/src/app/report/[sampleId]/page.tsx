@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { useParams } from 'next/navigation';
+import React, { useState, useEffect, Suspense } from 'react';
+import { useParams, useSearchParams } from 'next/navigation';
 import { FlaskConical, Printer, Clock, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { publicReportApi } from '@/lib/api';
 import { Button } from '@enterprise-hms/ui';
@@ -23,9 +23,11 @@ function flagStyle(flag: string): { label: string; className: string } {
   }
 }
 
-export default function PublicReportPage() {
+function PublicReportContent() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const sampleId = String(params?.sampleId || '');
+  const token = searchParams?.get('token') || '';
   const [report, setReport] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -34,7 +36,7 @@ export default function PublicReportPage() {
     if (!sampleId) return;
     (async () => {
       try {
-        const res = await publicReportApi.getReport(sampleId);
+        const res = await publicReportApi.getReport(sampleId, token);
         setReport(res.data);
       } catch (err: any) {
         setError(err.message || 'Report not found');
@@ -42,7 +44,7 @@ export default function PublicReportPage() {
         setLoading(false);
       }
     })();
-  }, [sampleId]);
+  }, [sampleId, token]);
 
   if (loading) {
     return (
@@ -166,5 +168,19 @@ export default function PublicReportPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function PublicReportPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-background">
+          <p className="text-text-muted text-sm">Loading your report...</p>
+        </div>
+      }
+    >
+      <PublicReportContent />
+    </Suspense>
   );
 }

@@ -5,7 +5,23 @@ import { prisma } from '@enterprise-hms/database';
 import { AuthTokenPayload } from '@enterprise-hms/types';
 import { AppError } from '../utils/errors';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-change-in-production';
+const INSECURE_DEFAULT_SECRET = 'super-secret-key-change-in-production';
+
+export function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 16 || secret === INSECURE_DEFAULT_SECRET) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'FATAL: JWT_SECRET must be set to a strong secret (>= 16 chars) in production.'
+      );
+    }
+    if (!secret || secret.length < 16) {
+      throw new Error('JWT_SECRET environment variable must be set (>= 16 chars).');
+    }
+  }
+  return secret;
+}
+
 const ACCESS_TOKEN_EXPIRY = '15m';
 const REFRESH_TOKEN_EXPIRY_DAYS = 7;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -60,7 +76,7 @@ export class AuthService {
     if (tracker?.lockedUntil && tracker.lockedUntil > Date.now()) {
       const remainingMinutes = Math.ceil((tracker.lockedUntil - Date.now()) / 60000);
       throw AppError.locked(
-        `Account is temporarily locked due to multiple failed login attempts. Please try again in \${remainingMinutes} minutes.`
+        `Account is temporarily locked due to multiple failed login attempts. Please try again in ${remainingMinutes} minutes.`
       );
     }
   }
@@ -86,7 +102,7 @@ export class AuthService {
   }
 
   generateAccessToken(payload: AuthTokenPayload): string {
-    return jwt.sign(payload, JWT_SECRET, {
+    return jwt.sign(payload, getJwtSecret(), {
       expiresIn: ACCESS_TOKEN_EXPIRY,
       issuer: 'enterprise-hms',
       subject: payload.userId,
@@ -95,7 +111,7 @@ export class AuthService {
 
   verifyAccessToken(token: string): AuthTokenPayload {
     try {
-      return jwt.verify(token, JWT_SECRET, { issuer: 'enterprise-hms' }) as AuthTokenPayload;
+      return jwt.verify(token, getJwtSecret(), { issuer: 'enterprise-hms' }) as AuthTokenPayload;
     } catch (err: any) {
       if (err.name === 'TokenExpiredError') {
         throw AppError.unauthorized('Access token has expired', 'TOKEN_EXPIRED');

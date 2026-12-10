@@ -13,6 +13,7 @@ export default function PatientPortalPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [tenantCode, setTenantCode] = useState('');
   const [mrn, setMrn] = useState('');
   const [password, setPassword] = useState('');
   const [mobile, setMobile] = useState('');
@@ -33,8 +34,8 @@ export default function PatientPortalPage() {
     try {
       const res =
         mode === 'activate'
-          ? await patientPortalApi.activate({ mrn, mobile, dateOfBirth: dob, password })
-          : await patientPortalApi.login({ mrn, password });
+          ? await patientPortalApi.activate({ tenantCode, mrn, mobile, dateOfBirth: dob, password })
+          : await patientPortalApi.login({ tenantCode, mrn, password });
       const token = res.data?.token;
       if (token) {
         setPortalToken(token);
@@ -97,6 +98,10 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
+              <Input value={tenantCode} onChange={(e) => setTenantCode(e.target.value)} placeholder="e.g. DEMO-HOSP" required />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-text mb-1">Medical Record Number (MRN) *</label>
               <Input value={mrn} onChange={(e) => setMrn(e.target.value)} placeholder="e.g. MRN-10001" required />

@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
 import { getEnv } from '@enterprise-hms/config';
+import { getJwtSecret } from './services/authService';
 import { requestIdMiddleware } from './middleware/requestId';
 import { getTrustedOrigins } from './utils/sessionCookies';
 import { errorHandler } from './middleware/errorHandler';
@@ -64,6 +65,7 @@ if (fs.existsSync(rootEnv)) {
 }
 
 const env = getEnv();
+getJwtSecret();
 export const app = express();
 
 app.use(helmet());

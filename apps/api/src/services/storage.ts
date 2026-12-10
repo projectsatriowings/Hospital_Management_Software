@@ -91,6 +91,23 @@ export class LocalStorageSimulator implements IFileStorageService {
     };
   }
 
+  private resolveSafeDiskPath(key: string): string {
+    if (!key || key.includes('\0') || key.includes('\\') || /^[a-zA-Z]:/.test(key) || key.startsWith('/')) {
+      throw new Error('Invalid storage key');
+    }
+    const segments = key.split('/');
+    if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+      throw new Error('Path traversal detected in storage key');
+    }
+    const baseResolved = path.resolve(this.baseDir);
+    const safeFilename = segments.join('_');
+    const diskPath = path.resolve(baseResolved, safeFilename);
+    if (!diskPath.startsWith(baseResolved + path.sep)) {
+      throw new Error('Resolved path escapes storage root');
+    }
+    return diskPath;
+  }
+
   async uploadFile(
     tenantId: string,
     filename: string,
@@ -103,16 +120,12 @@ export class LocalStorageSimulator implements IFileStorageService {
     this.performVirusScan(buffer);
 
     const token = crypto.randomBytes(16).toString('hex');
-    const ext = path.extname(filename);
+    const ext = path.extname(path.basename(filename));
     const key = `tenants/${tenantId}/files/${Date.now()}-${token}${ext}`;
 
     // Write file to disk
-    try {
-      const diskPath = path.join(this.baseDir, key.replace(/\//g, '_'));
-      fs.writeFileSync(diskPath, buffer);
-    } catch (e: any) {
-      console.error('Failed writing file to disk:', e.message);
-    }
+    const diskPath = this.resolveSafeDiskPath(key);
+    fs.writeFileSync(diskPath, buffer);
 
     const metadata: FileMetadata = {
       key,
@@ -141,13 +154,19 @@ export class LocalStorageSimulator implements IFileStorageService {
   }
 
   getFile(key: string): { buffer: Buffer; meta: FileMetadata } | null {
+    let diskPath: string;
+    try {
+      diskPath = this.resolveSafeDiskPath(key);
+    } catch {
+      return null;
+    }
+
     if (this.files.has(key)) {
       return this.files.get(key)!;
     }
 
     // Try reading from disk
     try {
-      const diskPath = path.join(this.baseDir, key.replace(/\//g, '_'));
       if (fs.existsSync(diskPath)) {
         const buffer = fs.readFileSync(diskPath);
         return {

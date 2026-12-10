@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -14,6 +14,21 @@ const CreateAuditLogSchema = z.object({
   after: z.record(z.string(), z.any()).optional(),
 });
 
+const REDACT_KEYS = /(password|passwordhash|secret|token|apikey|privatekey|aadhaar|authorization)/i;
+
+function redactAuditPayload(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map((item) => redactAuditPayload(item, depth + 1));
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = REDACT_KEYS.test(k) ? '[REDACTED]' : redactAuditPayload(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 function mapAuditLog(log: any) {
   return {
     id: log.id,
@@ -21,8 +36,8 @@ function mapAuditLog(log: any) {
     action: log.action,
     entity: log.entity,
     entityId: log.entityId,
-    before: log.before,
-    after: log.after,
+    before: redactAuditPayload(log.before),
+    after: redactAuditPayload(log.after),
     ipAddress: log.ipAddress,
     userAgent: log.userAgent,
     createdAt: log.createdAt,
@@ -30,7 +45,7 @@ function mapAuditLog(log: any) {
 }
 
 // GET /api/v1/audit - Paginated audit trail for the current tenant
-router.get('/', async (req, res, next) => {
+router.get('/', requireAnyPermission(['privacy.audit.read', 'audit.read', 'settings.update']), async (req, res, next) => {
   try {
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '50', 10) || 50));
@@ -62,7 +77,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // GET /api/v1/audit/:id
-router.get('/:id', async (req, res, next) => {
+router.get('/:id', requireAnyPermission(['privacy.audit.read', 'audit.read', 'settings.update']), async (req, res, next) => {
   try {
     const log = await req.prismaTenant.auditLog.findUnique({
       where: { id: req.params.id },

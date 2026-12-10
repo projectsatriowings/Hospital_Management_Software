@@ -160,11 +160,22 @@ router.get(
   requireAnyPermission(['patients.read', 'laboratory.results.read', 'radiology.worklist.read', 'settings.update']),
   async (req, res, next) => {
     try {
-      const key = decodeURIComponent(req.params.key);
+      let key: string;
+      try {
+        key = decodeURIComponent(req.params.key);
+      } catch {
+        throw AppError.badRequest('Malformed file key');
+      }
       const tenantId = req.tenantId!;
 
-      // Strict tenant prefix check: reject any key outside tenants/<tenantId>/
-      if (!key.startsWith(`tenants/${tenantId}/`)) {
+      // Reject backslashes, null bytes, traversal segments, and cross-tenant keys
+      if (
+        !key ||
+        key.includes('\0') ||
+        key.includes('\\') ||
+        key.split('/').some((seg) => seg === '..' || seg === '.') ||
+        !key.startsWith(`tenants/${tenantId}/`)
+      ) {
         await authService.logSecurityEvent(
           tenantId,
           'file.cross_tenant_denied',

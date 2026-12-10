@@ -1223,10 +1223,9 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
         .send({});
       expect(earlyValidate.status).toBe(400);
 
-      // Public report before VERIFIED returns ready: false
-      const prePublic = await request(app).get(`/api/v1/laboratory/report/public/${sampleBarcode}`);
-      expect(prePublic.status).toBe(200);
-      expect(prePublic.body.data.ready).toBe(false);
+      // Public report without token must be rejected (401)
+      const noTokenPublic = await request(app).get(`/api/v1/laboratory/report/public/${sampleBarcode}`);
+      expect(noTokenPublic.status).toBe(401);
 
       // Enter results with critical value
       const resultRes = await request(app)
@@ -1279,11 +1278,16 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
       expect(validateRes.status).toBe(200);
       expect(validateRes.body.data.status).toBe('VERIFIED');
 
-      // Public report now ready
-      const postPublic = await request(app).get(`/api/v1/laboratory/report/public/${sampleBarcode}`);
+      // Public report now ready with signed token
+      const reportToken = validateRes.body.data.publicReportToken;
+      expect(reportToken).toBeTruthy();
+      const postPublic = await request(app).get(
+        `/api/v1/laboratory/report/public/${sampleBarcode}?token=${encodeURIComponent(reportToken)}`
+      );
       expect(postPublic.status).toBe(200);
       expect(postPublic.body.data.ready).toBe(true);
       expect(postPublic.body.data.results[0].value).toBe('5.8');
+      expect(postPublic.body.data.patient.dateOfBirth).toBeUndefined();
     });
 
     it('rolls back sample validation transaction when downstream update fails', async () => {

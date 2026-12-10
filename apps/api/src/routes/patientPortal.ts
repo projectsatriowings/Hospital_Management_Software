@@ -7,11 +7,12 @@ import { getEnv } from '@enterprise-hms/config';
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authRateLimiter } from '../middleware/rateLimit';
 
 const router = Router();
 
 const ActivatePortalSchema = z.object({
-  tenantCode: z.string().optional(),
+  tenantCode: z.string().min(2, 'Hospital organization code is required'),
   mrn: z.string().min(2, 'MRN is required'),
   mobile: z.string().min(6, 'Mobile number is required'),
   dateOfBirth: z.string().min(4, 'Date of birth is required'),
@@ -21,7 +22,7 @@ const ActivatePortalSchema = z.object({
 const LoginPortalSchema = z.object({
   mrn: z.string().min(2),
   password: z.string().min(1),
-  tenantCode: z.string().optional(),
+  tenantCode: z.string().min(2, 'Hospital organization code is required'),
 });
 
 const PortalAppointmentSchema = z.object({
@@ -47,7 +48,7 @@ function signPatientToken(payload: PatientJwtPayload): string {
   return jwt.sign(payload, secret, { expiresIn: '24h' });
 }
 
-function authenticatePatient(req: any, _res: any, next: any) {
+async function authenticatePatient(req: any, _res: any, next: any) {
   try {
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -56,6 +57,14 @@ function authenticatePatient(req: any, _res: any, next: any) {
     const decoded = jwt.verify(token, getEnv().JWT_SECRET) as PatientJwtPayload;
     if (decoded.type !== 'PATIENT_PORTAL' || !decoded.patientId || !decoded.tenantId) {
       throw AppError.unauthorized('Invalid patient portal token');
+    }
+
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: decoded.tenantId },
+      select: { isActive: true, status: true },
+    });
+    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+      throw AppError.forbidden('Hospital organization is inactive or suspended');
     }
 
     req.patientPortal = decoded;
@@ -67,21 +76,27 @@ function authenticatePatient(req: any, _res: any, next: any) {
 }
 
 // POST /api/v1/patient-portal/auth/activate (Identity-Verified Account Linking)
-router.post('/auth/activate', async (req, res, next) => {
+router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
   try {
     const body = ActivatePortalSchema.parse(req.body);
+    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${body.mrn.toLowerCase()}`;
+    authService.checkAccountLockout(lockKey);
 
-    let tenantFilter: any = {};
-    if (body.tenantCode) {
-      const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
-      if (!tenant) throw AppError.notFound('Organization not found');
-      tenantFilter = { tenantId: tenant.id };
+    const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
+    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+      throw AppError.notFound('Organization not found or inactive');
     }
 
     const patient = await prisma.patient.findFirst({
-      where: { mrn: body.mrn, ...tenantFilter },
+      where: { mrn: body.mrn, tenantId: tenant.id },
     });
-    if (!patient) throw AppError.notFound('Patient record not found');
+    if (!patient) {
+      authService.recordFailedLogin(lockKey);
+      throw AppError.forbidden(
+        'Identity verification failed: mobile number or date of birth does not match hospital records',
+        'IDENTITY_VERIFICATION_FAILED'
+      );
+    }
 
     // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
     const dobMatch =
@@ -91,11 +106,13 @@ router.post('/auth/activate', async (req, res, next) => {
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);
 
     if (!dobMatch || !cleanInputMob || cleanInputMob !== cleanPatMob) {
+      authService.recordFailedLogin(lockKey);
       throw AppError.forbidden(
         'Identity verification failed: mobile number or date of birth does not match hospital records',
         'IDENTITY_VERIFICATION_FAILED'
       );
     }
+    authService.resetFailedAttempts(lockKey);
 
     const acctKey = `portal_acct_${patient.id}`;
     const existingAcct = await prisma.systemSetting.findFirst({
@@ -159,29 +176,41 @@ router.post('/auth/activate', async (req, res, next) => {
 });
 
 // POST /api/v1/patient-portal/auth/login
-router.post('/auth/login', async (req, res, next) => {
+router.post('/auth/login', authRateLimiter, async (req, res, next) => {
   try {
     const body = LoginPortalSchema.parse(req.body);
-    let tenantFilter: any = {};
-    if (body.tenantCode) {
-      const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
-      if (!tenant) throw AppError.unauthorized('Invalid credentials');
-      tenantFilter = { tenantId: tenant.id };
+    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${body.mrn.toLowerCase()}`;
+    authService.checkAccountLockout(lockKey);
+
+    const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
+    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+      authService.recordFailedLogin(lockKey);
+      throw AppError.unauthorized('Invalid credentials');
     }
 
     const patient = await prisma.patient.findFirst({
-      where: { mrn: body.mrn, ...tenantFilter },
+      where: { mrn: body.mrn, tenantId: tenant.id },
     });
-    if (!patient) throw AppError.unauthorized('Invalid MRN or password');
+    if (!patient) {
+      authService.recordFailedLogin(lockKey);
+      throw AppError.unauthorized('Invalid MRN or password');
+    }
 
     const acctSetting = await prisma.systemSetting.findFirst({
       where: { tenantId: patient.tenantId, key: `portal_acct_${patient.id}` },
     });
-    if (!acctSetting) throw AppError.unauthorized('Portal account not activated');
+    if (!acctSetting) {
+      authService.recordFailedLogin(lockKey);
+      throw AppError.unauthorized('Invalid MRN or password');
+    }
 
     const account = JSON.parse(acctSetting.value);
     const valid = await authService.verifyPassword(body.password, account.passwordHash);
-    if (!valid) throw AppError.unauthorized('Invalid MRN or password');
+    if (!valid) {
+      authService.recordFailedLogin(lockKey);
+      throw AppError.unauthorized('Invalid MRN or password');
+    }
+    authService.resetFailedAttempts(lockKey);
 
     const token = signPatientToken({
       type: 'PATIENT_PORTAL',

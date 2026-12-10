@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { publicReportRateLimiter } from '../middleware/rateLimit';
+import { getJwtSecret } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
@@ -10,16 +13,50 @@ import { roundMoney } from '../utils/money';
 
 const router = Router();
 
-// PUBLIC: patient lab report by sample barcode. Only VERIFIED (validated)
+export function signPublicReportToken(sampleId: string, tenantId: string, expiresIn = '7d'): string {
+  return jwt.sign(
+    { type: 'LAB_PUBLIC_REPORT', sampleId, tenantId },
+    getJwtSecret(),
+    { expiresIn: expiresIn as jwt.SignOptions['expiresIn'], issuer: 'enterprise-hms' }
+  );
+}
+
+function maskMrn(mrn?: string | null): string {
+  if (!mrn) return '***';
+  if (mrn.length <= 4) return '***';
+  return `***${mrn.slice(-4)}`;
+}
+
+// PUBLIC: patient lab report by signed expiring token. Only VERIFIED (validated)
 // reports are shown; anything else returns ready:false. Registered before
-// authentication so patients can open the link without an account.
-router.get('/report/public/:sampleId', async (req, res, next) => {
+// authentication so patients can open the signed link without an account.
+router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res, next) => {
   try {
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    if (!rawToken) {
+      throw AppError.unauthorized('A valid signed report access token is required');
+    }
+
+    let decoded: { type?: string; sampleId?: string; tenantId?: string };
+    try {
+      decoded = jwt.verify(rawToken, getJwtSecret(), { issuer: 'enterprise-hms' }) as any;
+    } catch {
+      throw AppError.unauthorized('Invalid or expired report access token');
+    }
+
+    if (
+      decoded.type !== 'LAB_PUBLIC_REPORT' ||
+      decoded.sampleId !== req.params.sampleId ||
+      !decoded.tenantId
+    ) {
+      throw AppError.forbidden('Report token does not match the requested sample');
+    }
+
     const { prisma } = await import('@enterprise-hms/database');
     const sample = await prisma.labSample.findFirst({
-      where: { sampleId: req.params.sampleId },
+      where: { sampleId: req.params.sampleId, tenantId: decoded.tenantId },
       include: {
-        patient: { select: { firstName: true, lastName: true, mrn: true, gender: true, dateOfBirth: true } },
+        patient: { select: { firstName: true, mrn: true, gender: true } },
         orderItem: { include: { order: { select: { encounter: { select: { branchId: true } } } } } },
         results: {
           include: { parameter: { select: { name: true, code: true } } },
@@ -28,6 +65,14 @@ router.get('/report/public/:sampleId', async (req, res, next) => {
       },
     });
     if (!sample) throw AppError.notFound('Report not found');
+
+    const revoked = await prisma.systemSetting.findFirst({
+      where: { tenantId: decoded.tenantId, key: `revoked_lab_report_${sample.id}` },
+    });
+    if (revoked?.value === 'true') {
+      throw AppError.forbidden('This public report link has been revoked');
+    }
+
     if (sample.status !== 'VERIFIED') {
       return res.json({ success: true, data: { ready: false, status: sample.status, sampleId: sample.sampleId } });
     }
@@ -57,10 +102,8 @@ router.get('/report/public/:sampleId', async (req, res, next) => {
         testName: (sample.orderItem as any)?.testName || 'Laboratory Test',
         patient: {
           firstName: sample.patient?.firstName,
-          lastName: sample.patient?.lastName,
-          mrn: sample.patient?.mrn,
+          mrnMasked: maskMrn(sample.patient?.mrn),
           gender: sample.patient?.gender,
-          dateOfBirth: sample.patient?.dateOfBirth,
         },
         results: sample.results.map((r: any) => ({
           parameter: r.parameter?.name || (r.notes ? String(r.notes).split(':')[0] : 'Parameter'),
@@ -1089,14 +1132,62 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       return verifiedSample;
     });
 
+    const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
     res.json({
       success: true,
       message: 'Laboratory investigation technically validated and authorized by Pathologist',
       data: {
         ...updatedSample,
         status: 'VERIFIED',
+        publicReportToken,
+        publicReportUrl: `/report/${encodeURIComponent(updatedSample.sampleId)}?token=${encodeURIComponent(publicReportToken)}`,
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/laboratory/samples/:id/public-link
+router.get('/samples/:id/public-link', requirePermission('laboratory.results.read'), async (req, res, next) => {
+  try {
+    const sample = await req.prismaTenant.labSample.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+    });
+    if (!sample) throw AppError.notFound('Lab sample not found');
+    const token = signPublicReportToken(sample.sampleId, req.tenantId!);
+    res.json({
+      success: true,
+      data: {
+        sampleId: sample.sampleId,
+        token,
+        url: `/report/${encodeURIComponent(sample.sampleId)}?token=${encodeURIComponent(token)}`,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/laboratory/samples/:id/revoke-public-link
+router.post('/samples/:id/revoke-public-link', requirePermission('laboratory.validate'), async (req, res, next) => {
+  try {
+    const sample = await req.prismaTenant.labSample.findFirst({
+      where: { id: req.params.id, tenantId: req.tenantId! },
+    });
+    if (!sample) throw AppError.notFound('Lab sample not found');
+    const key = `revoked_lab_report_${sample.id}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId: req.tenantId!, key },
+    });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({ where: { id: existing.id }, data: { value: 'true' } });
+    } else {
+      await req.prismaTenant.systemSetting.create({
+        data: { tenantId: req.tenantId!, key, value: 'true' },
+      });
+    }
+    res.json({ success: true, message: 'Public report link revoked' });
   } catch (error) {
     next(error);
   }

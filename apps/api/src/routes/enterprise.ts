@@ -282,7 +282,9 @@ router.get('/hospitals', requirePlatformTenant, requireAnyPermission(['enterpris
 
     const enriched = await Promise.all(
       hospitals.map(async (h: any) => {
-        const bedCount = await prisma.bed.count();
+        const bedCount = await req.prismaTenant.bed.count({
+          where: { ward: { branch: { hospitalId: h.id } } },
+        });
         const userCount = await req.prismaTenant.user.count({ where: { tenantId } });
         return {
           id: h.id,
@@ -363,7 +365,7 @@ router.get('/cross-site-metrics', requirePlatformTenant, requireAnyPermission(['
 
     const hospitalCount = await req.prismaTenant.hospital.count({ where: { tenantId } });
     const branchCount = await prisma.branch.count({ where: { hospital: { tenantId } } });
-    const bedCount = await prisma.bed.count();
+    const bedCount = await req.prismaTenant.bed.count();
     const activeCensus = await req.prismaTenant.admission.count({ where: { status: 'ADMITTED' } });
     const totalPatients = await req.prismaTenant.patient.count({ where: { tenantId } });
 

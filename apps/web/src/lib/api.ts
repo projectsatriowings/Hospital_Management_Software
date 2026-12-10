@@ -2180,7 +2180,8 @@ export const settingsApi = {
 // ==========================================
 
 export const publicReportApi = {
-  getReport: async (sampleId: string) => request(`/laboratory/report/public/${sampleId}`),
+  getReport: async (sampleId: string, token?: string) =>
+    request(`/laboratory/report/public/${encodeURIComponent(sampleId)}${token ? `?token=${encodeURIComponent(token)}` : ''}`),
 };
 
 export const publicFeedbackApi = {
