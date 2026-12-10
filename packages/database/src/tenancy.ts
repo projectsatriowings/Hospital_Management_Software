@@ -538,6 +538,7 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
       { department: { branch: { hospitalId: h } } },
       { user: { staffRecord: { branch: { hospitalId: h } } } },
       { user: { doctorRecord: { branch: { hospitalId: h } } } },
+      { AND: [{ departmentId: null }, { user: { is: { staffRecord: null, doctorRecord: null } } }] },
     ],
   }),
   Room: (h) => ({ ward: { branch: { hospitalId: h } } }),
@@ -590,6 +591,7 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
         { department: { branch: { hospitalId: h } } },
         { user: { staffRecord: { branch: { hospitalId: h } } } },
         { user: { doctorRecord: { branch: { hospitalId: h } } } },
+        { AND: [{ departmentId: null }, { user: { is: { staffRecord: null, doctorRecord: null } } }] },
       ],
     },
   }),
@@ -599,6 +601,7 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
         { department: { branch: { hospitalId: h } } },
         { user: { staffRecord: { branch: { hospitalId: h } } } },
         { user: { doctorRecord: { branch: { hospitalId: h } } } },
+        { AND: [{ departmentId: null }, { user: { is: { staffRecord: null, doctorRecord: null } } }] },
       ],
     },
   }),
@@ -608,6 +611,7 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
         { department: { branch: { hospitalId: h } } },
         { user: { staffRecord: { branch: { hospitalId: h } } } },
         { user: { doctorRecord: { branch: { hospitalId: h } } } },
+        { AND: [{ departmentId: null }, { user: { is: { staffRecord: null, doctorRecord: null } } }] },
       ],
     },
   }),
@@ -631,6 +635,7 @@ async function getScopeWhere(
                 { department: { branch: { hospitalId } } },
                 { user: { staffRecord: { branch: { hospitalId } } } },
                 { user: { doctorRecord: { branch: { hospitalId } } } },
+                { AND: [{ departmentId: null }, { user: { is: { staffRecord: null, doctorRecord: null } } }] },
               ],
             }
           : {}),
@@ -1130,12 +1135,32 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
             data.tenantId = tenantId;
           }
           if (hospitalId && DIRECT_HOSPITAL_MODELS.has(model)) {
-            if (data.hospitalId && data.hospitalId !== hospitalId) {
-              throw new TenantViolationError(
-                `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospitalId}"`
+            if (data.hospital?.connect?.id) {
+              if (data.hospital.connect.id !== hospitalId) {
+                throw new TenantViolationError(
+                  `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospital.connect.id}"`
+                );
+              }
+            } else {
+              if (data.hospitalId && data.hospitalId !== hospitalId) {
+                throw new TenantViolationError(
+                  `Cross-hospital create blocked: attempted to create ${model} for foreign hospital "${data.hospitalId}"`
+                );
+              }
+              const usesCheckedRelations = Object.values(data).some(
+                (v) =>
+                  v &&
+                  typeof v === 'object' &&
+                  !Array.isArray(v) &&
+                  !(v instanceof Date) &&
+                  ('connect' in v || 'connectOrCreate' in v)
               );
+              if (usesCheckedRelations) {
+                data.hospital = { connect: { id: hospitalId } };
+              } else {
+                data.hospitalId = hospitalId;
+              }
             }
-            data.hospitalId = hospitalId;
           }
           const created = await query(args);
           cacheCreatedRelations(model, created, ownedCache);
@@ -1174,7 +1199,11 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
           }
           await validateNestedRelations(args.data, tenantId, basePrisma, model, ownedCache);
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'update', ownedCache);
-          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+          if (
+            hospitalId &&
+            HOSPITAL_OWNERSHIP_PATH[model] &&
+            !(typeof args.where?.id === 'string' && ownedCache.has(`${model}:${args.where.id}`))
+          ) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
             const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
             if (ownedCount === 0) {
@@ -1206,7 +1235,11 @@ export function createTenantClient(tenantId: string, basePrisma: PrismaClient, h
           if (!scope) return query(args);
           assertWhereTenantMatches(args.where, tenantId, 'delete');
           await assertRecordOwnedByTenant(basePrisma, model, args.where, tenantId, 'delete', ownedCache);
-          if (hospitalId && HOSPITAL_OWNERSHIP_PATH[model]) {
+          if (
+            hospitalId &&
+            HOSPITAL_OWNERSHIP_PATH[model] &&
+            !(typeof args.where?.id === 'string' && ownedCache.has(`${model}:${args.where.id}`))
+          ) {
             const delegate = (basePrisma as any)[toDelegateName(model)];
             const ownedCount = await delegate.count({ where: mergeWhere(args.where, scope) });
             if (ownedCount === 0) {
