@@ -400,51 +400,74 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       );
     }
 
-    const updateData: any = { status };
-    if (status === 'IN_PROGRESS' && !current.actualStart) {
-      updateData.actualStart = new Date();
-      // Update theatre to IN_USE
-      await req.prismaTenant.operatingTheatre.update({
-        where: { id: current.otId },
-        data: { status: 'IN_USE' },
+    if (status === 'IN_PROGRESS' || status === 'COMPLETED') {
+      const checklistSetting = await req.prismaTenant.systemSetting.findFirst({
+        where: { tenantId: req.tenantId!, key: `ot_who_checklist_${current.id}` },
       });
-    } else if (status === 'COMPLETED') {
-      updateData.actualEnd = new Date();
-      // Release theatre to AVAILABLE
-      await req.prismaTenant.operatingTheatre.update({
-        where: { id: current.otId },
-        data: { status: 'AVAILABLE' },
-      });
-
-      // Generate Housekeeping Terminal Cleaning Task for the OT
-      const tenantId = req.tenantId!;
-      const branchId = current.ot.branchId;
-      await req.prismaTenant.housekeepingTask.create({
-        data: {
-          tenantId,
-          branchId,
-          locationRef: current.ot.id,
-          locationType: 'OT',
-          taskType: 'TERMINAL',
-          priority: 'HIGH',
-          status: 'REQUESTED',
-        },
-      });
-    } else if (status === 'CANCELLED') {
-      // Release theatre if it was reserved/in use
-      await req.prismaTenant.operatingTheatre.update({
-        where: { id: current.otId },
-        data: { status: 'AVAILABLE' },
-      });
+      if (!checklistSetting) {
+        throw AppError.badRequest(
+          'WHO Surgical Safety Checklist must be completed and verified before starting or completing surgery',
+          'WHO_CHECKLIST_REQUIRED'
+        );
+      }
+      const parsedChecklist = JSON.parse(checklistSetting.value);
+      if (!parsedChecklist.allPassed) {
+        throw AppError.badRequest(
+          'All mandatory WHO Surgical Safety Checklist items must pass before proceeding',
+          'WHO_CHECKLIST_INCOMPLETE'
+        );
+      }
     }
 
-    const updated = await req.prismaTenant.surgerySchedule.update({
-      where: { id: req.params.id },
-      data: updateData,
-      include: {
-        ot: true,
-        request: { include: { patient: true } },
-      },
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const claimed = await tx.surgerySchedule.updateMany({
+        where: { id: current.id, status: current.status },
+        data: {
+          status,
+          ...(status === 'IN_PROGRESS' && !current.actualStart ? { actualStart: new Date() } : {}),
+          ...(status === 'COMPLETED' ? { actualEnd: new Date() } : {}),
+        },
+      });
+      if (claimed.count === 0) {
+        throw AppError.conflict('Surgery schedule status was updated concurrently');
+      }
+
+      if (status === 'IN_PROGRESS' && !current.actualStart) {
+        await tx.operatingTheatre.update({
+          where: { id: current.otId },
+          data: { status: 'IN_USE' },
+        });
+      } else if (status === 'COMPLETED') {
+        await tx.operatingTheatre.update({
+          where: { id: current.otId },
+          data: { status: 'AVAILABLE' },
+        });
+
+        await tx.housekeepingTask.create({
+          data: {
+            tenantId: req.tenantId!,
+            branchId: current.ot.branchId,
+            locationRef: current.ot.id,
+            locationType: 'OT',
+            taskType: 'TERMINAL',
+            priority: 'HIGH',
+            status: 'REQUESTED',
+          },
+        });
+      } else if (status === 'CANCELLED') {
+        await tx.operatingTheatre.update({
+          where: { id: current.otId },
+          data: { status: 'AVAILABLE' },
+        });
+      }
+
+      return tx.surgerySchedule.findUnique({
+        where: { id: req.params.id },
+        include: {
+          ot: true,
+          request: { include: { patient: true } },
+        },
+      });
     });
 
     res.json({ success: true, data: updated });
@@ -497,20 +520,54 @@ router.delete('/schedules/:id/team/:memberId', requirePermission('ot.schedules.u
 // POST /api/v1/ot/schedules/:id/who-checklist
 router.post('/schedules/:id/who-checklist', requirePermission('ot.schedules.update'), async (req, res, next) => {
   try {
+    const schedule = await req.prismaTenant.surgerySchedule.findFirst({
+      where: { id: req.params.id },
+    });
+    if (!schedule) throw AppError.notFound('Surgery schedule not found');
+
     const checklist = WhoSafetyChecklistSchema.parse(req.body);
     const allPassed = Object.entries(checklist)
       .filter(([k]) => k !== 'notes')
       .every(([k, v]) => (k === 'equipmentIssuesIdentified' ? v === false : v === true));
 
+    const record = {
+      scheduleId: schedule.id,
+      checklist,
+      allPassed,
+      verifiedAt: new Date().toISOString(),
+      verifiedById: req.user!.userId,
+      verifiedBy: req.user!.email || req.user!.userId,
+    };
+
+    const key = `ot_who_checklist_${schedule.id}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId: req.tenantId!, key },
+    });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({
+        where: { id: existing.id },
+        data: { value: JSON.stringify(record) },
+      });
+    } else {
+      await req.prismaTenant.systemSetting.create({
+        data: { tenantId: req.tenantId!, key, value: JSON.stringify(record) },
+      });
+    }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OT_WHO_CHECKLIST_RECORDED',
+        entity: 'SurgerySchedule',
+        entityId: schedule.id,
+        after: record,
+      },
+    });
+
     res.json({
       success: true,
-      data: {
-        scheduleId: req.params.id,
-        checklist,
-        allPassed,
-        verifiedAt: new Date().toISOString(),
-        verifiedBy: req.user!.email || req.user!.userId,
-      },
+      data: record,
       message: allPassed
         ? 'WHO Surgical Safety Checklist complete and verified'
         : 'WHO Surgical Safety Checklist recorded with items pending',

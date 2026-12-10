@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
 router.use(authenticateToken);
+router.use(requireModule('opd'));
 
 const CreatePhysioPlanSchema = z.object({
   patientId: z.string().min(1),
@@ -20,7 +21,7 @@ const CreatePhysioPlanSchema = z.object({
 });
 
 // GET /api/v1/physiotherapy/plans
-router.get('/plans', requirePermission('opd.consultation.read'), async (req, res, next) => {
+router.get('/plans', requireAnyPermission(['physiotherapy.read', 'opd.consultation.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const { patientId } = req.query;
@@ -48,7 +49,7 @@ router.get('/plans', requirePermission('opd.consultation.read'), async (req, res
 });
 
 // POST /api/v1/physiotherapy/plans
-router.post('/plans', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/plans', requireAnyPermission(['physiotherapy.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -89,11 +90,11 @@ router.post('/plans', requirePermission('opd.consultation.create'), async (req, 
 });
 
 // POST /api/v1/physiotherapy/plans/:id/sessions
-router.post('/plans/:id/sessions', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/plans/:id/sessions', requireAnyPermission(['physiotherapy.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
-    const { interventions, progressNotes, functionalScore, sessionFee = 600, billable = true } = req.body;
+    const { interventions, progressNotes, functionalScore } = req.body;
     if (!interventions) throw AppError.badRequest('interventions are required');
 
     const key = `physio_plan_${req.params.id}`;
@@ -105,9 +106,14 @@ router.post('/plans/:id/sessions', requirePermission('opd.consultation.create'),
       throw AppError.badRequest('Cannot log session on a discharged physiotherapy plan', 'PLAN_DISCHARGED');
     }
 
+    const master = await req.prismaTenant.chargeMaster.findFirst({
+      where: { code: 'PHYSIO-SESS', isActive: true },
+    });
+    const serverFee = master ? Number(master.basePrice) : 600;
+
     const sessionId = `PHYS-${Date.now()}-${crypto.randomInt(100, 1000)}`;
     let billingResult: any = null;
-    if (billable && req.hospitalId && req.branchId) {
+    if (req.hospitalId && req.branchId) {
       billingResult = await chargeCaptureService.postCharge({
         tenantId,
         hospitalId: req.hospitalId,
@@ -117,7 +123,7 @@ router.post('/plans/:id/sessions', requirePermission('opd.consultation.create'),
         chargeCode: 'PHYSIO-SESS',
         description: `Physiotherapy Session (${plan.diagnosis})`,
         quantity: 1,
-        unitPrice: Number(sessionFee),
+        unitPrice: serverFee,
         sourceModule: 'OPD',
         sourceReferenceId: sessionId,
         createdById: userId,
@@ -147,7 +153,7 @@ router.post('/plans/:id/sessions', requirePermission('opd.consultation.create'),
 });
 
 // POST /api/v1/physiotherapy/plans/:id/discharge
-router.post('/plans/:id/discharge', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/plans/:id/discharge', requireAnyPermission(['physiotherapy.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;

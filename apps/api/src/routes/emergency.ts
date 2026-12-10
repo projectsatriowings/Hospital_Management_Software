@@ -520,13 +520,36 @@ router.post('/encounters/:id/disposition', requirePermission('emergency.triage')
       where: { tenantId, id: encounterId },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+      throw AppError.badRequest(
+        `Cannot record disposition for an encounter with status "${encounter.status}"`,
+        'ENCOUNTER_CLOSED'
+      );
+    }
 
-    const updated = await req.prismaTenant.encounter.update({
-      where: { id: encounterId },
-      data: {
-        status: body.disposition === 'ADMIT' ? 'IN_PROGRESS' : 'COMPLETED',
-        endTime: new Date(),
-      },
+    const isAdmit = body.disposition === 'ADMIT';
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const enc = await tx.encounter.update({
+        where: { id: encounterId },
+        data: {
+          status: isAdmit ? 'IN_PROGRESS' : 'COMPLETED',
+          ...(isAdmit ? {} : { endTime: new Date() }),
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'ER_DISPOSITION_RECORDED',
+          entity: 'Encounter',
+          entityId: encounterId,
+          after: {
+            disposition: body.disposition,
+            notes: body.notes || null,
+          },
+        },
+      });
+      return enc;
     });
 
     res.json({

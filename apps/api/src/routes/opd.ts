@@ -352,7 +352,7 @@ router.post('/encounters', requirePermission('opd.consultation.create'), async (
       bloodGroup: encounter.patient.bloodGroup,
       mobile: encounter.patient.mobile,
       allergies: encounter.patient.allergies?.map((a: any) => a.allergen) || [],
-      alerts: encounter.patient.alerts?.map((a: any) => a.message) || [],
+      alerts: encounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],
     };
 
     res.status(201).json({
@@ -806,10 +806,7 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
   try {
     const validatedData = CreateInvestigationSchema.parse(req.body);
 
-    const encounter = await req.prismaTenant.encounter.findFirst({
-      where: { id: req.params.id },
-    });
-    if (!encounter) throw AppError.notFound('Encounter not found');
+    const encounter = await assertOpenEncounter(req, req.params.id);
 
     const order = await req.prismaTenant.investigationOrder.create({
       data: {
@@ -849,9 +846,17 @@ router.post('/encounters/:id/referrals', requirePermission('opd.consultation.cre
   try {
     const data = CreateReferralSchema.parse(req.body);
 
+    const encounter = await assertOpenEncounter(req, req.params.id);
+    if (data.toDepartmentId || data.toDoctorId) {
+      await assertTenantOwnership(req.tenantId!, {
+        departmentId: data.toDepartmentId,
+        doctorId: data.toDoctorId,
+      });
+    }
+
     const referral = await req.prismaTenant.encounterReferral.create({
       data: {
-        encounterId: req.params.id,
+        encounterId: encounter.id,
         referralType: data.referralType,
         toDepartmentId: data.toDepartmentId,
         toDoctorId: data.toDoctorId,
@@ -876,10 +881,7 @@ router.post('/encounters/:id/certificates', requirePermission('opd.consultation.
   try {
     const data = CreateCertificateSchema.parse(req.body);
 
-    const encounter = await req.prismaTenant.encounter.findFirst({
-      where: { id: req.params.id },
-    });
-    if (!encounter) throw AppError.notFound('Encounter not found');
+    const encounter = await assertOpenEncounter(req, req.params.id);
 
     const cert = await req.prismaTenant.medicalCertificate.create({
       data: {
@@ -1097,7 +1099,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
       bloodGroup: encounter.patient.bloodGroup,
       mobile: encounter.patient.mobile,
       allergies: encounter.patient.allergies?.map((a: any) => a.allergen) || [],
-      alerts: encounter.patient.alerts?.map((a: any) => a.message) || [],
+      alerts: encounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],
     };
 
     const vitals = encounter.vitals[0] || null;
@@ -1140,6 +1142,9 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status === 'CANCELLED') {
+      throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
+    }
 
     const followUp = await req.prismaTenant.followUp.create({
       data: {

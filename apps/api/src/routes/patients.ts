@@ -572,46 +572,28 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
     if (target.mergedIntoPatientId) throw AppError.badRequest('Target patient is already merged into another record');
 
     const updatedSource = await req.prismaTenant.$transaction(async (tx: any) => {
-      await tx.encounter.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.appointment.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.prescription.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.admission.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.patientAllergy.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.patientAlert.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.patientDocument.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.queue.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.followUp.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
-      await tx.patientConsent.updateMany({
-        where: { patientId: source.id },
-        data: { patientId: target.id },
-      });
+      await Promise.all([
+        tx.encounter.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.appointment.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.prescription.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.admission.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.patientAllergy.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.patientAlert.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.patientDocument.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.queue.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.followUp.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.patientConsent.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.emergencyContact.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.patientIdentifier.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.bill.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.payment.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.investigationOrder.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.labSample.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.radiologyStudy.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.bloodIssue.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.surgeryRequest.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+        tx.medicalCertificate.updateMany({ where: { patientId: source.id }, data: { patientId: target.id } }),
+      ]);
 
       const merged = await tx.patient.update({
         where: { id: source.id },
@@ -624,6 +606,7 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
 
       await tx.auditLog.create({
         data: {
+          tenantId: req.tenantId!,
           userId: req.user?.userId,
           action: 'PATIENT_MERGE',
           entity: 'Patient',
@@ -1312,20 +1295,33 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
 // Confirm NKDA
 router.post('/:id/nkda', requirePermission('patients.update'), async (req, res, next) => {
   try {
-    const patient = await req.prismaTenant.patient.update({
-      where: { id: req.params.id },
-      data: { allergyStatus: 'NKDA_CONFIRMED' },
-    });
-
-    // Optionally add to PatientAlert or Audit log if required
-    await req.prismaTenant.patientAlert.create({
-      data: {
-        patientId: req.params.id,
-        alertType: 'CLINICAL',
-        description: 'Clinician confirmed No Known Drug Allergies (NKDA).',
-        severity: 'LOW',
-        recordedById: req.user!.userId,
+    const patient = await req.prismaTenant.$transaction(async (tx: any) => {
+      const activeAllergies = await tx.patientAllergy.count({
+        where: { patientId: req.params.id, status: 'ACTIVE' },
+      });
+      if (activeAllergies > 0) {
+        throw AppError.badRequest(
+          'Cannot confirm NKDA while patient has active recorded allergies. Deactivate existing allergies first.',
+          'ACTIVE_ALLERGIES_EXIST'
+        );
       }
+
+      const updated = await tx.patient.update({
+        where: { id: req.params.id },
+        data: { allergyStatus: 'NKDA_CONFIRMED' },
+      });
+
+      await tx.patientAlert.create({
+        data: {
+          patientId: req.params.id,
+          alertType: 'CLINICAL',
+          description: 'Clinician confirmed No Known Drug Allergies (NKDA).',
+          severity: 'LOW',
+          recordedById: req.user!.userId,
+        },
+      });
+
+      return updated;
     });
 
     res.json({ success: true, data: patient });

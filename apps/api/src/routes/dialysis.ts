@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
 router.use(authenticateToken);
+router.use(requireModule('opd'));
 
 const CreateDialysisSessionSchema = z.object({
   patientId: z.string().min(1),
@@ -23,7 +24,7 @@ const CreateDialysisSessionSchema = z.object({
 });
 
 // GET /api/v1/dialysis/sessions
-router.get('/sessions', requirePermission('opd.consultation.read'), async (req, res, next) => {
+router.get('/sessions', requireAnyPermission(['dialysis.read', 'opd.consultation.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const { patientId, status } = req.query;
@@ -54,7 +55,7 @@ router.get('/sessions', requirePermission('opd.consultation.read'), async (req, 
 });
 
 // POST /api/v1/dialysis/sessions
-router.post('/sessions', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/sessions', requireAnyPermission(['dialysis.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -96,7 +97,7 @@ router.post('/sessions', requirePermission('opd.consultation.create'), async (re
 });
 
 // POST /api/v1/dialysis/sessions/:id/start
-router.post('/sessions/:id/start', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/sessions/:id/start', requireAnyPermission(['dialysis.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const key = `dialysis_sess_${req.params.id}`;
@@ -123,7 +124,7 @@ router.post('/sessions/:id/start', requirePermission('opd.consultation.create'),
 });
 
 // POST /api/v1/dialysis/sessions/:id/complete
-router.post('/sessions/:id/complete', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/sessions/:id/complete', requireAnyPermission(['dialysis.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -136,21 +137,27 @@ router.post('/sessions/:id/complete', requirePermission('opd.consultation.create
       throw AppError.badRequest(`Cannot complete session with status ${session.status}`, 'INVALID_STATUS_TRANSITION');
     }
 
-    const { postTreatmentVitals, actualDurationMin, ultrafiltrationMl, complications, sessionFee = 2500, billable = true } =
-      req.body || {};
+    const { postTreatmentVitals, actualDurationMin, ultrafiltrationMl, complications } = req.body || {};
+
+    // Server-controlled tariff lookup (never trust client fee/billable overrides)
+    const chargeCode = `DIA-${session.dialysisType}`;
+    const master = await req.prismaTenant.chargeMaster.findFirst({
+      where: { code: chargeCode, isActive: true },
+    });
+    const serverFee = master ? Number(master.basePrice) : 2500;
 
     let billingResult: any = null;
-    if (billable && req.hospitalId && req.branchId) {
+    if (req.hospitalId && req.branchId) {
       billingResult = await chargeCaptureService.postCharge({
         tenantId,
         hospitalId: req.hospitalId,
         branchId: req.branchId,
         patientId: session.patientId,
         encounterId: session.encounterId,
-        chargeCode: `DIA-${session.dialysisType}`,
+        chargeCode,
         description: `${session.dialysisType} Session (${session.machineCode})`,
         quantity: 1,
-        unitPrice: Number(sessionFee),
+        unitPrice: serverFee,
         sourceModule: 'OPD',
         sourceReferenceId: session.id,
         createdById: userId,
@@ -187,7 +194,7 @@ router.post('/sessions/:id/complete', requirePermission('opd.consultation.create
 });
 
 // POST /api/v1/dialysis/sessions/:id/interrupt
-router.post('/sessions/:id/interrupt', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/sessions/:id/interrupt', requireAnyPermission(['dialysis.manage', 'opd.consultation.create']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;

@@ -220,50 +220,51 @@ router.post('/donations', requirePermission('bloodbank.donations.create'), async
 router.post('/donations/:id/process', requirePermission('bloodbank.donations.update'), async (req, res, next) => {
   try {
     const data = ProcessDonationSchema.parse(req.body);
-    const donation = await req.prismaTenant.bloodDonation.findUnique({
-      where: { id: req.params.id },
-      include: { donor: true, components: true },
-    });
-
-    if (!donation) {
-      throw AppError.notFound('Donation record not found');
-    }
-    if (donation.status === 'PROCESSED') {
-      throw AppError.badRequest('This donation has already been processed into components');
-    }
-
-    const createdComponents = [];
-    const now = new Date();
-
-    for (const compType of data.components) {
-      // Expiry rules:
-      // PLATELETS: 5 days
-      // PRBC: 42 days
-      // WHOLE_BLOOD: 35 days
-      // FFP: 365 days
-      const expiry = new Date(now);
-      if (compType === 'PLATELETS') expiry.setDate(expiry.getDate() + 5);
-      else if (compType === 'PRBC') expiry.setDate(expiry.getDate() + 42);
-      else if (compType === 'WHOLE_BLOOD') expiry.setDate(expiry.getDate() + 35);
-      else if (compType === 'FFP') expiry.setDate(expiry.getDate() + 365);
-
-      const component = await req.prismaTenant.bloodComponent.create({
-        data: {
-          donationId: donation.id,
-          unitId: generateCode(`UNT-${compType.slice(0, 3)}`),
-          componentType: compType,
-          bloodGroup: donation.donor.bloodGroup,
-          expiryDate: expiry,
-          status: 'AVAILABLE',
-        },
+    const createdComponents = await req.prismaTenant.$transaction(async (tx: any) => {
+      const donation = await tx.bloodDonation.findUnique({
+        where: { id: req.params.id },
+        include: { donor: true },
       });
-      createdComponents.push(component);
-    }
 
-    // Update donation status
-    await req.prismaTenant.bloodDonation.update({
-      where: { id: donation.id },
-      data: { status: 'PROCESSED' },
+      if (!donation) {
+        throw AppError.notFound('Donation record not found');
+      }
+      if (donation.status === 'PROCESSED') {
+        throw AppError.badRequest('This donation has already been processed into components');
+      }
+
+      const claimed = await tx.bloodDonation.updateMany({
+        where: { id: donation.id, status: { not: 'PROCESSED' } },
+        data: { status: 'PROCESSED' },
+      });
+      if (claimed.count === 0) {
+        throw AppError.conflict('This donation has already been processed into components');
+      }
+
+      const components = [];
+      const now = new Date();
+
+      for (const compType of data.components) {
+        const expiry = new Date(now);
+        if (compType === 'PLATELETS') expiry.setDate(expiry.getDate() + 5);
+        else if (compType === 'PRBC') expiry.setDate(expiry.getDate() + 42);
+        else if (compType === 'WHOLE_BLOOD') expiry.setDate(expiry.getDate() + 35);
+        else if (compType === 'FFP') expiry.setDate(expiry.getDate() + 365);
+
+        const component = await tx.bloodComponent.create({
+          data: {
+            donationId: donation.id,
+            unitId: generateCode(`UNT-${compType.slice(0, 3)}`),
+            componentType: compType,
+            bloodGroup: donation.donor.bloodGroup,
+            expiryDate: expiry,
+            status: 'AVAILABLE',
+          },
+        });
+        components.push(component);
+      }
+
+      return components;
     });
 
     res.json({
@@ -381,54 +382,72 @@ router.post('/crossmatch-check', requirePermission('bloodbank.inventory.read'), 
 router.post('/issues', requirePermission('bloodbank.issue.create'), async (req, res, next) => {
   try {
     const data = IssueBloodSchema.parse(req.body);
-    const component = await req.prismaTenant.bloodComponent.findUnique({
-      where: { id: data.componentId },
-    });
 
-    if (!component) {
-      throw AppError.notFound('Component not found');
-    }
-    if (component.status !== 'AVAILABLE') {
-      throw AppError.badRequest(`Component cannot be issued (Current status: ${component.status})`);
-    }
-    if (new Date(component.expiryDate) < new Date()) {
-      throw AppError.badRequest('Component unit has expired and cannot be issued');
-    }
+    const issue = await req.prismaTenant.$transaction(async (tx: any) => {
+      const component = await tx.bloodComponent.findUnique({
+        where: { id: data.componentId },
+      });
 
-    const patient = await req.prismaTenant.patient.findUnique({
-      where: { id: data.patientId },
-    });
-    if (!patient) {
-      throw AppError.notFound('Patient not found');
-    }
+      if (!component) {
+        throw AppError.notFound('Component not found');
+      }
+      if (component.status !== 'AVAILABLE') {
+        throw AppError.badRequest(`Component cannot be issued (Current status: ${component.status})`);
+      }
+      if (new Date(component.expiryDate) < new Date()) {
+        throw AppError.badRequest('Component unit has expired and cannot be issued');
+      }
 
-    // Verify compatibility if patient has blood group recorded
-    if (patient.bloodGroup && !isRbcCompatible(component.bloodGroup, patient.bloodGroup)) {
-      throw AppError.badRequest(
-        `Safety Block: Donor unit (${component.bloodGroup}) is incompatible with Patient (${patient.bloodGroup})`
-      );
-    }
+      const patient = await tx.patient.findUnique({
+        where: { id: data.patientId },
+      });
+      if (!patient) {
+        throw AppError.notFound('Patient not found');
+      }
 
-    // Update component to ISSUED
-    await req.prismaTenant.bloodComponent.update({
-      where: { id: component.id },
-      data: { status: 'ISSUED' },
-    });
+      if (!patient.bloodGroup) {
+        throw AppError.badRequest(
+          'Safety Block: Patient blood group must be verified and recorded before blood issue'
+        );
+      }
 
-    // Create BloodIssue
-    const issue = await req.prismaTenant.bloodIssue.create({
-      data: {
-        componentId: component.id,
-        patientId: data.patientId,
-        encounterId: data.encounterId,
-        issuedById: req.user!.userId,
-        transfusionStatus: data.transfusionStatus,
-      },
-      include: {
-        component: true,
-        patient: true,
-        issuedBy: { select: { id: true, firstName: true, lastName: true } },
-      },
+      if (!isRbcCompatible(component.bloodGroup, patient.bloodGroup)) {
+        throw AppError.badRequest(
+          `Safety Block: Donor unit (${component.bloodGroup}) is incompatible with Patient (${patient.bloodGroup})`
+        );
+      }
+
+      if (data.encounterId) {
+        const encounter = await tx.encounter.findFirst({
+          where: { id: data.encounterId, patientId: data.patientId },
+        });
+        if (!encounter) {
+          throw AppError.badRequest('Encounter does not belong to the specified patient');
+        }
+      }
+
+      const claimed = await tx.bloodComponent.updateMany({
+        where: { id: component.id, status: 'AVAILABLE' },
+        data: { status: 'ISSUED' },
+      });
+      if (claimed.count === 0) {
+        throw AppError.conflict('Blood component unit was already issued concurrently');
+      }
+
+      return tx.bloodIssue.create({
+        data: {
+          componentId: component.id,
+          patientId: data.patientId,
+          encounterId: data.encounterId,
+          issuedById: req.user!.userId,
+          transfusionStatus: data.transfusionStatus,
+        },
+        include: {
+          component: true,
+          patient: true,
+          issuedBy: { select: { id: true, firstName: true, lastName: true } },
+        },
+      });
     });
 
     res.status(201).json({ success: true, data: issue });
@@ -445,41 +464,57 @@ router.patch('/issues/:id/transfusion', requirePermission('bloodbank.issue.updat
       throw AppError.badRequest('Invalid transfusion status. Must be PENDING, COMPLETED, REACTION, or RETURNED');
     }
 
-    const issue = await req.prismaTenant.bloodIssue.update({
-      where: { id: req.params.id },
-      data: { transfusionStatus },
-      include: { component: true, patient: true },
-    });
+    const issue = await req.prismaTenant.$transaction(async (tx: any) => {
+      const existing = await tx.bloodIssue.findUnique({
+        where: { id: req.params.id },
+        include: { component: true, patient: true },
+      });
+      if (!existing) throw AppError.notFound('Blood issue record not found');
 
-    if (transfusionStatus === 'REACTION') {
-      await req.prismaTenant.auditLog.create({
-        data: {
-          tenantId: req.tenantId!,
-          userId: req.user!.userId,
-          action: 'TRANSFUSION_REACTION_REPORTED',
-          entity: 'BloodIssue',
-          entityId: issue.id,
-          after: {
-            componentId: issue.componentId,
-            patientId: issue.patientId,
-            reactionNotes: reactionNotes || 'Adverse transfusion reaction reported',
+      if (existing.transfusionStatus !== 'PENDING' && existing.transfusionStatus !== transfusionStatus) {
+        throw AppError.badRequest(
+          `Invalid transfusion transition from "${existing.transfusionStatus}" to "${transfusionStatus}"`,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const updatedIssue = await tx.bloodIssue.update({
+        where: { id: existing.id },
+        data: { transfusionStatus },
+        include: { component: true, patient: true },
+      });
+
+      if (transfusionStatus === 'REACTION') {
+        await tx.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user!.userId,
+            action: 'TRANSFUSION_REACTION_REPORTED',
+            entity: 'BloodIssue',
+            entityId: updatedIssue.id,
+            after: {
+              componentId: updatedIssue.componentId,
+              patientId: updatedIssue.patientId,
+              reactionNotes: reactionNotes || 'Adverse transfusion reaction reported',
+            },
           },
-        },
-      });
-    }
+        });
+      }
 
-    // If RETURNED, restore component to AVAILABLE
-    if (transfusionStatus === 'RETURNED') {
-      await req.prismaTenant.bloodComponent.update({
-        where: { id: issue.componentId },
-        data: { status: 'AVAILABLE' },
-      });
-    } else if (transfusionStatus === 'COMPLETED') {
-      await req.prismaTenant.bloodComponent.update({
-        where: { id: issue.componentId },
-        data: { status: 'TRANSFUSED' },
-      });
-    }
+      if (transfusionStatus === 'RETURNED' && existing.transfusionStatus === 'PENDING') {
+        await tx.bloodComponent.updateMany({
+          where: { id: updatedIssue.componentId, status: 'ISSUED' },
+          data: { status: 'AVAILABLE' },
+        });
+      } else if (transfusionStatus === 'COMPLETED') {
+        await tx.bloodComponent.update({
+          where: { id: updatedIssue.componentId },
+          data: { status: 'TRANSFUSED' },
+        });
+      }
+
+      return updatedIssue;
+    });
 
     res.json({ success: true, data: issue });
   } catch (error) {
@@ -529,6 +564,24 @@ router.patch('/components/:id/status', requirePermission('bloodbank.donations.up
       where: { id: req.params.id },
     });
     if (!existing) throw AppError.notFound('Blood component not found');
+
+    const ALLOWED_COMPONENT_TRANSITIONS: Record<string, string[]> = {
+      AVAILABLE: ['AVAILABLE', 'QUARANTINED', 'DISCARDED', 'RECALLED'],
+      QUARANTINED: ['AVAILABLE', 'QUARANTINED', 'DISCARDED', 'RECALLED'],
+      RESERVED: ['AVAILABLE', 'QUARANTINED', 'DISCARDED', 'RECALLED'],
+      ISSUED: ['QUARANTINED', 'RECALLED', 'DISCARDED'],
+      TRANSFUSED: ['RECALLED'],
+      EXPIRED: ['DISCARDED', 'RECALLED'],
+      DISCARDED: [],
+      RECALLED: ['DISCARDED'],
+    };
+    const allowed = ALLOWED_COMPONENT_TRANSITIONS[existing.status] || [];
+    if (!allowed.includes(String(status))) {
+      throw AppError.badRequest(
+        `Invalid blood component transition from "${existing.status}" to "${status}"`,
+        'INVALID_STATUS_TRANSITION'
+      );
+    }
 
     const updated = await req.prismaTenant.$transaction(async (tx: any) => {
       const comp = await tx.bloodComponent.update({

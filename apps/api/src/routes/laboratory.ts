@@ -716,7 +716,31 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
         );
       }
 
-      if (orderItem.labSample || orderItem.status !== 'ORDERED') {
+      if (orderItem.labSample) {
+        if (orderItem.labSample.status !== 'REJECTED') {
+          throw AppError.conflict(
+            `Sample already collected or order item is in status "${orderItem.status}"`,
+            'SAMPLE_ALREADY_COLLECTED'
+          );
+        }
+        // Preserve rejected sample history in AuditLog before replacing for recollection
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'LAB_SAMPLE_RECOLLECTION_STARTED',
+            entity: 'LabSample',
+            entityId: orderItem.labSample.id,
+            before: {
+              previousSampleId: orderItem.labSample.sampleId,
+              previousStatus: orderItem.labSample.status,
+              orderItemId: orderItem.id,
+            },
+          },
+        });
+        await tx.labResult.deleteMany({ where: { sampleId: orderItem.labSample.id } });
+        await tx.labSample.delete({ where: { id: orderItem.labSample.id } });
+      } else if (orderItem.status !== 'ORDERED') {
         throw AppError.conflict(
           `Sample already collected or order item is in status "${orderItem.status}"`,
           'SAMPLE_ALREADY_COLLECTED'
@@ -1095,6 +1119,16 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
         throw AppError.badRequest(
           'Cannot validate sample before laboratory results are entered',
           'NO_RESULTS_TO_VALIDATE'
+        );
+      }
+
+      const pendingCriticalCount = await tx.criticalResult.count({
+        where: { orderItemId: sample.orderItemId, status: 'PENDING' },
+      });
+      if (pendingCriticalCount > 0) {
+        throw AppError.badRequest(
+          'All critical/panic results must be acknowledged before sample validation',
+          'CRITICAL_ACK_REQUIRED'
         );
       }
 

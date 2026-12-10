@@ -12,16 +12,16 @@ export const CreateICUFlowsheetSchema = z.object({
   encounterId: z.string().min(1),
   vitalSigns: z
     .object({
-      heartRate: z.number().optional(),
-      bpSystolic: z.number().optional(),
-      bpDiastolic: z.number().optional(),
-      spo2: z.number().optional(),
-      respRate: z.number().optional(),
-      temperature: z.number().optional(),
-      gcs: z.number().optional(),
-      platelets: z.number().optional(),
-      creatinine: z.number().optional(),
-      bilirubin: z.number().optional(),
+      heartRate: z.number().min(20).max(300).optional(),
+      bpSystolic: z.number().min(40).max(300).optional(),
+      bpDiastolic: z.number().min(20).max(200).optional(),
+      spo2: z.number().min(40).max(100).optional(),
+      respRate: z.number().min(4).max(80).optional(),
+      temperature: z.number().min(25).max(45).optional(),
+      gcs: z.number().int().min(3).max(15).optional(),
+      platelets: z.number().min(0).max(2000).optional(),
+      creatinine: z.number().min(0).max(30).optional(),
+      bilirubin: z.number().min(0).max(50).optional(),
     })
     .optional(),
   ventilatorParams: z
@@ -228,10 +228,29 @@ router.post(
         data: {
           encounterId: data.encounterId,
           recordedById: req.user!.userId,
-          vitalSigns: data.vitalSigns as any,
+          vitalSigns: {
+            ...(data.vitalSigns || {}),
+            preliminaryAcuityIndicator,
+            criticalAlarms,
+          } as any,
           ventilatorParams: data.ventilatorParams as any,
           fluidBalance: computedFluidBalance as any,
           notes: data.notes,
+        },
+      });
+
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'ICU_FLOWSHEET_RECORDED',
+          entity: 'ICUFlowsheet',
+          entityId: flowsheet.id,
+          after: {
+            encounterId: data.encounterId,
+            preliminaryAcuityIndicator,
+            criticalAlarms,
+          },
         },
       });
 
