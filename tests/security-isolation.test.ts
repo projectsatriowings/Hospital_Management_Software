@@ -874,13 +874,16 @@ describe('Security & Multi-Tenant Isolation Suite', () => {
         joiningDate: new Date(),
       },
     });
-    const periodB = await prisma.payrollPeriod.create({
-      data: {
-        tenantId: tenantBId,
-        month: 12,
-        year: 2026 + (ts % 100),
-      },
-    });
+    const randYear = 2100 + (Math.floor(ts / 1000) % 7000);
+    const periodB =
+      (await prisma.payrollPeriod.findFirst({ where: { tenantId: tenantBId, month: 12, year: randYear } })) ||
+      (await prisma.payrollPeriod.create({
+        data: {
+          tenantId: tenantBId,
+          month: 12,
+          year: randYear,
+        },
+      }));
     await expect(
       clientA.payslip.create({
         data: {

@@ -489,9 +489,39 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
     });
 
     it('GET /api/v1/enterprise/cross-site-metrics aggregates network capacity', async () => {
+      const hospRes = await request(app)
+        .get('/api/v1/enterprise/hospitals')
+        .set('Authorization', `Bearer ${platformAdminToken}`);
+      const platHospital = hospRes.body.data?.[0];
+      const platBranch = platHospital
+        ? await prisma.branch.findFirst({ where: { hospitalId: platHospital.id }, include: { hospital: true } })
+        : null;
+      let createdWardId: string | null = null;
+      if (platBranch) {
+        const w = await prisma.ward.create({
+          data: {
+            tenantId: platBranch.hospital.tenantId,
+            branchId: platBranch.id,
+            name: `Plat Ward ${Date.now()}`,
+            code: `PW-${Date.now().toString().slice(-5)}`,
+            wardType: 'GENERAL',
+            capacity: 2,
+          },
+        });
+        createdWardId = w.id;
+        await prisma.bed.create({
+          data: { wardId: w.id, bedNumber: `PB-${Date.now().toString().slice(-4)}`, bedType: 'STANDARD', status: 'AVAILABLE' },
+        });
+      }
+
       const res = await request(app)
         .get('/api/v1/enterprise/cross-site-metrics')
         .set('Authorization', `Bearer ${platformAdminToken}`);
+
+      if (createdWardId) {
+        await prisma.bed.deleteMany({ where: { wardId: createdWardId } });
+        await prisma.ward.deleteMany({ where: { id: createdWardId } });
+      }
 
       expect(res.status).toBe(200);
       expect(res.body.data.networkOverview.totalHospitals).toBeGreaterThanOrEqual(1);
