@@ -74,6 +74,7 @@ export interface LicenseVerificationResult {
   isReadOnly: boolean;
   readOnly: boolean; // alias for isReadOnly
   daysRemaining: number;
+  graceDaysRemaining?: number;
   error?: string;
   reason?: string; // alias for error
   payload?: LicensePayload;
@@ -194,6 +195,7 @@ function verifyLicenseCore(
 
     if (now <= finalCutoff) {
       // In clinical grace period: warn heavily but keep fully active for patient care
+      const graceDaysRemaining = Math.max(0, Math.ceil((finalCutoff - now) / (1000 * 60 * 60 * 24)));
       return {
         isValid: false,
         isExpired: true,
@@ -201,6 +203,7 @@ function verifyLicenseCore(
         isReadOnly: false,
         readOnly: false,
         daysRemaining: 0,
+        graceDaysRemaining,
         error: 'LICENSE_EXPIRED_GRACE_PERIOD',
         reason: 'LICENSE_EXPIRED_GRACE_PERIOD',
         payload: signedLicense.payload,

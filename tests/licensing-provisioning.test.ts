@@ -257,4 +257,82 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       expect(res.body.error.message).toContain('required by');
     });
   });
+
+  describe('4. License Quota Enforcement & Status Endpoint', () => {
+    it('enforces maxUsers, maxBeds, and maxHospitals quotas via enforceLicenseQuota', async () => {
+      const { enforceLicenseQuota } = await import('../apps/api/src/utils/licenseQuota');
+      const kp = LicensingService.generateKeyPair();
+      const signed = LicensingService.issueLicense(
+        {
+          clientId: 'TEST-TENANT-LIC',
+          clientName: 'Hospital Licensing Test',
+          modules: ['foundation', 'patients'],
+          limits: { maxUsers: 2, maxBeds: 5, maxHospitals: 1 },
+          issuedAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 60 * 86400000).toISOString(),
+          gracePeriodDays: 14,
+        },
+        kp.privateKey,
+        kp.publicKey
+      );
+
+      const existingSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId, key: 'license_signed_json' },
+      });
+      if (existingSetting) {
+        await prisma.systemSetting.update({
+          where: { id: existingSetting.id },
+          data: { value: JSON.stringify(signed) },
+        });
+      } else {
+        await prisma.systemSetting.create({
+          data: { tenantId, key: 'license_signed_json', value: JSON.stringify(signed) },
+        });
+      }
+
+      // Below limits -> resolves
+      await expect(enforceLicenseQuota(tenantId, 'users', 1)).resolves.toBeUndefined();
+      await expect(enforceLicenseQuota(tenantId, 'beds', 4)).resolves.toBeUndefined();
+      await expect(enforceLicenseQuota(tenantId, 'hospitals', 0)).resolves.toBeUndefined();
+
+      // At/above limits -> rejects with specific error codes
+      await expect(enforceLicenseQuota(tenantId, 'users', 2)).rejects.toMatchObject({
+        code: 'USER_LIMIT_EXCEEDED',
+      });
+      await expect(enforceLicenseQuota(tenantId, 'beds', 5)).rejects.toMatchObject({
+        code: 'BED_LIMIT_EXCEEDED',
+      });
+      await expect(enforceLicenseQuota(tenantId, 'hospitals', 1)).rejects.toMatchObject({
+        code: 'HOSPITAL_LIMIT_EXCEEDED',
+      });
+    });
+
+    it('reports revoked status accurately from GET /api/v1/licensing/status', async () => {
+      const existingSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId, key: 'license_signed_json' },
+      });
+      const parsed = JSON.parse(existingSetting!.value);
+      await prisma.systemSetting.update({
+        where: { id: existingSetting!.id },
+        data: {
+          value: JSON.stringify({
+            ...parsed,
+            revoked: true,
+            revokedReason: 'Non-payment test',
+          }),
+        },
+      });
+
+      const res = await request(app)
+        .get('/api/v1/licensing/status')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.revoked).toBe(true);
+      expect(res.body.data.isReadOnly).toBe(true);
+      expect(res.body.data.isValid).toBe(false);
+      expect(res.body.data.error).toBe('LICENSE_REVOKED');
+      expect(res.body.data.revokedReason).toBe('Non-payment test');
+    });
+  });
 });

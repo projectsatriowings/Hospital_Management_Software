@@ -69,7 +69,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -307,6 +307,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
+  // Customer License Status Banner
+  const [licenseStatus, setLicenseStatus] = useState<any>(null);
+  const [dismissExpiringBanner, setDismissExpiringBanner] = useState(false);
+
   // Live Badges State from API
   const [badges, setBadges] = useState<{
     queue: number;
@@ -446,6 +450,15 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         if (typeof capRes?.data?.isPlatformTenant === 'boolean') {
           setIsPlatformTenant(capRes.data.isPlatformTenant);
+        }
+
+        const isPlatUser =
+          capRes?.data?.isPlatformTenant === true || meRes?.data?.isPlatformTenant === true;
+        if (!isPlatUser) {
+          const licRes = await licensingApi.getStatus().catch(() => null);
+          if (licRes?.data) {
+            setLicenseStatus(licRes.data);
+          }
         }
 
         if (branchesRes?.data && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
@@ -1596,6 +1609,60 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Dynamic Page Content with Fast Page Entrance Transition (<200ms) */}
         <main className="flex-1 min-w-0 p-3 sm:p-4 lg:p-6">
+          {licenseStatus && !isPlatformTenant && (
+            <>
+              {(licenseStatus.revoked ||
+                (licenseStatus.isReadOnly && licenseStatus.error !== 'NO_LICENSE_INSTALLED')) && (
+                <div className="mb-4 p-3 rounded-xl bg-critical-bg border border-critical-border text-xs text-critical-text flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold">
+                      {licenseStatus.revoked ? 'License Revoked — Read-Only Mode: ' : 'License Expired — Read-Only Mode: '}
+                    </span>
+                    {licenseStatus.revokedReason
+                      ? `${licenseStatus.revokedReason}. `
+                      : 'Your organization license is inactive. '}
+                    Existing patient records remain readable, but write operations are disabled. Please contact your platform administrator.
+                  </div>
+                </div>
+              )}
+              {!licenseStatus.revoked && licenseStatus.inGracePeriod && (
+                <div className="mb-4 p-3 rounded-xl bg-warning-bg border border-warning-border text-xs text-warning-text flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold">Clinical Safety Grace Period: </span>
+                    Your organization license has expired. You have{' '}
+                    <span className="font-semibold">{licenseStatus.graceDaysRemaining ?? 0} day(s)</span> remaining before
+                    the system enters read-only mode. Please renew your license.
+                  </div>
+                </div>
+              )}
+              {!licenseStatus.revoked &&
+                !licenseStatus.inGracePeriod &&
+                licenseStatus.isValid &&
+                licenseStatus.expiringSoon &&
+                !dismissExpiringBanner && (
+                  <div className="mb-4 p-3 rounded-xl bg-warning-bg border border-warning-border text-xs text-warning-text flex items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-semibold">License Expiring Soon: </span>
+                        Your organization license expires in{' '}
+                        <span className="font-semibold">{licenseStatus.daysRemaining} day(s)</span>.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDismissExpiringBanner(true)}
+                      aria-label="Dismiss license expiry notice"
+                      className="p-1 rounded hover:bg-surface/40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+            </>
+          )}
           <motion.div
             key={pathname}
             initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}

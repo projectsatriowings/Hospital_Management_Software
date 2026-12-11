@@ -9,6 +9,7 @@ import { authService } from '../services/authService';
 import { storageService } from '../services/storage';
 import { AppError } from '../utils/errors';
 import { prisma } from '@enterprise-hms/database';
+import { enforceLicenseQuota } from '../utils/licenseQuota';
 import {
   ModuleResolver,
   MODULE_CATALOG,
@@ -324,6 +325,11 @@ router.post('/hospitals', requirePlatformTenant, requireAnyPermission(['enterpri
   try {
     const tenantId = req.tenantId!;
     const input = RegisterHospitalSchema.parse(req.body);
+
+    const currentHospitals = await req.prismaTenant.hospital.count({
+      where: { tenantId },
+    });
+    await enforceLicenseQuota(tenantId, 'hospitals', currentHospitals);
 
     const hospital = await req.prismaTenant.hospital.create({
       data: {
