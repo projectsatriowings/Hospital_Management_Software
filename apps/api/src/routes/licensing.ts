@@ -30,13 +30,44 @@ router.get('/status', async (req, res, next) => {
       });
     }
 
-    const signedLicense: SignedLicense = JSON.parse(setting.value);
+    const signedLicense = JSON.parse(setting.value) as SignedLicense & {
+      revoked?: boolean;
+      revokedReason?: string;
+    };
+
+    if (signedLicense.revoked) {
+      return res.json({
+        success: true,
+        data: {
+          isValid: false,
+          isExpired: true,
+          inGracePeriod: false,
+          isReadOnly: true,
+          readOnly: true,
+          daysRemaining: 0,
+          revoked: true,
+          revokedReason: signedLicense.revokedReason || null,
+          expiringSoon: false,
+          error: 'LICENSE_REVOKED',
+          reason: 'LICENSE_REVOKED',
+          clientId: signedLicense.payload?.clientId,
+          clientName: signedLicense.payload?.clientName,
+          modules: signedLicense.payload?.modules || [],
+          limits: signedLicense.payload?.limits || null,
+          issuedAt: signedLicense.payload?.issuedAt,
+          expiresAt: signedLicense.payload?.expiresAt,
+        },
+      });
+    }
+
     const verification = verifyLicense(signedLicense);
 
     res.json({
       success: true,
       data: {
         ...verification,
+        revoked: false,
+        expiringSoon: verification.isValid && verification.daysRemaining <= 30,
         clientId: signedLicense.payload.clientId,
         clientName: signedLicense.payload.clientName,
         modules: signedLicense.payload.modules,

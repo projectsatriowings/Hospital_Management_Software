@@ -105,8 +105,8 @@ const CreateScheduleSchema = z.object({
   ...val,
   slotDuration: val.slotDuration || val.slotDurationMinutes || 15,
   slotDurationMinutes: val.slotDurationMinutes || val.slotDuration || 15,
-  maxOverbooking: val.maxOverbooking !== undefined ? val.maxOverbooking : (val.overbookingLimit !== undefined ? val.overbookingLimit : 2),
-  overbookingLimit: val.overbookingLimit !== undefined ? val.overbookingLimit : (val.maxOverbooking !== undefined ? val.maxOverbooking : 2),
+  maxOverbooking: val.maxOverbooking !== undefined ? val.maxOverbooking : (val.overbookingLimit !== undefined ? val.overbookingLimit : 0),
+  overbookingLimit: val.overbookingLimit !== undefined ? val.overbookingLimit : (val.maxOverbooking !== undefined ? val.maxOverbooking : 0),
 }));
 
 const BookAppointmentSchema = z.object({
@@ -210,7 +210,7 @@ const UpdateQueueStatusSchema = z.object({
 // Default OPD hours used to offer slots for doctors with no schedule yet, so a newly
 // onboarded hospital can book from day one. Configurable per hospital in settings.
 async function getDefaultOpdHours(req: any) {
-  const defaults = { startTime: '09:00', endTime: '17:00', slotDuration: 15, maxOverbooking: 2 };
+  const defaults = { startTime: '09:00', endTime: '17:00', slotDuration: 15, maxOverbooking: 0 };
   try {
     if (!req.hospitalId) return defaults;
     const rows = await req.prismaTenant.hospitalSetting.findMany({
@@ -483,6 +483,70 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
   }
 });
 
+// Checks a proposed slot against the doctor's sessions for that day and the slot's capacity.
+// A doctor with sessions on some days is off on the others, and bookings must fall inside a
+// session. Walk-ins may be squeezed in outside sessions, but never into a full slot.
+async function assertSlotBookable(
+  req: any,
+  opts: {
+    doctorId: string;
+    branchId: string;
+    dateKey: string;
+    slotStart: Date;
+    slotEnd: Date;
+    isWalkIn?: boolean;
+    excludeAppointmentId?: string;
+  }
+): Promise<{ overlappingCount: number }> {
+  const { doctorId, branchId, dateKey, slotStart, slotEnd, isWalkIn, excludeAppointmentId } = opts;
+  const dayOfWeek = new Date(`${dateKey}T00:00:00.000Z`).getUTCDay();
+  const daySessions = await req.prismaTenant.doctorSchedule.findMany({
+    where: { doctorId, branchId, dayOfWeek, isActive: true },
+  });
+  const tz = await resolveHospitalTimeZone(req, branchId);
+  const schedule = daySessions.find(
+    (s: any) =>
+      zonedWallTimeToUtc(dateKey, s.startTime, tz).getTime() <= slotStart.getTime() &&
+      slotEnd.getTime() <= zonedWallTimeToUtc(dateKey, s.endTime, tz).getTime()
+  );
+
+  if (!schedule && !isWalkIn) {
+    if (daySessions.length === 0) {
+      const anySchedule = await req.prismaTenant.doctorSchedule.count({
+        where: { doctorId, isActive: true },
+      });
+      if (anySchedule > 0) {
+        throw AppError.badRequest('The doctor is not available on this day');
+      }
+    } else {
+      const hours = daySessions
+        .map((s: any) => `${s.startTime}-${s.endTime}`)
+        .sort()
+        .join(', ');
+      throw AppError.badRequest(`That time is outside the doctor's OPD hours (${hours})`);
+    }
+  }
+
+  const maxOverbooking = schedule ? schedule.maxOverbooking : 0;
+  const overlappingCount = await req.prismaTenant.appointment.count({
+    where: {
+      ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
+      doctorId,
+      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+      startTime: { lt: slotEnd },
+      endTime: { gt: slotStart },
+    },
+  });
+  if (overlappingCount >= 1 + maxOverbooking) {
+    throw AppError.conflict(
+      maxOverbooking === 0
+        ? 'This slot is already booked for this doctor. Please choose another slot.'
+        : `Time slot is completely full (maximum overbooking limit of ${maxOverbooking} exceeded)`
+    );
+  }
+  return { overlappingCount };
+}
+
 // POST /api/v1/scheduling/appointments (Book appointment with overbooking rule check)
 router.post('/appointments', requirePermission('scheduling.appointments.create'), async (req, res, next) => {
   try {
@@ -575,45 +639,14 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
       throw AppError.conflict('This patient already has an appointment with this doctor at that time');
     }
 
-    // Check doctor schedule and overbooking limits (the session that contains this slot)
-    const dayOfWeek = new Date(validatedData.appointmentDate.slice(0, 10) + 'T00:00:00.000Z').getUTCDay();
-    const daySessions = await req.prismaTenant.doctorSchedule.findMany({
-      where: {
-        doctorId,
-        branchId,
-        dayOfWeek,
-        isActive: true,
-      },
+    const { overlappingCount } = await assertSlotBookable(req, {
+      doctorId,
+      branchId,
+      dateKey: validatedData.appointmentDate.slice(0, 10),
+      slotStart,
+      slotEnd,
+      isWalkIn: validatedData.type === 'WALK_IN',
     });
-    const bookingTz = await resolveHospitalTimeZone(req, branchId);
-    const dateKey = validatedData.appointmentDate.slice(0, 10);
-    const schedule =
-      daySessions.find(
-        (s: any) =>
-          zonedWallTimeToUtc(dateKey, s.startTime, bookingTz).getTime() <= slotStart.getTime() &&
-          slotStart.getTime() < zonedWallTimeToUtc(dateKey, s.endTime, bookingTz).getTime()
-      ) || daySessions[0];
-
-    const maxOverbooking = schedule ? schedule.maxOverbooking : 2;
-
-    const overlappingCount = await req.prismaTenant.appointment.count({
-      where: {
-        doctorId,
-        status: { notIn: ['CANCELLED', 'NO_SHOW'] },
-        OR: [
-          {
-            startTime: { lt: slotEnd },
-            endTime: { gt: slotStart },
-          },
-        ],
-      },
-    });
-
-    if (overlappingCount >= 1 + maxOverbooking) {
-      throw AppError.badRequest(
-        `Time slot is completely full (maximum overbooking limit of ${maxOverbooking} exceeded)`
-      );
-    }
 
     const appointment = await req.prismaTenant.appointment.create({
       data: {
@@ -661,12 +694,46 @@ const handleReschedule = async (req: any, res: any, next: any) => {
       throw AppError.badRequest(`A ${existing.status.toLowerCase().replace('_', ' ')} appointment cannot be rescheduled`);
     }
 
+    const slotStart = new Date(newStartTime);
+    const slotEnd = new Date(newEndTime);
+    if (Number.isNaN(slotStart.getTime()) || Number.isNaN(slotEnd.getTime()) || slotEnd <= slotStart) {
+      throw AppError.badRequest('Rescheduled end time must be after start time');
+    }
+
+    // Prevent same patient from holding two overlapping appointments with this doctor
+    const duplicate = await req.prismaTenant.appointment.findFirst({
+      where: {
+        id: { not: existing.id },
+        patientId: existing.patientId,
+        doctorId: existing.doctorId,
+        status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
+        startTime: { lt: slotEnd },
+        endTime: { gt: slotStart },
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw AppError.conflict('This patient already has an appointment with this doctor at that time');
+    }
+
+    // The new slot must be inside the doctor's hours and not already taken
+    const dateKey = String(newDate).slice(0, 10);
+    await assertSlotBookable(req, {
+      doctorId: existing.doctorId,
+      branchId: existing.branchId,
+      dateKey,
+      slotStart,
+      slotEnd,
+      isWalkIn: existing.type === 'WALK_IN',
+      excludeAppointmentId: existing.id,
+    });
+
     const updated = await req.prismaTenant.appointment.update({
       where: { id: req.params.id },
       data: {
-        appointmentDate: new Date(String(newDate).slice(0, 10)),
-        startTime: new Date(newStartTime),
-        endTime: new Date(newEndTime),
+        appointmentDate: new Date(dateKey),
+        startTime: slotStart,
+        endTime: slotEnd,
         status: 'SCHEDULED',
         notes: reason ? `Rescheduled: ${reason}. ${existing.notes || ''}` : existing.notes,
       },

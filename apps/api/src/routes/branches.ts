@@ -112,16 +112,33 @@ router.get('/allowed', async (req, res, next) => {
       branches = Array.from(branchMap.values());
     }
 
+    // The "Display name" from Hospital Settings overrides the registered hospital name
+    const hospitalIds = Array.from(new Set(branches.map((b: any) => b.hospitalId).filter(Boolean)));
+    const nameRows = hospitalIds.length
+      ? await req.prismaTenant.hospitalSetting
+          .findMany({
+            where: { hospitalId: { in: hospitalIds }, key: 'hospital.displayName' },
+            select: { hospitalId: true, value: true },
+          })
+          .catch(() => [])
+      : [];
+    const displayNames = new Map<string, string>(
+      nameRows.filter((r: any) => r.value?.trim()).map((r: any) => [r.hospitalId, r.value.trim()])
+    );
+
     res.json({
       success: true,
-      data: branches.map((b: any) => ({
-        id: b.id,
-        hospitalId: b.hospitalId,
-        hospitalName: b.hospital?.name,
-        name: b.name,
-        code: b.code,
-        displayName: `${b.hospital?.name ? b.hospital.name + ' - ' : ''}${b.name}`,
-      })),
+      data: branches.map((b: any) => {
+        const hospitalName = displayNames.get(b.hospitalId) || b.hospital?.name;
+        return {
+          id: b.id,
+          hospitalId: b.hospitalId,
+          hospitalName,
+          name: b.name,
+          code: b.code,
+          displayName: `${hospitalName ? hospitalName + ' - ' : ''}${b.name}`,
+        };
+      }),
     });
   } catch (err) {
     next(err);

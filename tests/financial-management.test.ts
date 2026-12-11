@@ -241,9 +241,29 @@ describe('Financial Management Integration Suite', () => {
   });
 
   it('Workstream B & G: enforces discount approval limits and issues credit notes on finalized bills', async () => {
+    // A billing clerk raises the bill: they may give up to 25% themselves, above that it needs approval
+    const clerk = await prisma.user.create({
+      data: {
+        tenantId: tenantAId,
+        email: `fm.clerk.${Date.now()}@test.local`,
+        passwordHash: await authService.hashPassword('Password123!'),
+        firstName: 'Bill',
+        lastName: 'Clerk',
+      },
+    });
+    const clerkToken = authService.generateAccessToken({
+      userId: clerk.id,
+      tenantId: tenantAId,
+      hospitalId: hospitalAId,
+      branchId: branchAId,
+      email: clerk.email,
+      roles: ['Billing Clerk'],
+      permissions: ['billing.bills.create', 'billing.bills.read', 'billing.bills.edit', 'patients.read'],
+    });
+
     const billRes = await request(app)
       .post('/api/v1/billing/bills')
-      .set('Authorization', `Bearer ${tokenA}`)
+      .set('Authorization', `Bearer ${clerkToken}`)
       .send({
         patientId: patientAId,
         billType: 'OPD',
@@ -252,22 +272,26 @@ describe('Financial Management Integration Suite', () => {
     expect(billRes.status).toBe(201);
     const billId = billRes.body.data.id;
 
-    // >25% discount without supervisor approval must return 403
+    // Up to 25% the clerk applies directly
+    const smallDisc = await request(app)
+      .post(`/api/v1/billing/bills/${billId}/apply-discount`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ discountType: 'FIXED', value: 100, category: 'GOODWILL', reason: 'Rounding off' });
+    expect(smallDisc.status).toBe(200);
+    expect(smallDisc.body.data.grossTotal).toBe(900);
+
+    // The limit is on the bill's total: another 20% on top of 10% is over 25%
+    const stacked = await request(app)
+      .post(`/api/v1/billing/bills/${billId}/apply-discount`)
+      .set('Authorization', `Bearer ${clerkToken}`)
+      .send({ discountType: 'PERCENTAGE', value: 20, category: 'GOODWILL', reason: 'Second concession' });
+    expect(stacked.status).toBe(403);
+    expect(stacked.body.error.code).toBe('DISCOUNT_APPROVAL_REQUIRED');
+
+    // >25% by the clerk is blocked, even with a typed-in "approved by", and goes to the approvals inbox
     const blockedDisc = await request(app)
       .post(`/api/v1/billing/bills/${billId}/apply-discount`)
-      .set('Authorization', `Bearer ${tokenA}`)
-      .send({
-        discountType: 'PERCENTAGE',
-        value: 30,
-        category: 'CHARITY',
-        reason: 'Senior citizen concession',
-      });
-    expect(blockedDisc.status).toBe(403);
-
-    // With supervisor approval it succeeds
-    const okDisc = await request(app)
-      .post(`/api/v1/billing/bills/${billId}/apply-discount`)
-      .set('Authorization', `Bearer ${tokenA}`)
+      .set('Authorization', `Bearer ${clerkToken}`)
       .send({
         discountType: 'PERCENTAGE',
         value: 30,
@@ -275,8 +299,26 @@ describe('Financial Management Integration Suite', () => {
         reason: 'Senior citizen concession',
         approvedBy: 'Medical Superintendent',
       });
-    expect(okDisc.status).toBe(200);
-    expect(okDisc.body.data.grossTotal).toBe(700);
+    expect(blockedDisc.status).toBe(403);
+    expect(blockedDisc.body.error.code).toBe('DISCOUNT_APPROVAL_REQUIRED');
+
+    const inbox = await request(app)
+      .get('/api/v1/approvals?status=PENDING&type=DISCOUNT_ABOVE_25')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(inbox.status).toBe(200);
+    const pending = (inbox.body.data.items || inbox.body.data).find(
+      (i: any) => i.entityId === billId && i.metadata?.value === 30
+    );
+    expect(pending).toBeTruthy();
+
+    // The hospital admin approves it and the discount lands on the bill
+    const approveRes = await request(app)
+      .post(`/api/v1/approvals/DISCOUNT_ABOVE_25/${pending.id}/decide`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ decision: 'APPROVED', comments: 'Verified concession' });
+    expect(approveRes.status).toBe(200);
+    const billAfter = await prisma.bill.findUnique({ where: { id: billId } });
+    expect(billAfter!.grossTotal).toBe(600);
 
     const finRes = await request(app)
       .post(`/api/v1/billing/bills/${billId}/finalize`)
@@ -288,7 +330,7 @@ describe('Financial Management Integration Suite', () => {
       .set('Authorization', `Bearer ${tokenA}`)
       .send({ amount: 200, reason: 'Billing tariff adjustment' });
     expect(cnRes.status).toBe(201);
-    expect(cnRes.body.data.bill.outstandingAmount).toBe(500);
+    expect(cnRes.body.data.bill.outstandingAmount).toBe(400);
 
     const listCn = await request(app)
       .get(`/api/v1/billing/credit-notes?billId=${billId}`)

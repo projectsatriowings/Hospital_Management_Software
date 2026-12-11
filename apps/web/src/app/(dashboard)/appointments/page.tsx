@@ -247,7 +247,7 @@ function AppointmentsContent() {
         setBookSlots(slots);
         setSlotMessage(
           slots.length === 0
-            ? res?.message || 'No slots for this date. Enter a time manually.'
+            ? res?.message || 'No slots are available on this date.'
             : slots.some(isSlotSelectable)
             ? null
             : 'All slots for this date are taken or already past.'
@@ -262,7 +262,7 @@ function AppointmentsContent() {
       .catch(() => {
         if (active) {
           setBookSlots([]);
-          setSlotMessage('Could not load slots. Enter a time manually.');
+          setSlotMessage('Could not load slots. Please try again.');
         }
       })
       .finally(() => {
@@ -289,10 +289,8 @@ function AppointmentsContent() {
         const slots: SlotItem[] = res?.data || [];
         setRescheduleSlots(slots);
         const firstAvail = slots.find(isSlotSelectable);
-        if (firstAvail) {
-          setRescheduleStartTime(firstAvail.startTime);
-          setRescheduleEndTime(firstAvail.endTime);
-        }
+        setRescheduleStartTime(firstAvail?.startTime || '');
+        setRescheduleEndTime(firstAvail?.endTime || '');
       })
       .catch(() => {
         if (active) setRescheduleSlots([]);
@@ -342,6 +340,10 @@ function AppointmentsContent() {
       return;
     }
 
+    if (bookSlots.length === 0 && bookForm.type !== 'WALK_IN') {
+      setModalError(slotMessage || 'No slots are available on this date. Choose another date.');
+      return;
+    }
     if (bookSlots.length > 0) {
       const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
       if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
@@ -437,9 +439,13 @@ function AppointmentsContent() {
     if (!selectedAppointment || isSubmitting) return;
     setModalError(null);
 
+    if (rescheduleSlots.length === 0 && selectedAppointment.type !== 'WALK_IN') {
+      setModalError('No slots are available on this date. Choose another date.');
+      return;
+    }
     if (rescheduleSlots.length > 0) {
       const chosenSlot = rescheduleSlots.find((s) => s.startTime === rescheduleStartTime);
-      if (!chosenSlot || chosenSlot.status === 'BOOKED') {
+      if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
         setModalError('Please select an available consultation slot.');
         return;
       }
@@ -1073,6 +1079,10 @@ function AppointmentsContent() {
                   );
                 })}
               </div>
+            ) : bookForm.type !== 'WALK_IN' ? (
+              <p className="text-xs text-warning-text p-3 rounded-lg border border-warning-border bg-warning-bg">
+                {slotMessage || 'No slots are available on this date.'} Choose another date.
+              </p>
             ) : (
               <div className="grid grid-cols-2 gap-3 p-3 rounded-lg border border-border bg-surface-subtle/40">
                 {slotMessage && <p className="col-span-2 text-xs text-text-muted">{slotMessage}</p>}
@@ -1226,7 +1236,7 @@ function AppointmentsContent() {
             <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-36 overflow-y-auto p-1">
               {rescheduleSlots.map((slot) => {
                 const isSelected = rescheduleStartTime === slot.startTime;
-                const disabled = slot.status === 'BOOKED';
+                const disabled = !isSlotSelectable(slot);
                 return (
                   <button
                     key={slot.startTime}
@@ -1252,6 +1262,10 @@ function AppointmentsContent() {
                 );
               })}
             </div>
+          ) : selectedAppointment?.type !== 'WALK_IN' ? (
+            <p className="text-xs text-warning-text p-3 rounded-lg border border-warning-border bg-warning-bg">
+              No slots are available on this date. Choose another date.
+            </p>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <Input

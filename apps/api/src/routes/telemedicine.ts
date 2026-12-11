@@ -226,7 +226,7 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
 });
 
 // GET /api/v1/telemedicine - List sessions
-router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update']), async (req, res, next) => {
+router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read']), async (req, res, next) => {
   try {
     const where: any = {};
     if (req.query.status) where.status = req.query.status as string;
@@ -246,7 +246,7 @@ router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.crea
 });
 
 // GET /api/v1/telemedicine/:id
-router.get('/:id', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update']), async (req, res, next) => {
+router.get('/:id', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read']), async (req, res, next) => {
   try {
     const session = await req.prismaTenant.telemedicineSession.findUnique({
       where: { id: req.params.id },
