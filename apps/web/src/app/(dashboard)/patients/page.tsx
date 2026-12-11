@@ -397,6 +397,12 @@ export default function PatientsDirectoryPage() {
     setTouched(allTouched);
 
     if (Object.values(fieldErrors).some(Boolean)) {
+      const firstBadStep = ([1, 2, 3, 4] as const).find((s) =>
+        stepFieldsMap[s].some((f) => Boolean(fieldErrors[f]))
+      );
+      if (firstBadStep) {
+        setRegStep(firstBadStep);
+      }
       focusFirstInvalidField(fieldErrors);
       setFormError('Please fix the highlighted mandatory fields before registering.');
       return;
@@ -803,7 +809,7 @@ export default function PatientsDirectoryPage() {
                   form="register-patient-form"
                   variant="primary"
                   isLoading={isSubmitting}
-                  disabled={isSubmitting || !isFormValid}
+                  disabled={isSubmitting}
                 >
                   Complete Registration
                 </Button>

@@ -130,9 +130,30 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
       return next(AppError.badRequest('Invalid or inactive branch for this hospital'));
     }
 
+    // One department per name (and per code) in a branch: "General Medicine" twice would split
+    // doctors, schedules and reports between two copies.
+    const clash = await req.prismaTenant.department.findFirst({
+      where: {
+        branchId,
+        OR: [
+          { name: { equals: body.name.trim(), mode: 'insensitive' } },
+          { code: { equals: body.code.trim(), mode: 'insensitive' } },
+        ],
+      },
+      select: { name: true, code: true, isActive: true },
+    });
+    if (clash) {
+      const what = clash.name.toLowerCase() === body.name.trim().toLowerCase() ? `"${clash.name}"` : `code ${clash.code}`;
+      return next(
+        AppError.conflict(
+          `This branch already has a department with ${what}${clash.isActive ? '' : ' (disabled: enable it instead)'}`
+        )
+      );
+    }
+
     const department = await req.prismaTenant.department.create({
       data: {
-        name: body.name,
+        name: body.name.trim(),
         code: body.code,
         type: body.type,
         description: body.description,
