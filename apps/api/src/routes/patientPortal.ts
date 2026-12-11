@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import { storageService } from '../services/storage';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { getEnv } from '@enterprise-hms/config';
@@ -23,7 +24,7 @@ const ActivatePortalSchema = z.object({
 });
 
 const RegisterPortalSchema = z.object({
-  tenantCode: z.string().min(2, 'Hospital organization code is required'),
+  tenantCode: z.string().optional(),
   fullName: z.string().trim().min(2, 'Full name is required'),
   branchId: z.string().optional(),
   mobile: z.string().trim().min(6, 'Mobile number is required'),
@@ -93,37 +94,50 @@ async function authenticatePatient(req: any, _res: any, next: any) {
   }
 }
 
+async function resolvePortalTenant(req: any, requestedCode?: string) {
+  const code = (requestedCode || '').trim();
+  if (code.length >= 2) {
+    return prisma.tenant.findFirst({
+      where: { code: { equals: code, mode: 'insensitive' } },
+    });
+  }
+
+  const accessCookie = getCookieValue(req.headers.cookie, 'hms_access_token');
+  if (accessCookie) {
+    try {
+      const payload = authService.verifyAccessToken(accessCookie);
+      if (payload?.tenantId) {
+        const cookieTenant = await prisma.tenant.findUnique({ where: { id: payload.tenantId } });
+        if (cookieTenant && cookieTenant.isActive && cookieTenant.status === 'ACTIVE' && !isPlatformTenantCode(cookieTenant.code)) {
+          return cookieTenant;
+        }
+      }
+    } catch {
+      // Ignore invalid/expired cookie on public endpoint
+    }
+  }
+
+  const defaultCode = process.env.DEFAULT_HOSPITAL_CODE || process.env.DEFAULT_TENANT_CODE || 'DEMO-HOSP';
+  const defaultTenant = await prisma.tenant.findFirst({
+    where: { code: { equals: defaultCode, mode: 'insensitive' }, isActive: true, status: 'ACTIVE' },
+  });
+  if (defaultTenant) return defaultTenant;
+
+  return prisma.tenant.findFirst({
+    where: {
+      isActive: true,
+      status: 'ACTIVE',
+      hospitals: { some: { isActive: true } },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
 // GET /api/v1/patient-portal/public/hospital-info?tenantCode=...
 router.get('/public/hospital-info', async (req, res, next) => {
   try {
     const requestedCode = String(req.query.tenantCode || '').trim();
-    let tenant: any = null;
-
-    if (requestedCode.length >= 2) {
-      tenant = await prisma.tenant.findFirst({
-        where: { code: { equals: requestedCode, mode: 'insensitive' } },
-      });
-    } else {
-      // Try resolving from current staff session cookie if present (non-platform tenant)
-      const accessCookie = getCookieValue(req.headers.cookie, 'hms_access_token');
-      if (accessCookie) {
-        try {
-          const payload = authService.verifyAccessToken(accessCookie);
-          if (payload?.tenantId) {
-            const cookieTenant = await prisma.tenant.findUnique({ where: { id: payload.tenantId } });
-            if (cookieTenant && cookieTenant.isActive && cookieTenant.status === 'ACTIVE' && !isPlatformTenantCode(cookieTenant.code)) {
-              tenant = cookieTenant;
-            }
-          }
-        } catch {
-          // Ignore invalid/expired cookie on public endpoint
-        }
-      }
-
-      if (!tenant) {
-        return res.json({ success: true, data: null });
-      }
-    }
+    const tenant = await resolvePortalTenant(req, requestedCode);
 
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
@@ -157,9 +171,7 @@ router.get('/public/hospital-info', async (req, res, next) => {
 router.post('/auth/register', authRateLimiter, async (req, res, next) => {
   try {
     const body = RegisterPortalSchema.parse(req.body);
-    const tenant = await prisma.tenant.findFirst({
-      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
-    });
+    const tenant = await resolvePortalTenant(req, body.tenantCode);
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
@@ -584,7 +596,14 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       hasRad
         ? prisma.radiologyStudy.findMany({
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
-            include: { report: true, orderItem: { select: { testName: true } } },
+            include: {
+              report: true,
+              orderItem: { select: { testName: true } },
+              images: {
+                select: { id: true, fileName: true, mimeType: true, fileSize: true, createdAt: true },
+                orderBy: { createdAt: 'asc' },
+              },
+            },
             orderBy: { updatedAt: 'desc' },
             take: 15,
           })
@@ -728,6 +747,38 @@ router.get('/me/booking-options', authenticatePatient, async (req: any, res, nex
         })),
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/radiology-images/:imageId
+router.get('/me/radiology-images/:imageId', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const image = await prisma.radiologyImage.findFirst({
+      where: { id: req.params.imageId, tenantId: session.tenantId },
+      include: { study: { select: { patientId: true, status: true } } },
+    });
+    if (!image || image.study.status !== 'VERIFIED') {
+      throw AppError.notFound('Radiology image not found');
+    }
+
+    await resolveAuthorizedPatientId(session, image.study.patientId, 'REPORTS');
+
+    const localFile = storageService.getFile(image.fileKey);
+    if (localFile) {
+      res.setHeader('Content-Type', image.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(image.fileName)}"`);
+      return res.send(localFile.buffer);
+    }
+
+    const { downloadUrl } = await storageService.generateDownloadUrl(image.fileKey, session.tenantId);
+    if (downloadUrl && (downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://'))) {
+      return res.redirect(downloadUrl);
+    }
+
+    throw AppError.notFound('Image file not found');
   } catch (error) {
     next(error);
   }
