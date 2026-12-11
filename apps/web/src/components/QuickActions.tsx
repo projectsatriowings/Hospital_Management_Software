@@ -16,6 +16,10 @@ import {
   Siren,
   BarChart3,
   ArrowRight,
+  Users,
+  Settings,
+  ShieldCheck,
+  CheckSquare,
 } from 'lucide-react';
 import { authApi } from '@/lib/api';
 
@@ -40,7 +44,7 @@ const ACTIONS: QuickAction[] = [
     href: '/patients',
     icon: <UserPlus className="w-6 h-6" />,
     moduleId: 'patients',
-    permissions: ['patients.create', 'patients.read'],
+    permissions: ['patients.create'],
   },
   {
     id: 'book-appointment',
@@ -49,7 +53,7 @@ const ACTIONS: QuickAction[] = [
     href: '/appointments',
     icon: <CalendarPlus className="w-6 h-6" />,
     moduleId: 'scheduling',
-    permissions: ['scheduling.appointments.create', 'scheduling.appointments.read'],
+    permissions: ['scheduling.appointments.create'],
   },
   {
     id: 'opd-queue',
@@ -58,7 +62,7 @@ const ACTIONS: QuickAction[] = [
     href: '/queue',
     icon: <ListOrdered className="w-6 h-6" />,
     moduleId: 'scheduling',
-    permissions: ['scheduling.queue.manage', 'scheduling.queue.read'],
+    permissions: ['scheduling.queue.manage'],
   },
   {
     id: 'consult',
@@ -67,7 +71,7 @@ const ACTIONS: QuickAction[] = [
     href: '/queue',
     icon: <Stethoscope className="w-6 h-6" />,
     moduleId: 'opd',
-    permissions: ['opd.consultation.create', 'opd.consultation.read'],
+    permissions: ['opd.consultation.create'],
   },
   {
     id: 'telemedicine',
@@ -94,7 +98,7 @@ const ACTIONS: QuickAction[] = [
     href: '/billing/invoices',
     icon: <Receipt className="w-6 h-6" />,
     moduleId: 'billing',
-    permissions: ['billing.bills.create', 'billing.bills.read'],
+    permissions: ['billing.bills.create'],
   },
   {
     id: 'dispense',
@@ -112,7 +116,7 @@ const ACTIONS: QuickAction[] = [
     href: '/laboratory/worklist',
     icon: <FlaskConical className="w-6 h-6" />,
     moduleId: 'laboratory',
-    permissions: ['laboratory.worklist.read', 'laboratory.results.read'],
+    permissions: ['laboratory.results.enter', 'laboratory.samples.collect'],
   },
   {
     id: 'admit',
@@ -121,7 +125,7 @@ const ACTIONS: QuickAction[] = [
     href: '/ipd/admissions',
     icon: <BedDouble className="w-6 h-6" />,
     moduleId: 'ipd',
-    permissions: ['ipd.admissions.create', 'ipd.admissions.read'],
+    permissions: ['ipd.admissions.create'],
   },
   {
     id: 'emergency',
@@ -130,7 +134,7 @@ const ACTIONS: QuickAction[] = [
     href: '/operations/emergency',
     icon: <Siren className="w-6 h-6" />,
     moduleId: 'emergency',
-    permissions: ['emergency.board.view', 'emergency.triage'],
+    permissions: ['emergency.triage'],
   },
   {
     id: 'reports',
@@ -140,6 +144,46 @@ const ACTIONS: QuickAction[] = [
     icon: <BarChart3 className="w-6 h-6" />,
     moduleId: 'analytics',
     permissions: ['analytics.view'],
+  },
+];
+
+// Hospital admin tasks: staff, doctors, settings, privacy, approvals, reports.
+const ADMIN_ACTIONS: QuickAction[] = [
+  {
+    id: 'staff',
+    label: 'Staff & Doctors',
+    description: 'Add staff, give roles, set doctor schedules',
+    href: '/users',
+    icon: <Users className="w-5 h-5" />,
+    moduleId: 'foundation',
+    permissions: ['staff.create', 'roles.assign'],
+  },
+  {
+    id: 'hospital-settings',
+    label: 'Hospital Settings',
+    description: 'Name, address, departments, branding',
+    href: '/settings/hospital',
+    icon: <Settings className="w-5 h-5" />,
+    moduleId: 'foundation',
+    permissions: ['settings.update'],
+  },
+  {
+    id: 'privacy',
+    label: 'Privacy & DPDP',
+    description: 'Consents, data requests, incidents',
+    href: '/settings/privacy',
+    icon: <ShieldCheck className="w-5 h-5" />,
+    moduleId: 'foundation',
+    permissions: ['privacy.requests.read', 'settings.update'],
+  },
+  {
+    id: 'approvals',
+    label: 'Approvals',
+    description: 'Discounts, refunds and requests waiting',
+    href: '/approvals',
+    icon: <CheckSquare className="w-5 h-5" />,
+    moduleId: 'foundation',
+    permissions: ['approvals.decide'],
   },
 ];
 
@@ -192,8 +236,10 @@ export default function QuickActions() {
     roles.includes('Super Admin') ||
     permissions.includes('*');
 
-  const visible = ACTIONS.filter((a) => {
-    if (!enabledModules || !enabledModules.includes(a.moduleId)) {
+  // Admin actions show for anyone who can do them (foundation is always on);
+  // daily tasks need their module enabled and the permission to do the task.
+  const visible = [...ADMIN_ACTIONS, ...ACTIONS].filter((a) => {
+    if (a.moduleId !== 'foundation' && (!enabledModules || !enabledModules.includes(a.moduleId))) {
       return false;
     }
     return isSuperAdmin || a.permissions.some((p) => permissions.includes(p));

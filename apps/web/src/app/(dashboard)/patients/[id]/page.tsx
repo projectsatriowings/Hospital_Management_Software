@@ -44,6 +44,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { patientsApi, opdApi, schedulingApi, ipdApi, authApi } from '@/lib/api';
+import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -79,6 +80,19 @@ export default function PatientDetailPage({
 
   // Active tab
   const [activeTab, setActiveTab] = useState('overview');
+  // EMR summary is loaded the first time one of its tabs is opened
+  const [emr, setEmr] = useState<any>(null);
+  const [emrLoading, setEmrLoading] = useState(false);
+  const [emrError, setEmrError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!['history', 'reports', 'treatment'].includes(activeTab) || emr || emrLoading) return;
+    setEmrLoading(true);
+    patientsApi
+      .getEmr(patientId)
+      .then((res: any) => setEmr(res?.data || null))
+      .catch((err: any) => setEmrError(err?.message || 'Could not load the medical record'))
+      .finally(() => setEmrLoading(false));
+  }, [activeTab, emr, emrLoading, patientId]);
 
   // Modals state
   const [isAddAllergyOpen, setIsAddAllergyOpen] = useState(false);
@@ -875,9 +889,12 @@ export default function PatientDetailPage({
         <Tabs
           tabs={[
             { id: 'overview', label: 'Demographics & IDs' },
+            { id: 'history', label: 'Medical History' },
             { id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length },
             ...(ipdEnabled ? [{ id: 'admissions', label: 'IPD Admissions', count: admissions.length }] : []),
             { id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length },
+            { id: 'reports', label: 'Lab & Scan Reports' },
+            { id: 'treatment', label: 'Treatment & Follow-ups' },
             { id: 'timeline', label: 'Clinical Timeline', count: timeline.length },
             { id: 'appointments', label: 'Appointments', count: patient.appointments?.length },
             { id: 'safety', label: 'Allergies & Clinical Alerts', count: activeAllergies.length + activeAlerts.length },
@@ -886,6 +903,10 @@ export default function PatientDetailPage({
           activeTab={activeTab}
           onChange={setActiveTab}
         />
+
+        {(activeTab === 'history' || activeTab === 'reports' || activeTab === 'treatment') && (
+          <PatientEmrPanel emr={emr} view={activeTab as 'history' | 'reports' | 'treatment'} loading={emrLoading} error={emrError} />
+        )}
 
         {/* Tab 0: Demographics & Identifiers */}
         {activeTab === 'overview' && (

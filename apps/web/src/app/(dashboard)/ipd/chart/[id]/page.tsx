@@ -141,7 +141,6 @@ export default function IpdChartPage() {
           const allowed =
             roles.includes('System Administrator') ||
             roles.includes('Super Admin') ||
-            roles.includes('Hospital Admin') ||
             perms.includes('*') ||
             perms.includes('ipd.nursing.create') ||
             perms.includes('ipd.rounds.create') ||

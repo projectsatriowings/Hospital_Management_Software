@@ -97,7 +97,6 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
   if (
     roles.includes('System Administrator') ||
     roles.includes('Super Admin') ||
-    roles.includes('Hospital Admin') ||
     perms.includes('*')
   ) {
     return true;

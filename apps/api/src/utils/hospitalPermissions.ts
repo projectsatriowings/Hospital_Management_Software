@@ -49,26 +49,22 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'analytics.custom_reports.manage',
   'analytics.schedules.manage',
 
-  // Patient Registration & Administrative Supervision (non-clinical)
+  // Patient records: view, export and merge duplicates only.
+  // Registration, booking, queue, admission, billing counter and pharmacy sale
+  // belong to front-desk and clinical roles, not the hospital admin.
   'patients.read',
-  'patients.create',
-  'patients.update',
   'patients.export',
   'patients.merge',
 
-  // Scheduling & Queue Supervision
+  // Scheduling: view, and manage doctor schedules
   'scheduling.appointments.read',
-  'scheduling.appointments.create',
-  'scheduling.appointments.update',
   'scheduling.queue.read',
-  'scheduling.queue.manage',
   'scheduling.schedules.read',
   'scheduling.schedules.manage',
 
   // Clinical Supervisory Read-Only (NO clinical write permissions)
   'opd.consultation.read',
   'ipd.admissions.read',
-  'ipd.admissions.create',
   'ipd.beds.read',
   'ipd.wards.read',
   'ipd.nursing.read',
@@ -85,7 +81,6 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'radiology.worklist.read',
 
   // Pharmacy, Inventory & Procurement Supervision
-  'pharmacy.pos',
   'inventory.view',
   'inventory.adjust',
   'procurement.create_po',
@@ -93,11 +88,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
 
   // Billing, Insurance, Finance & Assets
   'billing.bills.read',
-  'billing.bills.create',
-  'billing.bills.edit',
   'billing.payments.read',
-  'billing.payments.create',
-  'billing.cashier',
   'insurance.providers.read',
   'insurance.policies.read',
   'insurance.claims.read',
@@ -116,9 +107,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'cssd.cycles.read',
   'dietary.orders.read',
   'housekeeping.tasks.read',
-  'housekeeping.tasks.create',
   'ambulance.trips.read',
-  'ambulance.trips.create',
   'crm.feedback.view',
   'notifications.send',
   'notifications.manage',
@@ -178,11 +167,7 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'dashboard.view',
       'patients.read',
       'billing.bills.read',
-      'billing.bills.create',
-      'billing.bills.edit',
       'billing.payments.read',
-      'billing.payments.create',
-      'billing.cashier',
       'insurance.providers.read',
       'insurance.policies.read',
       'insurance.claims.read',
@@ -227,7 +212,6 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
     permissions: [
       'patients.read',
       'pharmacy.dispense',
-      'pharmacy.pos',
       'inventory.view',
     ],
   },

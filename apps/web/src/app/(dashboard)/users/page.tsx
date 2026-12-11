@@ -62,6 +62,21 @@ export default function UsersPage() {
 
   // Create user modal
   const [showCreateUser, setShowCreateUser] = useState(false);
+  // Reset a staff member's password
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      setCurrentUserId(JSON.parse(localStorage.getItem('hms_user') || 'null')?.id || null);
+    } catch {
+      setCurrentUserId(null);
+    }
+  }, []);
+  const [resetUser, setResetUser] = useState<any>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetDone, setResetDone] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const emptyNewUser = {
     firstName: '',
     lastName: '',
@@ -172,6 +187,41 @@ export default function UsersPage() {
       );
     } catch (err: any) {
       setError(err?.message || 'Failed to update user status');
+    }
+  };
+
+  const openReset = (user: any) => {
+    setResetUser(user);
+    setResetPassword('');
+    setResetConfirm('');
+    setResetError(null);
+    setResetDone(null);
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetUser) return;
+    if (resetPassword.length < 8) {
+      setResetError('Password must be at least 8 characters.');
+      return;
+    }
+    if (resetPassword !== resetConfirm) {
+      setResetError('The two passwords do not match.');
+      return;
+    }
+    setResetting(true);
+    setResetError(null);
+    try {
+      await userApi.resetUserPassword(resetUser.id, resetPassword);
+      setResetDone(
+        `Password changed for ${resetUser.email}. Give them the new password; they have been signed out of all devices.`
+      );
+      setResetPassword('');
+      setResetConfirm('');
+    } catch (err: any) {
+      setResetError(err?.message || 'Could not reset the password.');
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -513,6 +563,15 @@ export default function UsersPage() {
                         >
                           {user.isActive ? 'Deactivate' : 'Activate'}
                         </button>
+                        {user.id !== currentUserId && (
+                          <button
+                            type="button"
+                            onClick={() => openReset(user)}
+                            className="text-text-muted hover:text-text hover:underline font-medium text-xs"
+                          >
+                            Reset Password
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -637,6 +696,88 @@ export default function UsersPage() {
               </Button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {resetUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handleResetPassword}
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-text">Reset Password</h2>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setResetUser(null)} aria-label="Close">
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            <p className="text-xs text-text-muted">
+              Set a new temporary password for{' '}
+              <span className="font-semibold text-text">
+                {[resetUser.firstName, resetUser.lastName].filter(Boolean).join(' ')} ({resetUser.email})
+              </span>
+              . They will be signed out everywhere and must sign in with the new password.
+            </p>
+            {resetError && (
+              <div role="alert" className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
+                {resetError}
+              </div>
+            )}
+            {resetDone ? (
+              <>
+                <div role="status" className="rounded-lg border border-stable-border bg-stable-bg px-3 py-2 text-xs text-stable-text">
+                  {resetDone}
+                </div>
+                <div className="flex justify-end">
+                  <Button type="button" onClick={() => setResetUser(null)}>
+                    Done
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1" htmlFor="reset-password">
+                    New Temporary Password (min 8 chars)
+                  </label>
+                  <input
+                    id="reset-password"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-sm bg-surface text-text"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1" htmlFor="reset-password-confirm">
+                    Type it again
+                  </label>
+                  <input
+                    id="reset-password-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={8}
+                    required
+                    value={resetConfirm}
+                    onChange={(e) => setResetConfirm(e.target.value)}
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-sm bg-surface text-text"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setResetUser(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={resetting}>
+                    {resetting ? 'Saving...' : 'Set New Password'}
+                  </Button>
+                </div>
+              </>
+            )}
+          </form>
         </div>
       )}
 

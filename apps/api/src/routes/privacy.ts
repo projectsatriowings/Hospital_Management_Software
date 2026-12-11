@@ -1333,6 +1333,8 @@ router.get(
             { action: { startsWith: 'DATA_PRINCIPAL_' } },
             { action: { startsWith: 'PRIVACY_NOTICE_' } },
             { action: { startsWith: 'RETENTION_' } },
+            // Staff account security events (who reset a password or switched an account on/off)
+            { action: { in: ['USER_PASSWORD_RESET', 'USER_ACTIVATED', 'USER_DEACTIVATED'] } },
           ],
         },
         orderBy: { createdAt: 'desc' },

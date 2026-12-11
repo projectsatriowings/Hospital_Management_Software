@@ -24,7 +24,8 @@
     "provision": "tsx scripts/provision.ts",
     "build:edition": "tsx scripts/build-edition.ts",
     "issue:license": "tsx scripts/issue-license.ts",
-    "resign:licenses": "tsx scripts/resign-licenses.ts"
+    "resign:licenses": "tsx scripts/resign-licenses.ts",
+    "reset:superadmin": "tsx scripts/reset-superadmin.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",

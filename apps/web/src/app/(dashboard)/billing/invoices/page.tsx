@@ -3,11 +3,15 @@
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
 import { billingApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
 
 export default function InvoicesList() {
+  const { can } = usePermissions();
+  const canPay = can('billing.payments.create');
+  const canEdit = can('billing.bills.edit');
   const [bills, setBills] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterStatus, setFilterStatus] = useState('');
@@ -308,9 +312,11 @@ export default function InvoicesList() {
           <p className="text-text-muted mt-1">Review finalized bills, outstanding balances, and print official tax invoices</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => setIsAdvOpen(true)}>
-            Collect Advance
-          </Button>
+          {canPay && (
+            <Button variant="secondary" onClick={() => setIsAdvOpen(true)}>
+              Collect Advance
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => loadBills()} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
             Refresh
@@ -423,26 +429,30 @@ export default function InvoicesList() {
                     </span>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
-                    {b.status === 'DRAFT' && (
+                    {b.status === 'DRAFT' && can('billing.bills.finalize') && (
                       <Button variant="secondary" size="sm" onClick={() => handleFinalize(b.id)}>
                         Finalize
                       </Button>
                     )}
                     {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && (
                       <>
-                        {(patientBalances[b.patientId] || 0) > 0 && (
+                        {canPay && (patientBalances[b.patientId] || 0) > 0 && (
                           <Button size="sm" variant="secondary" onClick={() => handleApplyAdvance(b.id)}>
                             Apply Adv (₹{patientBalances[b.patientId].toFixed(0)})
                           </Button>
                         )}
-                        <Button size="sm" onClick={() => handleOpenPay(b)}>
-                          <IndianRupee className="w-3.5 h-3.5 mr-1" />
-                          Pay
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => handleOpenDiscount(b)}>
-                          Discount
-                        </Button>
-                        {b.status !== 'DRAFT' && (
+                        {canPay && (
+                          <Button size="sm" onClick={() => handleOpenPay(b)}>
+                            <IndianRupee className="w-3.5 h-3.5 mr-1" />
+                            Pay
+                          </Button>
+                        )}
+                        {canEdit && (
+                          <Button size="sm" variant="outline" onClick={() => handleOpenDiscount(b)}>
+                            Discount
+                          </Button>
+                        )}
+                        {canEdit && b.status !== 'DRAFT' && (
                           <Button size="sm" variant="outline" onClick={() => handleOpenCreditNote(b)}>
                             Credit Note
                           </Button>

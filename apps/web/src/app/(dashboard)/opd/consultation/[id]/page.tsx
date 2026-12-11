@@ -31,6 +31,7 @@ import {
 import { opdApi, authApi } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
+import OrderTestsPanel from '@/components/OrderTestsPanel';
 import { getMissingRxFields, type ParsedRxItem } from '@/lib/rxParser';
 import {
   whatsAppLink,
@@ -136,7 +137,6 @@ export default function ConsultationWorkspacePage({
           const allowed =
             roles.includes('System Administrator') ||
             roles.includes('Super Admin') ||
-            roles.includes('Hospital Admin') ||
             perms.includes('*') ||
             perms.includes('opd.consultation.create');
           setCanCreateFollowUp(allowed);
@@ -1209,6 +1209,11 @@ export default function ConsultationWorkspacePage({
                 </Button>
               </form>
             </div>
+          )}
+
+          {/* Lab and scan orders for this visit */}
+          {encounter?.patientId && !isClosed && (
+            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
           )}
 
           {/* Follow-up Scheduling & History */}

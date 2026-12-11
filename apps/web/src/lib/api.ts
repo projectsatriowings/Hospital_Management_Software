@@ -390,6 +390,9 @@ export const patientsApi = {
     });
   },
 
+  /** Electronic Medical Record summary (history, diagnoses, reports, treatments, follow-ups). */
+  getEmr: async (patientId: string) => request<any>('/patients/' + patientId + '/emr'),
+
   getTimeline: async (patientId: string) => {
     return request('/patients/' + patientId + '/timeline');
   },
@@ -2103,6 +2106,9 @@ export const userApi = {
   }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   updateUserStatus: async (id: string, isActive: boolean) =>
     request(`/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
+  /** Hospital admin sets a new temporary password for a staff member (signs them out everywhere). */
+  resetUserPassword: async (id: string, password: string) =>
+    request(`/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ password }) }),
 };
 
 export const hospitalsApi = {

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -68,6 +69,7 @@ function FieldError({ msg }: { msg?: string | null }) {
 
 export default function PatientsDirectoryPage() {
   const router = useRouter();
+  const { can } = usePermissions();
   const [patients, setPatients] = useState<PatientRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -545,18 +547,20 @@ export default function PatientsDirectoryPage() {
             Search, register, and manage patient health records across hospital branches.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <Button
-            variant="primary"
-            onClick={() => {
-              resetForm();
-              setIsRegisterOpen(true);
-            }}
-          >
-            <UserPlus className="w-4 h-4 mr-2" />
-            Register Patient
-          </Button>
-        </div>
+        {can('patients.create') && (
+          <div className="flex items-center gap-3">
+            <Button
+              variant="primary"
+              onClick={() => {
+                resetForm();
+                setIsRegisterOpen(true);
+              }}
+            >
+              <UserPlus className="w-4 h-4 mr-2" />
+              Register Patient
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Server-backed Search & Filter Controls */}
@@ -658,11 +662,15 @@ export default function PatientsDirectoryPage() {
             icon={<Users className="w-8 h-8 text-text-muted" />}
             title="No Patients Registered"
             description="Register a new patient to initialize their medical record number and start clinical encounters."
-            actionLabel="Register First Patient"
-            onAction={() => {
-              resetForm();
-              setIsRegisterOpen(true);
-            }}
+            actionLabel={can('patients.create') ? 'Register First Patient' : undefined}
+            onAction={
+              can('patients.create')
+                ? () => {
+                    resetForm();
+                    setIsRegisterOpen(true);
+                  }
+                : undefined
+            }
           />
         )
       ) : (

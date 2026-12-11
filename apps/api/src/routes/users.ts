@@ -442,4 +442,65 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
   }
 });
 
+// POST /api/v1/users/:id/reset-password
+// Hospital admin sets a new temporary password for a staff member who forgot theirs.
+// Signs the person out everywhere, clears any lockout, and records who did it (never the password).
+router.post('/:id/reset-password', requirePermission('staff.update'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { password } = z
+      .object({ password: z.string().min(8, 'Password must be at least 8 characters').max(128) })
+      .parse(req.body);
+    if (req.params.id === req.user?.userId) {
+      throw AppError.badRequest('Use your own profile to change your password, not the staff reset');
+    }
+
+    const existing = await req.prismaTenant.user.findUnique({
+      where: { id: req.params.id },
+      include: {
+        roles: { include: { role: true } },
+        staffRecord: { include: { branch: { select: { hospitalId: true } } } },
+        doctorRecord: { include: { branch: { select: { hospitalId: true } } } },
+      },
+    });
+    if (!existing) throw AppError.notFound('User not found');
+
+    const existingHospitalId =
+      existing.staffRecord?.branch?.hospitalId || existing.doctorRecord?.branch?.hospitalId;
+    if (req.hospitalId && existingHospitalId && existingHospitalId !== req.hospitalId) {
+      throw AppError.notFound('User not found');
+    }
+
+    const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat && existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
+      throw AppError.forbidden('Cannot modify platform administrator accounts');
+    }
+
+    const passwordHash = await authService.hashPassword(password);
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: existing.id }, data: { passwordHash } });
+      await tx.session.deleteMany({ where: { userId: existing.id } });
+    });
+    await authService.revokeUserTokensPersistent(existing.id);
+    authService.resetFailedAttempts(existing.email);
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'USER_PASSWORD_RESET',
+          entity: 'User',
+          entityId: existing.id,
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'] as string,
+        },
+      })
+      .catch(() => {});
+
+    res.json({ success: true, data: { id: existing.id, email: existing.email } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

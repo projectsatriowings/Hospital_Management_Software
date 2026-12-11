@@ -1321,6 +1321,267 @@ router.post('/:id/consents', requirePermission('patients.update'), async (req, r
   }
 });
 
+// GET /api/v1/patients/:id/emr
+// Electronic Medical Record summary: medical history, diagnoses, lab and imaging reports,
+// medicines dispensed, procedures, discharge summaries and follow-ups, in one place.
+// Each part appears only when its module is on and the user may see it. Every view is audited.
+router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next) => {
+  try {
+    const db = req.prismaTenant as any;
+    const patient = await db.patient.findFirst({ where: { id: req.params.id }, select: { id: true } });
+    if (!patient) throw AppError.notFound('Patient not found');
+    const patientId = patient.id;
+
+    const perms = req.user?.permissions || [];
+    const roles = req.user?.roles || [];
+    const all = perms.includes('*') || roles.includes('Super Admin') || roles.includes('System Administrator');
+    const can = (...ps: string[]) => all || ps.some((p) => perms.includes(p));
+    const modules = await entitlementService.getTenantModules(req.tenantId!);
+    const has = (m: string) => modules.includes(m);
+    const safe = <T>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
+
+    const canClinical = can('opd.consultation.read', 'opd.consultation.create', 'ipd.admissions.read');
+
+    const [histories, diagnoses, labSamples, studies, dispensings, surgeries, procedures, discharges, followUps] =
+      await Promise.all([
+        canClinical && has('opd')
+          ? safe(
+              db.clinicalHistory.findMany({
+                where: { encounter: { patientId } },
+                orderBy: { updatedAt: 'desc' },
+                take: 50,
+                include: { encounter: { select: { id: true, startTime: true } } },
+              }),
+              []
+            )
+          : [],
+        canClinical
+          ? safe(
+              db.encounterDiagnosis.findMany({
+                where: { encounter: { patientId } },
+                orderBy: { createdAt: 'desc' },
+                take: 100,
+                include: {
+                  encounter: { select: { id: true, startTime: true, doctor: { select: { user: { select: { firstName: true, lastName: true } } } } } },
+                },
+              }),
+              []
+            )
+          : [],
+        has('laboratory') && can('laboratory.results.read', 'laboratory.worklist.read', 'opd.consultation.read')
+          ? safe(
+              db.labSample.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+                include: {
+                  orderItem: { select: { testName: true, orderedAt: true } },
+                  results: {
+                    where: { status: { in: ['VERIFIED', 'REPORTED'] } },
+                    include: { parameter: { select: { name: true } } },
+                  },
+                },
+              }),
+              []
+            )
+          : [],
+        has('radiology') && can('radiology.worklist.read', 'opd.consultation.read')
+          ? safe(
+              db.radiologyStudy.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+                include: {
+                  orderItem: { select: { testName: true } },
+                  report: { select: { findings: true, impression: true, recommendations: true, status: true, createdAt: true } },
+                },
+              }),
+              []
+            )
+          : [],
+        has('pharmacy') && can('pharmacy.dispense', 'opd.consultation.read', 'ipd.medication.read')
+          ? safe(
+              db.pharmacyDispensing.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+                include: { items: { include: { product: { select: { name: true, strength: true } } } } },
+              }),
+              []
+            )
+          : [],
+        has('ot') && can('ot.requests.read', 'ot.schedules.read', 'opd.consultation.read')
+          ? safe(
+              db.surgeryRequest.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 30,
+                include: { schedules: { select: { scheduledStart: true, actualEnd: true, status: true } } },
+              }),
+              []
+            )
+          : [],
+        has('ipd') && canClinical
+          ? safe(
+              db.clinicalProcedure.findMany({
+                where: { admission: { patientId } },
+                orderBy: { performedAt: 'desc' },
+                take: 30,
+              }),
+              []
+            )
+          : [],
+        has('ipd') && canClinical
+          ? safe(
+              db.dischargeSummary.findMany({
+                where: { admission: { patientId } },
+                orderBy: { createdAt: 'desc' },
+                include: { admission: { select: { admissionNumber: true, admissionDate: true, actualDischargeDate: true } } },
+              }),
+              []
+            )
+          : [],
+        canClinical
+          ? safe(
+              db.followUp.findMany({
+                where: { patientId },
+                orderBy: { followUpDate: 'desc' },
+                take: 30,
+                include: { doctor: { select: { user: { select: { firstName: true, lastName: true } } } } },
+              }),
+              []
+            )
+          : [],
+      ]);
+
+    // Latest non-empty value per history field across consultations
+    const historyFields = ['pastMedical', 'pastSurgical', 'familyHistory', 'socialHistory', 'medicationHistory'] as const;
+    const medicalHistory: Record<string, { text: string; recordedAt: string } | null> = {};
+    for (const f of historyFields) {
+      const h = (histories as any[]).find((x) => (x[f] || '').trim());
+      medicalHistory[f] = h ? { text: h[f], recordedAt: h.updatedAt } : null;
+    }
+
+    const docName = (d: any) =>
+      d?.user ? `Dr. ${[d.user.firstName, d.user.lastName].filter(Boolean).join(' ')}` : undefined;
+
+    // DPDP / EMR access log: who opened this record and when
+    await db.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'DPDP_RECORD_ACCESSED',
+          entity: 'Patient',
+          entityId: patientId,
+        },
+      })
+      .catch(() => undefined);
+
+    res.json({
+      success: true,
+      data: {
+        medicalHistory,
+        complaints: (histories as any[])
+          .filter((h) => (h.chiefComplaint || '').trim())
+          .slice(0, 10)
+          .map((h) => ({ date: h.encounter?.startTime || h.updatedAt, chiefComplaint: h.chiefComplaint, encounterId: h.encounterId })),
+        diagnoses: (diagnoses as any[]).map((d) => ({
+          id: d.id,
+          date: d.encounter?.startTime || d.createdAt,
+          code: d.diagnosisCode,
+          description: d.description,
+          type: d.type,
+          doctor: docName(d.encounter?.doctor),
+          encounterId: d.encounterId,
+        })),
+        labReports: (labSamples as any[]).map((s) => ({
+          id: s.id,
+          sampleId: s.sampleId,
+          testName: s.orderItem?.testName,
+          date: s.collectionTime || s.orderItem?.orderedAt || s.createdAt,
+          status: s.status,
+          results: (s.results || []).map((r: any) => ({
+            name: r.parameter?.name || 'Result',
+            value: r.value,
+            unit: r.unit,
+            referenceRange: r.referenceRange,
+            flag: r.flag,
+          })),
+        })),
+        imagingReports: (studies as any[]).map((st) => ({
+          id: st.id,
+          studyNumber: st.studyNumber,
+          testName: st.orderItem?.testName,
+          modality: st.modality,
+          bodyPart: st.bodyPart,
+          date: st.performedTime || st.scheduledTime || st.createdAt,
+          status: st.status,
+          impression: st.report?.impression || null,
+          findings: st.report?.findings || null,
+        })),
+        medicinesDispensed: (dispensings as any[]).map((d) => ({
+          id: d.id,
+          date: d.createdAt,
+          status: d.status,
+          items: (d.items || []).map((i: any) => ({
+            name: [i.product?.name, i.product?.strength].filter(Boolean).join(' '),
+            quantity: i.quantity,
+          })),
+        })),
+        procedures: [
+          ...(surgeries as any[]).map((s) => ({
+            id: s.id,
+            kind: 'SURGERY',
+            name: s.procedureName,
+            date: s.schedules?.[0]?.actualEnd || s.schedules?.[0]?.scheduledStart || s.createdAt,
+            status: s.schedules?.[0]?.status || s.status,
+            notes: s.diagnosis || null,
+          })),
+          ...(procedures as any[]).map((p) => ({
+            id: p.id,
+            kind: 'PROCEDURE',
+            name: p.procedureName,
+            date: p.performedAt,
+            status: p.status,
+            notes: p.outcome || p.notes || null,
+          })),
+        ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+        dischargeSummaries: (discharges as any[]).map((d) => ({
+          id: d.id,
+          admissionNumber: d.admission?.admissionNumber,
+          admittedOn: d.admission?.admissionDate,
+          dischargedOn: d.admission?.actualDischargeDate || d.createdAt,
+          finalDiagnosis: d.finalDiagnosis,
+          hospitalCourse: d.hospitalCourse,
+          dischargeCondition: d.dischargeCondition,
+          medications: d.medications,
+          followUpPlan: d.followUpPlan,
+        })),
+        followUps: (followUps as any[]).map((f) => ({
+          id: f.id,
+          date: f.followUpDate,
+          reason: f.reason,
+          instructions: f.instructions,
+          status: f.status,
+          doctor: docName(f.doctor),
+        })),
+        visible: {
+          history: canClinical && has('opd'),
+          lab: has('laboratory') && can('laboratory.results.read', 'laboratory.worklist.read', 'opd.consultation.read'),
+          imaging: has('radiology') && can('radiology.worklist.read', 'opd.consultation.read'),
+          pharmacy: has('pharmacy') && can('pharmacy.dispense', 'opd.consultation.read', 'ipd.medication.read'),
+          procedures: (has('ot') || has('ipd')) && canClinical,
+          discharge: has('ipd') && canClinical,
+          followUps: canClinical,
+        },
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/patients/:id/active-encounter
 // The patient's current care episode: the open admission first, else today's open visit.
 // Ward services (diet, blood issue, OT, ambulance) attach to it instead of creating new visits.
