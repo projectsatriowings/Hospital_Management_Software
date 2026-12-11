@@ -1,11 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { AuthTokenPayload } from '@enterprise-hms/types';
-import { verifyLicense, SignedLicense } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
+import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
 declare global {
@@ -123,7 +123,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     }
     // A token without tokenVersion counts as version 1 (the column default), so it
     // stops working as soon as the user's sessions are revoked once.
-    if (userRecord.tokenVersion !== (payload.tokenVersion ?? 1)) {
+    if ((userRecord.tokenVersion ?? 1) !== (payload.tokenVersion ?? 1)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
     }
 
@@ -137,46 +137,16 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
       userRecord?.doctorRecord?.branchId ||
       payload.branchId;
 
-    // Backend license enforcement for customer tenants on write operations
-    const isWriteMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
-    const isExemptPath =
-      req.originalUrl.startsWith('/api/v1/auth') ||
-      req.originalUrl.startsWith('/api/v1/licensing');
-
-    if (!isPlatformTenantCode(tenant.code) && isWriteMethod && !isExemptPath) {
-      const licSetting = await prisma.systemSetting.findFirst({
-        where: { tenantId: tenant.id, key: 'license_signed_json' },
-        select: { value: true },
-      });
-      if (licSetting?.value) {
-        try {
-          const parsed = JSON.parse(licSetting.value) as SignedLicense & { revoked?: boolean };
-          if (parsed.revoked) {
-            return next(
-              AppError.forbidden(
-                'Organization license has been revoked. System is in read-only mode.',
-                'LICENSE_REVOKED'
-              )
-            );
-          }
-          const check = verifyLicense(parsed);
-          if (check.isReadOnly) {
-            return next(
-              AppError.forbidden(
-                'Organization license has expired past its grace period. System is in read-only mode.',
-                'LICENSE_EXPIRED_READ_ONLY'
-              )
-            );
-          }
-        } catch {
-          return next(
-            AppError.forbidden('Invalid organization license configuration.', 'LICENSE_INVALID')
-          );
-        }
-      }
+    // A revoked licence, or one expired past its grace period, blocks the whole tenant
+    // (the same rule as sign-in), so sessions opened before expiry stop working too.
+    // Licence status stays readable so the app can explain why.
+    if (!req.originalUrl.startsWith('/api/v1/auth') && !req.originalUrl.startsWith('/api/v1/licensing')) {
+      const licenseBlock = await getTenantLicenseBlock(tenant.id, tenant.code);
+      if (licenseBlock) return next(licenseBlock);
     }
 
     req.user = payload;
+    (req as any).isPlatformTenant = isPlatformTenantCode(tenant.code);
     req.tenantId = payload.tenantId;
     req.hospitalId = trustedHospitalId;
     req.branchId = trustedBranchId;
@@ -389,6 +359,17 @@ export function requireModule(moduleId: string) {
     if (!tenantId) {
       // If tenantId is not yet resolved, require auth
       return next(AppError.unauthorized('Tenant context required to evaluate module access'));
+    }
+
+    // The Atriowings platform tenant runs the company portal only. Its staff never use a
+    // hospital's clinical, billing or operations modules.
+    if ((req as any).isPlatformTenant) {
+      return next(
+        AppError.forbidden(
+          'Platform accounts cannot open hospital modules. Use the platform portal.',
+          'PLATFORM_ACCOUNT_NO_HOSPITAL_ACCESS'
+        )
+      );
     }
 
     try {

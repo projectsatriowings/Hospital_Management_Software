@@ -38,7 +38,7 @@ const KNOWN_MODULE_CATEGORIES = new Set([
   'laboratory', 'radiology', 'pharmacy', 'inventory', 'procurement',
   'billing', 'insurance', 'bloodbank', 'cssd', 'dietary', 'housekeeping',
   'ambulance', 'hr', 'finance', 'assets', 'crm', 'analytics',
-  'telemedicine',
+  'telemedicine', 'enterprise', 'integrations', 'dialysis', 'physiotherapy',
 ]);
 
 export default function UsersPage() {
@@ -138,9 +138,10 @@ export default function UsersPage() {
   // Only show permissions for foundation/non-module categories OR enabled modules
   const allowedPermissions = useMemo(() => {
     return permissions.filter((p) => {
-      if (!KNOWN_MODULE_CATEGORIES.has(p.category)) return true;
-      const mappedModule = p.category === 'telemedicine' ? 'scheduling' : p.category;
-      return Boolean(enabledModules?.includes(mappedModule));
+      // Categories can be nested ("ambulance.trips", "finance.ledger"): the module is the first part
+      const moduleId = String(p.category || '').split('.')[0];
+      if (!KNOWN_MODULE_CATEGORIES.has(moduleId)) return true;
+      return Boolean(enabledModules?.includes(moduleId));
     });
   }, [permissions, enabledModules]);
 
@@ -527,11 +528,11 @@ export default function UsersPage() {
                       <td className="px-6 py-3.5">
                         {user.isActive ? (
                           <Badge variant="stable" size="sm">
-                            <CheckCircle2 className="w-3 h-3 mr-1" /> Active
+                            Active
                           </Badge>
                         ) : (
                           <Badge variant="critical" size="sm">
-                            <XCircle className="w-3 h-3 mr-1" /> Deactivated
+                            Deactivated
                           </Badge>
                         )}
                       </td>

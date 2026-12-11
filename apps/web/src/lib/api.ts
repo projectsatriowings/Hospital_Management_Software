@@ -2330,7 +2330,11 @@ export const platformAdminApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  getLicenses: async () => request('/platform-admin/licenses'),
+  getLicenses: async (params?: { search?: string; status?: string }) => {
+    const clean = toCleanParams(params);
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/platform-admin/licenses${qs ? `?${qs}` : ''}`);
+  },
   getBranches: async (tenantId?: string) => {
     const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
     return request('/platform-admin/branches' + qs);

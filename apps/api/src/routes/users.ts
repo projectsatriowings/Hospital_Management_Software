@@ -6,6 +6,7 @@ import { authService } from '../services/authService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
+import { enforceLicenseQuota } from '../utils/licenseQuota';
 
 const router = Router();
 
@@ -114,6 +115,12 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
     }
 
     const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat) {
+      const activeUsersCount = await prisma.user.count({
+        where: { tenantId: req.tenantId!, isActive: true },
+      });
+      await enforceLicenseQuota(req.tenantId!, 'users', activeUsersCount);
+    }
     let isDoctor = false;
     if (body.roleIds?.length) {
       const roles = await req.prismaTenant.role.findMany({
@@ -250,6 +257,12 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     }
 
     const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat) {
+      const activeUsersCount = await prisma.user.count({
+        where: { tenantId: req.tenantId!, isActive: true },
+      });
+      await enforceLicenseQuota(req.tenantId!, 'users', activeUsersCount);
+    }
     if (!isPlat && targetUser.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
       throw AppError.forbidden('Cannot modify platform administrator accounts');
     }
@@ -384,6 +397,12 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
     }
 
     const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat) {
+      const activeUsersCount = await prisma.user.count({
+        where: { tenantId: req.tenantId!, isActive: true },
+      });
+      await enforceLicenseQuota(req.tenantId!, 'users', activeUsersCount);
+    }
     if (!isPlat && existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
       throw AppError.forbidden('Cannot modify platform administrator accounts');
     }
@@ -471,6 +490,12 @@ router.post('/:id/reset-password', requirePermission('staff.update'), async (req
     }
 
     const isPlat = await isPlatformTenant(req.tenantId!);
+    if (!isPlat) {
+      const activeUsersCount = await prisma.user.count({
+        where: { tenantId: req.tenantId!, isActive: true },
+      });
+      await enforceLicenseQuota(req.tenantId!, 'users', activeUsersCount);
+    }
     if (!isPlat && existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
       throw AppError.forbidden('Cannot modify platform administrator accounts');
     }

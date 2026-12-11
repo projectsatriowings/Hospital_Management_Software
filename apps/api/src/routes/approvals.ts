@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireAnyPermission, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { applyBillDiscount } from '../utils/billDiscount';
 
 const router = Router();
 router.use(authenticateToken);
@@ -61,12 +62,12 @@ router.get(
           ? req.prismaTenant.leaveRequest
               .findMany({
                 include: {
+                  // Employee has no name columns of its own: the name lives on the linked user
                   employee: {
                     select: {
                       id: true,
                       userId: true,
-                      firstName: true,
-                      lastName: true,
+                      user: { select: { firstName: true, lastName: true } },
                     },
                   },
                 },
@@ -78,7 +79,8 @@ router.get(
         typeFilter === 'ALL' || typeFilter === 'PRIVACY_REQUEST'
           ? req.prismaTenant.dataPrincipalRequest
               .findMany({
-                include: { patient: { select: { firstName: true, lastName: true, mrn: true } } },
+                // DataPrincipalRequest has no patient relation (only patientId): MRNs are looked up below
+                ...(req.hospitalId ? { where: { OR: [{ hospitalId: req.hospitalId }, { hospitalId: null }] } } : {}),
                 orderBy: { createdAt: 'desc' },
                 take: 50,
               })
@@ -117,7 +119,7 @@ router.get(
           id: lv.id,
           type: 'LEAVE_REQUEST',
           entityId: lv.id,
-          reference: `${lv.employee?.firstName || ''} ${lv.employee?.lastName || ''}`.trim() || lv.employeeId,
+          reference: `${lv.employee?.user?.firstName || ''} ${lv.employee?.user?.lastName || ''}`.trim() || lv.employeeId,
           title: `${lv.leaveType} Leave (${new Date(lv.startDate).toLocaleDateString()} - ${new Date(lv.endDate).toLocaleDateString()})`,
           reason: lv.reason || lv.leaveType,
           requestedById: lv.employee?.userId || lv.employeeId,
@@ -128,22 +130,35 @@ router.get(
         });
       }
 
+      const privacyPatientIds = [
+        ...new Set((privacyReqs as any[]).map((pr) => pr.patientId).filter(Boolean)),
+      ] as string[];
+      const privacyPatients = privacyPatientIds.length
+        ? await req.prismaTenant.patient
+            .findMany({ where: { id: { in: privacyPatientIds } }, select: { id: true, mrn: true } })
+            .catch(() => [])
+        : [];
+      const mrnById = new Map((privacyPatients as any[]).map((pt) => [pt.id, pt.mrn]));
+
       for (const pr of privacyReqs as any[]) {
         const normStatus =
           pr.status === 'SUBMITTED' || pr.status === 'IN_REVIEW'
             ? 'PENDING'
-            : pr.status === 'RESOLVED'
+            : pr.status === 'COMPLETED' || pr.status === 'PARTIALLY_COMPLETED'
             ? 'APPROVED'
+            : pr.status === 'REJECTED_RETENTION'
+            ? 'REJECTED'
             : pr.status;
+        const submittedById = Array.isArray(pr.statusHistory) ? pr.statusHistory[0]?.byId : null;
         items.push({
           id: pr.id,
           type: 'PRIVACY_REQUEST',
           entityId: pr.id,
           reference: pr.requestNumber,
-          title: `DPDP ${pr.requestType} (${pr.patient?.mrn || pr.patientId})`,
+          title: `DPDP ${pr.requestType} (${mrnById.get(pr.patientId) || pr.patientId || pr.requesterName})`,
           reason: pr.description || pr.requestType,
-          requestedById: pr.submittedById || pr.patientId,
-          approvedById: pr.resolvedById,
+          requestedById: submittedById || pr.patientId,
+          approvedById: pr.handledById,
           status: normStatus,
           createdAt: pr.createdAt,
           decidedAt: pr.resolvedAt,
@@ -294,7 +309,8 @@ router.post(
           if (pr.status !== 'SUBMITTED' && pr.status !== 'IN_REVIEW') {
             throw AppError.conflict(`Privacy request is already ${pr.status}`, 'ALREADY_DECIDED');
           }
-          if (pr.submittedById && pr.submittedById === userId) {
+          const history = Array.isArray(pr.statusHistory) ? [...(pr.statusHistory as any[])] : [];
+          if (history[0]?.byId && history[0].byId === userId) {
             throw AppError.forbidden(
               'Maker-checker violation: submitter cannot decide their own privacy request',
               'MAKER_CHECKER_VIOLATION'
@@ -303,10 +319,20 @@ router.post(
           const updated = await tx.dataPrincipalRequest.update({
             where: { id: pr.id },
             data: {
-              status: body.decision === 'APPROVED' ? 'RESOLVED' : 'REJECTED',
-              resolvedById: userId,
+              // Same statuses and fields the DPDP module itself writes
+              status: body.decision === 'APPROVED' ? 'COMPLETED' : 'REJECTED',
+              handledById: userId,
               resolvedAt: new Date(),
               resolutionNotes: body.comments || null,
+              statusHistory: [
+                ...history,
+                {
+                  status: body.decision === 'APPROVED' ? 'COMPLETED' : 'REJECTED',
+                  at: new Date().toISOString(),
+                  byId: userId,
+                  notes: body.comments || null,
+                },
+              ],
             },
           });
           return { id: updated.id, type, status: body.decision, decidedBy: userId };
@@ -330,8 +356,33 @@ router.post(
               'MAKER_CHECKER_VIOLATION'
             );
           }
+          // An approved discount request raised from a bill is applied to that bill right here
+          let appliedBill: any = null;
+          if (type === 'DISCOUNT_ABOVE_25' && body.decision === 'APPROVED' && parsed.metadata?.billId) {
+            const bill = await tx.bill.findFirst({ where: { tenantId, id: parsed.metadata.billId } });
+            if (!bill) throw AppError.notFound('The bill for this discount no longer exists');
+            if (bill.createdById && bill.createdById === userId) {
+              throw AppError.forbidden(
+                'Maker-checker violation: bill creator cannot approve a discount on their own bill',
+                'MAKER_CHECKER_VIOLATION'
+              );
+            }
+            appliedBill = await applyBillDiscount(
+              tx,
+              bill,
+              {
+                discountType: parsed.metadata.discountType,
+                value: parsed.metadata.value,
+                category: parsed.metadata.category || 'APPROVED_DISCOUNT',
+                reason: parsed.reason,
+                approvedBy: userId,
+              },
+              { tenantId, userId, approvalId: parsed.id }
+            );
+          }
           const updatedRecord = {
             ...parsed,
+            ...(appliedBill ? { appliedGrossTotal: appliedBill.grossTotal } : {}),
             status: body.decision,
             approvedById: userId,
             decidedAt: new Date().toISOString(),

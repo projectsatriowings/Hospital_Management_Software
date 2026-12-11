@@ -12,6 +12,7 @@ import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
 import { standardRolePermissionKeys } from '../utils/standardRoles';
 import { authenticateToken } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
+import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
 import {
   isPlatformTenant,
@@ -29,7 +30,7 @@ import {
 
 const router = Router();
 
-function assertTenantCanAccess(tenant: any) {
+async function assertTenantCanAccess(tenant: any) {
   if (!tenant) {
     throw AppError.unauthorized('Organization account not found');
   }
@@ -45,6 +46,9 @@ function assertTenantCanAccess(tenant: any) {
       'TENANT_INACTIVE'
     );
   }
+  // An expired (past grace) or revoked licence stops sign-in for the whole tenant
+  const licenseBlock = await getTenantLicenseBlock(tenant.id, tenant.code);
+  if (licenseBlock) throw licenseBlock;
 }
 
 function buildRolePermissions(user: any): { roles: string[]; permissions: string[] } {
@@ -153,7 +157,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     // Reset failed attempts upon successful login
     authService.resetFailedAttempts(email);
 
-    assertTenantCanAccess(user.tenant);
+    await assertTenantCanAccess(user.tenant);
 
     // Auto-upgrade legacy password hash to Argon2id if needed
     if (!user.passwordHash.startsWith('$argon2')) {
@@ -259,7 +263,7 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
       clearSessionCookies(res);
       throw AppError.unauthorized('User account is inactive');
     }
-    assertTenantCanAccess(user.tenant);
+    await assertTenantCanAccess(user.tenant);
 
     const { roles, permissions } = buildRolePermissions(user);
 
@@ -608,7 +612,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    assertTenantCanAccess(user.tenant);
+    await assertTenantCanAccess(user.tenant);
 
     const { roles, permissions } = buildRolePermissions(user);
     const isPlat = isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles);

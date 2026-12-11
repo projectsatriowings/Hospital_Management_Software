@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   Users,
   Building2,
@@ -29,12 +30,17 @@ const OVERVIEW_ROLES = ['Hospital Admin', 'Super Admin', 'System Administrator']
  * Every other login (doctor, nurse, reception, pharmacy, lab, billing) gets its own work dashboard.
  */
 export default function DashboardPage() {
+  const router = useRouter();
   const [view, setView] = useState<'loading' | 'overview' | 'my-day'>('loading');
   const [userName, setUserName] = useState<string | undefined>();
 
   useEffect(() => {
     let cancelled = false;
-    const decide = (roles: string[], permissions: string[]) => {
+    const decide = (roles: string[], permissions: string[], isPlatformTenant?: boolean) => {
+      if (isPlatformTenant) {
+        if (!cancelled) router.replace('/platform');
+        return;
+      }
       const overview =
         roles.some((r) => OVERVIEW_ROLES.includes(r)) ||
         permissions.includes('*') ||
@@ -46,12 +52,16 @@ export default function DashboardPage() {
       .then((res: any) => {
         const d = res?.data || {};
         setUserName(d.firstName || d.user?.firstName);
-        decide(Array.isArray(d.roles) ? d.roles : [], Array.isArray(d.permissions) ? d.permissions : []);
+        decide(
+          Array.isArray(d.roles) ? d.roles : [],
+          Array.isArray(d.permissions) ? d.permissions : [],
+          Boolean(d.isPlatformTenant)
+        );
       })
       .catch(() => {
         try {
           const u = JSON.parse(localStorage.getItem('hms_user') || '{}');
-          decide(u.roles || [], u.permissions || []);
+          decide(u.roles || [], u.permissions || [], Boolean(u.isPlatformTenant));
         } catch {
           decide([], []);
         }
@@ -59,7 +69,7 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [router]);
 
   if (view === 'loading') {
     return (
