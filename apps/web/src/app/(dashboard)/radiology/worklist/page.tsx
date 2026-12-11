@@ -3,9 +3,88 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Badge, Button, Input, Select } from '@enterprise-hms/ui';
 
+function AuthenticatedRadiologyImage({
+  fileUrl,
+  fileName,
+  mimeType,
+}: {
+  fileUrl: string;
+  fileName: string;
+  mimeType?: string;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let url: string | null = null;
+    const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/api\/v1\/?$/, '');
+    const fullUrl = fileUrl.startsWith('http') ? fileUrl : `${apiOrigin}${fileUrl}`;
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+
+    fetch(fullUrl, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error('Failed to load image');
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setObjectUrl(url);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [fileUrl]);
+
+  if (failed) {
+    return <span className="text-[11px] text-text-muted">Unable to load {fileName}</span>;
+  }
+  if (!objectUrl) {
+    return <span className="text-[11px] text-text-muted">Loading {fileName}...</span>;
+  }
+
+  if (mimeType?.startsWith('image/')) {
+    return (
+      <img
+        src={objectUrl}
+        alt={fileName}
+        onClick={() => window.open(objectUrl, '_blank')}
+        className="max-h-56 rounded-lg border border-border object-contain bg-surface-subtle cursor-pointer hover:opacity-95"
+        title="Click to open full size"
+      />
+    );
+  }
+
+  return (
+    <a
+      href={objectUrl}
+      target="_blank"
+      rel="noreferrer"
+      download={fileName}
+      className="inline-flex items-center gap-1.5 text-xs font-medium text-brand hover:underline"
+    >
+      {fileName}
+    </a>
+  );
+}
+
 export default function RadiologyWorklist() {
+  const { can } = useUserPermissions();
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -42,9 +121,29 @@ export default function RadiologyWorklist() {
   // Images modal state (PACS-lite)
   const [imagesStudy, setImagesStudy] = useState<any | null>(null);
   const [studyImages, setStudyImages] = useState<any[]>([]);
+  const [viewingImages, setViewingImages] = useState<any[]>([]);
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [uploadingImage, setUploadingImage] = useState(false);
   const [selectedImage, setSelectedImage] = useState<any | null>(null);
+
+  useEffect(() => {
+    if (!viewingStudy?.id) {
+      setViewingImages([]);
+      return;
+    }
+    let cancelled = false;
+    radiologyApi
+      .getStudyImages(viewingStudy.id)
+      .then((res: any) => {
+        if (!cancelled) setViewingImages(res.data || []);
+      })
+      .catch(() => {
+        if (!cancelled) setViewingImages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingStudy?.id]);
 
   useEffect(() => {
     loadWorklist();
@@ -225,7 +324,9 @@ export default function RadiologyWorklist() {
           <Link href="/radiology">
             <Button variant="outline">Back to Dashboard</Button>
           </Link>
-          <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
+          {can('radiology.orders.create') && (
+            <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
+          )}
           <Button variant="primary" onClick={loadWorklist}>Refresh Worklist</Button>
         </div>
       </div>
@@ -342,7 +443,7 @@ export default function RadiologyWorklist() {
                       </div>
                     </td>
                     <td className="px-6 py-4 text-right space-x-2">
-                      {study.status === 'SCHEDULED' && (
+                      {study.status === 'SCHEDULED' && can('radiology.perform') && (
                         <>
                           <Button
                             size="sm"
@@ -367,7 +468,7 @@ export default function RadiologyWorklist() {
                           </Button>
                         </>
                       )}
-                      {(study.status === 'IN_PROGRESS' || study.status === 'SCHEDULED') && (
+                      {(study.status === 'IN_PROGRESS' || study.status === 'SCHEDULED') && can('radiology.report.create') && (
                         <Button
                           size="sm"
                           variant="primary"
@@ -385,13 +486,15 @@ export default function RadiologyWorklist() {
                           >
                             View Report
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => handleVerify(study.id)}
-                          >
-                            Sign & Verify
-                          </Button>
+                          {can('radiology.report.verify') && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => handleVerify(study.id)}
+                            >
+                              Sign & Verify
+                            </Button>
+                          )}
                         </>
                       )}
                       {study.status === 'VERIFIED' && (
@@ -496,7 +599,7 @@ export default function RadiologyWorklist() {
       {/* View Verified/Reported Study Modal */}
       {viewingStudy && (
         <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-2xl w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-5xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex justify-between items-center border-b pb-3">
               <div>
                 <h3 className="font-semibold text-lg text-text">Diagnostic Radiology Report</h3>
@@ -512,38 +615,57 @@ export default function RadiologyWorklist() {
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
               </button>
             </div>
-            <div className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-2 p-3 bg-surface-subtle rounded-lg text-xs">
-                <div><span className="font-semibold text-text-muted">Patient:</span> {viewingStudy.orderItem?.order?.patient?.firstName} {viewingStudy.orderItem?.order?.patient?.lastName}</div>
-                <div><span className="font-semibold text-text-muted">MRN:</span> {viewingStudy.orderItem?.order?.patient?.mrn}</div>
-                <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
-                <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName}</div>
-              </div>
-              <div>
-                <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
-                <p className="text-text mt-1">{viewingStudy.report?.clinicalIndication || viewingStudy.report?.indication || 'None provided'}</p>
-              </div>
-              <div>
-                <span className="font-semibold text-text text-xs uppercase block">Technique:</span>
-                <p className="text-text mt-1">{viewingStudy.report?.technique || 'Standard imaging protocol'}</p>
-              </div>
-              <div>
-                <span className="font-semibold text-text text-xs uppercase block">Findings:</span>
-                <p className="text-text mt-1 whitespace-pre-line">{viewingStudy.report?.findings || 'No findings recorded'}</p>
-              </div>
-              <div>
-                <span className="font-semibold text-text text-xs uppercase block">Impression:</span>
-                <p className="text-text font-medium mt-1 whitespace-pre-line bg-info-bg p-2.5 rounded border border-info-border">
-                  {viewingStudy.report?.impression || 'No impression recorded'}
-                </p>
-              </div>
-              
-              {viewingStudy.attachmentUrl && (
-                <div className="mt-4 border-t pt-4">
-                  <span className="font-semibold text-text text-xs uppercase block mb-2">Attached Image:</span>
-                  <img src={viewingStudy.attachmentUrl} alt="Radiology Attachment" className="max-w-full h-auto rounded-lg border border-border" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2 p-3 bg-surface-subtle rounded-lg text-xs">
+                  <div><span className="font-semibold text-text-muted">Patient:</span> {viewingStudy.orderItem?.order?.patient?.firstName} {viewingStudy.orderItem?.order?.patient?.lastName}</div>
+                  <div><span className="font-semibold text-text-muted">MRN:</span> {viewingStudy.orderItem?.order?.patient?.mrn}</div>
+                  <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
+                  <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName}</div>
                 </div>
-              )}
+                <div>
+                  <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
+                  <p className="text-text mt-1">{viewingStudy.report?.clinicalIndication || viewingStudy.report?.indication || 'None provided'}</p>
+                </div>
+                <div>
+                  <span className="font-semibold text-text text-xs uppercase block">Technique:</span>
+                  <p className="text-text mt-1">{viewingStudy.report?.technique || 'Standard imaging protocol'}</p>
+                </div>
+                <div>
+                  <span className="font-semibold text-text text-xs uppercase block">Findings:</span>
+                  <p className="text-text mt-1 whitespace-pre-line">{viewingStudy.report?.findings || 'No findings recorded'}</p>
+                </div>
+                <div>
+                  <span className="font-semibold text-text text-xs uppercase block">Impression:</span>
+                  <p className="text-text font-medium mt-1 whitespace-pre-line bg-info-bg p-2.5 rounded border border-info-border">
+                    {viewingStudy.report?.impression || 'No impression recorded'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 md:border-l md:pl-6 border-border">
+                <span className="font-semibold text-text text-xs uppercase block">
+                  Attached X-Ray / Radiology Images ({viewingImages.length}):
+                </span>
+                {viewingImages.length > 0 ? (
+                  <div className="flex flex-wrap gap-3">
+                    {viewingImages.map((img: any) => (
+                      <div key={img.id} className="space-y-1">
+                        <AuthenticatedRadiologyImage
+                          fileUrl={img.fileUrl}
+                          fileName={img.fileName}
+                          mimeType={img.mimeType}
+                        />
+                        <p className="text-[11px] text-text-muted">{img.fileName}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : viewingStudy.attachmentUrl ? (
+                  <img src={viewingStudy.attachmentUrl} alt="Radiology Attachment" className="max-w-full h-auto rounded-lg border border-border" />
+                ) : (
+                  <p className="text-xs text-text-muted">No images attached to this study.</p>
+                )}
+              </div>
             </div>
             <div className="flex justify-between items-center pt-3 border-t">
               {viewingStudy.pacsUrl ? (

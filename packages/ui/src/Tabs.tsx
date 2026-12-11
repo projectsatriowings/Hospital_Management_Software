@@ -22,7 +22,7 @@ export function Tabs({ tabs, activeTab, onChange, className }: TabsProps) {
     <div
       role="tablist"
       className={cn(
-        'flex border-b border-border space-x-1 overflow-x-auto relative',
+        'flex border-b border-border space-x-1 overflow-x-auto overflow-y-hidden relative',
         className
       )}
     >
