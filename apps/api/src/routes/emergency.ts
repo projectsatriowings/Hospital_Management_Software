@@ -398,6 +398,8 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         tenantId,
         type: 'EMERGENCY',
         status: { in: ['OPEN', 'IN_PROGRESS'] },
+        // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
+        admission: { is: null },
       },
       include: {
         patient: {
@@ -428,6 +430,35 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       BLUE: 5,
     };
 
+    // Board columns: Waiting (not triaged) -> Triaged -> In Treatment -> Awaiting Admission.
+    // Treatment start and an "admit" disposition are recorded as audit events on the encounter.
+    const stageEvents = encounters.length
+      ? await req.prismaTenant.auditLog.findMany({
+          where: {
+            entity: 'Encounter',
+            entityId: { in: encounters.map((e: any) => e.id) },
+            action: { in: ['ER_TREATMENT_STARTED', 'ER_DISPOSITION_RECORDED'] },
+          },
+          select: { entityId: true, action: true, after: true },
+        })
+      : [];
+    const startedIds = new Set(
+      stageEvents.filter((e: any) => e.action === 'ER_TREATMENT_STARTED').map((e: any) => e.entityId)
+    );
+    const admitIds = new Set(
+      stageEvents
+        .filter((e: any) => e.action === 'ER_DISPOSITION_RECORDED' && (e.after as any)?.disposition === 'ADMIT')
+        .map((e: any) => e.entityId)
+    );
+    const stageOf = (enc: any) =>
+      admitIds.has(enc.id)
+        ? 'AWAITING_ADMISSION'
+        : startedIds.has(enc.id)
+        ? 'IN_TREATMENT'
+        : enc.triageAssessment
+        ? 'TRIAGED'
+        : 'WAITING';
+
     const board = encounters
       .map((enc: any) => {
         const triage = enc.triageAssessment;
@@ -449,6 +480,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           attendingDoctor: enc.doctor?.user ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}` : null,
           latestVitals,
           status: enc.status,
+          stage: stageOf(enc),
         };
       })
       .sort((a: any, b: any) => a.priorityRank - b.priorityRank || b.elapsedMinutes - a.elapsedMinutes);
@@ -459,6 +491,10 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         patients: board,
         counts: {
           total: board.length,
+          waiting: board.filter((p: any) => p.stage === 'WAITING').length,
+          triaged: board.filter((p: any) => p.stage === 'TRIAGED').length,
+          inTreatment: board.filter((p: any) => p.stage === 'IN_TREATMENT').length,
+          awaitingAdmission: board.filter((p: any) => p.stage === 'AWAITING_ADMISSION').length,
           red: board.filter((p: any) => p.priority === 'RED').length,
           orange: board.filter((p: any) => p.priority === 'ORANGE').length,
           yellow: board.filter((p: any) => p.priority === 'YELLOW').length,
@@ -467,6 +503,49 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         },
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/emergency/encounters/:id/start-treatment (Triaged -> In Treatment on the board)
+router.post('/encounters/:id/start-treatment', requirePermission('emergency.triage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const encounter = await req.prismaTenant.encounter.findFirst({
+      where: { tenantId, id: req.params.id, type: 'EMERGENCY' },
+      include: { triageAssessment: true },
+    });
+    if (!encounter) throw AppError.notFound('Emergency encounter not found');
+    if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+      throw AppError.badRequest('This emergency visit is already closed', 'ENCOUNTER_CLOSED');
+    }
+    if (!encounter.triageAssessment) {
+      throw AppError.badRequest('Triage the patient before starting treatment', 'TRIAGE_REQUIRED');
+    }
+
+    // The doctor who starts treatment becomes the attending ER doctor
+    const doctor = await req.prismaTenant.doctor.findFirst({ where: { userId } });
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const enc = await tx.encounter.update({
+        where: { id: encounter.id },
+        data: { status: 'IN_PROGRESS', ...(doctor ? { doctorId: doctor.id } : {}) },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'ER_TREATMENT_STARTED',
+          entity: 'Encounter',
+          entityId: encounter.id,
+          after: { doctorId: doctor?.id || null },
+        },
+      });
+      return enc;
+    });
+
+    res.json({ success: true, message: 'Treatment started', data: { encounterId: updated.id, stage: 'IN_TREATMENT' } });
   } catch (error) {
     next(error);
   }

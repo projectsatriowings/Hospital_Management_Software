@@ -110,8 +110,8 @@ export class PdfEngine {
     items.forEach((item: any) => {
       doc.text(item.description, 40, curY);
       doc.text(String(item.quantity), 350, curY);
-      doc.text(`$${item.rate}`, 420, curY);
-      doc.text(`$${item.amount}`, 480, curY, { align: 'right' });
+      doc.text(`Rs. ${item.rate}`, 420, curY);
+      doc.text(`Rs. ${item.amount}`, 480, curY, { align: 'right' });
       curY += 18;
     });
 
@@ -119,11 +119,11 @@ export class PdfEngine {
     curY += 8;
 
     doc.font('Helvetica-Bold');
-    doc.text(`Total Amount: $${data.totalAmount || 195}`, 350, curY, { align: 'right' });
+    doc.text(`Total Amount: Rs. ${data.totalAmount || 195}`, 350, curY, { align: 'right' });
     curY += 15;
-    doc.text(`Payments Made: $${data.paidAmount || 195}`, 350, curY, { align: 'right' });
+    doc.text(`Payments Made: Rs. ${data.paidAmount || 195}`, 350, curY, { align: 'right' });
     curY += 15;
-    doc.text(`Balance Due: $${data.balanceDue || 0}`, 350, curY, { align: 'right' });
+    doc.text(`Balance Due: Rs. ${data.balanceDue || 0}`, 350, curY, { align: 'right' });
 
     doc.moveDown(3);
     doc.fontSize(8).font('Helvetica-Oblique').text('Thank you for choosing our healthcare facility. This is a computer generated document.', { align: 'center' });
@@ -139,7 +139,7 @@ export class PdfEngine {
     doc.text(`Reference / Transaction ID: ${data.transactionRef || 'TXN-998234'}`);
     doc.moveDown(1);
 
-    doc.fontSize(14).font('Helvetica-Bold').text(`Amount Paid: $${data.amount || '150.00'}`, { align: 'center' });
+    doc.fontSize(14).font('Helvetica-Bold').text(`Amount Paid: Rs. ${data.amount || '150.00'}`, { align: 'center' });
     doc.moveDown(2);
 
     doc.fontSize(9).font('Helvetica').text('Cashier Signature: _________________________', { align: 'right' });

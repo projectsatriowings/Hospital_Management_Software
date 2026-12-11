@@ -75,6 +75,12 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'ot.requests.read',
   'ot.schedules.read',
   'laboratory.catalog.read',
+  'laboratory.catalog.manage', // test catalog and prices are hospital master data
+  // Wards, beds and theatres are hospital master data the admin sets up
+  'ipd.wards.create',
+  'ipd.beds.create',
+  'ot.theatres.create',
+  'ot.theatres.update',
   'laboratory.samples.read',
   'laboratory.worklist.read',
   'laboratory.results.read',
@@ -110,6 +116,18 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'dietary.orders.read',
   'housekeeping.tasks.read',
   'ambulance.trips.read',
+  // Support services the admin runs: sterilisation, housekeeping, ambulance fleet, blood bank
+  // donors and stock, and the diet menu (diet types use the diet-order permission).
+  'cssd.cycles.create',
+  'cssd.cycles.update',
+  'housekeeping.tasks.create',
+  'housekeeping.tasks.update',
+  'ambulance.trips.create',
+  'ambulance.trips.update',
+  'bloodbank.donors.create',
+  'bloodbank.donations.create',
+  'bloodbank.donations.update',
+  'dietary.orders.create',
   'crm.feedback.view',
   'notifications.send',
   'notifications.manage',

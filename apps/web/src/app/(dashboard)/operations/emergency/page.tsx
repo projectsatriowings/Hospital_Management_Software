@@ -52,7 +52,15 @@ interface ErBoardPatient {
     oxygenSaturation?: number;
   } | null;
   status: string;
+  stage?: 'WAITING' | 'TRIAGED' | 'IN_TREATMENT' | 'AWAITING_ADMISSION';
 }
+
+const ER_STAGES = [
+  { id: 'WAITING', label: 'Waiting', hint: 'Registered, not triaged' },
+  { id: 'TRIAGED', label: 'Triaged', hint: 'Waiting for a doctor' },
+  { id: 'IN_TREATMENT', label: 'In Treatment', hint: 'Doctor attending' },
+  { id: 'AWAITING_ADMISSION', label: 'Awaiting Admission', hint: 'Admit decided, needs a bed' },
+] as const;
 
 export default function EmergencyDashboard() {
   const [boardData, setBoardData] = useState<{
@@ -171,6 +179,46 @@ export default function EmergencyDashboard() {
       alert(err?.message || 'Triage submission failed');
     } finally {
       setIsSubmittingTriage(false);
+    }
+  };
+
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [dispositionFor, setDispositionFor] = useState<string | null>(null);
+  const [dispositionForm, setDispositionForm] = useState({ disposition: 'DISCHARGE', notes: '', transferHospital: '' });
+
+  const handleStartTreatment = async (encounterId: string) => {
+    try {
+      setBusyId(encounterId);
+      await emergencyApi.startTreatment(encounterId);
+      await fetchBoard();
+    } catch (err: any) {
+      alert(err?.message || 'Could not start treatment');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openDisposition = (encounterId: string) => {
+    setDispositionForm({ disposition: 'DISCHARGE', notes: '', transferHospital: '' });
+    setDispositionFor(encounterId);
+  };
+
+  const handleDispositionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dispositionFor) return;
+    try {
+      setBusyId(dispositionFor);
+      await emergencyApi.disposition(dispositionFor, {
+        disposition: dispositionForm.disposition,
+        notes: dispositionForm.notes || undefined,
+        transferHospital: dispositionForm.transferHospital || undefined,
+      });
+      setDispositionFor(null);
+      await fetchBoard();
+    } catch (err: any) {
+      alert(err?.message || 'Could not save the disposition');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -298,120 +346,138 @@ export default function EmergencyDashboard() {
           onAction={() => setIsFastRegOpen(true)}
         />
       ) : (
-        <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-border bg-surface-subtle/70 flex justify-between items-center">
-            <h3 className="font-semibold text-text flex items-center">
-              <Activity className="w-4 h-4 mr-2 text-critical" />
-              Active Emergency Triage Tracking Board
-            </h3>
-            <span className="text-xs text-text-muted">Sorted by Acuity (ESI) and Wait Time</span>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-text-muted">
-              <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
-                <tr>
-                  <th className="px-5 py-3">Acuity</th>
-                  <th className="px-5 py-3">Patient</th>
-                  <th className="px-5 py-3">Chief Complaint</th>
-                  <th className="px-5 py-3">Vitals / AVPU</th>
-                  <th className="px-5 py-3">Elapsed Time</th>
-                  <th className="px-5 py-3">Attending</th>
-                  <th className="px-5 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {boardData.patients.map((p) => (
-                  <tr key={p.encounterId} className="hover:bg-surface-subtle/60 transition-colors">
-                    {/* Acuity Badge */}
-                    <td className="px-5 py-3">
-                      <Badge variant={getPriorityBadgeVariant(p.priority)} size="md">
-                        {p.priority} (ESI {p.priorityRank})
-                      </Badge>
-                    </td>
-
-                    {/* Patient MRN and Name */}
-                    <td className="px-5 py-3">
-                      <div className="font-semibold text-text">
-                        {p.patient.firstName} {p.patient.lastName}
-                      </div>
-                      <div className="text-xs text-text-muted font-mono">
-                        {p.patient.mrn} &bull; {p.patient.gender}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          {ER_STAGES.map((stage) => {
+            const cards = boardData.patients.filter((p) => (p.stage || 'WAITING') === stage.id);
+            return (
+              <section key={stage.id} className="bg-surface border border-border rounded-xl shadow-sm flex flex-col min-h-[180px]">
+                <header className="px-4 py-3 border-b border-border bg-surface-subtle/70 flex items-center justify-between">
+                  <div>
+                    <h3 className="font-semibold text-sm text-text">{stage.label}</h3>
+                    <p className="text-[11px] text-text-muted">{stage.hint}</p>
+                  </div>
+                  <Badge variant="neutral" size="sm">{cards.length}</Badge>
+                </header>
+                <div className="p-3 space-y-3 flex-1">
+                  {cards.length === 0 && <p className="text-xs text-text-muted italic text-center py-6">No patients</p>}
+                  {cards.map((p) => (
+                    <article key={p.encounterId} className="rounded-lg border border-border p-3 space-y-2 bg-surface">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-text truncate">
+                            {p.patient.firstName} {p.patient.lastName}
+                          </div>
+                          <div className="text-[11px] text-text-muted font-mono">
+                            {p.patient.mrn} &bull; {p.patient.gender}
+                          </div>
+                        </div>
+                        {p.stage !== 'WAITING' && (
+                          <Badge variant={getPriorityBadgeVariant(p.priority)} size="sm">
+                            {p.priority}
+                          </Badge>
+                        )}
                       </div>
                       {p.patient.alerts && p.patient.alerts.length > 0 && (
-                        <div className="mt-1 flex items-center space-x-1 text-xs text-critical font-medium">
-                          <ShieldAlert className="w-3.5 h-3.5 inline" />
-                          <span>MLC / Alert</span>
+                        <div className="flex items-center gap-1 text-[11px] text-critical font-medium">
+                          <ShieldAlert className="w-3.5 h-3.5" /> MLC / Alert
                         </div>
                       )}
-                    </td>
-
-                    {/* Chief Complaint */}
-                    <td className="px-5 py-3 max-w-[220px]">
-                      <div className="font-medium text-text line-clamp-2">
-                        {p.chiefComplaint}
+                      <p className="text-xs text-text line-clamp-2">{p.chiefComplaint}</p>
+                      <div className="text-[11px] text-text-muted font-mono">
+                        {p.latestVitals?.bloodPressure && <span>BP {p.latestVitals.bloodPressure} </span>}
+                        {p.latestVitals?.pulseRate && <span>HR {p.latestVitals.pulseRate} </span>}
+                        {p.latestVitals?.oxygenSaturation && <span>SpO2 {p.latestVitals.oxygenSaturation}%</span>}
                       </div>
-                      <span className="text-xs text-text-muted capitalize">
-                        Via {p.arrivalMode.replace('_', ' ').toLowerCase()}
-                      </span>
-                    </td>
-
-                    {/* Vitals */}
-                    <td className="px-5 py-3">
-                      <div className="text-xs font-mono">
-                        {p.latestVitals?.bloodPressure && <span>BP: {p.latestVitals.bloodPressure} </span>}
-                        {p.latestVitals?.pulseRate && <span>HR: {p.latestVitals.pulseRate} </span>}
-                        {p.latestVitals?.oxygenSaturation && <span>SpO2: {p.latestVitals.oxygenSaturation}%</span>}
+                      <div className="flex items-center justify-between text-[11px] text-text-muted">
+                        <span className="flex items-center">
+                          <Clock className="w-3 h-3 mr-1" />
+                          {p.elapsedMinutes}m
+                        </span>
+                        <span className="truncate">{p.attendingDoctor || 'Unassigned'}</span>
                       </div>
-                      <div className="text-xs text-text-muted mt-0.5">
-                        AVPU: <span className="font-medium text-text">{p.consciousness}</span>
-                        {p.painScore !== null && <span> &bull; Pain: {p.painScore}/10</span>}
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {(p.stage === 'WAITING' || p.stage === 'TRIAGED') && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedEncounterId(p.encounterId);
+                              setTriageForm((prev) => ({
+                                ...prev,
+                                priority: p.priority,
+                                chiefComplaint: p.chiefComplaint === 'Pending assessment' ? '' : p.chiefComplaint,
+                                consciousness: p.consciousness as any,
+                                painScore: p.painScore ? String(p.painScore) : '0',
+                              }));
+                              setIsTriageOpen(true);
+                            }}
+                          >
+                            {p.stage === 'WAITING' ? 'Triage' : 'Update Triage'}
+                          </Button>
+                        )}
+                        {p.stage === 'TRIAGED' && (
+                          <Button size="sm" disabled={busyId === p.encounterId} onClick={() => handleStartTreatment(p.encounterId)}>
+                            Start Treatment
+                          </Button>
+                        )}
+                        {p.stage === 'IN_TREATMENT' && (
+                          <Button size="sm" onClick={() => openDisposition(p.encounterId)}>
+                            Disposition
+                          </Button>
+                        )}
+                        {p.stage === 'AWAITING_ADMISSION' && (
+                          <a href="/ipd/admissions" className="text-xs font-semibold text-brand hover:underline">
+                            Admit in IPD &rarr;
+                          </a>
+                        )}
                       </div>
-                    </td>
-
-                    {/* Elapsed Time */}
-                    <td className="px-5 py-3">
-                      <div className="flex items-center text-text font-mono text-sm">
-                        <Clock className="w-3.5 h-3.5 mr-1 text-text-muted" />
-                        <span className="font-bold">{p.elapsedMinutes}</span>m
-                      </div>
-                      <span className="text-xs text-text-muted">
-                        {new Date(p.arrivalTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    </td>
-
-                    {/* Attending Doctor */}
-                    <td className="px-5 py-3 text-text">
-                      {p.attendingDoctor || <span className="text-text-muted italic">Unassigned</span>}
-                    </td>
-
-                    {/* Action buttons */}
-                    <td className="px-5 py-3 text-right space-x-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => {
-                          setSelectedEncounterId(p.encounterId);
-                          setTriageForm((prev) => ({
-                            ...prev,
-                            priority: p.priority,
-                            chiefComplaint: p.chiefComplaint,
-                            consciousness: p.consciousness as any,
-                            painScore: p.painScore ? String(p.painScore) : '0',
-                          }));
-                          setIsTriageOpen(true);
-                        }}
-                      >
-                        Update Triage
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
         </div>
       )}
+
+      {/* Disposition */}
+      <Dialog isOpen={Boolean(dispositionFor)} onClose={() => setDispositionFor(null)} title="Emergency Disposition">
+        <form onSubmit={handleDispositionSubmit} className="space-y-4">
+          <Select
+            label="Outcome"
+            value={dispositionForm.disposition}
+            onChange={(e) => setDispositionForm({ ...dispositionForm, disposition: e.target.value })}
+            options={[
+              { value: 'DISCHARGE', label: 'Discharge home' },
+              { value: 'ADMIT', label: 'Admit to ward / ICU' },
+              { value: 'TRANSFER', label: 'Transfer to another hospital' },
+              { value: 'LAMA', label: 'Left against medical advice' },
+              { value: 'DECEASED', label: 'Deceased' },
+            ]}
+          />
+          {dispositionForm.disposition === 'TRANSFER' && (
+            <Input
+              label="Receiving hospital"
+              value={dispositionForm.transferHospital}
+              onChange={(e) => setDispositionForm({ ...dispositionForm, transferHospital: e.target.value })}
+              required
+            />
+          )}
+          <Textarea
+            label="Notes"
+            value={dispositionForm.notes}
+            onChange={(e) => setDispositionForm({ ...dispositionForm, notes: e.target.value })}
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setDispositionFor(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busyId === dispositionFor}>
+              Save Disposition
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Fast-Track Emergency Intake Modal */}
       <Dialog

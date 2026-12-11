@@ -538,7 +538,8 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
-                appointmentDate: { gte: todayStart },
+                // Today only: future bookings are not today's appointments
+                appointmentDate: { gte: todayStart, lt: new Date(todayStart.getTime() + 24 * 60 * 60 * 1000) },
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
                 ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
@@ -741,7 +742,17 @@ router.get(
               _sum: { grossTotal: true },
             }),
             prisma.payment.aggregate({
-              where: { tenantId, paymentDate: dateRange, status: 'SUCCESS' },
+              where: {
+                tenantId,
+                paymentDate: dateRange,
+                status: 'SUCCESS',
+                // Applying an advance moves money already collected as the deposit; counting it
+                // again would double the collections figure
+                paymentMethod: { not: 'ADVANCE' },
+                ...(scopedHospitalId
+                  ? { OR: [{ bill: { hospitalId: scopedHospitalId } }, { billId: null, patient: { hospitalId: scopedHospitalId } }] }
+                  : {}),
+              },
               _sum: { amount: true },
             }),
             prisma.bill.count({
@@ -774,7 +785,8 @@ router.get(
       // Pharmacy & Inventory overview
       let inventoryOverview: any = null;
       if (canSeeInventory) {
-        const in30Days = new Date(now.getTime() + 30 * 86400_000);
+        // Same 90-day near-expiry window as the inventory alerts screen
+        const nearExpiryCutoff = new Date(now.getTime() + 90 * 86400_000);
         const [allBatches, pendingPOs, pendingPRs] = await Promise.all([
           prisma.inventoryBatch
             .findMany({
@@ -809,7 +821,7 @@ router.get(
           (b: any) => Number(b.availableQty || 0) <= 0
         ).length;
         const expiringBatchesCount = allBatches.filter(
-          (b: any) => b.expiryDate && new Date(b.expiryDate) <= in30Days && b.availableQty > 0
+          (b: any) => b.expiryDate && new Date(b.expiryDate) <= nearExpiryCutoff && b.availableQty > 0
         ).length;
         inventoryOverview = {
           availableStock,

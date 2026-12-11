@@ -135,6 +135,14 @@ model Patient {
         'hepatic',
       ]);
     });
+
+    it('moves the badge Low -> Moderate -> High -> Critical as bedside vitals worsen', () => {
+      const cat = (v: any) => computePreliminaryAcuityIndicator(v).preliminaryAcuityIndicator.riskCategory;
+      expect(cat({ heartRate: 96, bpSystolic: 118, bpDiastolic: 76, spo2: 96, respRate: 18, temperature: 37.4, gcs: 15 })).toBe('LOW');
+      expect(cat({ heartRate: 112, bpSystolic: 104, bpDiastolic: 70, spo2: 94, respRate: 22, temperature: 37.6, gcs: 15 })).toBe('MODERATE');
+      expect(cat({ heartRate: 118, bpSystolic: 98, bpDiastolic: 62, spo2: 93, respRate: 23, temperature: 38.4, gcs: 15 })).toBe('HIGH');
+      expect(cat({ heartRate: 135, bpSystolic: 82, bpDiastolic: 50, spo2: 86, respRate: 30, temperature: 39.4, gcs: 10 })).toBe('CRITICAL');
+    });
   });
 
   describe('3. Collision-Safe Bill Number Generation', () => {

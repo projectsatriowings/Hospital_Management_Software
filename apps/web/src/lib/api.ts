@@ -898,6 +898,9 @@ export const emergencyApi = {
     });
   },
 
+  startTreatment: async (encounterId: string) =>
+    request(`/emergency/encounters/${encounterId}/start-treatment`, { method: 'POST' }),
+
   triage: async (data: any) => {
     return request('/emergency/triage', {
       method: 'POST',

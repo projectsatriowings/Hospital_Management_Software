@@ -1244,7 +1244,7 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
       where: { id: req.params.id, tenantId },
       include: {
         specimenType: true,
-        results: true,
+        results: { include: { parameter: { select: { name: true } } }, orderBy: { createdAt: 'asc' } },
         collectedBy: { select: { firstName: true, lastName: true } },
         orderItem: {
           include: {
@@ -1266,7 +1266,12 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
     const profile = await getHospitalProfile(req).catch(() => null);
-    const pdfBuffer = await pdfService.generateLabReportPdf(sample, profile ? { ...(hospital || {}), name: profile.name } : hospital);
+    const pdfBuffer = await pdfService.generateLabReportPdf(
+      sample,
+      profile
+        ? { ...(hospital || {}), name: profile.name, timezone: profile.timezone || hospital?.timezone }
+        : hospital
+    );
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="LabReport-${sample.sampleId || sample.id}.pdf"`);

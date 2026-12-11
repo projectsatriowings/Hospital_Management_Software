@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requireAnyPermission } from '../middleware/auth';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { calculateNews2 } from './ipd';
 
 const router = Router();
 
@@ -154,8 +155,26 @@ export function computePreliminaryAcuityIndicator(
     missingDomains.push('hepatic');
   }
 
-  const riskCategory: PreliminaryAcuityIndicator['riskCategory'] =
+  const organCategory: PreliminaryAcuityIndicator['riskCategory'] =
     score >= 12 ? 'CRITICAL' : score >= 8 ? 'HIGH' : score >= 4 ? 'MODERATE' : 'LOW';
+
+  // Bedside observations (HR, BP, SpO2, RR, temperature, GCS) alone can never reach the organ
+  // score's upper bands, so the standard NEWS2 early-warning score is weighed in as well:
+  // 10+ critical, 7-9 high, 5-6 (or any single parameter in the red) moderate.
+  const news2 = calculateNews2({
+    respRate: vitals?.respRate,
+    spo2: vitals?.spo2,
+    onOxygen: vent?.fio2 !== undefined ? vent.fio2 > 0.21 : undefined,
+    bpSystolic: vitals?.bpSystolic,
+    pulse: vitals?.heartRate,
+    temperature: vitals?.temperature,
+    consciousness: vitals?.gcs !== undefined ? (vitals.gcs >= 15 ? 'ALERT' : 'NOT_ALERT') : undefined,
+  });
+  const anyRed = Object.values(news2.components).some((c) => c === 3);
+  const news2Category: PreliminaryAcuityIndicator['riskCategory'] =
+    news2.score >= 10 ? 'CRITICAL' : news2.score >= 7 ? 'HIGH' : news2.score >= 5 || anyRed ? 'MODERATE' : 'LOW';
+  const order = ['LOW', 'MODERATE', 'HIGH', 'CRITICAL'] as const;
+  const riskCategory = order[Math.max(order.indexOf(organCategory), order.indexOf(news2Category))];
 
   return {
     preliminaryAcuityIndicator: {
