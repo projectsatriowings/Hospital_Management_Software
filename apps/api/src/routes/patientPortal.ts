@@ -121,21 +121,7 @@ router.get('/public/hospital-info', async (req, res, next) => {
       }
 
       if (!tenant) {
-        const defaultCode = process.env.DEFAULT_HOSPITAL_CODE || process.env.DEFAULT_TENANT_CODE || 'DEMO-HOSP';
-        tenant = await prisma.tenant.findFirst({
-          where: { code: { equals: defaultCode, mode: 'insensitive' }, isActive: true, status: 'ACTIVE' },
-        });
-      }
-
-      if (!tenant) {
-        tenant = await prisma.tenant.findFirst({
-          where: {
-            isActive: true,
-            status: 'ACTIVE',
-            hospitals: { some: { isActive: true } },
-          },
-          orderBy: { createdAt: 'asc' },
-        });
+        return res.json({ success: true, data: null });
       }
     }
 
@@ -203,10 +189,11 @@ router.post('/auth/register', authRateLimiter, async (req, res, next) => {
     const emailLower = body.email.trim().toLowerCase();
     const cleanMobile = body.mobile.replace(/\D/g, '').slice(-10);
 
-    // Check if patient already exists in this tenant by email or mobile
+    // Check if patient already exists in this hospital by email or mobile
     const existingPatient = await prisma.patient.findFirst({
       where: {
         tenantId: tenant.id,
+        hospitalId: hospital.id,
         OR: [
           { email: { equals: emailLower, mode: 'insensitive' } },
           ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
@@ -763,10 +750,16 @@ router.post('/me/appointments', authenticatePatient, async (req: any, res, next)
       throw AppError.badRequest('Appointment slot must be in the future with valid start/end times');
     }
 
-    const doctor = await prisma.doctor.findFirst({
-      where: { id: body.doctorId, branch: { hospital: { tenantId: session.tenantId } } },
+    const branch = await prisma.branch.findFirst({
+      where: { id: body.branchId, hospitalId: session.hospitalId, isActive: true },
+      select: { id: true },
     });
-    if (!doctor) throw AppError.notFound('Doctor not found');
+    if (!branch) throw AppError.notFound('Branch not found for your hospital');
+
+    const doctor = await prisma.doctor.findFirst({
+      where: { id: body.doctorId, branch: { hospitalId: session.hospitalId }, isActive: true },
+    });
+    if (!doctor) throw AppError.notFound('Doctor not found for your hospital');
 
     const conflict = await prisma.appointment.findFirst({
       where: {

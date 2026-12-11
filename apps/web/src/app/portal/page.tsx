@@ -63,6 +63,7 @@ export default function PatientPortalPage() {
 
   const [tenantCode, setTenantCode] = useState('');
   const [hospitalName, setHospitalName] = useState<string | null>(null);
+  const [hospitalLocked, setHospitalLocked] = useState(false);
   const [branches, setBranches] = useState<HospitalBranch[]>([]);
   const [branchId, setBranchId] = useState('');
 
@@ -124,6 +125,30 @@ export default function PatientPortalPage() {
     });
   }, []);
 
+  const lookupHospital = useCallback(async (code?: string) => {
+    try {
+      const res = await patientPortalApi.getHospitalInfo(code || undefined);
+      if (!res.data?.tenantCode) {
+        setHospitalName(null);
+        setBranches([]);
+        setBranchId('');
+        return;
+      }
+      const fetchedBranches: HospitalBranch[] = res.data.branches || [];
+      setTenantCode(res.data.tenantCode);
+      setHospitalName(res.data.hospitalName || null);
+      setBranches(fetchedBranches);
+      setBranchId(fetchedBranches.length === 1 ? fetchedBranches[0].id : '');
+      if (code) setError(null);
+    } catch {
+      if (code) {
+        setHospitalName(null);
+        setBranches([]);
+        setBranchId('');
+      }
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -132,17 +157,18 @@ export default function PatientPortalPage() {
     (async () => {
       try {
         const res = await patientPortalApi.getHospitalInfo(urlCode || undefined);
-        if (cancelled) return;
-        const resolvedCode = res.data?.tenantCode || '';
-        const fetchedBranches: HospitalBranch[] = res.data?.branches || [];
+        if (cancelled || !res.data?.tenantCode) return;
+        const resolvedCode = res.data.tenantCode;
+        const fetchedBranches: HospitalBranch[] = res.data.branches || [];
         setTenantCode(resolvedCode);
-        setHospitalName(res.data?.hospitalName || null);
+        setHospitalName(res.data.hospitalName || null);
+        setHospitalLocked(Boolean(urlCode));
         setBranches(fetchedBranches);
         if (fetchedBranches.length === 1) {
           setBranchId(fetchedBranches[0].id);
         }
       } catch {
-        // Ignore if no default hospital is configured yet
+        // Ignore if no hospital is resolved yet
       }
     })();
 
@@ -377,6 +403,20 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
+            {!hospitalLocked && (
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
+                <Input
+                  value={tenantCode}
+                  onChange={(e) => setTenantCode(e.target.value)}
+                  onBlur={() => {
+                    if (tenantCode.trim().length >= 2) lookupHospital(tenantCode.trim());
+                  }}
+                  placeholder="Enter your hospital code (e.g. SRI_01)"
+                  required
+                />
+              </div>
+            )}
             {mode === 'register' ? (
               <>
                 <div>
