@@ -32,7 +32,7 @@ describe('Patient & External Integrations Suite', () => {
     tenantCode = tenant.code;
 
     await prisma.tenantEntitlement.createMany({
-      data: ['patients', 'opd', 'laboratory', 'billing', 'integrations', 'scheduling'].map((moduleId) => ({
+      data: ['patients', 'opd', 'laboratory', 'billing', 'scheduling'].map((moduleId) => ({
         tenantId,
         moduleId,
         enabled: true,
@@ -377,25 +377,4 @@ describe('Patient & External Integrations Suite', () => {
     expect(billAfter?.status).toBe('PAID');
   });
 
-  it('Workstream G & L: serializes FHIR R4 DiagnosticReport and redacts sensitive fields in integration logs', async () => {
-    const fhirRes = await request(app)
-      .get(`/api/v1/integrations/fhir/r4/DiagnosticReport/${verifiedSampleId}`)
-      .set('Authorization', `Bearer ${staffToken}`);
-    expect(fhirRes.status).toBe(200);
-    expect(fhirRes.body.data.resourceType).toBe('DiagnosticReport');
-    expect(fhirRes.body.data.status).toBe('final');
-
-    const logRes = await request(app)
-      .post('/api/v1/integrations/logs')
-      .set('Authorization', `Bearer ${staffToken}`)
-      .send({
-        provider: 'ABDM',
-        action: 'LINK_CARE_CONTEXT',
-        status: 'SUCCESS',
-        payload: { abhaNumber: '12-3456', authToken: 'secret-token-value', aadhaarNumber: '123412341234' },
-      });
-    expect(logRes.status).toBe(201);
-    expect(logRes.body.data.payload.authToken).toBe('[REDACTED]');
-    expect(logRes.body.data.payload.aadhaarNumber).toBe('[REDACTED]');
-  });
 });

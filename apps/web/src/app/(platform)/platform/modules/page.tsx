@@ -56,7 +56,7 @@ export default function PlatformModulesPage() {
       setSavedMsg(null);
       const res = await platformAdminApi.updateCustomerModules(selectedTenantId, enabledMods);
       setEnabledMods(res.data?.enabledModules || enabledMods);
-      setSavedMsg('Module entitlements & signed license updated.');
+      setSavedMsg('Saved. Modules a ticked module needs were added. Staff see the change on their next page load.');
       await loadAll();
     } catch (err: any) {
       setError(err.message || 'Failed to save module entitlements');
@@ -135,9 +135,13 @@ export default function PlatformModulesPage() {
                     <span>{m.name}</span>
                   </div>
                   <p className="text-[11px] text-text-muted mt-0.5">{m.description}</p>
-                  {m.dependencies?.length > 0 && (
+                  {(m.requires || []).filter((r: string) => r !== 'foundation').length > 0 && (
                     <Badge variant="outline" size="sm" className="mt-1">
-                      Requires: {m.dependencies.join(', ')}
+                      Needs:{' '}
+                      {(m.requires || [])
+                        .filter((r: string) => r !== 'foundation')
+                        .map((r: string) => modules.find((x) => x.id === r)?.name || r)
+                        .join(', ')}
                     </Badge>
                   )}
                 </div>

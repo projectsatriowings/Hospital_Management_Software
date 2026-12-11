@@ -2,8 +2,8 @@ import { ModuleManifest } from './types';
 
 export const FOUNDATION_MODULE: ModuleManifest = {
   id: 'foundation',
-  name: 'Foundation Platform',
-  description: 'Core security, multi-tenancy, RBAC, settings, audit logging, and module registry',
+  name: 'Core (always on)',
+  description: 'Sign-in, staff and roles, hospital settings, approvals, privacy (DPDP) and audit log.',
   kind: 'foundation',
   requires: [],
   integratesWith: [],
@@ -25,8 +25,8 @@ export const FOUNDATION_MODULE: ModuleManifest = {
 export const MODULE_CATALOG: Record<string, ModuleManifest> = {
   patients: {
     id: 'patients',
-    name: 'Patient Management',
-    description: 'Master patient index, Patient 360, clinical alerts, allergies, and duplicate resolution',
+    name: 'Patients',
+    description: 'Register patients and keep their full medical record: history, allergies, alerts, documents and consent.',
     kind: 'clinical',
     requires: ['foundation'],
     integratesWith: ['billing', 'opd', 'ipd', 'emergency'],
@@ -44,8 +44,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   scheduling: {
     id: 'scheduling',
-    name: 'Appointment & Queue Scheduling',
-    description: 'Doctor schedules, slot allocation, token generation, and waitlist queues',
+    name: 'Appointments & Queue',
+    description: 'Set doctor timings, book appointments, check patients in and give queue tokens.',
     kind: 'clinical',
     requires: ['patients'],
     integratesWith: ['opd', 'billing'],
@@ -64,8 +64,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   telemedicine: {
     id: 'telemedicine',
-    name: 'Telemedicine (Video Consultations)',
-    description: 'Video consultations booked as appointments, with a secure patient join link',
+    name: 'Video Consultations',
+    description: 'Book a video visit; the doctor and patient join the same secure video call.',
     kind: 'clinical',
     requires: ['patients', 'scheduling'],
     integratesWith: ['opd', 'billing'],
@@ -83,8 +83,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   opd: {
     id: 'opd',
-    name: 'Outpatient Care (OPD)',
-    description: 'Physician consultation workspace, encounters, e-prescriptions, and order entry',
+    name: 'OPD Consultations',
+    description: 'The doctor\'s visit screen: vitals, history, diagnosis, voice prescription, lab and scan orders, follow-ups.',
     kind: 'clinical',
     requires: ['patients'],
     integratesWith: ['scheduling', 'pharmacy', 'laboratory', 'radiology', 'billing'],
@@ -102,8 +102,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   emergency: {
     id: 'emergency',
-    name: 'Emergency Department (ER)',
-    description: 'ESI triage assessment, emergency tracking board, MLC documentation, and resuscitation',
+    name: 'Emergency (ER)',
+    description: 'Quick registration of emergency patients, triage, and a live board of everyone in the ER.',
     kind: 'clinical',
     requires: ['patients'],
     integratesWith: ['ipd', 'pharmacy', 'laboratory', 'billing'],
@@ -120,8 +120,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   ipd: {
     id: 'ipd',
-    name: 'Inpatient Care (IPD & ADT)',
-    description: 'Admission, discharge, transfers (ADT), ward bed board, nursing care, and MAR',
+    name: 'Inpatient Wards (IPD)',
+    description: 'Admit patients to beds, ward rounds, nursing notes, medicines given, and discharge with a summary.',
     kind: 'clinical',
     requires: ['patients'],
     integratesWith: ['dietary', 'pharmacy', 'billing'],
@@ -140,8 +140,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   icu: {
     id: 'icu',
-    name: 'Intensive Care Unit (ICU)',
-    description: 'Critical care flowsheets, SOFA scoring, ventilator monitoring, and critical alarms',
+    name: 'ICU',
+    description: 'Regular ICU observations: vitals, ventilator settings, fluid balance, with automatic risk alerts.',
     kind: 'clinical',
     requires: ['ipd'],
     integratesWith: ['ipd', 'emergency', 'laboratory'],
@@ -156,8 +156,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   ot: {
     id: 'ot',
-    name: 'Operating Theatre (OT)',
-    description: 'Surgical scheduling, WHO surgical safety checklist, anaesthesia charting, and implant records',
+    name: 'Operation Theatre',
+    description: 'Surgery requests, theatre booking, WHO safety checklist and operation notes.',
     kind: 'clinical',
     requires: ['patients'],
     integratesWith: ['ipd', 'cssd', 'pharmacy'],
@@ -174,8 +174,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   laboratory: {
     id: 'laboratory',
-    name: 'Laboratory Information System (LIS)',
-    description: 'Sample collection with barcode scanning, worklist validation, reference ranges, and reports',
+    name: 'Laboratory',
+    description: 'Test price list, sample collection, results with normal ranges, approval and printed reports.',
     kind: 'diagnostic',
     requires: ['patients'],
     integratesWith: ['billing', 'opd', 'ipd'],
@@ -194,8 +194,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   radiology: {
     id: 'radiology',
-    name: 'Radiology & Imaging (RIS)',
-    description: 'Imaging orders, study worklists, diagnostic templates, and PACS viewer integrations',
+    name: 'Radiology & Scans',
+    description: 'Scan orders, scheduling, image upload, radiologist reports and approval.',
     kind: 'diagnostic',
     requires: ['patients'],
     integratesWith: ['billing', 'opd', 'ipd'],
@@ -213,8 +213,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   pharmacy: {
     id: 'pharmacy',
-    name: 'Pharmacy & Dispensing',
-    description: 'Prescription queue fulfillment, FEFO batch picking, walk-in POS, and narcotics registry',
+    name: 'Pharmacy',
+    description: 'Give medicines against prescriptions, counter sales, returns, with low-stock and expiry alerts.',
     kind: 'support',
     requires: ['patients', 'inventory'],
     integratesWith: ['billing', 'opd', 'ipd'],
@@ -232,8 +232,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   inventory: {
     id: 'inventory',
-    name: 'Inventory & Materials Management',
-    description: 'Multi-store stock tracking, batch FEFO control, expiry alerts, indents, and stock audits',
+    name: 'Stock & Stores',
+    description: 'Stock of medicines and items by store, batches and expiry, receiving, transfers and adjustments.',
     kind: 'support',
     requires: ['foundation'],
     integratesWith: ['procurement', 'pharmacy', 'finance'],
@@ -250,8 +250,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   procurement: {
     id: 'procurement',
-    name: 'Procurement & Purchasing',
-    description: 'Requisition approvals, purchase orders (PO), goods received notes (GRN), and 3-way matching',
+    name: 'Purchasing',
+    description: 'Purchase requests and approval, suppliers, purchase orders, goods receipt and returns.',
     kind: 'business',
     requires: ['inventory'],
     integratesWith: ['finance'],
@@ -268,8 +268,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   billing: {
     id: 'billing',
-    name: 'Billing & Revenue Cycle (RCM)',
-    description: 'Tariffs, auto charge capture, interim/final invoices, deposits, refunds, and cashier shifts',
+    name: 'Billing',
+    description: 'Bills, payments, advances, discounts, refunds, credit notes and printed receipts.',
     kind: 'business',
     requires: ['patients'],
     integratesWith: ['insurance', 'finance', 'opd', 'ipd'],
@@ -288,8 +288,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   insurance: {
     id: 'insurance',
-    name: 'Insurance & TPA Claims',
-    description: 'Payer contracts, pre-authorization workflows, claims submission, and denial settlement',
+    name: 'Insurance Claims',
+    description: 'Insurance companies, pre-approvals, claims and settlement against patient bills.',
     kind: 'business',
     requires: ['billing'],
     integratesWith: ['ipd', 'finance'],
@@ -305,8 +305,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   bloodbank: {
     id: 'bloodbank',
-    name: 'Blood Bank Management',
-    description: 'Donor registries, viral screening, component separation, crossmatching, and transfusion monitoring',
+    name: 'Blood Bank',
+    description: 'Donors, donations, blood components in stock, crossmatch and issue to patients.',
     kind: 'support',
     requires: ['patients'],
     integratesWith: ['laboratory', 'ot', 'ipd'],
@@ -322,8 +322,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   cssd: {
     id: 'cssd',
-    name: 'Sterilization & CSSD',
-    description: 'Surgical instrument packs, autoclave cycles, sterile shelf-life tracking, and issue audits',
+    name: 'Sterilization (CSSD)',
+    description: 'Sterilization cycles for surgical instrument sets, from start to completed batch.',
     kind: 'support',
     requires: ['foundation'],
     integratesWith: ['ot'],
@@ -339,8 +339,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   dietary: {
     id: 'dietary',
-    name: 'Dietary & Nutrition Services',
-    description: 'Clinical diet ordering, allergen control, kitchen meal planning, and ward tray delivery',
+    name: 'Diet & Kitchen',
+    description: 'Diet orders for admitted patients with allergy checks, and the kitchen\'s daily list.',
     kind: 'support',
     requires: ['ipd'],
     integratesWith: ['ipd'],
@@ -356,8 +356,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   housekeeping: {
     id: 'housekeeping',
-    name: 'Housekeeping & Sanitization',
-    description: 'Bed turnaround management, ward cleaning schedules, inspection checklists, and task tracking',
+    name: 'Housekeeping',
+    description: 'Cleaning tasks for beds and wards: create, start, finish and supervisor check.',
     kind: 'support',
     requires: ['foundation'],
     integratesWith: ['ipd', 'emergency'],
@@ -373,8 +373,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   ambulance: {
     id: 'ambulance',
-    name: 'Ambulance & Emergency Dispatch',
-    description: 'Vehicle fleet management, paramedic dispatch, trip logs, and emergency coordination',
+    name: 'Ambulance',
+    description: 'Ambulance list and status, sending an ambulance for a patient, and trip tracking.',
     kind: 'support',
     requires: ['foundation'],
     integratesWith: ['emergency', 'billing'],
@@ -390,8 +390,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   hr: {
     id: 'hr',
-    name: 'Human Resources & Payroll',
-    description: 'Staff directory, credential compliance, biometric attendance, shift rosters, and payroll',
+    name: 'Staff HR & Payroll',
+    description: 'Employee records, licences, attendance, leave, and monthly payroll with payslips.',
     kind: 'business',
     requires: ['foundation'],
     integratesWith: ['finance'],
@@ -408,8 +408,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   finance: {
     id: 'finance',
-    name: 'Finance & General Ledger',
-    description: 'Double-entry journal auto-posting, chart of accounts, accounts payable/receivable, trial balance',
+    name: 'Accounts',
+    description: 'Chart of accounts, journal entries, trial balance and outstanding dues.',
     kind: 'business',
     requires: ['foundation'],
     integratesWith: ['billing', 'procurement', 'assets'],
@@ -426,8 +426,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   assets: {
     id: 'assets',
-    name: 'Biomedical Engineering & CMMS',
-    description: 'Asset register, preventive maintenance schedules (PPM), work orders, and calibration audits',
+    name: 'Equipment & Maintenance',
+    description: 'Hospital equipment list, maintenance tasks, breakdown reports and disposal.',
     kind: 'support',
     requires: ['foundation'],
     integratesWith: ['finance'],
@@ -443,8 +443,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   crm: {
     id: 'crm',
-    name: 'Patient Relationship & Feedback',
-    description: 'Patient feedback capture, complaint SLA escalations, surveys, and health campaign outreach',
+    name: 'Patient Feedback',
+    description: 'Collect patient feedback and complaints, follow them up and escalate late ones.',
     kind: 'business',
     requires: ['patients'],
     integratesWith: ['patients'],
@@ -460,8 +460,8 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
 
   analytics: {
     id: 'analytics',
-    name: 'Clinical & Operational Analytics',
-    description: 'Hospital KPI dashboards, occupancy rates, average length of stay (ALOS), and scheduled MIS packs',
+    name: 'Reports & Analytics',
+    description: 'Dashboards and reports from your own data (OPD, wards, revenue, lab, staff); export or schedule them.',
     kind: 'platform',
     requires: ['foundation'],
     integratesWith: [],
@@ -475,37 +475,5 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     events: { emits: ['report.generated'] },
   },
 
-  integrations: {
-    id: 'integrations',
-    name: 'Interoperability & Integrations',
-    description: 'HL7 / FHIR connectors, ABDM/ABHA gateways, SMS/WhatsApp adapters, and payment gateways',
-    kind: 'platform',
-    requires: ['foundation'],
-    integratesWith: [],
-    permissions: [
-      { code: 'integrations.manage', name: 'Configure Integrations', category: 'integrations' },
-    ],
-    nav: [
-      { id: 'integrations', label: 'Integrations', route: '/integrations', icon: 'Network', permission: 'integrations.manage' },
-    ],
-    web: { routes: ['/integrations'] },
-    events: { emits: ['integration.sync'] },
-  },
 
-  enterprise: {
-    id: 'enterprise',
-    name: 'Multi-Hospital Enterprise Admin',
-    description: 'Multi-hospital network administration, branch switchers, centralized policies, and module license manager',
-    kind: 'platform',
-    requires: ['foundation'],
-    integratesWith: [],
-    permissions: [
-      { code: 'enterprise.manage', name: 'Enterprise Administration', category: 'enterprise' },
-    ],
-    nav: [
-      { id: 'enterprise-admin', label: 'Enterprise Admin', route: '/enterprise/admin', icon: 'Building2', permission: 'enterprise.manage' },
-    ],
-    web: { routes: ['/enterprise/admin'] },
-    events: { emits: ['hospital.enrolled', 'module.toggled'] },
-  },
 };

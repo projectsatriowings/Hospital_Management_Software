@@ -7,7 +7,7 @@ import { authService } from '../apps/api/src/services/authService';
 import { entitlementService } from '../apps/api/src/services/entitlementService';
 import { pdfEngine } from '../apps/api/src/services/pdf-engine';
 
-describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Services', () => {
+describe('Workstream I: Analytics, Enterprise Admin & Platform Services', () => {
   let tenantId: string;
   let hospitalId: string;
   let authToken: string;
@@ -63,7 +63,6 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
       roles: ['HospitalAdmin'],
       permissions: [
         'analytics.view',
-        'integrations.manage',
         'enterprise.manage',
         'enterprise.modules.read',
         'enterprise.modules.manage',
@@ -83,8 +82,6 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
     // 4. Enable Workstream I modules
     await entitlementService.setTenantModules(tenantId, [
       'analytics',
-      'integrations',
-      'enterprise',
       'patients',
       'opd',
       'billing',
@@ -242,195 +239,6 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
     });
   });
 
-  // ==========================================
-  // 2. INTEGRATIONS MODULE TESTS
-  // ==========================================
-
-  describe('Integrations & Interoperability Module', () => {
-    it('GET /api/v1/integrations/status returns adapter registry status', async () => {
-      const res = await request(app)
-        .get('/api/v1/integrations/status')
-        .set('Authorization', `Bearer ${authToken}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.data.adapters.length).toBeGreaterThanOrEqual(5);
-      const abdmAdapter = res.body.data.adapters.find((a: any) => a.id === 'abdm');
-      expect(abdmAdapter).toBeDefined();
-      expect(abdmAdapter.isSimulator).toBe(true);
-    });
-
-    it('ABDM M1/M2 Flow: generate ABHA, verify OTP, and link Care Context', async () => {
-      // Step 1: Request OTP for ABHA generation
-      const genRes = await request(app)
-        .post('/api/v1/integrations/abdm/generate-abha')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({
-          aadhaarOrMobile: '998877665544',
-          name: 'Jane Doe',
-          gender: 'FEMALE',
-          yearOfBirth: '1995',
-        });
-
-      expect(genRes.status).toBe(200);
-      expect(genRes.body.data.txnId).toBeDefined();
-      expect(genRes.body.data.otpSent).toBe(true);
-
-      const txnId = genRes.body.data.txnId;
-
-      // Step 2: Verify OTP (using sandbox OTP 123456)
-      const verifyRes = await request(app)
-        .post('/api/v1/integrations/abdm/verify-otp')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({ txnId, otp: '123456' });
-
-      expect(verifyRes.status).toBe(200);
-      expect(verifyRes.body.data.verified).toBe(true);
-      expect(verifyRes.body.data.abhaNumber).toBeDefined();
-      expect(verifyRes.body.data.abhaAddress).toContain('@abdm');
-
-      const abhaAddress = verifyRes.body.data.abhaAddress;
-
-      // Step 3: Link Care Context
-      const linkRes = await request(app)
-        .post('/api/v1/integrations/abdm/link-care-context')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({
-          abhaAddress,
-          patientId,
-          encounterId,
-          careContextReference: `ENC-${encounterId}`,
-          display: 'General OPD Consultation Consultation Visit',
-        });
-
-      expect(linkRes.status).toBe(200);
-      expect(linkRes.body.data.success).toBe(true);
-      expect(linkRes.body.data.linkRefNumber).toBeDefined();
-    });
-
-    it('HL7 FHIR R4: serialize Patient resource and parse Bundle', async () => {
-      // 1. Query FHIR Patient
-      const fhirRes = await request(app)
-        .get(`/api/v1/integrations/fhir/r4/Patient/${patientId}`)
-        .set('Authorization', `Bearer ${authToken}`);
-
-      expect(fhirRes.status).toBe(200);
-      expect(fhirRes.headers['content-type']).toContain('application/fhir+json');
-      expect(fhirRes.body.resourceType).toBe('Patient');
-      expect(fhirRes.body.id).toBe(patientId);
-      expect(fhirRes.body.name[0].given[0]).toBe('Alice');
-
-      // 2. Submit FHIR Bundle
-      const bundleRes = await request(app)
-        .post('/api/v1/integrations/fhir/r4/Bundle')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({
-          resourceType: 'Bundle',
-          type: 'transaction',
-          entry: [
-            { resource: { resourceType: 'Patient', id: 'p1' } },
-            { resource: { resourceType: 'Observation', id: 'o1' } },
-          ],
-        });
-
-      expect(bundleRes.status).toBe(200);
-      expect(bundleRes.body.resourceType).toBe('Bundle');
-      expect(bundleRes.body.meta.processedResources.Patient).toBe(1);
-      expect(bundleRes.body.meta.processedResources.Observation).toBe(1);
-    });
-
-    it('HL7 v2: parse ADT and ORU messages and generate ADT^A01 string', async () => {
-      const sampleHl7 =
-        'MSH|^~\\&|LAB|HOSP|ENTERPRISE|HMS|20261005120000||ORU^R01|MSG001|P|2.5\r' +
-        'PID|1||MRN-999||Smith^John||19850512|M\r' +
-        'OBX|1|NM|HGB^Hemoglobin||14.2|g/dL|12.0-15.5|N';
-
-      const parseRes = await request(app)
-        .post('/api/v1/integrations/hl7/v2/parse')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({ message: sampleHl7 });
-
-      expect(parseRes.status).toBe(200);
-      expect(parseRes.body.data.messageType).toBe('ORU');
-      expect(parseRes.body.data.patient.lastName).toBe('Smith');
-      expect(parseRes.body.data.observations[0].testName).toBe('Hemoglobin');
-      expect(parseRes.body.data.observations[0].value).toBe('14.2');
-    });
-
-    it('Laboratory Analyzer Feed: processes automated instrument results and flags critical values', async () => {
-      const existingSample = await prisma.labSample.findUnique({ where: { sampleId: 'SMP-2026-8812' } });
-      if (!existingSample) {
-        const doc = await prisma.doctor.findFirst({ where: { userId: testUserId } });
-        const order = await prisma.investigationOrder.create({
-          data: {
-            tenantId,
-            encounterId,
-            patientId,
-            doctorId: doc!.id,
-            departmentId: doc!.departmentId!,
-            items: {
-              create: [{ testName: 'Basic Metabolic Panel', testCode: 'BMP', category: 'LABORATORY' }],
-            },
-          },
-          include: { items: true },
-        });
-        const specimen =
-          (await prisma.specimenType.findFirst({ where: { tenantId } })) ||
-          (await prisma.specimenType.create({
-            data: { tenantId, name: 'Whole Blood', code: `WB-${Date.now()}` },
-          }));
-        await prisma.labSample.create({
-          data: {
-            tenantId,
-            sampleId: 'SMP-2026-8812',
-            orderItemId: order.items[0].id,
-            patientId,
-            specimenTypeId: specimen.id,
-            status: 'RECEIVED',
-          },
-        });
-      }
-
-      const feedRes = await request(app)
-        .post('/api/v1/integrations/analyzers/feed')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({
-          analyzerId: 'ROCHE-COBAS-6000',
-          analyzerModel: 'Automated Clinical Chemistry Analyzer',
-          sampleBarcode: 'SMP-2026-8812',
-          results: [
-            { parameterCode: 'GLU', parameterName: 'Glucose', value: 95, unit: 'mg/dL', referenceRange: '70-140' },
-            { parameterCode: 'POT', parameterName: 'Potassium', value: 7.2, unit: 'mmol/L', referenceRange: '3.5-5.0', criticalHigh: 6.5 },
-          ],
-        });
-
-      expect(feedRes.status).toBe(201);
-      expect(feedRes.body.data.sampleBarcode).toBe('SMP-2026-8812');
-      expect(feedRes.body.data.criticalValuesFlagged).toBe(1);
-      expect(feedRes.body.data.status).toBe('CRITICAL_ALERT_TRIGGERED');
-    });
-
-    it('Payment Gateway: create order and simulate verified payment', async () => {
-      const orderRes = await request(app)
-        .post('/api/v1/integrations/payments/create-order')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({ invoiceId: 'INV-TEST-001', amount: 250 });
-
-      expect(orderRes.status).toBe(201);
-      expect(orderRes.body.data.orderId).toBeDefined();
-
-      const orderId = orderRes.body.data.orderId;
-
-      const verifyRes = await request(app)
-        .post('/api/v1/integrations/payments/verify')
-        .set('Authorization', `Bearer ${authToken}`)
-        .send({ orderId, paymentId: 'pay_sim_99182', signature: 'sig_sim_valid' });
-
-      expect(verifyRes.status).toBe(200);
-      expect(verifyRes.body.data.verified).toBe(true);
-      expect(verifyRes.body.data.status).toBe('CAPTURED');
-    });
-  });
 
   // ==========================================
   // 3. ENTERPRISE ADMIN MODULE TESTS
@@ -741,7 +549,7 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
   describe('Tenant Entitlement Matrix Enforcement', () => {
     it('returns 404 MODULE_NOT_ENABLED when module is toggled off for tenant', async () => {
       // Temporarily disable 'analytics' module for this tenant
-      await entitlementService.setTenantModules(tenantId, ['integrations', 'enterprise', 'patients']);
+      await entitlementService.setTenantModules(tenantId, ['patients']);
 
       const res = await request(app)
         .get('/api/v1/analytics/kpis')
@@ -754,8 +562,6 @@ describe('Workstream I: Analytics, Integrations, Enterprise Admin & Platform Ser
       // Re-enable analytics module
       await entitlementService.setTenantModules(tenantId, [
         'analytics',
-        'integrations',
-        'enterprise',
         'patients',
       ]);
 

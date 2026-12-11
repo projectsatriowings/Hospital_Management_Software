@@ -35,7 +35,8 @@ interface ModuleDef {
   name: string;
   kind: string;
   description: string;
-  dependencies: string[];
+  /** Module ids this module needs (from the module catalog). */
+  requires?: string[];
 }
 
 interface PresetDef {
@@ -57,6 +58,7 @@ const STEPS = [
 export default function OnboardingWizardPage() {
   const [step, setStep] = useState(1);
   const [catalog, setCatalog] = useState<ModuleDef[]>([]);
+  const moduleName = (id: string) => catalog.find((m) => m.id === id)?.name || id;
   const [presets, setPresets] = useState<PresetDef[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
 
@@ -276,7 +278,7 @@ export default function OnboardingWizardPage() {
       if (resolved.has(id)) return;
       const mod = byId.get(id);
       if (!mod) return;
-      for (const dep of mod.dependencies || []) {
+      for (const dep of mod.requires || []) {
         visit(dep, true);
       }
       resolved.add(id);
@@ -818,13 +820,15 @@ export default function OnboardingWizardPage() {
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-bold text-text">Step 3: Module Selection</h2>
+                <h2 className="text-base font-bold text-text">Step 3: Choose Modules</h2>
                 <p className="text-xs text-text-muted">
-                  Loaded dynamically from the backend catalog. Dependencies are resolved automatically.
+                  Tick the services this hospital or clinic will use. Its staff will see only the ticked modules.
+                  If a module needs another one to work, that one is ticked for you. You can change this later in
+                  Module Management.
                 </p>
               </div>
               <Badge variant="info" size="sm">
-                {resolvedModules.all.length} modules enabled
+                {resolvedModules.all.filter((id) => id !== 'foundation').length} modules selected
               </Badge>
             </div>
 
@@ -837,17 +841,24 @@ export default function OnboardingWizardPage() {
                     size="sm"
                     variant={selectedPresetId === p.id ? 'primary' : 'outline'}
                     onClick={() => applyPreset(p.id)}
+                    title={p.description}
                   >
                     {p.name}
                   </Button>
                 ))}
               </div>
             )}
+            {presets.find((p) => p.id === selectedPresetId)?.description && (
+              <p className="text-xs text-text-muted">
+                Quick start: <strong className="text-text">{presets.find((p) => p.id === selectedPresetId)?.name}</strong>{' '}
+                — {presets.find((p) => p.id === selectedPresetId)?.description}. Adjust the ticks below as needed.
+              </p>
+            )}
 
             {resolvedModules.autoAdded.length > 0 && (
               <div className="p-3 rounded-lg bg-info-bg border border-info-border text-xs text-info-text">
-                Auto-enabled required dependencies:{' '}
-                <strong>{resolvedModules.autoAdded.join(', ')}</strong>
+                Added automatically because a ticked module needs them:{' '}
+                <strong>{resolvedModules.autoAdded.map((id) => moduleName(id)).join(', ')}</strong>
               </div>
             )}
 
@@ -878,12 +889,12 @@ export default function OnboardingWizardPage() {
                       <div className="min-w-0">
                         <div className="font-semibold text-text flex items-center gap-1.5">
                           <span>{m.name}</span>
-                          {isAuto && <Badge variant="neutral" size="sm">Dep</Badge>}
+                          {isAuto && <Badge variant="neutral" size="sm">Needed</Badge>}
                         </div>
-                        <p className="text-[11px] text-text-muted mt-0.5 line-clamp-2">{m.description}</p>
-                        {m.dependencies?.length > 0 && (
+                        <p className="text-[11px] text-text-muted mt-0.5 line-clamp-3">{m.description}</p>
+                        {(m.requires || []).filter((r) => r !== 'foundation').length > 0 && (
                           <div className="text-[10px] text-text-muted mt-1">
-                            Requires: {m.dependencies.join(', ')}
+                            Needs: {(m.requires || []).filter((r) => r !== 'foundation').map((r) => moduleName(r)).join(', ')}
                           </div>
                         )}
                       </div>

@@ -26,7 +26,6 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'doctors.update',
   'doctors.delete',
   'audit.read',
-  'integrations.manage',
   'approvals.view',
   'approvals.decide',
 

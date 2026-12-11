@@ -2004,31 +2004,6 @@ export const analyticsApi = {
 // INTEGRATIONS & INTEROPERABILITY API
 // ==========================================
 
-export const integrationsApi = {
-  getStatus: async () => request('/integrations/status'),
-  generateAbha: async (data: any) =>
-    request('/integrations/abdm/generate-abha', { method: 'POST', body: JSON.stringify(data) }),
-  verifyAbhaOtp: async (data: any) =>
-    request('/integrations/abdm/verify-otp', { method: 'POST', body: JSON.stringify(data) }),
-  linkCareContext: async (data: any) =>
-    request('/integrations/abdm/link-care-context', { method: 'POST', body: JSON.stringify(data) }),
-  getFhirPatient: async (id: string) => request('/integrations/fhir/r4/Patient/' + id),
-  getFhirEncounter: async (id: string) => request('/integrations/fhir/r4/Encounter/' + id),
-  submitFhirBundle: async (bundle: any) =>
-    request('/integrations/fhir/r4/Bundle', { method: 'POST', body: JSON.stringify(bundle) }),
-  parseHl7Message: async (message: string) =>
-    request('/integrations/hl7/v2/parse', { method: 'POST', body: JSON.stringify({ message }) }),
-  generateHl7Adt: async (data: any) =>
-    request('/integrations/hl7/v2/generate-adt', { method: 'POST', body: JSON.stringify(data) }),
-  feedAnalyzerResults: async (data: any) =>
-    request('/integrations/analyzers/feed', { method: 'POST', body: JSON.stringify(data) }),
-  createPaymentOrder: async (data: any) =>
-    request('/integrations/payments/create-order', { method: 'POST', body: JSON.stringify(data) }),
-  verifyPayment: async (data: any) =>
-    request('/integrations/payments/verify', { method: 'POST', body: JSON.stringify(data) }),
-  logBiometricPunch: async (data: any) =>
-    request('/integrations/biometric/punch', { method: 'POST', body: JSON.stringify(data) }),
-};
 
 // ==========================================
 // PLATFORM SERVICES API (FILES, NOTIFS, IMPORT, PRINT, JOBS)

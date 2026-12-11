@@ -28,7 +28,7 @@ describe('Stage 3 & 4 — Cross-Module End-to-End Integration & Acceptance', () 
 
     const mods = [
       'foundation', 'patients', 'pharmacy', 'inventory', 'procurement',
-      'billing', 'finance', 'hr', 'laboratory', 'integrations',
+      'billing', 'finance', 'hr', 'laboratory',
     ];
     for (const moduleId of mods) {
       await prisma.tenantEntitlement.createMany({
@@ -210,17 +210,5 @@ describe('Stage 3 & 4 — Cross-Module End-to-End Integration & Acceptance', () 
     const slip = payRes.body.data.payslips[0];
     expect(typeof slip.basicPay).toBe('number');
     expect(typeof slip.netPay).toBe('number');
-
-    // Unverified lab sample blocked on FHIR DiagnosticReport
-    const ordRes = await request(app).post('/api/v1/laboratory/orders').set('Authorization', `Bearer ${tokenA}`)
-      .send({ patientId: patientAId, tests: [{ testName: 'CBC', price: 250 }] });
-    const colRes = await request(app).post('/api/v1/laboratory/samples/collect').set('Authorization', `Bearer ${tokenA}`)
-      .send({ orderItemId: ordRes.body.data.items[0].id });
-    expect(colRes.status).toBe(201);
-
-    const fhirBlocked = await request(app).get(`/api/v1/integrations/fhir/r4/DiagnosticReport/${colRes.body.data.id}`)
-      .set('Authorization', `Bearer ${tokenA}`);
-    expect(fhirBlocked.status).toBe(403);
-    expect(fhirBlocked.body.error.code).toBe('REPORT_NOT_VERIFIED');
   });
 });

@@ -20,12 +20,12 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
     });
     tenantId = tenant.id;
 
-    // Enable enterprise & patients modules
+    // Enable analytics & patients modules
     await Promise.all([
       prisma.tenantEntitlement.upsert({
-        where: { tenantId_moduleId: { tenantId, moduleId: 'enterprise' } },
+        where: { tenantId_moduleId: { tenantId, moduleId: 'analytics' } },
         update: { enabled: true },
-        create: { tenantId, moduleId: 'enterprise', enabled: true },
+        create: { tenantId, moduleId: 'analytics', enabled: true },
       }),
       prisma.tenantEntitlement.upsert({
         where: { tenantId_moduleId: { tenantId, moduleId: 'patients' } },

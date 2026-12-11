@@ -76,7 +76,6 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'insurance.policies.read',
   'insurance.providers.create',
   'insurance.providers.read',
-  'integrations.manage',
   'inventory.adjust',
   'inventory.view',
   'ipd.admissions.create',

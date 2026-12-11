@@ -4,32 +4,32 @@ import { defaultResolver } from './resolver';
 export const BUILTIN_PRESETS: Record<string, PresetDef> = {
   'patients-only': {
     id: 'patients-only',
-    name: 'Patients Master Index Only',
-    description: 'Patient registration, master patient index, Patient 360, clinical alerts, and allergies',
+    name: 'Patient Records Only',
+    description: 'Patient registration and medical records only',
     modules: ['patients'],
   },
   'pharmacy-er': {
     id: 'pharmacy-er',
-    name: 'Pharmacy and Emergency Care',
-    description: 'Emergency triage tracking board, pharmacy medication dispensing, FEFO batching, and inventory',
+    name: 'Pharmacy & Emergency',
+    description: 'Emergency department with pharmacy and stock',
     modules: ['emergency', 'pharmacy'],
   },
   'opd-clinic': {
     id: 'opd-clinic',
-    name: 'Outpatient Clinic Edition',
-    description: 'OPD doctor consultations, appointment schedules, queue token display, and outpatient billing',
+    name: 'OPD Clinic',
+    description: 'Doctor consultations, appointments, queue, video visits and billing',
     modules: ['opd', 'scheduling', 'telemedicine', 'billing', 'hr', 'analytics'],
   },
   'diagnostic-centre': {
     id: 'diagnostic-centre',
-    name: 'Diagnostic Centre Edition',
-    description: 'Laboratory investigations, radiology study worklists, diagnostic reports, and patient billing',
+    name: 'Diagnostic Centre',
+    description: 'Lab tests, scans, reports and billing',
     modules: ['laboratory', 'radiology', 'billing', 'hr', 'analytics'],
   },
   'hospital-standard': {
     id: 'hospital-standard',
-    name: 'Hospital Standard Edition',
-    description: 'Standard hospital operations including OPD, IPD, Emergency, Pharmacy, Lab, Radiology, and Billing',
+    name: 'Standard Hospital',
+    description: 'OPD, wards, emergency, pharmacy, lab, scans, billing and insurance',
     modules: [
       'patients',
       'scheduling',
@@ -47,8 +47,8 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
   },
   'full-enterprise': {
     id: 'full-enterprise',
-    name: 'Full Enterprise Edition',
-    description: 'All modules enabled across clinical, diagnostic, operational, and financial hospital suites',
+    name: 'All Modules',
+    description: 'Every module, for large multi-specialty hospitals',
     modules: [
       'patients',
       'scheduling',
@@ -75,8 +75,6 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
       'assets',
       'crm',
       'analytics',
-      'integrations',
-      'enterprise',
     ],
   },
 };

@@ -206,7 +206,6 @@ async function main() {
     'insurance.policies.read',
     'insurance.providers.create',
     'insurance.providers.read',
-    'integrations.manage',
     'inventory.adjust',
     'inventory.view',
     'ipd.admissions.create',
@@ -388,7 +387,7 @@ async function main() {
     'foundation', 'patients', 'scheduling', 'opd', 'emergency', 'ipd', 'icu', 'ot',
     'laboratory', 'radiology', 'pharmacy', 'inventory', 'procurement', 'billing',
     'insurance', 'bloodbank', 'cssd', 'dietary', 'housekeeping', 'ambulance',
-    'hr', 'finance', 'assets', 'crm', 'analytics', 'integrations', 'enterprise',
+    'hr', 'finance', 'assets', 'crm', 'analytics',
   ];
   for (const moduleId of ALL_MODULE_IDS) {
     await prisma.tenantEntitlement.upsert({

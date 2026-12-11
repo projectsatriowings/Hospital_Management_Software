@@ -76,7 +76,7 @@ export default function BiomedicalAssetsDashboard() {
       setTasks(tasksRes.data || []);
     } catch (err: any) {
       console.error('Failed to load asset data:', err);
-      setError(err?.message || err?.response?.data?.error?.message || 'Failed to load Biomedical Engineering assets.');
+      setError(err?.message || err?.response?.data?.error?.message || 'Failed to load equipment.');
     } finally {
       setLoading(false);
     }
@@ -181,7 +181,7 @@ export default function BiomedicalAssetsDashboard() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">
-            Biomedical Engineering & CMMS
+            Equipment & Maintenance
           </h1>
           <p className="text-sm text-text-muted mt-1">
             Clinical device asset register, maintenance work orders, breakdown triage, and calibration compliance.

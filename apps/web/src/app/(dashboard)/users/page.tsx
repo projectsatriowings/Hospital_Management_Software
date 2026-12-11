@@ -38,7 +38,7 @@ const KNOWN_MODULE_CATEGORIES = new Set([
   'laboratory', 'radiology', 'pharmacy', 'inventory', 'procurement',
   'billing', 'insurance', 'bloodbank', 'cssd', 'dietary', 'housekeeping',
   'ambulance', 'hr', 'finance', 'assets', 'crm', 'analytics',
-  'integrations', 'enterprise', 'telemedicine',
+  'telemedicine',
 ]);
 
 export default function UsersPage() {
