@@ -208,7 +208,7 @@ const CatalogRangeSchema = z.object({
 
 const CatalogParameterSchema = z.object({
   name: z.string().min(1),
-  code: z.string().min(1),
+  code: z.string().optional(),
   unit: z.string().optional(),
   resultType: z.string().optional().default('NUMERIC'),
   ranges: z.array(CatalogRangeSchema).optional().default([]),
@@ -216,7 +216,7 @@ const CatalogParameterSchema = z.object({
 
 const CatalogServiceSchema = z.object({
   name: z.string().min(1),
-  code: z.string().min(1),
+  code: z.string().optional(),
   categoryId: z.string().min(1),
   price: z.number().min(0).optional(),
   turnaroundTime: z.number().int().positive().optional(),
@@ -294,10 +294,14 @@ async function upsertCatalogParameters(tx: any, tenantId: string, serviceId: str
   await tx.diagnosticPanel.deleteMany({ where: { serviceId } });
   let order = 0;
   for (const p of parameters) {
-    let param = await tx.diagnosticParameter.findFirst({ where: { tenantId, code: p.code } });
+    const pPrefix = (p.name || 'PRM').replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'PRM';
+    const paramCode = p.code?.trim()
+      ? p.code.trim().toUpperCase()
+      : `${pPrefix}-${crypto.randomInt(1000, 10000)}`;
+    let param = await tx.diagnosticParameter.findFirst({ where: { tenantId, code: paramCode } });
     if (!param) {
       param = await tx.diagnosticParameter.create({
-        data: { tenantId, name: p.name, code: p.code, unit: p.unit, resultType: p.resultType || 'NUMERIC' },
+        data: { tenantId, name: p.name, code: paramCode, unit: p.unit, resultType: p.resultType || 'NUMERIC' },
       });
     } else {
       param = await tx.diagnosticParameter.update({
@@ -330,8 +334,12 @@ router.post('/catalog/services', requirePermission('laboratory.catalog.manage'),
   try {
     const body = CatalogServiceSchema.parse(req.body);
     const tenantId = req.tenantId!;
+    const svcPrefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'LAB';
+    const serviceCode = body.code?.trim()
+      ? body.code.trim().toUpperCase()
+      : `LAB-${svcPrefix}-${crypto.randomInt(100, 1000)}`;
     const existing = await req.prismaTenant.diagnosticService.findFirst({
-      where: { tenantId, code: body.code, status: 'ACTIVE' },
+      where: { tenantId, code: serviceCode, status: 'ACTIVE' },
     });
     if (existing) throw AppError.badRequest('A catalog service with this code already exists');
 
@@ -347,7 +355,7 @@ router.post('/catalog/services', requirePermission('laboratory.catalog.manage'),
           tenantId,
           categoryId: body.categoryId,
           name: body.name,
-          code: body.code,
+          code: serviceCode,
           price: body.price,
           turnaroundTime: body.turnaroundTime,
           resultType: body.resultType,

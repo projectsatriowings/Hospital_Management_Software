@@ -566,10 +566,7 @@ export default function InventoryDashboard() {
       <Dialog isOpen={isProductOpen} onClose={() => setIsProductOpen(false)} title="Register New Inventory Item">
         <form onSubmit={handleCreateProduct} className="space-y-4">
           <Input label="Item Name *" value={productForm.name} onChange={(e) => setProductForm({ ...productForm, name: e.target.value })} required />
-          <div className="grid grid-cols-2 gap-3">
-            <Input label="SKU / Code *" value={productForm.code} onChange={(e) => setProductForm({ ...productForm, code: e.target.value })} required />
-            <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
-          </div>
+          <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             <Input label="Category" value={productForm.categoryName} onChange={(e) => setProductForm({ ...productForm, categoryName: e.target.value })} />
             <Input label="Unit" value={productForm.unitName} onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })} />

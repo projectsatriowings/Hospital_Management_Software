@@ -1,36 +1,140 @@
 'use client';
 
-import React, { useState } from 'react';
-import { ShieldCheck, Calendar, FileText, IndianRupee, LogOut } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  ShieldCheck,
+  Calendar,
+  FileText,
+  IndianRupee,
+  LogOut,
+  User,
+  HeartPulse,
+  Pill,
+  AlertTriangle,
+  Plus,
+  XCircle,
+  LayoutDashboard,
+  Clock,
+  Phone,
+  Mail,
+  MapPin,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  HelpCircle,
+  Stethoscope,
+} from 'lucide-react';
 import { patientPortalApi } from '@/lib/api';
-import { Button, Badge, Input } from '@enterprise-hms/ui';
+import { Button, Badge, Input, Select } from '@enterprise-hms/ui';
+
+type PortalTab = 'overview' | 'profile' | 'appointments' | 'history' | 'reports' | 'billing';
+
+function addMinutesToClock(clock: string, minutes: number): string {
+  const [hStr, mStr] = clock.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (Number.isNaN(h) || Number.isNaN(m)) return clock;
+  const total = Math.min(h * 60 + m + minutes, 23 * 60 + 59);
+  const nh = String(Math.floor(total / 60)).padStart(2, '0');
+  const nm = String(total % 60).padStart(2, '0');
+  return `${nh}:${nm}`;
+}
 
 export default function PatientPortalPage() {
   const [mode, setMode] = useState<'login' | 'activate'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any | null>(null);
+  const [bookingOptions, setBookingOptions] = useState<{
+    branches: any[];
+    departments: any[];
+    doctors: any[];
+  }>({ branches: [], departments: [], doctors: [] });
+  const [activeTab, setActiveTab] = useState<PortalTab>('overview');
   const [loading, setLoading] = useState(false);
+  const [restoring, setRestoring] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [tenantCode, setTenantCode] = useState('');
   const [mrn, setMrn] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [mobile, setMobile] = useState('');
   const [dob, setDob] = useState('');
 
+  // Appointment booking form
+  const [showBookForm, setShowBookForm] = useState(false);
+  const [bookForm, setBookForm] = useState({
+    branchId: '',
+    departmentId: '',
+    doctorId: '',
+    appointmentDate: new Date(Date.now() + 86400_000).toISOString().split('T')[0],
+    startClock: '10:00',
+    endClock: '10:30',
+    reason: '',
+  });
+  const [bookingBusy, setBookingBusy] = useState(false);
+
   const [supportSubject, setSupportSubject] = useState('');
   const [supportDesc, setSupportDesc] = useState('');
+  const [supportBusy, setSupportBusy] = useState(false);
 
-  const loadDashboard = async (token: string) => {
-    const res = await patientPortalApi.getDashboard(token);
-    setDashboard(res.data || null);
-  };
+  const loadDashboard = useCallback(async (token: string) => {
+    const [dashRes, optRes] = await Promise.all([
+      patientPortalApi.getDashboard(token),
+      patientPortalApi
+        .getBookingOptions(token)
+        .catch(() => ({ data: { branches: [], departments: [], doctors: [] } })),
+    ]);
+    setDashboard(dashRes.data || null);
+    const opts = optRes.data || { branches: [], departments: [], doctors: [] };
+    setBookingOptions(opts);
+    setBookForm((prev) => {
+      if (prev.branchId && prev.departmentId && prev.doctorId) return prev;
+      const firstBranchId = prev.branchId || opts.branches?.[0]?.id || '';
+      const branchDepts = (opts.departments || []).filter(
+        (d: any) => !firstBranchId || d.branchId === firstBranchId
+      );
+      const firstDeptId = prev.departmentId || branchDepts[0]?.id || opts.departments?.[0]?.id || '';
+      const matchingDoc =
+        (opts.doctors || []).find(
+          (d: any) =>
+            (!firstBranchId || d.branchId === firstBranchId) &&
+            (!firstDeptId || !d.departmentId || d.departmentId === firstDeptId)
+        ) ||
+        (opts.doctors || []).find((d: any) => !firstBranchId || d.branchId === firstBranchId) ||
+        opts.doctors?.[0];
+
+      return {
+        ...prev,
+        branchId: firstBranchId,
+        departmentId: matchingDoc?.departmentId || firstDeptId,
+        doctorId: matchingDoc?.id || '',
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const saved = sessionStorage.getItem('hms_portal_token');
+    if (!saved) {
+      setRestoring(false);
+      return;
+    }
+    setPortalToken(saved);
+    loadDashboard(saved)
+      .catch(() => {
+        sessionStorage.removeItem('hms_portal_token');
+        setPortalToken(null);
+      })
+      .finally(() => setRestoring(false));
+  }, [loadDashboard]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
       const res =
         mode === 'activate'
@@ -38,6 +142,9 @@ export default function PatientPortalPage() {
           : await patientPortalApi.login({ tenantCode, mrn, password });
       const token = res.data?.token;
       if (token) {
+        if (typeof window !== 'undefined') {
+          sessionStorage.setItem('hms_portal_token', token);
+        }
         setPortalToken(token);
         await loadDashboard(token);
       }
@@ -48,82 +155,235 @@ export default function PatientPortalPage() {
     }
   };
 
+  const filteredDepts = bookingOptions.departments.filter(
+    (d) => !bookForm.branchId || d.branchId === bookForm.branchId
+  );
+  const filteredDoctors = bookingOptions.doctors.filter(
+    (doc) =>
+      (!bookForm.branchId || doc.branchId === bookForm.branchId) &&
+      (!bookForm.departmentId || !doc.departmentId || doc.departmentId === bookForm.departmentId)
+  );
+
+  const handleBookAppointment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!portalToken) return;
+    setError(null);
+    setNotice(null);
+
+    const effectiveBranchId = bookForm.branchId || bookingOptions.branches[0]?.id || '';
+    const effectiveDeptId =
+      bookForm.departmentId || filteredDepts[0]?.id || bookingOptions.departments[0]?.id || '';
+    const effectiveDoctorId =
+      bookForm.doctorId || filteredDoctors[0]?.id || bookingOptions.doctors[0]?.id || '';
+
+    if (!effectiveBranchId || !effectiveDeptId || !effectiveDoctorId) {
+      setError('Please select a valid Branch, Department, and Doctor.');
+      return;
+    }
+    if (!bookForm.appointmentDate || !bookForm.startClock || !bookForm.endClock) {
+      setError('Please select an appointment date, start time, and end time.');
+      return;
+    }
+
+    const start = new Date(`${bookForm.appointmentDate}T${bookForm.startClock}:00`);
+    const end = new Date(`${bookForm.appointmentDate}T${bookForm.endClock}:00`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      setError('Invalid appointment date or time.');
+      return;
+    }
+    if (end.getTime() <= start.getTime()) {
+      setError('End time must be after start time.');
+      return;
+    }
+
+    setBookingBusy(true);
+    try {
+      await patientPortalApi.bookAppointment(portalToken, {
+        branchId: effectiveBranchId,
+        departmentId: effectiveDeptId,
+        doctorId: effectiveDoctorId,
+        appointmentDate: bookForm.appointmentDate,
+        startTime: start.toISOString(),
+        endTime: end.toISOString(),
+        reason: bookForm.reason.trim() || undefined,
+      });
+      setShowBookForm(false);
+      setBookForm((prev) => ({ ...prev, reason: '' }));
+      setNotice('Appointment booked successfully.');
+      await loadDashboard(portalToken);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to book appointment');
+    } finally {
+      setBookingBusy(false);
+    }
+  };
+
+  const handleCancelAppointment = async (appointmentId: string) => {
+    if (!portalToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await patientPortalApi.cancelAppointment(portalToken, appointmentId);
+      setNotice('Appointment cancelled.');
+      await loadDashboard(portalToken);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to cancel appointment');
+    }
+  };
+
+  const handleWithdrawConsent = async (consentId: string) => {
+    if (!portalToken) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await patientPortalApi.withdrawConsent(portalToken, consentId);
+      setNotice('Consent withdrawn.');
+      await loadDashboard(portalToken);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to withdraw consent');
+    }
+  };
+
   const handleSupport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!portalToken) return;
+    setError(null);
+    setNotice(null);
+    setSupportBusy(true);
     try {
       await patientPortalApi.submitSupportRequest(portalToken, {
         category: 'GENERAL',
-        subject: supportSubject,
-        description: supportDesc,
+        subject: supportSubject.trim(),
+        description: supportDesc.trim(),
       });
       setSupportSubject('');
       setSupportDesc('');
       setNotice('Support request submitted to hospital administration.');
     } catch (err: any) {
       setError(err?.message || 'Failed to submit support request');
+    } finally {
+      setSupportBusy(false);
     }
   };
+
+  const handleSignOut = () => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('hms_portal_token');
+    }
+    setPortalToken(null);
+    setDashboard(null);
+  };
+
+  if (restoring) {
+    return (
+      <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-6 text-sm text-text-muted">
+        Loading Patient Portal...
+      </div>
+    );
+  }
 
   if (!portalToken || !dashboard) {
     return (
       <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-4">
-        <div className="bg-surface border border-border rounded-2xl max-w-md w-full p-6 shadow-sm space-y-5">
-          <div className="flex items-center gap-2 text-brand">
-            <ShieldCheck className="w-6 h-6" />
-            <h1 className="text-xl font-bold text-text">Patient Self-Service Portal</h1>
+        <div className="bg-surface border border-border rounded-2xl max-w-md w-full p-6 sm:p-8 shadow-sm space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-brand text-brand-foreground flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-text">Patient Self-Service Portal</h1>
+              <p className="text-xs text-text-muted">
+                Access appointments, verified reports, prescriptions &amp; bills
+              </p>
+            </div>
           </div>
 
-          <div className="flex gap-2 border-b border-border pb-3">
-            <Button
-              size="sm"
-              variant={mode === 'login' ? 'primary' : 'outline'}
-              onClick={() => setMode('login')}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-surface-subtle border border-border">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError(null);
+              }}
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'login' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
+              }`}
             >
               Sign In
-            </Button>
-            <Button
-              size="sm"
-              variant={mode === 'activate' ? 'primary' : 'outline'}
-              onClick={() => setMode('activate')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('activate');
+                setError(null);
+              }}
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'activate' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
+              }`}
             >
               Activate Account
-            </Button>
+            </button>
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-critical-bg text-critical-text text-xs font-medium">
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
               {error}
             </div>
           )}
 
-          <form onSubmit={handleAuth} className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
-              <Input value={tenantCode} onChange={(e) => setTenantCode(e.target.value)} placeholder="e.g. DEMO-HOSP" required />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Medical Record Number (MRN) *</label>
-              <Input value={mrn} onChange={(e) => setMrn(e.target.value)} placeholder="e.g. MRN-10001" required />
-            </div>
+          <form onSubmit={handleAuth} className="space-y-3.5">
+            <Input
+              label="Hospital / Organization Code *"
+              value={tenantCode}
+              onChange={(e) => setTenantCode(e.target.value.toUpperCase())}
+              placeholder="e.g. SRI-01"
+              required
+            />
+            <Input
+              label="Medical Record Number (MRN) *"
+              value={mrn}
+              onChange={(e) => setMrn(e.target.value.toUpperCase())}
+              placeholder="MRN-000001"
+              required
+            />
             {mode === 'activate' && (
               <>
-                <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Registered Mobile *</label>
-                  <Input value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="10-digit mobile" required />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth *</label>
-                  <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
-                </div>
+                <Input
+                  label="Registered Mobile *"
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  placeholder="10-digit mobile"
+                  required
+                />
+                <Input
+                  label="Date of Birth *"
+                  type="date"
+                  value={dob}
+                  onChange={(e) => setDob(e.target.value)}
+                  required
+                />
               </>
             )}
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Password *</label>
-              <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <div className="relative">
+              <Input
+                label="Password *"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-3 top-8 text-text-muted hover:text-text cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Verifying...' : mode === 'activate' ? 'Verify Identity & Activate' : 'Sign In'}
+            <Button type="submit" className="w-full" isLoading={loading}>
+              {mode === 'activate' ? 'Verify Identity & Activate' : 'Sign In to Portal'}
             </Button>
           </form>
         </div>
@@ -131,100 +391,802 @@ export default function PatientPortalPage() {
     );
   }
 
+  const patient = dashboard.patient || {};
+  const appointments: any[] = dashboard.appointments || [];
+  const upcomingAppointments = appointments.filter((a) =>
+    ['SCHEDULED', 'CHECKED_IN', 'IN_CONSULTATION'].includes(a.status)
+  );
+  const totalReports = (dashboard.verifiedLabs?.length || 0) + (dashboard.verifiedRadiology?.length || 0);
+  const outstandingTotal = (dashboard.bills || []).reduce(
+    (sum: number, b: any) => sum + Number(b.outstandingAmount || 0),
+    0
+  );
+
+  const navItems: { id: PortalTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'profile', label: 'Profile & Allergies', icon: User },
+    { id: 'appointments', label: 'Appointments', icon: Calendar, count: appointments.length },
+    { id: 'history', label: 'Medical History', icon: HeartPulse, count: dashboard.encounters?.length || 0 },
+    { id: 'reports', label: 'Lab & Radiology', icon: FileText, count: totalReports },
+    { id: 'billing', label: 'Bills & Privacy', icon: IndianRupee, count: dashboard.bills?.length || 0 },
+  ];
+
   return (
-    <div className="min-h-screen bg-surface-subtle p-6">
-      <div className="max-w-5xl mx-auto space-y-6">
-        <div className="flex items-center justify-between bg-surface border border-border rounded-xl p-5">
-          <div>
-            <h1 className="text-xl font-bold text-text">
-              Welcome, {dashboard.patient?.firstName} {dashboard.patient?.lastName}
-            </h1>
-            <p className="text-xs text-text-muted font-mono">
-              MRN: {dashboard.patient?.mrn} · Blood Group: {dashboard.patient?.bloodGroup || 'Not recorded'}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setPortalToken(null);
-              setDashboard(null);
-            }}
-          >
-            <LogOut className="w-4 h-4 mr-1" />
-            Sign Out
-          </Button>
-        </div>
-
-        {notice && (
-          <div className="p-3 rounded-lg bg-stable-bg text-stable-text text-xs font-medium">{notice}</div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-surface border border-border rounded-xl p-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-text">
-              <Calendar className="w-4 h-4 text-brand" />
-              Appointments ({dashboard.appointments?.length || 0})
+    <div className="min-h-screen bg-surface-subtle flex flex-col">
+      {/* Top Portal Header */}
+      <header className="bg-surface border-b border-border sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-brand text-brand-foreground flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
             </div>
-            {(dashboard.appointments || []).slice(0, 4).map((a: any) => (
-              <div key={a.id} className="text-xs border-t border-border pt-2 flex justify-between">
-                <span>{new Date(a.appointmentDate).toLocaleDateString()}</span>
-                <Badge variant="neutral" size="sm">{a.status}</Badge>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-text truncate">
+                {patient.firstName} {patient.lastName}
               </div>
-            ))}
+              <div className="text-[11px] text-text-muted font-mono truncate">
+                {patient.mrn} · {patient.bloodGroup || 'Blood Group N/A'} · {patient.gender || 'N/A'}
+              </div>
+            </div>
           </div>
 
-          <div className="bg-surface border border-border rounded-xl p-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-text">
-              <FileText className="w-4 h-4 text-brand" />
-              Verified Reports ({(dashboard.verifiedLabs?.length || 0) + (dashboard.verifiedRadiology?.length || 0)})
-            </div>
-            {(dashboard.verifiedLabs || []).slice(0, 3).map((l: any) => (
-              <div key={l.id} className="text-xs border-t border-border pt-2 flex justify-between">
-                <span>{l.orderItem?.testName || l.sampleId}</span>
-                <Badge variant="stable" size="sm">VERIFIED</Badge>
-              </div>
-            ))}
-            {(dashboard.verifiedRadiology || []).slice(0, 2).map((r: any) => (
-              <div key={r.id} className="text-xs border-t border-border pt-2 flex justify-between">
-                <span>{r.orderItem?.testName || r.studyNumber}</span>
-                <Badge variant="stable" size="sm">VERIFIED</Badge>
-              </div>
-            ))}
-          </div>
-
-          <div className="bg-surface border border-border rounded-xl p-4 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-text">
-              <IndianRupee className="w-4 h-4 text-brand" />
-              Bills ({dashboard.bills?.length || 0})
-            </div>
-            {(dashboard.bills || []).slice(0, 4).map((b: any) => (
-              <div key={b.id} className="text-xs border-t border-border pt-2 flex justify-between">
-                <span className="font-mono">{b.billNumber}</span>
-                <span className="font-mono font-bold">₹{Number(b.outstandingAmount || 0).toFixed(2)}</span>
-              </div>
-            ))}
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setActiveTab('appointments');
+                setShowBookForm(true);
+              }}
+            >
+              <Plus className="w-4 h-4 mr-1" />
+              Book Appointment
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleSignOut}>
+              <LogOut className="w-4 h-4 mr-1" />
+              Sign Out
+            </Button>
           </div>
         </div>
+      </header>
 
-        <form onSubmit={handleSupport} className="bg-surface border border-border rounded-xl p-5 space-y-3">
-          <h2 className="text-sm font-bold text-text">Submit Support / Record Correction Request</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Input
-              value={supportSubject}
-              onChange={(e) => setSupportSubject(e.target.value)}
-              placeholder="Subject"
-              required
-            />
-            <Input
-              value={supportDesc}
-              onChange={(e) => setSupportDesc(e.target.value)}
-              placeholder="Details"
-              required
-            />
+      <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Navigation */}
+        <aside className="lg:col-span-3 space-y-2">
+          <div className="bg-surface border border-border rounded-xl p-2 flex lg:flex-col gap-1 overflow-x-auto">
+            {navItems.map(({ id, label, icon: Icon, count }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-brand text-brand-foreground'
+                      : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{label}</span>
+                  </span>
+                  {count !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                        active ? 'bg-brand-foreground/20 text-brand-foreground' : 'bg-surface-subtle text-text-muted'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
-          <Button type="submit" size="sm">Submit Request</Button>
-        </form>
+
+          <div className="hidden lg:block bg-surface border border-border rounded-xl p-4 space-y-2 text-xs">
+            <div className="font-semibold text-text">Patient Summary</div>
+            <div className="flex items-center gap-2 text-text-muted">
+              <Phone className="w-3.5 h-3.5 shrink-0" />
+              <span>{patient.mobile || 'No mobile'}</span>
+            </div>
+            <div className="flex items-center gap-2 text-text-muted">
+              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{patient.email || 'No email'}</span>
+            </div>
+            <div className="flex items-start gap-2 text-text-muted">
+              <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                {[patient.city, patient.state].filter(Boolean).join(', ') || 'Address on file'}
+              </span>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Portal Content */}
+        <main className="lg:col-span-9 space-y-5">
+          {error && (
+            <div className="p-3.5 rounded-xl bg-critical-bg border border-critical-border text-critical-text text-xs font-medium flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+          {notice && (
+            <div className="p-3.5 rounded-xl bg-stable-bg border border-border text-stable-text text-xs font-medium flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {/* Overview Tab */}
+          {activeTab === 'overview' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('appointments')}
+                  className="bg-surface border border-border rounded-xl p-4 text-left hover:border-brand/50 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] text-text-muted">Upcoming Visits</div>
+                  <div className="text-2xl font-bold text-text mt-1">{upcomingAppointments.length}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('history')}
+                  className="bg-surface border border-border rounded-xl p-4 text-left hover:border-brand/50 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] text-text-muted">Prescriptions</div>
+                  <div className="text-2xl font-bold text-text mt-1">{dashboard.prescriptions?.length || 0}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('reports')}
+                  className="bg-surface border border-border rounded-xl p-4 text-left hover:border-brand/50 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] text-text-muted">Verified Reports</div>
+                  <div className="text-2xl font-bold text-text mt-1">{totalReports}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('billing')}
+                  className="bg-surface border border-border rounded-xl p-4 text-left hover:border-brand/50 transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] text-text-muted">Balance Due</div>
+                  <div className="text-2xl font-bold text-text mt-1">₹{outstandingTotal.toFixed(0)}</div>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-text">
+                      <Calendar className="w-4 h-4 text-brand" />
+                      Recent &amp; Upcoming Appointments
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('appointments')}
+                      className="text-xs font-medium text-brand hover:underline cursor-pointer"
+                    >
+                      View all
+                    </button>
+                  </div>
+                  {appointments.length === 0 ? (
+                    <p className="text-xs text-text-muted">No appointments yet. Book your next visit anytime.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {appointments.slice(0, 3).map((a: any) => (
+                        <div key={a.id} className="p-3 rounded-lg border border-border bg-surface-subtle text-xs flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-text">
+                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
+                              {a.startTime ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                            </div>
+                            <div className="text-text-muted">
+                              {a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor'} · {a.department?.name || 'General'}
+                            </div>
+                          </div>
+                          <Badge variant={a.status === 'CANCELLED' ? 'critical' : 'stable'} size="sm">
+                            {a.status}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-sm font-bold text-text">
+                      <AlertTriangle className="w-4 h-4 text-warning" />
+                      Allergies &amp; Medical Alerts
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('profile')}
+                      className="text-xs font-medium text-brand hover:underline cursor-pointer"
+                    >
+                      Profile
+                    </button>
+                  </div>
+                  {(dashboard.allergies || []).length === 0 ? (
+                    <p className="text-xs text-text-muted">No known allergies recorded on file.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {dashboard.allergies.map((al: any) => (
+                        <div
+                          key={al.id}
+                          className="text-xs border border-border rounded-lg p-2.5 flex items-center justify-between"
+                        >
+                          <div>
+                            <div className="font-semibold text-text">{al.allergen}</div>
+                            <div className="text-text-muted">{al.reaction || 'Reaction not specified'}</div>
+                          </div>
+                          <Badge variant={al.severity === 'SEVERE' ? 'critical' : 'warning'} size="sm">
+                            {al.severity}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Profile & Allergies Tab */}
+          {activeTab === 'profile' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <User className="w-4 h-4 text-brand" />
+                  Personal &amp; Contact Details
+                </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="text-text-muted">Full Name</span>
+                    <div className="font-semibold text-text mt-0.5">
+                      {patient.firstName} {patient.lastName}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-text-muted">Date of Birth</span>
+                    <div className="font-semibold text-text mt-0.5">
+                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : 'N/A'}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-text-muted">Mobile</span>
+                    <div className="font-semibold text-text mt-0.5">{patient.mobile || 'N/A'}</div>
+                  </div>
+                  <div>
+                    <span className="text-text-muted">Email</span>
+                    <div className="font-semibold text-text mt-0.5">{patient.email || 'Not recorded'}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-text-muted">Address</span>
+                    <div className="font-semibold text-text mt-0.5">
+                      {[patient.address, patient.city, patient.state, patient.postalCode]
+                        .filter(Boolean)
+                        .join(', ') || 'Not recorded'}
+                    </div>
+                  </div>
+                </div>
+
+                {(patient.emergencyContacts || []).length > 0 && (
+                  <div className="border-t border-border pt-3 space-y-1.5">
+                    <div className="text-xs font-semibold text-text">Emergency Contacts</div>
+                    {patient.emergencyContacts.map((ec: any) => (
+                      <div key={ec.id} className="text-xs text-text-muted">
+                        {ec.name} ({ec.relationship}) — {ec.phone}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <AlertTriangle className="w-4 h-4 text-warning" />
+                  Recorded Allergies ({dashboard.allergies?.length || 0})
+                </div>
+                {(dashboard.allergies || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No known allergies recorded.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {dashboard.allergies.map((al: any) => (
+                      <div
+                        key={al.id}
+                        className="text-xs border border-border rounded-lg p-3 flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="font-semibold text-text">{al.allergen}</div>
+                          <div className="text-text-muted">{al.reaction || 'Reaction not specified'}</div>
+                        </div>
+                        <Badge variant={al.severity === 'SEVERE' ? 'critical' : 'warning'} size="sm">
+                          {al.severity}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Appointments Tab */}
+          {activeTab === 'appointments' && (
+            <div className="space-y-4">
+              {showBookForm && (
+                <form
+                  onSubmit={handleBookAppointment}
+                  className="bg-surface border border-border rounded-xl p-5 space-y-4 shadow-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Stethoscope className="w-4 h-4 text-brand" />
+                      <h2 className="text-sm font-bold text-text">Book New Appointment</h2>
+                    </div>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => setShowBookForm(false)}>
+                      Close
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <Select
+                      label="Branch *"
+                      value={bookForm.branchId}
+                      onChange={(e: any) => {
+                        const nextBranchId = e.target.value;
+                        const nextDepts = bookingOptions.departments.filter((d) => d.branchId === nextBranchId);
+                        const nextDeptId = nextDepts[0]?.id || '';
+                        const nextDoc =
+                          bookingOptions.doctors.find(
+                            (doc) => doc.branchId === nextBranchId && (!nextDeptId || doc.departmentId === nextDeptId)
+                          ) || bookingOptions.doctors.find((doc) => doc.branchId === nextBranchId);
+                        setBookForm({
+                          ...bookForm,
+                          branchId: nextBranchId,
+                          departmentId: nextDeptId,
+                          doctorId: nextDoc?.id || '',
+                        });
+                      }}
+                      options={bookingOptions.branches.map((b) => ({ value: b.id, label: b.name }))}
+                      required
+                    />
+                    <Select
+                      label="Department *"
+                      value={bookForm.departmentId}
+                      onChange={(e: any) => {
+                        const nextDeptId = e.target.value;
+                        const nextDoc = bookingOptions.doctors.find(
+                          (doc) =>
+                            (!bookForm.branchId || doc.branchId === bookForm.branchId) &&
+                            (!nextDeptId || !doc.departmentId || doc.departmentId === nextDeptId)
+                        );
+                        setBookForm({
+                          ...bookForm,
+                          departmentId: nextDeptId,
+                          doctorId: nextDoc?.id || '',
+                        });
+                      }}
+                      options={filteredDepts.map((d) => ({ value: d.id, label: d.name }))}
+                      required
+                    />
+                    <Select
+                      label="Doctor *"
+                      value={bookForm.doctorId}
+                      onChange={(e: any) => setBookForm({ ...bookForm, doctorId: e.target.value })}
+                      options={filteredDoctors.map((doc) => ({
+                        value: doc.id,
+                        label: `${doc.name}${doc.specialization ? ` (${doc.specialization})` : ''}`,
+                      }))}
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <Input
+                      label="Date *"
+                      type="date"
+                      min={new Date().toISOString().split('T')[0]}
+                      value={bookForm.appointmentDate}
+                      onChange={(e) => setBookForm({ ...bookForm, appointmentDate: e.target.value })}
+                      required
+                    />
+                    <Input
+                      label="Start Time *"
+                      type="time"
+                      value={bookForm.startClock}
+                      onChange={(e) =>
+                        setBookForm({
+                          ...bookForm,
+                          startClock: e.target.value,
+                          endClock: addMinutesToClock(e.target.value, 30),
+                        })
+                      }
+                      required
+                    />
+                    <Input
+                      label="End Time *"
+                      type="time"
+                      value={bookForm.endClock}
+                      onChange={(e) => setBookForm({ ...bookForm, endClock: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <Input
+                    label="Reason for Visit"
+                    value={bookForm.reason}
+                    onChange={(e) => setBookForm({ ...bookForm, reason: e.target.value })}
+                    placeholder="e.g. Routine follow-up or consultation"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={() => setShowBookForm(false)}>
+                      Cancel
+                    </Button>
+                    <Button type="submit" size="sm" isLoading={bookingBusy}>
+                      Confirm Appointment
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-bold text-text">
+                    <Calendar className="w-4 h-4 text-brand" />
+                    Your Appointments ({appointments.length})
+                  </div>
+                  {!showBookForm && (
+                    <Button size="sm" onClick={() => setShowBookForm(true)}>
+                      <Plus className="w-4 h-4 mr-1" />
+                      New Appointment
+                    </Button>
+                  )}
+                </div>
+                {appointments.length === 0 ? (
+                  <p className="text-xs text-text-muted">No appointments found.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {appointments.map((a: any) => (
+                      <div
+                        key={a.id}
+                        className="text-xs border border-border rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-subtle/50"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-text flex items-center gap-2">
+                            <Clock className="w-3.5 h-3.5 text-brand" />
+                            <span>
+                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
+                              {a.startTime
+                                ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                : ''}
+                            </span>
+                            {a.doctor?.user && (
+                              <span>
+                                — Dr. {a.doctor.user.firstName} {a.doctor.user.lastName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-text-muted">
+                            {a.department?.name || 'General'} {a.branch?.name ? `· ${a.branch.name}` : ''}
+                            {a.reason ? ` · ${a.reason}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            variant={
+                              a.status === 'CANCELLED'
+                                ? 'critical'
+                                : a.status === 'SCHEDULED' || a.status === 'CHECKED_IN'
+                                ? 'stable'
+                                : 'neutral'
+                            }
+                            size="sm"
+                          >
+                            {a.status}
+                          </Badge>
+                          {a.status === 'SCHEDULED' && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleCancelAppointment(a.id)}
+                            >
+                              <XCircle className="w-3.5 h-3.5 mr-1" />
+                              Cancel
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Medical History & Prescriptions Tab */}
+          {activeTab === 'history' && (
+            <div className="space-y-4">
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <HeartPulse className="w-4 h-4 text-brand" />
+                  Clinical Encounters &amp; Diagnoses ({dashboard.encounters?.length || 0})
+                </div>
+                {(dashboard.encounters || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No clinical encounters recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {dashboard.encounters.map((enc: any) => {
+                      const vitals = enc.vitals?.[0];
+                      const hist = enc.clinicalHistory;
+                      return (
+                        <div key={enc.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
+                          <div className="flex items-center justify-between">
+                            <div className="font-semibold text-text">
+                              {new Date(enc.startTime).toLocaleDateString()} · {enc.type}
+                              {enc.doctor?.user
+                                ? ` — Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
+                                : ''}
+                            </div>
+                            <Badge variant="neutral" size="sm">
+                              {enc.status}
+                            </Badge>
+                          </div>
+                          {hist?.chiefComplaint && (
+                            <div>
+                              <span className="text-text-muted">Chief Complaint:</span> {hist.chiefComplaint}
+                            </div>
+                          )}
+                          {hist?.pastMedical && (
+                            <div>
+                              <span className="text-text-muted">Past Medical History:</span> {hist.pastMedical}
+                            </div>
+                          )}
+                          {(enc.diagnoses || []).length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {enc.diagnoses.map((d: any) => (
+                                <Badge key={d.id} variant="info" size="sm">
+                                  {d.diagnosisCode ? `${d.diagnosisCode}: ` : ''}
+                                  {d.description}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                          {vitals && (
+                            <div className="text-text-muted font-mono bg-surface-subtle rounded-md px-2.5 py-1.5">
+                              Vitals: BP {vitals.bpSystolic || '-'}/{vitals.bpDiastolic || '-'} · Pulse{' '}
+                              {vitals.pulse || '-'} · Temp {vitals.temperature || '-'} · SpO2 {vitals.spo2 || '-'}%
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <Pill className="w-4 h-4 text-brand" />
+                  Prescriptions &amp; Medications ({dashboard.prescriptions?.length || 0})
+                </div>
+                {(dashboard.prescriptions || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No prescriptions recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {dashboard.prescriptions.map((rx: any) => (
+                      <div key={rx.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-text">
+                            {new Date(rx.createdAt).toLocaleDateString()}
+                            {rx.doctor?.user
+                              ? ` — Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`
+                              : ''}
+                          </span>
+                          <Badge variant="neutral" size="sm">
+                            {rx.status}
+                          </Badge>
+                        </div>
+                        <div className="space-y-1">
+                          {(rx.items || []).map((item: any) => (
+                            <div key={item.id} className="text-text-muted">
+                              <span className="font-medium text-text">{item.medicationName}</span> — {item.dosage},{' '}
+                              {item.frequency} {item.duration ? `(${item.duration})` : ''}
+                              {item.instructions ? ` · ${item.instructions}` : ''}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Reports Tab */}
+          {activeTab === 'reports' && (
+            <div className="space-y-4">
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <FileText className="w-4 h-4 text-brand" />
+                  Verified Laboratory Reports ({dashboard.verifiedLabs?.length || 0})
+                </div>
+                {(dashboard.verifiedLabs || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No verified laboratory reports available.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {dashboard.verifiedLabs.map((l: any) => (
+                      <div key={l.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-text">{l.orderItem?.testName || l.sampleId}</span>
+                          <Badge variant="stable" size="sm">
+                            VERIFIED
+                          </Badge>
+                        </div>
+                        {(l.results || []).map((r: any) => (
+                          <div
+                            key={r.id}
+                            className="flex justify-between text-text-muted border-t border-border pt-1.5"
+                          >
+                            <span>{r.parameterName || 'Result'}</span>
+                            <span className="font-mono text-text">
+                              {r.resultValue} {r.unit || ''}{' '}
+                              {r.referenceRange ? `(Ref: ${r.referenceRange})` : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <FileText className="w-4 h-4 text-brand" />
+                  Verified Radiology Reports ({dashboard.verifiedRadiology?.length || 0})
+                </div>
+                {(dashboard.verifiedRadiology || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No verified radiology reports available.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {dashboard.verifiedRadiology.map((rad: any) => (
+                      <div key={rad.id} className="border border-border rounded-lg p-3.5 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-text">
+                            {rad.orderItem?.testName || rad.studyNumber}
+                          </span>
+                          <Badge variant="stable" size="sm">
+                            VERIFIED
+                          </Badge>
+                        </div>
+                        {rad.report?.findings && (
+                          <div>
+                            <span className="text-text-muted">Findings:</span> {rad.report.findings}
+                          </div>
+                        )}
+                        {rad.report?.impression && (
+                          <div>
+                            <span className="text-text-muted">Impression:</span> {rad.report.impression}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Billing, Privacy & Support Tab */}
+          {activeTab === 'billing' && (
+            <div className="space-y-4">
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <IndianRupee className="w-4 h-4 text-brand" />
+                  Bills &amp; Invoices ({dashboard.bills?.length || 0})
+                </div>
+                {(dashboard.bills || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No bills found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {dashboard.bills.map((b: any) => (
+                      <div
+                        key={b.id}
+                        className="text-xs border border-border rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-mono font-semibold text-text">{b.billNumber}</div>
+                          <div className="text-text-muted">
+                            {new Date(b.billDate).toLocaleDateString()} · Total: ₹
+                            {Number(b.grossTotal || 0).toFixed(2)} · Paid: ₹
+                            {Number(b.paidAmount || 0).toFixed(2)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge variant={b.status === 'PAID' ? 'stable' : 'warning'} size="sm">
+                            {b.status}
+                          </Badge>
+                          <span className="font-mono font-bold text-text">
+                            Due: ₹{Number(b.outstandingAmount || 0).toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <ShieldCheck className="w-4 h-4 text-brand" />
+                  Privacy &amp; DPDP Consents
+                </div>
+                {(dashboard.consents || []).length === 0 ? (
+                  <p className="text-xs text-text-muted">No consent records found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {dashboard.consents.map((c: any) => (
+                      <div
+                        key={c.id}
+                        className="text-xs border border-border rounded-lg p-3.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-semibold text-text">
+                            {c.purpose || c.consentType || 'Data Consent'}
+                          </div>
+                          <div className="text-text-muted">
+                            Granted: {new Date(c.grantedAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge variant={c.status === 'WITHDRAWN' ? 'neutral' : 'stable'} size="sm">
+                            {c.status}
+                          </Badge>
+                          {c.status !== 'WITHDRAWN' && (
+                            <Button variant="outline" size="sm" onClick={() => handleWithdrawConsent(c.id)}>
+                              Withdraw
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleSupport} className="bg-surface border border-border rounded-xl p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-text">
+                  <HelpCircle className="w-4 h-4 text-brand" />
+                  Submit Support / Record Correction Request
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <Input
+                    label="Subject *"
+                    value={supportSubject}
+                    onChange={(e) => setSupportSubject(e.target.value)}
+                    placeholder="e.g. Update phone number or request report"
+                    required
+                  />
+                  <Input
+                    label="Details *"
+                    value={supportDesc}
+                    onChange={(e) => setSupportDesc(e.target.value)}
+                    placeholder="Describe your request"
+                    required
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" isLoading={supportBusy}>
+                    Submit Request
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+        </main>
       </div>
     </div>
   );

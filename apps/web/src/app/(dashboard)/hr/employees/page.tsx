@@ -930,18 +930,6 @@ export default function HumanResourcesDashboard() {
                 />
               </div>
 
-              <div>
-                <label className="text-xs font-semibold text-text">Employee ID / Code</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. EMP-901"
-                  value={employeeForm.employeeCode}
-                  onChange={(e) => setEmployeeForm({ ...employeeForm, employeeCode: e.target.value })}
-                  className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
-                />
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Department</label>

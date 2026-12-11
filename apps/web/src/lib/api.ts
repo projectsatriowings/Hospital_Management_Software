@@ -2512,6 +2512,64 @@ export const patientPortalApi = {
     if (!res.ok) throw new Error(json?.error?.message || 'Failed to submit support request');
     return json;
   },
+  getBookingOptions: async (portalToken: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/booking-options`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load booking options');
+    return json;
+  },
+  bookAppointment: async (
+    portalToken: string,
+    data: {
+      doctorId: string;
+      branchId: string;
+      departmentId: string;
+      appointmentDate: string;
+      startTime: string;
+      endTime: string;
+      reason?: string;
+    }
+  ) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/appointments`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${portalToken}`,
+      },
+      body: JSON.stringify(data),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to book appointment');
+    return json;
+  },
+  cancelAppointment: async (portalToken: string, appointmentId: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/appointments/${encodeURIComponent(appointmentId)}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${portalToken}` },
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to cancel appointment');
+    return json;
+  },
+  withdrawConsent: async (portalToken: string, consentId: string, reason?: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/consents/withdraw`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${portalToken}`,
+      },
+      body: JSON.stringify({ consentId, reason }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to withdraw consent');
+    return json;
+  },
 };
 
 

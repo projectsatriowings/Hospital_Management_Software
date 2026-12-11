@@ -293,10 +293,39 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
     const hasRad = enabledModules.includes('radiology');
     const hasBilling = enabledModules.includes('billing');
 
-    const [patient, appointments, verifiedLabs, verifiedRadiology, bills, consents] = await Promise.all([
+    const hasOpd = enabledModules.includes('opd');
+
+    const [
+      patient,
+      appointments,
+      verifiedLabs,
+      verifiedRadiology,
+      bills,
+      consents,
+      allergies,
+      encounters,
+      prescriptions,
+    ] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
-        select: { id: true, mrn: true, firstName: true, lastName: true, bloodGroup: true, mobile: true, email: true },
+        select: {
+          id: true,
+          mrn: true,
+          firstName: true,
+          lastName: true,
+          dateOfBirth: true,
+          gender: true,
+          bloodGroup: true,
+          mobile: true,
+          email: true,
+          address: true,
+          city: true,
+          state: true,
+          postalCode: true,
+          emergencyContacts: {
+            select: { id: true, name: true, relationship: true, phone: true },
+          },
+        },
       }),
       hasScheduling
         ? prisma.appointment.findMany({
@@ -304,9 +333,10 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             include: {
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
               department: { select: { name: true } },
+              branch: { select: { name: true } },
             },
             orderBy: { appointmentDate: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasLab
@@ -314,7 +344,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
             include: { results: true, orderItem: { select: { testName: true } } },
             orderBy: { updatedAt: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasRad
@@ -322,7 +352,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
             include: { report: true, orderItem: { select: { testName: true } } },
             orderBy: { updatedAt: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasBilling
@@ -330,13 +360,70 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: { not: 'CANCELLED' } },
             select: { id: true, billNumber: true, billDate: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
             orderBy: { billDate: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       prisma.patientConsent.findMany({
         where: { tenantId: session.tenantId, patientId: targetPatientId },
         orderBy: { grantedAt: 'desc' },
       }),
+      prisma.patientAllergy.findMany({
+        where: { patientId: targetPatientId },
+        select: { id: true, allergen: true, reaction: true, severity: true, recordedAt: true },
+        orderBy: { recordedAt: 'desc' },
+      }),
+      hasOpd
+        ? prisma.encounter.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              department: { select: { name: true } },
+              diagnoses: { select: { id: true, diagnosisCode: true, description: true, type: true } },
+              vitals: {
+                orderBy: { recordedAt: 'desc' },
+                take: 1,
+                select: {
+                  bpSystolic: true,
+                  bpDiastolic: true,
+                  pulse: true,
+                  temperature: true,
+                  spo2: true,
+                  recordedAt: true,
+                },
+              },
+              clinicalHistory: {
+                select: {
+                  id: true,
+                  chiefComplaint: true,
+                  pastMedical: true,
+                  familyHistory: true,
+                },
+              },
+            },
+            orderBy: { startTime: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      hasOpd
+        ? prisma.prescription.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              items: {
+                select: {
+                  id: true,
+                  medicationName: true,
+                  dosage: true,
+                  frequency: true,
+                  duration: true,
+                  instructions: true,
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
     ]);
 
     await prisma.auditLog.create({
@@ -351,7 +438,61 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
 
     res.json({
       success: true,
-      data: { patient, appointments, verifiedLabs, verifiedRadiology, bills, consents },
+      data: {
+        patient,
+        appointments,
+        verifiedLabs,
+        verifiedRadiology,
+        bills,
+        consents,
+        allergies,
+        encounters,
+        prescriptions,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/booking-options (Branches, Departments & Doctors for Self-Service Booking)
+router.get('/me/booking-options', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const [branches, departments, doctors] = await Promise.all([
+      prisma.branch.findMany({
+        where: { hospitalId: session.hospitalId, isActive: true },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.department.findMany({
+        where: { branch: { hospitalId: session.hospitalId }, isActive: true },
+        select: { id: true, name: true, branchId: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.doctor.findMany({
+        where: { branch: { hospitalId: session.hospitalId }, isActive: true },
+        include: {
+          user: { select: { firstName: true, lastName: true } },
+          department: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        branches,
+        departments,
+        doctors: doctors.map((d) => ({
+          id: d.id,
+          name: `Dr. ${d.user.firstName} ${d.user.lastName}`,
+          specialization: d.specialization,
+          branchId: d.branchId,
+          departmentId: d.departmentId,
+          departmentName: d.department?.name || null,
+        })),
+      },
     });
   } catch (error) {
     next(error);

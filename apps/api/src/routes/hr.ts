@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
+import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { authService } from '../services/authService';
@@ -122,20 +123,52 @@ router.post('/employees', requirePermission('hr.employees.manage'), async (req, 
 
     let userId = body.userId;
     if (!userId) {
-      const email = body.email || `emp.${Date.now()}@hospital.internal`;
-      const user = await req.prismaTenant.user.create({
-        data: {
-          tenantId,
-          email,
-          passwordHash: await authService.hashPassword('TempPass123!'),
-          firstName: body.firstName,
-          lastName: body.lastName,
-        },
+      const email = body.email?.trim().toLowerCase() || `emp.${Date.now()}@hospital.internal`;
+      const existingUser = await prisma.user.findUnique({
+        where: { email },
+        select: { id: true, tenantId: true, employeeProfile: { select: { id: true } } },
       });
-      userId = user.id;
+      if (existingUser) {
+        if (existingUser.tenantId !== tenantId) {
+          throw AppError.conflict('A user with this email already exists.');
+        }
+        if (existingUser.employeeProfile) {
+          throw AppError.conflict('An employee profile already exists for this email.');
+        }
+        userId = existingUser.id;
+      } else {
+        const user = await req.prismaTenant.user.create({
+          data: {
+            tenantId,
+            email,
+            passwordHash: await authService.hashPassword('TempPass123!'),
+            firstName: body.firstName,
+            lastName: body.lastName,
+          },
+        });
+        userId = user.id;
+      }
+    } else {
+      const existingProfile = await req.prismaTenant.employee.findFirst({
+        where: { userId },
+        select: { id: true },
+      });
+      if (existingProfile) {
+        throw AppError.conflict('An employee profile already exists for this user.');
+      }
     }
 
-    const employeeCode = body.employeeCode || generateEmployeeCode();
+    let employeeCode = body.employeeCode?.trim() || generateEmployeeCode();
+    const existingCode = await prisma.employee.findUnique({
+      where: { employeeCode },
+      select: { id: true },
+    });
+    if (existingCode) {
+      if (body.employeeCode?.trim()) {
+        throw AppError.conflict(`Employee code ${employeeCode} is already in use.`);
+      }
+      employeeCode = generateEmployeeCode();
+    }
     const joiningDate = body.joiningDate ? new Date(body.joiningDate) : new Date();
 
     const employee = await req.prismaTenant.employee.create({

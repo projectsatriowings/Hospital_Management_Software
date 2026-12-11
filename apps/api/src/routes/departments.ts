@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
@@ -9,7 +10,7 @@ router.use(authenticateToken);
 
 const CreateDepartmentSchema = z.object({
   name: z.string().min(1),
-  code: z.string().min(1),
+  code: z.string().optional(),
   type: z.string().optional(),
   description: z.string().optional(),
   branchId: z.string().uuid().optional(),
@@ -130,10 +131,15 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
       return next(AppError.badRequest('Invalid or inactive branch for this hospital'));
     }
 
+    const deptPrefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
+    const deptCode = body.code?.trim()
+      ? body.code.trim().toUpperCase()
+      : `${deptPrefix}-${crypto.randomInt(100, 1000)}`;
+
     const department = await req.prismaTenant.department.create({
       data: {
         name: body.name,
-        code: body.code,
+        code: deptCode,
         type: body.type,
         description: body.description,
         branchId,

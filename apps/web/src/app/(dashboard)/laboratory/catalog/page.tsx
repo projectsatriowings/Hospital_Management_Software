@@ -114,16 +114,16 @@ export default function LabCatalogPage() {
       }
       const payload: any = {
         name: form.name,
-        code: form.code.toUpperCase(),
+        code: form.code.trim() ? form.code.toUpperCase() : undefined,
         categoryId,
         price: num(form.price),
         turnaroundTime: num(form.turnaroundTime),
         resultType: params.filter((p) => p.name.trim()).length > 1 ? 'PANEL' : 'NUMERIC',
         parameters: params
-          .filter((p) => p.name.trim() && p.code.trim())
+          .filter((p) => p.name.trim())
           .map((p) => ({
             name: p.name,
-            code: p.code.toUpperCase(),
+            code: p.code.trim() ? p.code.toUpperCase() : undefined,
             unit: p.unit || undefined,
             ranges: [
               {
@@ -254,10 +254,6 @@ export default function LabCatalogPage() {
               <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Vitamin D Total" required />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Code *</label>
-              <Input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="e.g. VITD" required />
-            </div>
-            <div>
               <label className="block text-xs font-semibold text-text mb-1">Category</label>
               <Select
                 className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
@@ -292,9 +288,8 @@ export default function LabCatalogPage() {
             </div>
             {params.map((p, idx) => (
               <div key={idx} className="border border-border rounded-lg p-3 space-y-2">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <Input value={p.name} onChange={(e) => updateParam(idx, 'name', e.target.value)} placeholder="Parameter name" />
-                  <Input value={p.code} onChange={(e) => updateParam(idx, 'code', e.target.value)} placeholder="Code (e.g. HB)" />
                   <Input value={p.unit} onChange={(e) => updateParam(idx, 'unit', e.target.value)} placeholder="Unit (e.g. g/dL)" />
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
