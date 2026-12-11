@@ -485,7 +485,7 @@ export default function PlatformLicensesPage() {
 
             <form onSubmit={handleRenew} className="space-y-3">
               <Input
-                label="New Expiry Date *"
+                label="New Expiry Date"
                 type="date"
                 required
                 value={expiresAt}

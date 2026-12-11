@@ -527,11 +527,11 @@ export default function UsersPage() {
                       <td className="px-6 py-3.5">
                         {user.isActive ? (
                           <Badge variant="stable" size="sm">
-                            <CheckCircle2 className="w-3 h-3 mr-1" /> Active
+                            Active
                           </Badge>
                         ) : (
                           <Badge variant="critical" size="sm">
-                            <XCircle className="w-3 h-3 mr-1" /> Deactivated
+                            Deactivated
                           </Badge>
                         )}
                       </td>

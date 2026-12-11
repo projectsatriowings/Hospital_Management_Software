@@ -335,4 +335,258 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       expect(res.body.data.revokedReason).toBe('Non-payment test');
     });
   });
+
+  describe('5. E2E Clinical Safety Grace Period, Read-Only & Revoke/Renew Enforcement', () => {
+    let customerTenantId: string;
+    let customerHospitalId: string;
+    let customerToken: string;
+    let platformAdminToken: string;
+    const prevPlatformCode = process.env.PLATFORM_TENANT_CODE;
+
+    beforeAll(async () => {
+      // Ensure a platform tenant exists for /platform-admin routes
+      const platCode = prevPlatformCode || 'ATRIOWINGS-PLATFORM';
+      process.env.PLATFORM_TENANT_CODE = platCode;
+      const platTenant = await prisma.tenant.upsert({
+        where: { code: platCode },
+        update: {},
+        create: { name: 'Atriowings Platform', code: platCode, isActive: true },
+      });
+      const platUser = await prisma.user.upsert({
+        where: { email: 'plat.e2e@licensing-test.com' },
+        update: { tenantId: platTenant.id },
+        create: {
+          tenantId: platTenant.id,
+          email: 'plat.e2e@licensing-test.com',
+          passwordHash: await authService.hashPassword('Password123!'),
+          firstName: 'Platform',
+          lastName: 'Admin',
+        },
+      });
+      platformAdminToken = authService.generateAccessToken({
+        userId: platUser.id,
+        tenantId: platTenant.id,
+        email: platUser.email,
+        roles: ['Platform Super Admin'],
+        permissions: ['*'],
+      });
+
+      // Create customer tenant with foundation + patients modules
+      const custTenant = await prisma.tenant.upsert({
+        where: { code: 'TEST-GRACE-E2E' },
+        update: { isActive: true },
+        create: { name: 'Grace E2E Hospital', code: 'TEST-GRACE-E2E', isActive: true },
+      });
+      customerTenantId = custTenant.id;
+
+      for (const mod of ['foundation', 'patients']) {
+        await prisma.tenantEntitlement.upsert({
+          where: { tenantId_moduleId: { tenantId: customerTenantId, moduleId: mod } },
+          update: { enabled: true },
+          create: { tenantId: customerTenantId, moduleId: mod, enabled: true },
+        });
+      }
+
+      const hosp =
+        (await prisma.hospital.findFirst({ where: { tenantId: customerTenantId } })) ||
+        (await prisma.hospital.create({
+          data: { tenantId: customerTenantId, name: 'Grace E2E Medical Center', isActive: true },
+        }));
+      customerHospitalId = hosp.id;
+
+      const custUser = await prisma.user.upsert({
+        where: { email: 'doctor.e2e@grace-test.com' },
+        update: { tenantId: customerTenantId },
+        create: {
+          tenantId: customerTenantId,
+          email: 'doctor.e2e@grace-test.com',
+          passwordHash: await authService.hashPassword('Password123!'),
+          firstName: 'Dr',
+          lastName: 'Grace',
+        },
+      });
+      customerToken = authService.generateAccessToken({
+        userId: custUser.id,
+        tenantId: customerTenantId,
+        hospitalId: customerHospitalId,
+        email: custUser.email,
+        roles: ['HospitalAdmin'],
+        permissions: ['patients.read', 'patients.create'],
+      });
+    });
+
+    afterAll(async () => {
+      if (prevPlatformCode === undefined) delete process.env.PLATFORM_TENANT_CODE;
+      else process.env.PLATFORM_TENANT_CODE = prevPlatformCode;
+    });
+
+    it('1) Grace Period: allows both reads and writes while warning via /licensing/status', async () => {
+      const threeDaysAgo = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+      const issueRes = await request(app)
+        .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
+        .send({ expiresAt: threeDaysAgo, gracePeriodDays: 14, maxUsers: 50, maxBeds: 100, maxHospitals: 1 });
+      expect(issueRes.status).toBe(200);
+      expect(issueRes.body.data.status).toBe('GRACE_PERIOD');
+
+      const statusRes = await request(app)
+        .get('/api/v1/licensing/status')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.data.inGracePeriod).toBe(true);
+      expect(statusRes.body.data.isReadOnly).toBe(false);
+      expect(statusRes.body.data.graceDaysRemaining).toBeGreaterThan(0);
+
+      // Writes succeed during grace period
+      const createRes = await request(app)
+        .post('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          firstName: 'Grace',
+          lastName: 'Patient',
+          gender: 'FEMALE',
+          age: 32,
+          mobile: '9876543210',
+          address: '123 Clinical Safety Street',
+          city: 'Bengaluru',
+          postalCode: '560001',
+          emergencyContactName: 'Ravi Kumar',
+          emergencyContactPhone: '9876500001',
+          emergencyRelationship: 'Spouse',
+          hasKnownAllergies: false,
+          confirmDuplicate: true,
+        });
+      if (createRes.status !== 201) {
+        throw new Error(`Expected 201, got ${createRes.status}: ${JSON.stringify(createRes.body)}`);
+      }
+      expect(createRes.status).toBe(201);
+
+      // Reads succeed during grace period
+      const listRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(listRes.status).toBe(200);
+    });
+
+    it('2) Past Grace Period: allows reading patients but blocks writes with 403 LICENSE_EXPIRED_READ_ONLY', async () => {
+      const twentyDaysAgo = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+      const issueRes = await request(app)
+        .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
+        .send({ expiresAt: twentyDaysAgo, gracePeriodDays: 14, maxUsers: 50, maxBeds: 100, maxHospitals: 1 });
+      expect(issueRes.status).toBe(200);
+      expect(issueRes.body.data.status).toBe('EXPIRED');
+
+      const statusRes = await request(app)
+        .get('/api/v1/licensing/status')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.data.isExpired).toBe(true);
+      expect(statusRes.body.data.inGracePeriod).toBe(false);
+      expect(statusRes.body.data.isReadOnly).toBe(true);
+      expect(statusRes.body.data.error).toBe('LICENSE_EXPIRED_READ_ONLY');
+
+      // Reads MUST still succeed
+      const listRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(listRes.status).toBe(200);
+
+      // Writes MUST be blocked
+      const createRes = await request(app)
+        .post('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          firstName: 'Blocked',
+          lastName: 'Patient',
+          gender: 'MALE',
+          phone: '9876543211',
+        });
+      expect(createRes.status).toBe(403);
+      expect(createRes.body.error.code).toBe('LICENSE_EXPIRED_READ_ONLY');
+    });
+
+    it('3) Revoked License: allows reading patients but blocks writes with 403 LICENSE_REVOKED', async () => {
+      const nextYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+      await request(app)
+        .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
+        .send({ expiresAt: nextYear, gracePeriodDays: 14, maxUsers: 50, maxBeds: 100, maxHospitals: 1 });
+
+      const revokeRes = await request(app)
+        .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
+        .send({ revoke: true, revokeReason: 'Suspended for E2E proof' });
+      expect(revokeRes.status).toBe(200);
+      expect(revokeRes.body.data.status).toBe('REVOKED');
+
+      const statusRes = await request(app)
+        .get('/api/v1/licensing/status')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.data.revoked).toBe(true);
+      expect(statusRes.body.data.isReadOnly).toBe(true);
+      expect(statusRes.body.data.error).toBe('LICENSE_REVOKED');
+
+      // Reads MUST still succeed
+      const listRes = await request(app)
+        .get('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(listRes.status).toBe(200);
+
+      // Writes MUST be blocked
+      const createRes = await request(app)
+        .post('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          firstName: 'Revoked',
+          lastName: 'Patient',
+          gender: 'MALE',
+          phone: '9876543212',
+        });
+      expect(createRes.status).toBe(403);
+      expect(createRes.body.error.code).toBe('LICENSE_REVOKED');
+    });
+
+    it('4) Renewed / Re-issued License: restores full read/write access', async () => {
+      const nextYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+      const renewRes = await request(app)
+        .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
+        .set('Authorization', `Bearer ${platformAdminToken}`)
+        .send({ expiresAt: nextYear, gracePeriodDays: 14, maxUsers: 50, maxBeds: 100, maxHospitals: 1 });
+      expect(renewRes.status).toBe(200);
+      expect(renewRes.body.data.status).toBe('VALID');
+
+      const statusRes = await request(app)
+        .get('/api/v1/licensing/status')
+        .set('Authorization', `Bearer ${customerToken}`);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body.data.isValid).toBe(true);
+      expect(statusRes.body.data.isReadOnly).toBe(false);
+      expect(statusRes.body.data.revoked).toBe(false);
+
+      const createRes = await request(app)
+        .post('/api/v1/patients')
+        .set('Authorization', `Bearer ${customerToken}`)
+        .send({
+          firstName: 'Restored',
+          lastName: 'Patient',
+          gender: 'FEMALE',
+          age: 29,
+          mobile: '9876543213',
+          address: '456 Restored Access Avenue',
+          city: 'Bengaluru',
+          postalCode: '560001',
+          emergencyContactName: 'Priya Sharma',
+          emergencyContactPhone: '9876500002',
+          emergencyRelationship: 'Parent',
+          hasKnownAllergies: false,
+          confirmDuplicate: true,
+        });
+      if (createRes.status !== 201) {
+        throw new Error(`Expected 201, got ${createRes.status}: ${JSON.stringify(createRes.body)}`);
+      }
+      expect(createRes.status).toBe(201);
+    });
+  });
 });
