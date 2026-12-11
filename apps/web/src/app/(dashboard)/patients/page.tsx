@@ -26,6 +26,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Check,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
@@ -101,6 +102,7 @@ export default function PatientsDirectoryPage() {
 
   // Registration Modal State
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
+  const [regStep, setRegStep] = useState<1 | 2 | 3 | 4>(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -299,7 +301,53 @@ export default function PatientsDirectoryPage() {
 
   const showErr = (field: string) => (touched[field] ? fieldErrors[field] : null);
 
+  const stepFieldsMap: Record<1 | 2 | 3 | 4, string[]> = useMemo(
+    () => ({
+      1: [
+        'firstName',
+        'lastName',
+        'dateOfBirth',
+        'age',
+        'mobile',
+        'email',
+        'aadhaarNumber',
+        'abhaNumber',
+        'alternatePhone',
+      ],
+      2: ['address', 'city', 'postalCode', 'insurancePolicyNumber'],
+      3: [
+        'emergencyContactName',
+        'emergencyContactPhone',
+        'emergencyRelationship',
+        ...(isMinor ? ['guardianName', 'guardianRelation', 'guardianMobile'] : []),
+      ],
+      4: ['hasKnownAllergies', 'allergyDetails', 'consentTreatment'],
+    }),
+    [isMinor]
+  );
+
+  const isStepComplete = (step: 1 | 2 | 3 | 4) =>
+    stepFieldsMap[step].every((f) => !fieldErrors[f]);
+
+  const handleNextStep = () => {
+    const fields = stepFieldsMap[regStep];
+    setTouched((prev) => {
+      const next = { ...prev };
+      fields.forEach((f) => {
+        next[f] = true;
+      });
+      return next;
+    });
+    if (fields.some((f) => Boolean(fieldErrors[f]))) {
+      return;
+    }
+    if (regStep < 4) {
+      setRegStep((s) => (s + 1) as 1 | 2 | 3 | 4);
+    }
+  };
+
   const resetForm = () => {
+    setRegStep(1);
     setFormData({
       hospitalId: '',
       mrn: '',
@@ -349,6 +397,12 @@ export default function PatientsDirectoryPage() {
     setTouched(allTouched);
 
     if (Object.values(fieldErrors).some(Boolean)) {
+      const firstBadStep = ([1, 2, 3, 4] as const).find((s) =>
+        stepFieldsMap[s].some((f) => Boolean(fieldErrors[f]))
+      );
+      if (firstBadStep) {
+        setRegStep(firstBadStep);
+      }
       focusFirstInvalidField(fieldErrors);
       setFormError('Please fix the highlighted mandatory fields before registering.');
       return;
@@ -719,10 +773,94 @@ export default function PatientsDirectoryPage() {
         isOpen={isRegisterOpen}
         onClose={() => setIsRegisterOpen(false)}
         title="Register New Patient"
-        description="Complete demographics, emergency contact, and allergy screening (all * fields mandatory)."
+        description="Complete demographics, address, emergency contact, and privacy consent step by step."
         maxWidth="2xl"
+        className="max-w-3xl"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsRegisterOpen(false)}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+            <div className="flex items-center gap-2.5">
+              {regStep > 1 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setRegStep((s) => (s - 1) as 1 | 2 | 3 | 4)}
+                  disabled={isSubmitting}
+                >
+                  <ChevronLeft className="w-4 h-4 mr-1" />
+                  Back
+                </Button>
+              )}
+              {regStep < 4 ? (
+                <Button type="button" variant="primary" onClick={handleNextStep}>
+                  Next
+                  <ChevronRight className="w-4 h-4 ml-1" />
+                </Button>
+              ) : (
+                <Button
+                  type="submit"
+                  form="register-patient-form"
+                  variant="primary"
+                  isLoading={isSubmitting}
+                  disabled={isSubmitting}
+                >
+                  Complete Registration
+                </Button>
+              )}
+            </div>
+          </div>
+        }
       >
-        <form onSubmit={handleCreatePatient} noValidate className="space-y-4">
+        {/* Rectangular 4-Step Wizard Bar */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-5">
+          {(
+            [
+              { step: 1, label: 'Demographics & IDs' },
+              { step: 2, label: 'Address & Insurance' },
+              { step: 3, label: 'Emergency Contact' },
+              { step: 4, label: 'Allergies & Consent' },
+            ] as const
+          ).map((item) => {
+            const active = regStep === item.step;
+            const done = regStep > item.step && isStepComplete(item.step);
+            return (
+              <button
+                key={item.step}
+                type="button"
+                onClick={() => setRegStep(item.step)}
+                className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border text-left transition-colors ${
+                  active
+                    ? 'border-brand bg-brand/10 text-text'
+                    : done
+                    ? 'border-border bg-surface-subtle text-text hover:border-brand/50'
+                    : 'border-border bg-surface text-text-muted hover:text-text'
+                }`}
+              >
+                <span
+                  className={`w-5 h-5 rounded-md text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                    active
+                      ? 'bg-brand text-surface'
+                      : done
+                      ? 'bg-stable-bg text-stable-text border border-stable-border'
+                      : 'bg-surface-subtle text-text-muted border border-border'
+                  }`}
+                >
+                  {done ? <Check className="w-3 h-3" /> : item.step}
+                </span>
+                <span className="text-xs font-semibold truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <form id="register-patient-form" onSubmit={handleCreatePatient} noValidate className="space-y-4">
           {formError && (
             <div className="p-3 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs">
               {formError}
@@ -764,7 +902,9 @@ export default function PatientsDirectoryPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {regStep === 1 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Input
                 data-field="firstName"
@@ -903,7 +1043,7 @@ export default function PatientsDirectoryPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <Input
                 data-field="mrn"
@@ -949,11 +1089,14 @@ export default function PatientsDirectoryPage() {
               <FieldError msg={showErr('alternatePhone')} />
             </div>
           </div>
+            </div>
+          )}
 
-          <div className="space-y-3 pt-2 border-t border-border">
-            <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
-              Address *
-            </h4>
+          {regStep === 2 && (
+            <div className="space-y-3">
+              <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
+                Address &amp; Insurance
+              </h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
                 <Input
@@ -1013,11 +1156,14 @@ export default function PatientsDirectoryPage() {
               </div>
             </div>
           </div>
+          )}
 
-          <div className="space-y-3 pt-2 border-t border-border">
-            <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
-              Emergency Contact *
-            </h4>
+          {regStep === 3 && (
+            <div className="space-y-4">
+              <div className="space-y-3">
+                <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
+                  Emergency Contact *
+                </h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <Input
@@ -1110,11 +1256,15 @@ export default function PatientsDirectoryPage() {
               </div>
             </div>
           )}
+            </div>
+          )}
 
-          <div className="space-y-2 pt-2 border-t border-border">
-            <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
-              Known Allergies Screening *
-            </h4>
+          {regStep === 4 && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
+                  Known Allergies Screening *
+                </h4>
             <div className="flex items-center gap-6 text-sm">
               <label className="flex items-center gap-2">
                 <input
@@ -1200,25 +1350,8 @@ export default function PatientsDirectoryPage() {
               <span className="text-text">Feedback requests by SMS / WhatsApp after the visit</span>
             </label>
           </div>
-
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-border">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsRegisterOpen(false)}
-              disabled={isSubmitting}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              isLoading={isSubmitting}
-              disabled={isSubmitting || !isFormValid}
-            >
-              Complete Registration
-            </Button>
-          </div>
+            </div>
+          )}
         </form>
       </Dialog>
 

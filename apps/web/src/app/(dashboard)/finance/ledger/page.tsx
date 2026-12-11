@@ -794,18 +794,6 @@ export default function GeneralLedgerPage() {
             <h2 className="text-lg font-bold text-text">Add Chart of Account</h2>
             <form onSubmit={handleCreateAccount} className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-text">Account Code</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. 5210"
-                  value={accountForm.accountCode}
-                  onChange={(e) => setAccountForm({ ...accountForm, accountCode: e.target.value })}
-                  className="w-full px-3 py-1.5 text-sm border rounded-lg font-mono focus:ring-2 focus:ring-ring"
-                />
-              </div>
-
-              <div>
                 <label className="text-xs font-semibold text-text">Account Name</label>
                 <input
                   type="text"

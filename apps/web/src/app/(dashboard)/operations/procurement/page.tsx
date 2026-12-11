@@ -196,7 +196,7 @@ export default function ProcurementDashboard() {
 
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supplierForm.name || !supplierForm.code) return alert('Name and Code are required');
+    if (!supplierForm.name) return alert('Supplier name is required');
     try {
       await procurementApi.createSupplier(supplierForm);
       setShowSupplierModal(false);
@@ -963,19 +963,6 @@ export default function ProcurementDashboard() {
                   placeholder="Apex Pharmaceuticals Ltd."
                   value={supplierForm.name}
                   onChange={(e) => setSupplierForm({ ...supplierForm, name: e.target.value })}
-                  className="w-full border border-border rounded-lg p-2 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
-                  Vendor Code
-                </label>
-                <input
-                  type="text"
-                  placeholder="SUP-APEX-01"
-                  value={supplierForm.code}
-                  onChange={(e) => setSupplierForm({ ...supplierForm, code: e.target.value })}
                   className="w-full border border-border rounded-lg p-2 text-sm"
                   required
                 />

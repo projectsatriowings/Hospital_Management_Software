@@ -4,6 +4,13 @@ import { app } from './apps/api/src/index';
 import { prisma } from './packages/database/src/index';
 import { authService } from './apps/api/src/services/authService';
 
+// Next date (from tomorrow on) that falls on the given weekday, as YYYY-MM-DD (UTC).
+function nextWeekday(dow: number): string {
+  const d = new Date(Date.now() + 86400000);
+  while (d.getUTCDay() !== dow) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
 describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', () => {
   let token: string;
   let tenantId: string;
@@ -15,6 +22,15 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   let appointmentId: string;
   let queueItemId: string;
   let queueToken: string;
+
+  // Slots as the booking screen sees them (in the hospital's own time zone)
+  const slotsFor = async (date: string) => {
+    const r = await request(app)
+      .get('/api/v1/scheduling/slots')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ doctorId, date });
+    return r.body.data as Array<{ startTime: string; endTime: string; status: string; isAvailable: boolean }>;
+  };
 
   beforeAll(async () => {
     // 1. Setup Tenant
@@ -142,7 +158,7 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   });
 
   it('2. Slot Generator: produces bookable consultation slots with capacity status', async () => {
-    const targetDate = '2026-10-12'; // A Monday
+    const targetDate = nextWeekday(1); // the next Monday (a past date has no bookable slots)
     const res = await request(app)
       .get('/api/v1/scheduling/slots')
       .set('Authorization', `Bearer ${token}`)
@@ -160,7 +176,8 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   });
 
   it('3. Book Appointment: books patient into a scheduled OPD visit', async () => {
-    const aptDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const aptDate = nextWeekday(1); // the doctor works Mondays 09:00-12:00
+    const [slot] = await slotsFor(aptDate);
     const res = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${token}`)
@@ -170,8 +187,8 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
         departmentId,
         branchId,
         appointmentDate: aptDate,
-        startTime: `${aptDate}T09:00:00Z`,
-        endTime: `${aptDate}T09:15:00Z`,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
         type: 'NEW',
         reason: 'Initial consultation for persistent migraine',
       });
@@ -185,19 +202,20 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
   });
 
   it('4. Reschedule Appointment: updates appointment timestamp for clinical follow-up', async () => {
-    const newDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const newDate = nextWeekday(1);
+    const target = (await slotsFor(newDate))[4];
     const res = await request(app)
       .post(`/api/v1/scheduling/appointments/${appointmentId}/reschedule`)
       .set('Authorization', `Bearer ${token}`)
       .send({
         newDate,
-        newStartTime: `${newDate}T10:00:00Z`,
-        newEndTime: `${newDate}T10:15:00Z`,
+        newStartTime: target.startTime,
+        newEndTime: target.endTime,
       });
 
     expect(res.status).toBe(200);
     expect(res.body.data.id).toBe(appointmentId);
-    expect(new Date(res.body.data.startTime).toISOString()).toBe(`${newDate}T10:00:00.000Z`);
+    expect(new Date(res.body.data.startTime).toISOString()).toBe(target.startTime);
   });
 
   it('5. OPD Queue Check-In: checks patient in on arrival and generates queue token', async () => {
@@ -259,5 +277,202 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
     expect(res.body.data.displayBoard).toHaveProperty('nextTokens');
     expect(res.body.data.displayBoard).toHaveProperty('recentlyCompleted');
     expect(res.body.data.displayBoard.recentlyCompleted).toContain(queueToken);
+  });
+
+  it('8. Double-Booking Prevention: rejects booking or rescheduling a second patient into the same doctor slot', async () => {
+    // A Tuesday session created without an overbooking limit: one patient per slot
+    const tuesday = await request(app)
+      .post('/api/v1/scheduling/schedules')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ doctorId, dayOfWeek: 2, startTime: '09:00', endTime: '12:00', slotDurationMinutes: 15 });
+    expect(tuesday.status).toBe(201);
+    expect(tuesday.body.data.overbookingLimit).toBe(0);
+
+    const aptDate = nextWeekday(2);
+    const tueSlots = await slotsFor(aptDate);
+    const taken = tueSlots[8];
+    const free = tueSlots[10];
+    const secondPatient = await prisma.patient.create({
+      data: {
+        tenantId,
+        hospitalId,
+        mrn: `MRN-DBL-${Date.now()}`,
+        firstName: 'Second',
+        lastName: 'Patient',
+        dateOfBirth: new Date('1992-05-15'),
+        gender: 'FEMALE',
+        mobile: '9876501111',
+      },
+    });
+
+    // Book patient 1 at 11:00-11:15
+    const firstBook = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+        appointmentDate: aptDate,
+        startTime: taken.startTime,
+        endTime: taken.endTime,
+        type: 'NEW',
+      });
+    expect(firstBook.status).toBe(201);
+
+    // Booking patient 2 into the same doctor's 11:00-11:15 slot MUST fail with 409
+    const conflictBook = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId: secondPatient.id,
+        doctorId,
+        departmentId,
+        branchId,
+        appointmentDate: aptDate,
+        startTime: taken.startTime,
+        endTime: taken.endTime,
+        type: 'NEW',
+      });
+    expect(conflictBook.status).toBe(409);
+
+    // Book patient 2 at 11:30-11:45 (free slot -> succeeds)
+    const freeBook = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId: secondPatient.id,
+        doctorId,
+        departmentId,
+        branchId,
+        appointmentDate: aptDate,
+        startTime: free.startTime,
+        endTime: free.endTime,
+        type: 'NEW',
+      });
+    expect(freeBook.status).toBe(201);
+
+    // Rescheduling patient 2 into patient 1's 11:00-11:15 slot MUST fail with 409
+    const conflictResched = await request(app)
+      .put(`/api/v1/scheduling/appointments/${freeBook.body.data.id}/reschedule`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        newDate: aptDate,
+        newStartTime: taken.startTime,
+        newEndTime: taken.endTime,
+      });
+    expect(conflictResched.status).toBe(409);
+  });
+  it('9. Receptionist checklist: off days, outside hours, past times, taken slots and cancellations', async () => {
+    const tuesday = nextWeekday(2);
+    const sunday = nextWeekday(0);
+    const tueSlots = await slotsFor(tuesday);
+    const target = tueSlots[2];
+    const lastEnd = new Date(tueSlots[tueSlots.length - 1].endTime).getTime();
+    const book = (body: Record<string, unknown>) =>
+      request(app)
+        .post('/api/v1/scheduling/appointments')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ patientId, doctorId, departmentId, branchId, type: 'NEW', ...body });
+
+    // Sunday: the doctor has no session, so no slots and no booking
+    const sundaySlots = await request(app)
+      .get('/api/v1/scheduling/slots')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ doctorId, date: sunday });
+    expect(sundaySlots.status).toBe(200);
+    expect(sundaySlots.body.data).toEqual([]);
+    const sundayBook = await book({
+      appointmentDate: sunday,
+      startTime: `${sunday}T05:00:00Z`,
+      endTime: `${sunday}T05:15:00Z`,
+    });
+    expect(sundayBook.status).toBe(400);
+    expect(sundayBook.body.error?.message || sundayBook.body.message).toMatch(/not available/i);
+
+    // Outside the 09:00-12:00 session on a working day
+    const late = await book({
+      appointmentDate: tuesday,
+      startTime: new Date(lastEnd + 3 * 3600000).toISOString(),
+      endTime: new Date(lastEnd + 3 * 3600000 + 15 * 60000).toISOString(),
+    });
+    expect(late.status).toBe(400);
+
+    // A past time
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const past = await book({
+      appointmentDate: yesterday,
+      startTime: `${yesterday}T10:00:00Z`,
+      endTime: `${yesterday}T10:15:00Z`,
+    });
+    expect(past.status).toBe(400);
+
+    // Slots: only 15-minute slots inside 09:00-12:00, and a taken one is not offered
+    const booked = await book({
+      appointmentDate: tuesday,
+      startTime: target.startTime,
+      endTime: target.endTime,
+    });
+    expect(booked.status).toBe(201);
+    const slots = await request(app)
+      .get('/api/v1/scheduling/slots')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ doctorId, date: tuesday });
+    expect(slots.body.data).toHaveLength(12);
+    for (const sl of slots.body.data) {
+      expect(new Date(sl.endTime).getTime() - new Date(sl.startTime).getTime()).toBe(15 * 60000);
+    }
+    expect(
+      new Date(slots.body.data[11].endTime).getTime() - new Date(slots.body.data[0].startTime).getTime()
+    ).toBe(3 * 3600000); // 09:00-12:00 local
+    const taken = slots.body.data.find((s: any) => s.startTime === target.startTime);
+    expect(taken.status).toBe('BOOKED');
+    expect(taken.isAvailable).toBe(false);
+
+    // Cancelling frees the slot for another booking
+    const cancel = await request(app)
+      .put(`/api/v1/scheduling/appointments/${booked.body.data.id}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ reason: 'Patient unwell' });
+    expect(cancel.status).toBe(200);
+    const rebook = await book({
+      appointmentDate: tuesday,
+      startTime: target.startTime,
+      endTime: target.endTime,
+    });
+    expect(rebook.status).toBe(201);
+  });
+
+  it('10. Walk-in: can be booked for now and checked in to the queue', async () => {
+    const now = new Date();
+    const end = new Date(now.getTime() + 15 * 60000);
+    const walkIn = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+        type: 'WALK_IN',
+        appointmentDate: now.toISOString().slice(0, 10),
+        startTime: now.toISOString(),
+        endTime: end.toISOString(),
+      });
+    expect(walkIn.status).toBe(201);
+    expect(walkIn.body.data.type).toBe('WALK_IN');
+
+    const checkIn = await request(app)
+      .post(`/api/v1/scheduling/appointments/${walkIn.body.data.id}/check-in`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(checkIn.status).toBe(200);
+    expect(checkIn.body.data.status).toBe('WAITING');
+
+    const queue = await request(app)
+      .get('/api/v1/scheduling/queue')
+      .set('Authorization', `Bearer ${token}`);
+    expect(queue.status).toBe(200);
+    expect(JSON.stringify(queue.body.data)).toContain(checkIn.body.data.queueNumber);
   });
 });

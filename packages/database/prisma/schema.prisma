@@ -877,7 +877,7 @@ model DoctorSchedule {
   startTime      String // "09:00"
   endTime        String // "17:00"
   slotDuration   Int      @default(15) // minutes
-  maxOverbooking Int      @default(2)
+  maxOverbooking Int      @default(0) // extra patients allowed in one slot; 0 = no double booking
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

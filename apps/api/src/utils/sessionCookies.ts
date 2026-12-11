@@ -47,6 +47,8 @@ export function getTrustedOrigins(): Set<string> {
   if (!isProduction()) {
     allowed.add('http://localhost:3000');
     allowed.add('http://127.0.0.1:3000');
+    allowed.add('http://localhost:3001');
+    allowed.add('http://127.0.0.1:3001');
     allowed.add('http://localhost:5024');
     allowed.add('http://127.0.0.1:5024');
   }

@@ -2,13 +2,19 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireAnyPermission, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
 import { roundMoney, calculateLineTotal, computeBillTotals } from '../utils/money';
+import {
+  DISCOUNT_APPROVAL_THRESHOLD_PERCENT,
+  applyBillDiscount,
+  measureBillDiscount,
+  requestDiscountApproval,
+} from '../utils/billDiscount';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import {
@@ -2016,33 +2022,25 @@ router.post('/bills/:id/items/:itemId/reverse', requirePermission('billing.bills
 });
 
 // POST /api/v1/billing/bills/:id/apply-discount (Controlled Discount with Limit & Approval)
-router.post('/bills/:id/apply-discount', requirePermission('billing.bills.edit'), async (req, res, next) => {
+// Up to 25% the billing counter applies it directly. Above that only a supervisor (approvals.decide)
+// can apply it; for anyone else the request goes to the Approvals inbox and is applied on approval.
+router.post(
+  '/bills/:id/apply-discount',
+  requireAnyPermission(['billing.bills.edit', 'approvals.decide']),
+  async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = ApplyDiscountSchema.parse(req.body);
 
-    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+    const result: any = await req.prismaTenant.$transaction(async (tx: any) => {
       const bill = await tx.bill.findFirst({
         where: { tenantId, id: req.params.id },
       });
       if (!bill) throw AppError.notFound('Bill invoice not found');
-      if (bill.status === 'CANCELLED') {
-        throw AppError.badRequest('Cannot apply discount to a cancelled bill', 'BILL_CANCELLED');
-      }
 
-      const baseAmount = roundMoney(bill.subTotal || bill.grossTotal || 0);
-      if (baseAmount <= 0) {
-        throw AppError.badRequest('Bill has no billable subtotal for discount');
-      }
-
-      const discountAmount =
-        body.discountType === 'PERCENTAGE'
-          ? roundMoney((baseAmount * Math.min(100, body.value)) / 100)
-          : roundMoney(body.value);
-
-      const discountPercent = baseAmount > 0 ? (discountAmount / baseAmount) * 100 : 0;
-      if (discountPercent > 25) {
+      const measured = measureBillDiscount(bill, body);
+      if (measured.totalDiscountPercent > DISCOUNT_APPROVAL_THRESHOLD_PERCENT + 0.0001) {
         const userPerms = req.user?.permissions || [];
         const userRoles = req.user?.roles || [];
         const canApproveDiscount =
@@ -2053,10 +2051,7 @@ router.post('/bills/:id/apply-discount', requirePermission('billing.bills.edit')
           userRoles.includes('System Administrator') ||
           userRoles.includes('Super Admin');
         if (!canApproveDiscount) {
-          throw AppError.forbidden(
-            'Discounts exceeding 25% require authenticated supervisor approval (approvals.decide)',
-            'DISCOUNT_APPROVAL_REQUIRED'
-          );
+          return { needsApproval: { bill, measured } };
         }
         if (bill.createdById && bill.createdById === userId) {
           throw AppError.forbidden(
@@ -2066,61 +2061,30 @@ router.post('/bills/:id/apply-discount', requirePermission('billing.bills.edit')
         }
       }
 
-      const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + discountAmount);
-      const newGrossTotal = Math.max(0, roundMoney((bill.subTotal || 0) - newTotalDiscount + (bill.totalTax || 0)));
-      const paidAmount = roundMoney(bill.paidAmount || 0);
-
-      if (newGrossTotal < paidAmount - 0.01) {
-        throw AppError.badRequest(
-          `Discount would reduce gross total (${newGrossTotal.toFixed(2)}) below paid amount (${paidAmount.toFixed(2)})`,
-          'DISCOUNT_EXCEEDS_BALANCE'
-        );
-      }
-
-      const outstandingAmount = Math.max(0, roundMoney(newGrossTotal - paidAmount));
-      const patientPayable = Math.max(0, roundMoney(newGrossTotal - paidAmount - (bill.payerExpected || 0)));
-      const nextStatus = outstandingAmount === 0 && paidAmount > 0 ? 'PAID' : bill.status;
-
-      const updatedBill = await tx.bill.update({
-        where: { id: bill.id },
-        data: {
-          totalDiscount: newTotalDiscount,
-          grossTotal: newGrossTotal,
-          outstandingAmount,
-          patientPayable,
-          status: nextStatus,
-        },
-        include: { items: true, payments: true },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          tenantId,
-          userId,
-          action: 'BILL_DISCOUNT_APPLIED',
-          entity: 'Bill',
-          entityId: bill.id,
-          after: {
-            discountType: body.discountType,
-            value: body.value,
-            discountAmount,
-            category: body.category,
-            reason: body.reason,
-            approvedBy: body.approvedBy || null,
-            resultingGrossTotal: newGrossTotal,
-            resultingOutstanding: outstandingAmount,
-          },
-        },
-      });
-
-      return updatedBill;
+      return { bill: await applyBillDiscount(tx, bill, body, { tenantId, userId }) };
     });
 
-    res.json({ success: true, message: 'Discount applied successfully', data: withOutstanding(updated) });
+    if (result.needsApproval) {
+      const approval = await requestDiscountApproval(
+        prisma,
+        result.needsApproval.bill,
+        body,
+        { tenantId, userId, hospitalId: req.hospitalId },
+        result.needsApproval.measured
+      );
+      throw AppError.forbidden(
+        `Discounts above ${DISCOUNT_APPROVAL_THRESHOLD_PERCENT}% need a Hospital Admin's approval. ` +
+          `Request ${approval.id} has been sent to the Approvals inbox; the discount is applied once it is approved.`,
+        'DISCOUNT_APPROVAL_REQUIRED'
+      );
+    }
+
+    res.json({ success: true, message: 'Discount applied successfully', data: withOutstanding(result.bill) });
   } catch (error) {
     next(error);
   }
-});
+  }
+);
 
 // POST /api/v1/billing/bills/:id/credit-notes (Issue Controlled Credit Note on Finalized Invoice)
 router.post('/bills/:id/credit-notes', requirePermission('billing.bills.edit'), async (req, res, next) => {

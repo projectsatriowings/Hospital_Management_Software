@@ -160,7 +160,7 @@ export default function PlatformHospitalsPage() {
       const tid = licenseModal.tenantId;
       await platformAdminApi.updateCustomerLicense(tid, {
         expiresAt: licenseForm.expiresAt,
-        gracePeriodDays: Number(licenseForm.gracePeriodDays) || 14,
+        gracePeriodDays: licenseForm.gracePeriodDays.trim() !== '' ? Number(licenseForm.gracePeriodDays) : 14,
         maxUsers: licenseForm.maxUsers.trim() !== '' ? Number(licenseForm.maxUsers) : 100,
         maxBeds: licenseForm.maxBeds.trim() !== '' ? Number(licenseForm.maxBeds) : 0,
         maxHospitals: licenseForm.maxHospitals.trim() !== '' ? Number(licenseForm.maxHospitals) : 1,

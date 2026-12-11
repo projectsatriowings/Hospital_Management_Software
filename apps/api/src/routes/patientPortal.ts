@@ -9,6 +9,8 @@ import { AppError } from '../utils/errors';
 import { entitlementService } from '../services/entitlementService';
 import { authenticateToken, requirePermission } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
+import { getCookieValue } from '../utils/sessionCookies';
+import { isPlatformTenantCode } from '../utils/platformTenant';
 
 const router = Router();
 
@@ -20,11 +22,26 @@ const ActivatePortalSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters'),
 });
 
-const LoginPortalSchema = z.object({
-  mrn: z.string().min(2),
-  password: z.string().min(1),
+const RegisterPortalSchema = z.object({
   tenantCode: z.string().min(2, 'Hospital organization code is required'),
+  fullName: z.string().trim().min(2, 'Full name is required'),
+  branchId: z.string().optional(),
+  mobile: z.string().trim().min(6, 'Mobile number is required'),
+  email: z.string().trim().email('Valid email address is required'),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
 });
+
+const LoginPortalSchema = z
+  .object({
+    identifier: z.string().min(2).optional(),
+    mrn: z.string().min(2).optional(),
+    password: z.string().min(1),
+    tenantCode: z.string().min(2, 'Hospital organization code is required'),
+  })
+  .refine((d) => Boolean((d.identifier || d.mrn)?.trim()), {
+    message: 'MRN, email, or mobile number is required',
+    path: ['identifier'],
+  });
 
 const PortalAppointmentSchema = z.object({
   doctorId: z.string().min(1),
@@ -75,6 +92,212 @@ async function authenticatePatient(req: any, _res: any, next: any) {
     next(AppError.unauthorized('Invalid or expired patient portal session'));
   }
 }
+
+// GET /api/v1/patient-portal/public/hospital-info?tenantCode=...
+router.get('/public/hospital-info', async (req, res, next) => {
+  try {
+    const requestedCode = String(req.query.tenantCode || '').trim();
+    let tenant: any = null;
+
+    if (requestedCode.length >= 2) {
+      tenant = await prisma.tenant.findFirst({
+        where: { code: { equals: requestedCode, mode: 'insensitive' } },
+      });
+    } else {
+      // Try resolving from current staff session cookie if present (non-platform tenant)
+      const accessCookie = getCookieValue(req.headers.cookie, 'hms_access_token');
+      if (accessCookie) {
+        try {
+          const payload = authService.verifyAccessToken(accessCookie);
+          if (payload?.tenantId) {
+            const cookieTenant = await prisma.tenant.findUnique({ where: { id: payload.tenantId } });
+            if (cookieTenant && cookieTenant.isActive && cookieTenant.status === 'ACTIVE' && !isPlatformTenantCode(cookieTenant.code)) {
+              tenant = cookieTenant;
+            }
+          }
+        } catch {
+          // Ignore invalid/expired cookie on public endpoint
+        }
+      }
+
+      if (!tenant) {
+        return res.json({ success: true, data: null });
+      }
+    }
+
+    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+      throw AppError.notFound('Hospital not found or inactive');
+    }
+
+    const hospital = await prisma.hospital.findFirst({
+      where: { tenantId: tenant.id, isActive: true },
+    });
+    const branches = hospital
+      ? await prisma.branch.findMany({
+          where: { hospitalId: hospital.id, isActive: true },
+          select: { id: true, name: true, code: true },
+          orderBy: { name: 'asc' },
+        })
+      : [];
+
+    res.json({
+      success: true,
+      data: {
+        tenantCode: tenant.code,
+        hospitalName: hospital?.name || tenant.name,
+        branches,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/patient-portal/auth/register (Self-Service Registration)
+router.post('/auth/register', authRateLimiter, async (req, res, next) => {
+  try {
+    const body = RegisterPortalSchema.parse(req.body);
+    const tenant = await prisma.tenant.findFirst({
+      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
+    });
+    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+      throw AppError.notFound('Organization not found or inactive');
+    }
+
+    const hospital = await prisma.hospital.findFirst({
+      where: { tenantId: tenant.id, isActive: true },
+    });
+    if (!hospital) {
+      throw AppError.notFound('Active hospital not found for this organization');
+    }
+
+    const branches = await prisma.branch.findMany({
+      where: { hospitalId: hospital.id, isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+
+    let resolvedBranchId: string | undefined = body.branchId?.trim() || undefined;
+    if (branches.length > 1) {
+      if (!resolvedBranchId || !branches.some((b) => b.id === resolvedBranchId)) {
+        throw AppError.badRequest('Please select a valid hospital branch');
+      }
+    } else if (branches.length === 1) {
+      resolvedBranchId = branches[0].id;
+    }
+
+    const emailLower = body.email.trim().toLowerCase();
+    const cleanMobile = body.mobile.replace(/\D/g, '').slice(-10);
+
+    // Check if patient already exists in this hospital by email or mobile
+    const existingPatient = await prisma.patient.findFirst({
+      where: {
+        tenantId: tenant.id,
+        hospitalId: hospital.id,
+        OR: [
+          { email: { equals: emailLower, mode: 'insensitive' } },
+          ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
+        ],
+      },
+    });
+
+    if (existingPatient) {
+      const existingAcct = await prisma.systemSetting.findFirst({
+        where: { tenantId: tenant.id, key: `portal_acct_${existingPatient.id}` },
+      });
+      if (existingAcct) {
+        throw AppError.conflict(
+          'An account with this mobile number or email already exists. Please sign in.',
+          'ALREADY_REGISTERED'
+        );
+      }
+    }
+
+    const nameParts = body.fullName.trim().split(/\s+/);
+    const firstName = nameParts[0];
+    const lastName = nameParts.slice(1).join(' ');
+
+    const patient = existingPatient
+      ? await prisma.patient.update({
+          where: { id: existingPatient.id },
+          data: {
+            email: existingPatient.email || emailLower,
+          },
+        })
+      : await prisma.patient.create({
+          data: {
+            tenantId: tenant.id,
+            hospitalId: hospital.id,
+            mrn: `PT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`,
+            firstName,
+            lastName,
+            mobile: body.mobile.trim(),
+            email: emailLower,
+            dateOfBirth: new Date('1990-01-01'),
+            isApproximateDob: true,
+            gender: 'UNKNOWN',
+            registrationSource: 'PATIENT_PORTAL',
+            status: 'ACTIVE',
+          },
+        });
+
+    const passwordHash = await authService.hashPassword(body.password);
+    const account = {
+      patientId: patient.id,
+      tenantId: patient.tenantId,
+      hospitalId: patient.hospitalId,
+      branchId: resolvedBranchId || null,
+      mrn: patient.mrn,
+      email: emailLower,
+      mobile: body.mobile.trim(),
+      passwordHash,
+      activatedAt: new Date().toISOString(),
+    };
+
+    await prisma.systemSetting.create({
+      data: {
+        tenantId: patient.tenantId,
+        key: `portal_acct_${patient.id}`,
+        value: JSON.stringify(account),
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        tenantId: patient.tenantId,
+        action: 'PATIENT_PORTAL_REGISTERED',
+        entity: 'Patient',
+        entityId: patient.id,
+        after: { mrn: patient.mrn, email: emailLower, branchId: resolvedBranchId || null },
+      },
+    });
+
+    const token = signPatientToken({
+      type: 'PATIENT_PORTAL',
+      patientId: patient.id,
+      tenantId: patient.tenantId,
+      hospitalId: patient.hospitalId,
+      mrn: patient.mrn,
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        token,
+        patient: {
+          id: patient.id,
+          mrn: patient.mrn,
+          firstName: patient.firstName,
+          lastName: patient.lastName,
+          email: patient.email,
+          branchId: resolvedBranchId || null,
+        },
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // POST /api/v1/patient-portal/auth/activate (Identity-Verified Account Linking)
 router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
@@ -180,21 +403,32 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
 router.post('/auth/login', authRateLimiter, async (req, res, next) => {
   try {
     const body = LoginPortalSchema.parse(req.body);
-    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${body.mrn.toLowerCase()}`;
+    const loginId = (body.identifier || body.mrn || '').trim();
+    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${loginId.toLowerCase()}`;
     authService.checkAccountLockout(lockKey);
 
-    const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
+    const tenant = await prisma.tenant.findFirst({
+      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
+    });
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       authService.recordFailedLogin(lockKey);
       throw AppError.unauthorized('Invalid credentials');
     }
 
+    const cleanMobile = loginId.replace(/\D/g, '').slice(-10);
     const patient = await prisma.patient.findFirst({
-      where: { mrn: body.mrn, tenantId: tenant.id },
+      where: {
+        tenantId: tenant.id,
+        OR: [
+          { mrn: loginId },
+          { email: { equals: loginId, mode: 'insensitive' } },
+          ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
+        ],
+      },
     });
     if (!patient) {
       authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid MRN or password');
+      throw AppError.unauthorized('Invalid credentials');
     }
 
     const acctSetting = await prisma.systemSetting.findFirst({
@@ -293,10 +527,39 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
     const hasRad = enabledModules.includes('radiology');
     const hasBilling = enabledModules.includes('billing');
 
-    const [patient, appointments, verifiedLabs, verifiedRadiology, bills, consents] = await Promise.all([
+    const hasOpd = enabledModules.includes('opd');
+
+    const [
+      patient,
+      appointments,
+      verifiedLabs,
+      verifiedRadiology,
+      bills,
+      consents,
+      allergies,
+      encounters,
+      prescriptions,
+    ] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
-        select: { id: true, mrn: true, firstName: true, lastName: true, bloodGroup: true, mobile: true, email: true },
+        select: {
+          id: true,
+          mrn: true,
+          firstName: true,
+          lastName: true,
+          dateOfBirth: true,
+          gender: true,
+          bloodGroup: true,
+          mobile: true,
+          email: true,
+          address: true,
+          city: true,
+          state: true,
+          postalCode: true,
+          emergencyContacts: {
+            select: { id: true, name: true, relationship: true, phone: true },
+          },
+        },
       }),
       hasScheduling
         ? prisma.appointment.findMany({
@@ -304,9 +567,10 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             include: {
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
               department: { select: { name: true } },
+              branch: { select: { name: true } },
             },
             orderBy: { appointmentDate: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasLab
@@ -314,7 +578,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
             include: { results: true, orderItem: { select: { testName: true } } },
             orderBy: { updatedAt: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasRad
@@ -322,7 +586,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
             include: { report: true, orderItem: { select: { testName: true } } },
             orderBy: { updatedAt: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       hasBilling
@@ -330,13 +594,70 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: { not: 'CANCELLED' } },
             select: { id: true, billNumber: true, billDate: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
             orderBy: { billDate: 'desc' },
-            take: 10,
+            take: 15,
           })
         : Promise.resolve([]),
       prisma.patientConsent.findMany({
         where: { tenantId: session.tenantId, patientId: targetPatientId },
         orderBy: { grantedAt: 'desc' },
       }),
+      prisma.patientAllergy.findMany({
+        where: { patientId: targetPatientId },
+        select: { id: true, allergen: true, reaction: true, severity: true, recordedAt: true },
+        orderBy: { recordedAt: 'desc' },
+      }),
+      hasOpd
+        ? prisma.encounter.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              department: { select: { name: true } },
+              diagnoses: { select: { id: true, diagnosisCode: true, description: true, type: true } },
+              vitals: {
+                orderBy: { recordedAt: 'desc' },
+                take: 1,
+                select: {
+                  bpSystolic: true,
+                  bpDiastolic: true,
+                  pulse: true,
+                  temperature: true,
+                  spo2: true,
+                  recordedAt: true,
+                },
+              },
+              clinicalHistory: {
+                select: {
+                  id: true,
+                  chiefComplaint: true,
+                  pastMedical: true,
+                  familyHistory: true,
+                },
+              },
+            },
+            orderBy: { startTime: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      hasOpd
+        ? prisma.prescription.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              items: {
+                select: {
+                  id: true,
+                  medicationName: true,
+                  dosage: true,
+                  frequency: true,
+                  duration: true,
+                  instructions: true,
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
     ]);
 
     await prisma.auditLog.create({
@@ -351,7 +672,61 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
 
     res.json({
       success: true,
-      data: { patient, appointments, verifiedLabs, verifiedRadiology, bills, consents },
+      data: {
+        patient,
+        appointments,
+        verifiedLabs,
+        verifiedRadiology,
+        bills,
+        consents,
+        allergies,
+        encounters,
+        prescriptions,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/booking-options (Branches, Departments & Doctors for Self-Service Booking)
+router.get('/me/booking-options', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const [branches, departments, doctors] = await Promise.all([
+      prisma.branch.findMany({
+        where: { hospitalId: session.hospitalId, isActive: true },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.department.findMany({
+        where: { branch: { hospitalId: session.hospitalId }, isActive: true },
+        select: { id: true, name: true, branchId: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.doctor.findMany({
+        where: { branch: { hospitalId: session.hospitalId }, isActive: true },
+        include: {
+          user: { select: { firstName: true, lastName: true } },
+          department: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        branches,
+        departments,
+        doctors: doctors.map((d) => ({
+          id: d.id,
+          name: `Dr. ${d.user.firstName} ${d.user.lastName}`,
+          specialization: d.specialization,
+          branchId: d.branchId,
+          departmentId: d.departmentId,
+          departmentName: d.department?.name || null,
+        })),
+      },
     });
   } catch (error) {
     next(error);
@@ -375,10 +750,16 @@ router.post('/me/appointments', authenticatePatient, async (req: any, res, next)
       throw AppError.badRequest('Appointment slot must be in the future with valid start/end times');
     }
 
-    const doctor = await prisma.doctor.findFirst({
-      where: { id: body.doctorId, branch: { hospital: { tenantId: session.tenantId } } },
+    const branch = await prisma.branch.findFirst({
+      where: { id: body.branchId, hospitalId: session.hospitalId, isActive: true },
+      select: { id: true },
     });
-    if (!doctor) throw AppError.notFound('Doctor not found');
+    if (!branch) throw AppError.notFound('Branch not found for your hospital');
+
+    const doctor = await prisma.doctor.findFirst({
+      where: { id: body.doctorId, branch: { hospitalId: session.hospitalId }, isActive: true },
+    });
+    if (!doctor) throw AppError.notFound('Doctor not found for your hospital');
 
     const conflict = await prisma.appointment.findFirst({
       where: {

@@ -69,7 +69,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -143,7 +143,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
-      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update'] },
+      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
     ],
   },
@@ -169,7 +169,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
   {
     title: 'Pharmacy & Supplies',
     items: [
-      { id: 'pharmacy', label: 'Pharmacy', route: '/pharmacy', icon: 'Pill', moduleId: 'pharmacy', permissions: ['pharmacy.dispense', 'pharmacy.pos'] },
+      { id: 'pharmacy', label: 'Pharmacy', route: '/pharmacy', icon: 'Pill', moduleId: 'pharmacy', permissions: ['pharmacy.dispense', 'pharmacy.pos', 'pharmacy.read'] },
       { id: 'inventory', label: 'Stock & Stores', route: '/inventory', icon: 'Package', moduleId: 'inventory', permissions: ['inventory.view', 'inventory.adjust'] },
       { id: 'cssd', label: 'Sterilization (CSSD)', route: '/operations/cssd', icon: 'Sparkles', moduleId: 'cssd', permissions: ['cssd.cycles.read', 'cssd.cycles.create'] },
       { id: 'dietary', label: 'Diet & Kitchen', route: '/operations/dietary', icon: 'UtensilsCrossed', moduleId: 'dietary', permissions: ['dietary.orders.read', 'dietary.orders.create'] },
@@ -306,6 +306,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isHospitalMenuOpen, setIsHospitalMenuOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+
+  // Customer License Status Banner
+  const [licenseStatus, setLicenseStatus] = useState<any>(null);
+  const [dismissExpiringBanner, setDismissExpiringBanner] = useState(false);
 
   // Live Badges State from API
   const [badges, setBadges] = useState<{
@@ -448,6 +452,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           setIsPlatformTenant(capRes.data.isPlatformTenant);
         }
 
+        const isPlatUser =
+          capRes?.data?.isPlatformTenant === true || meRes?.data?.isPlatformTenant === true;
+        if (!isPlatUser) {
+          const licRes = await licensingApi.getStatus().catch(() => null);
+          if (licRes?.data) {
+            setLicenseStatus(licRes.data);
+          }
+        }
+
         if (branchesRes?.data && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
           setAllowedBranches(branchesRes.data);
           // If no saved branch or saved branch not in allowed, default to user's assigned branch or first branch
@@ -546,6 +559,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       };
     }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
   }, [enabledModules, userPermissions, currentUser, isPlatformTenant]);
+
+  // Platform super admins work in the platform portal only: never show them a hospital's
+  // patient, billing or clinical screens (the API refuses those calls too).
+  useEffect(() => {
+    if (sessionReady && isPlatformTenant) router.replace('/platform');
+  }, [sessionReady, isPlatformTenant, router]);
 
   // Route Access Guard for direct URL navigation
   const routeBlockReason = useMemo<'platform' | 'module' | 'permission' | null>(() => {
@@ -1596,6 +1615,60 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Dynamic Page Content with Fast Page Entrance Transition (<200ms) */}
         <main className="flex-1 min-w-0 p-3 sm:p-4 lg:p-6">
+          {licenseStatus && !isPlatformTenant && (
+            <>
+              {(licenseStatus.revoked ||
+                (licenseStatus.isReadOnly && licenseStatus.error !== 'NO_LICENSE_INSTALLED')) && (
+                <div className="mb-4 p-3 rounded-xl bg-critical-bg border border-critical-border text-xs text-critical-text flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold">
+                      {licenseStatus.revoked ? 'License Revoked — Read-Only Mode: ' : 'License Expired — Read-Only Mode: '}
+                    </span>
+                    {licenseStatus.revokedReason
+                      ? `${licenseStatus.revokedReason}. `
+                      : 'Your organization license is inactive. '}
+                    Existing patient records remain readable, but write operations are disabled. Please contact your platform administrator.
+                  </div>
+                </div>
+              )}
+              {!licenseStatus.revoked && licenseStatus.inGracePeriod && (
+                <div className="mb-4 p-3 rounded-xl bg-warning-bg border border-warning-border text-xs text-warning-text flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-semibold">Clinical Safety Grace Period: </span>
+                    Your organization license has expired. You have{' '}
+                    <span className="font-semibold">{licenseStatus.graceDaysRemaining ?? 0} day(s)</span> remaining before
+                    the system enters read-only mode. Please renew your license.
+                  </div>
+                </div>
+              )}
+              {!licenseStatus.revoked &&
+                !licenseStatus.inGracePeriod &&
+                licenseStatus.isValid &&
+                licenseStatus.expiringSoon &&
+                !dismissExpiringBanner && (
+                  <div className="mb-4 p-3 rounded-xl bg-warning-bg border border-warning-border text-xs text-warning-text flex items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-semibold">License Expiring Soon: </span>
+                        Your organization license expires in{' '}
+                        <span className="font-semibold">{licenseStatus.daysRemaining} day(s)</span>.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setDismissExpiringBanner(true)}
+                      aria-label="Dismiss license expiry notice"
+                      className="p-1 rounded hover:bg-surface/40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+            </>
+          )}
           <motion.div
             key={pathname}
             initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
@@ -1605,7 +1678,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               ease: MOTION_EASINGS.decelerate,
             }}
           >
-            {routeBlockReason ? (
+            {sessionReady && isPlatformTenant ? null : routeBlockReason ? (
               <div className="max-w-lg mx-auto mt-12 bg-surface border border-border rounded-xl p-6 text-center space-y-3 shadow-xs">
                 <ShieldCheck className="w-8 h-8 text-text-muted mx-auto" />
                 <h1 className="text-lg font-bold text-text">

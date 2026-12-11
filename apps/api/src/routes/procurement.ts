@@ -35,7 +35,7 @@ function generateGrnNumber(): string {
 
 const CreateSupplierSchema = z.object({
   name: z.string().min(1, 'Supplier name is required'),
-  code: z.string().min(1, 'Supplier code is required'),
+  code: z.string().optional(),
   contactName: z.string().optional(),
   phone: z.string().optional(),
   email: z.string().email().optional(),
@@ -138,11 +138,16 @@ router.post('/suppliers', requirePermission('procurement.create_po'), async (req
     const tenantId = req.tenantId!;
     const body = CreateSupplierSchema.parse(req.body);
 
+    const supPrefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'SUP';
+    const supplierCode = body.code?.trim()
+      ? body.code.trim().toUpperCase()
+      : `SUP-${supPrefix}-${crypto.randomInt(1000, 10000)}`;
+
     const supplier = await req.prismaTenant.supplier.create({
       data: {
         tenantId,
         name: body.name,
-        code: body.code,
+        code: supplierCode,
         contactName: body.contactName,
         phone: body.phone,
         email: body.email,

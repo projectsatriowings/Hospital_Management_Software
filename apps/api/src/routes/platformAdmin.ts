@@ -41,6 +41,13 @@ router.use(requirePlatformTenant);
 // HELPERS
 // ==========================================
 
+function hasConfiguredPlatformKeys(): boolean {
+  return Boolean(
+    process.env.PLATFORM_LICENSE_PRIVATE_KEY?.trim() &&
+      process.env.PLATFORM_LICENSE_PUBLIC_KEY?.trim()
+  );
+}
+
 function getPlatformSigningKeys(): { privateKey: string; publicKey: string } {
   const envPriv = process.env.PLATFORM_LICENSE_PRIVATE_KEY?.replace(/\\n/g, '\n');
   const envPub = process.env.PLATFORM_LICENSE_PUBLIC_KEY?.replace(/\\n/g, '\n');
@@ -66,12 +73,14 @@ function evaluateTenantLicense(licenseJson?: string | null) {
       inGracePeriod: false,
       isReadOnly: false,
       daysRemaining: null as number | null,
+      graceDaysRemaining: null as number | null,
       expiresAt: null as string | null,
       issuedAt: null as string | null,
       gracePeriodDays: 14,
       limits: null as any,
       modules: [] as string[],
       revoked: false,
+      verificationError: null as string | null,
     };
   }
   try {
@@ -84,6 +93,7 @@ function evaluateTenantLicense(licenseJson?: string | null) {
         inGracePeriod: false,
         isReadOnly: true,
         daysRemaining: 0,
+        graceDaysRemaining: null as number | null,
         expiresAt: parsed.payload?.expiresAt || null,
         issuedAt: parsed.payload?.issuedAt || null,
         gracePeriodDays: parsed.payload?.gracePeriodDays ?? 14,
@@ -91,6 +101,7 @@ function evaluateTenantLicense(licenseJson?: string | null) {
         modules: parsed.payload?.modules || [],
         revoked: true,
         revokedReason: parsed.revokedReason || null,
+        verificationError: null as string | null,
       };
     }
     const v = verifyLicense(parsed);
@@ -109,12 +120,14 @@ function evaluateTenantLicense(licenseJson?: string | null) {
       inGracePeriod: v.inGracePeriod,
       isReadOnly: v.isReadOnly,
       daysRemaining: v.daysRemaining,
+      graceDaysRemaining: v.graceDaysRemaining ?? null,
       expiresAt: parsed.payload?.expiresAt || null,
       issuedAt: parsed.payload?.issuedAt || null,
       gracePeriodDays: parsed.payload?.gracePeriodDays ?? 14,
       limits: parsed.payload?.limits || null,
       modules: parsed.payload?.modules || [],
       revoked: false,
+      verificationError: v.error || null,
       // Legacy-format license: nested limits were not signed. Re-issue it.
       needsReissue: Boolean(v.legacySignature),
     };
@@ -126,12 +139,14 @@ function evaluateTenantLicense(licenseJson?: string | null) {
       inGracePeriod: false,
       isReadOnly: true,
       daysRemaining: 0,
+      graceDaysRemaining: null as number | null,
       expiresAt: null,
       issuedAt: null,
       gracePeriodDays: 14,
       limits: null,
       modules: [],
       revoked: false,
+      verificationError: 'INVALID_JSON',
     };
   }
 }
@@ -1215,11 +1230,16 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
       });
       if (existingLicSetting?.value) {
         try {
-          const parsed = JSON.parse(existingLicSetting.value) as SignedLicense & { revoked?: boolean };
+          const parsed = JSON.parse(existingLicSetting.value) as SignedLicense & {
+            revoked?: boolean;
+            revokedReason?: string;
+          };
           const privSetting = await tx.systemSetting.findFirst({
             where: { tenantId, key: 'license_private_key' },
           });
-          const keys = privSetting?.value
+          const keys = hasConfiguredPlatformKeys()
+            ? getPlatformSigningKeys()
+            : privSetting?.value
             ? { privateKey: privSetting.value, publicKey: parsed.publicKey }
             : getPlatformSigningKeys();
 
@@ -1228,9 +1248,16 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
             modules: Array.from(enabledSet),
           };
           const reSigned = issueLicense(updatedPayload, keys.privateKey, keys.publicKey);
+          const updatedLicObj = parsed.revoked
+            ? {
+                ...reSigned,
+                revoked: true,
+                ...(parsed.revokedReason ? { revokedReason: parsed.revokedReason } : {}),
+              }
+            : reSigned;
           await tx.systemSetting.update({
             where: { id: existingLicSetting.id },
-            data: { value: JSON.stringify({ ...reSigned, revoked: parsed.revoked }) },
+            data: { value: JSON.stringify(updatedLicObj) },
           });
         } catch {
           // If license JSON was corrupt, leave entitlement update intact
@@ -1266,7 +1293,7 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
 });
 
 const UpdateLicenseSchema = z.object({
-  expiresAt: z.string(),
+  expiresAt: z.string().optional(),
   gracePeriodDays: z.coerce.number().int().min(0).max(90).default(14),
   maxUsers: z.coerce.number().int().min(1).max(100000).default(100),
   maxBeds: z.coerce.number().int().min(0).max(50000).default(200),
@@ -1288,49 +1315,98 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
       throw AppError.notFound('Customer tenant not found');
     }
 
-    const expDate = new Date(input.expiresAt);
+    if (!input.revoke && !input.expiresAt) {
+      throw AppError.badRequest('License expiry date is required');
+    }
+
+    const expDate = input.expiresAt ? new Date(input.expiresAt) : new Date();
     if (Number.isNaN(expDate.getTime())) {
       throw AppError.badRequest('Invalid license expiry date');
     }
 
-    const existingPriv = await prisma.systemSetting.findFirst({
-      where: { tenantId, key: 'license_private_key' },
-    });
-    const existingPub = await prisma.systemSetting.findFirst({
-      where: { tenantId, key: 'license_public_key' },
-    });
+    const useEnvPlatformKeys = hasConfiguredPlatformKeys();
+    const existingPriv = useEnvPlatformKeys
+      ? null
+      : await prisma.systemSetting.findFirst({
+          where: { tenantId, key: 'license_private_key' },
+        });
+    const existingPub = useEnvPlatformKeys
+      ? null
+      : await prisma.systemSetting.findFirst({
+          where: { tenantId, key: 'license_public_key' },
+        });
     const keys =
       existingPriv?.value && existingPub?.value
         ? { privateKey: existingPriv.value, publicKey: existingPub.value }
         : getPlatformSigningKeys();
 
-    const payload: LicensePayload = {
-      clientId: tenant.code,
-      clientName: tenant.name,
-      modules: tenant.entitlements.map((e) => e.moduleId),
-      limits: {
-        maxUsers: input.maxUsers,
-        maxBeds: input.maxBeds,
-        maxHospitals: input.maxHospitals,
-      },
-      issuedAt: new Date().toISOString(),
-      expiresAt: expDate.toISOString(),
-      gracePeriodDays: input.gracePeriodDays,
-    };
+    let payload: LicensePayload;
+    let storedValue: string;
 
-    const signed = issueLicense(payload, keys.privateKey, keys.publicKey);
-    const storedValue = JSON.stringify(
-      input.revoke
-        ? { ...signed, revoked: true, revokedReason: sanitizeText(input.revokeReason || 'Revoked by Platform Admin') }
-        : signed
-    );
+    if (input.revoke) {
+      const existingLicSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId, key: 'license_signed_json' },
+      });
+      let existingParsed: (SignedLicense & { revoked?: boolean; revokedReason?: string }) | null = null;
+      if (existingLicSetting?.value) {
+        try {
+          existingParsed = JSON.parse(existingLicSetting.value);
+        } catch {
+          existingParsed = null;
+        }
+      }
+      const revokeReason = sanitizeText(input.revokeReason || 'Revoked by Platform Admin');
+      if (existingParsed?.payload && existingParsed.signature) {
+        payload = existingParsed.payload;
+        storedValue = JSON.stringify({
+          ...existingParsed,
+          revoked: true,
+          revokedReason: revokeReason,
+        });
+      } else {
+        payload = {
+          clientId: tenant.code,
+          clientName: tenant.name,
+          modules: tenant.entitlements.map((e) => e.moduleId),
+          limits: {
+            maxUsers: input.maxUsers,
+            maxBeds: input.maxBeds,
+            maxHospitals: input.maxHospitals,
+          },
+          issuedAt: new Date().toISOString(),
+          expiresAt: expDate.toISOString(),
+          gracePeriodDays: input.gracePeriodDays,
+        };
+        const signed = issueLicense(payload, keys.privateKey, keys.publicKey);
+        storedValue = JSON.stringify({ ...signed, revoked: true, revokedReason: revokeReason });
+      }
+    } else {
+      payload = {
+        clientId: tenant.code,
+        clientName: tenant.name,
+        modules: tenant.entitlements.map((e) => e.moduleId),
+        limits: {
+          maxUsers: input.maxUsers,
+          maxBeds: input.maxBeds,
+          maxHospitals: input.maxHospitals,
+        },
+        issuedAt: new Date().toISOString(),
+        expiresAt: expDate.toISOString(),
+        gracePeriodDays: input.gracePeriodDays,
+      };
+      const signed = issueLicense(payload, keys.privateKey, keys.publicKey);
+      storedValue = JSON.stringify(signed);
+    }
 
     await prisma.$transaction(async (tx) => {
-      for (const [k, v] of [
+      const settingsToSave: Array<[string, string]> = [
         ['license_signed_json', storedValue],
         ['license_public_key', keys.publicKey],
-        ['license_private_key', keys.privateKey],
-      ] as const) {
+      ];
+      if (!useEnvPlatformKeys) {
+        settingsToSave.push(['license_private_key', keys.privateKey]);
+      }
+      for (const [k, v] of settingsToSave) {
         const existing = await tx.systemSetting.findFirst({ where: { tenantId, key: k } });
         if (existing) {
           await tx.systemSetting.update({ where: { id: existing.id }, data: { value: v } });
@@ -1365,8 +1441,11 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
 // 7. LICENSES, BRANCHES, PLATFORM USERS, ACTIVITY, SETTINGS
 // ==========================================
 
-router.get('/licenses', async (_req, res, next) => {
+router.get('/licenses', async (req, res, next) => {
   try {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+
     const tenants = await prisma.tenant.findMany({
       where: { code: { not: PLATFORM_TENANT_CODE } },
       include: {
@@ -1376,7 +1455,7 @@ router.get('/licenses', async (_req, res, next) => {
       orderBy: { createdAt: 'desc' },
     });
 
-    const data = tenants.map((t: any) => ({
+    const allRows = tenants.map((t: any) => ({
       tenantId: t.id,
       tenantCode: t.code,
       organizationName: t.name,
@@ -1386,7 +1465,27 @@ router.get('/licenses', async (_req, res, next) => {
       ...evaluateTenantLicense(t.systemSettings?.[0]?.value),
     }));
 
-    res.json({ success: true, data });
+    const summary = {
+      total: allRows.length,
+      valid: allRows.filter((r) => r.status === 'VALID').length,
+      expiringSoon: allRows.filter((r) => r.status === 'EXPIRING_SOON').length,
+      gracePeriod: allRows.filter((r) => r.status === 'GRACE_PERIOD').length,
+      expired: allRows.filter((r) => r.status === 'EXPIRED').length,
+      revoked: allRows.filter((r) => r.status === 'REVOKED').length,
+      invalid: allRows.filter((r) => r.status === 'INVALID').length,
+      missing: allRows.filter((r) => r.status === 'MISSING').length,
+    };
+
+    const data = allRows.filter((row) => {
+      if (statusFilter && row.status !== statusFilter) return false;
+      if (search) {
+        const hay = `${row.organizationName} ${row.tenantCode}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    res.json({ success: true, data, summary });
   } catch (err) {
     next(err);
   }

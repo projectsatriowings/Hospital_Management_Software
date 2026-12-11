@@ -18,7 +18,7 @@ router.use(requireModule('inventory'));
 // Zod Schemas
 const CreateProductSchema = z.object({
   name: z.string().min(1, 'Item name is required'),
-  code: z.string().min(1, 'Item code is required'),
+  code: z.string().optional(),
   categoryName: z.string().default('General Supplies'),
   unitName: z.string().default('Unit'),
   genericName: z.string().optional(),
@@ -277,11 +277,16 @@ router.post('/items', requirePermission('inventory.adjust'), async (req, res, ne
         genericId = generic.id;
       }
 
+      const skuPrefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'ITEM';
+      const productCode = body.code?.trim()
+        ? body.code.trim().toUpperCase()
+        : `SKU-${skuPrefix}-${crypto.randomInt(1000, 10000)}`;
+
       return tx.product.create({
         data: {
           tenantId,
           name: body.name,
-          code: body.code,
+          code: productCode,
           categoryId: category.id,
           unitId: unit.id,
           genericId,

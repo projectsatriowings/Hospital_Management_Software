@@ -70,6 +70,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'ipd.rounds.read',
   'icu.read',
   'emergency.board.view',
+  'emergency.triage',
   'ot.theatres.read',
   'ot.requests.read',
   'ot.schedules.read',
@@ -79,7 +80,9 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'laboratory.results.read',
   'radiology.worklist.read',
 
-  // Pharmacy, Inventory & Procurement Supervision
+  // Pharmacy, Inventory & Procurement Supervision (pharmacy is view-only: no dispensing)
+  'pharmacy.read',
+  'telemedicine.read',
   'inventory.view',
   'inventory.adjust',
   'procurement.create_po',
