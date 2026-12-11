@@ -1,12 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Calendar, FileText, IndianRupee, LogOut } from 'lucide-react';
 import { patientPortalApi } from '@/lib/api';
-import { Button, Badge, Input } from '@enterprise-hms/ui';
+import { Button, Badge, Input, Select } from '@enterprise-hms/ui';
+
+interface HospitalBranch {
+  id: string;
+  name: string;
+  code: string;
+}
 
 export default function PatientPortalPage() {
-  const [mode, setMode] = useState<'login' | 'activate'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
@@ -14,13 +20,45 @@ export default function PatientPortalPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [tenantCode, setTenantCode] = useState('');
-  const [mrn, setMrn] = useState('');
-  const [password, setPassword] = useState('');
+  const [hospitalName, setHospitalName] = useState<string | null>(null);
+  const [branches, setBranches] = useState<HospitalBranch[]>([]);
+  const [branchId, setBranchId] = useState('');
+
+  const [identifier, setIdentifier] = useState('');
+  const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
-  const [dob, setDob] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   const [supportSubject, setSupportSubject] = useState('');
   const [supportDesc, setSupportDesc] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const urlCode = params?.get('hospital') || params?.get('tenant') || undefined;
+
+    (async () => {
+      try {
+        const res = await patientPortalApi.getHospitalInfo(urlCode || undefined);
+        if (cancelled) return;
+        const resolvedCode = res.data?.tenantCode || '';
+        const fetchedBranches: HospitalBranch[] = res.data?.branches || [];
+        setTenantCode(resolvedCode);
+        setHospitalName(res.data?.hospitalName || null);
+        setBranches(fetchedBranches);
+        if (fetchedBranches.length === 1) {
+          setBranchId(fetchedBranches[0].id);
+        }
+      } catch {
+        // Ignore if no default hospital is configured yet
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const loadDashboard = async (token: string) => {
     const res = await patientPortalApi.getDashboard(token);
@@ -32,10 +70,26 @@ export default function PatientPortalPage() {
     setLoading(true);
     setError(null);
     try {
+      if (mode === 'register' && branches.length > 1 && !branchId) {
+        setError('Please select a branch');
+        setLoading(false);
+        return;
+      }
       const res =
-        mode === 'activate'
-          ? await patientPortalApi.activate({ tenantCode, mrn, mobile, dateOfBirth: dob, password })
-          : await patientPortalApi.login({ tenantCode, mrn, password });
+        mode === 'register'
+          ? await patientPortalApi.register({
+              tenantCode: tenantCode.trim(),
+              fullName: fullName.trim(),
+              branchId: branchId || undefined,
+              mobile: mobile.trim(),
+              email: email.trim(),
+              password,
+            })
+          : await patientPortalApi.login({
+              tenantCode: tenantCode.trim(),
+              identifier: identifier.trim(),
+              password,
+            });
       const token = res.data?.token;
       if (token) {
         setPortalToken(token);
@@ -71,23 +125,32 @@ export default function PatientPortalPage() {
         <div className="bg-surface border border-border rounded-2xl max-w-md w-full p-6 shadow-sm space-y-5">
           <div className="flex items-center gap-2 text-brand">
             <ShieldCheck className="w-6 h-6" />
-            <h1 className="text-xl font-bold text-text">Patient Self-Service Portal</h1>
+            <div>
+              <h1 className="text-xl font-bold text-text">Patient Self-Service Portal</h1>
+              {hospitalName && <p className="text-xs text-text-muted">{hospitalName}</p>}
+            </div>
           </div>
 
           <div className="flex gap-2 border-b border-border pb-3">
             <Button
               size="sm"
               variant={mode === 'login' ? 'primary' : 'outline'}
-              onClick={() => setMode('login')}
+              onClick={() => {
+                setMode('login');
+                setError(null);
+              }}
             >
               Sign In
             </Button>
             <Button
               size="sm"
-              variant={mode === 'activate' ? 'primary' : 'outline'}
-              onClick={() => setMode('activate')}
+              variant={mode === 'register' ? 'primary' : 'outline'}
+              onClick={() => {
+                setMode('register');
+                setError(null);
+              }}
             >
-              Activate Account
+              Create Account
             </Button>
           </div>
 
@@ -98,32 +161,81 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
-              <Input value={tenantCode} onChange={(e) => setTenantCode(e.target.value)} placeholder="e.g. DEMO-HOSP" required />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Medical Record Number (MRN) *</label>
-              <Input value={mrn} onChange={(e) => setMrn(e.target.value)} placeholder="e.g. MRN-10001" required />
-            </div>
-            {mode === 'activate' && (
+            {mode === 'register' ? (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Registered Mobile *</label>
-                  <Input value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="10-digit mobile" required />
+                  <label className="block text-xs font-semibold text-text mb-1">Patient Name *</label>
+                  <Input
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your full name"
+                    required
+                  />
+                </div>
+                {branches.length > 1 && (
+                  <Select
+                    label="Select Branch *"
+                    value={branchId}
+                    onChange={(e) => setBranchId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Choose a branch...' },
+                      ...branches.map((b) => ({ value: b.id, label: b.name })),
+                    ]}
+                    required
+                  />
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Mobile Number *</label>
+                  <Input
+                    type="tel"
+                    value={mobile}
+                    onChange={(e) => setMobile(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    required
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth *</label>
-                  <Input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
+                  <label className="block text-xs font-semibold text-text mb-1">Email *</label>
+                  <Input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Create Password *</label>
+                  <Input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    minLength={8}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Email, Mobile, or MRN *</label>
+                  <Input
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="e.g. you@example.com or MRN-10001"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Password *</label>
+                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
                 </div>
               </>
             )}
-            <div>
-              <label className="block text-xs font-semibold text-text mb-1">Password *</label>
-              <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-            </div>
+
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Verifying...' : mode === 'activate' ? 'Verify Identity & Activate' : 'Sign In'}
+              {loading ? 'Please wait...' : mode === 'register' ? 'Create Account' : 'Sign In'}
             </Button>
           </form>
         </div>
