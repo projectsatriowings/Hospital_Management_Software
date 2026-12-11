@@ -14,7 +14,7 @@ router.use(requireModule('emergency'));
 // Zod Schemas
 const FastRegisterSchema = z.object({
   firstName: z.string().default('Unknown'),
-  lastName: z.string().default('(Trauma)'),
+  lastName: z.string().optional().default(''),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).default('UNKNOWN'),
   estimatedAge: z.number().int().min(0).max(120).optional(),
   arrivalMode: z.enum(['AMBULANCE', 'WALK_IN', 'WHEELCHAIR']).default('AMBULANCE'),
@@ -104,7 +104,7 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
         hospitalId,
         mrn,
         firstName: body.firstName,
-        lastName: body.lastName,
+        lastName: body.lastName.trim(),
         gender: body.gender,
         dateOfBirth: approxDob,
         mobile: '0000000000',

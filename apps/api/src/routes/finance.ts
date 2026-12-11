@@ -35,7 +35,7 @@ const DEFAULT_COA = [
 ];
 
 const CreateAccountSchema = z.object({
-  accountCode: z.string().min(1, 'Account code is required'),
+  accountCode: z.string().optional(),
   accountName: z.string().min(1, 'Account name is required'),
   accountType: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
   parentAccountId: z.string().optional(),
@@ -123,11 +123,22 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
     const tenantId = req.tenantId!;
     const body = CreateAccountSchema.parse(req.body);
 
+    const typePrefixMap: Record<string, string> = {
+      ASSET: '1',
+      LIABILITY: '2',
+      EQUITY: '3',
+      REVENUE: '4',
+      EXPENSE: '5',
+    };
+    const accountCode =
+      body.accountCode?.trim() ||
+      `${typePrefixMap[body.accountType] || '9'}${crypto.randomInt(100, 1000)}`;
+
     const existing = await req.prismaTenant.chartOfAccount.findUnique({
-      where: { tenantId_accountCode: { tenantId, accountCode: body.accountCode } },
+      where: { tenantId_accountCode: { tenantId, accountCode } },
     });
     if (existing) {
-      throw AppError.conflict(`Account code ${body.accountCode} already exists in Chart of Accounts`);
+      throw AppError.conflict(`Account code ${accountCode} already exists in Chart of Accounts`);
     }
 
     if (body.parentAccountId) {
@@ -141,7 +152,7 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
     const account = await req.prismaTenant.chartOfAccount.create({
       data: {
         tenantId,
-        accountCode: body.accountCode,
+        accountCode,
         accountName: body.accountName,
         accountType: body.accountType,
         parentAccountId: body.parentAccountId,

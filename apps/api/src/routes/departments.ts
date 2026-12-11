@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
@@ -9,7 +10,7 @@ router.use(authenticateToken);
 
 const CreateDepartmentSchema = z.object({
   name: z.string().min(1),
-  code: z.string().min(1),
+  code: z.string().optional(),
   type: z.string().optional(),
   description: z.string().optional(),
   branchId: z.string().uuid().optional(),
@@ -130,20 +131,26 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
       return next(AppError.badRequest('Invalid or inactive branch for this hospital'));
     }
 
+    const trimmedName = body.name.trim();
+    const deptPrefix = trimmedName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
+    const deptCode = body.code?.trim()
+      ? body.code.trim().toUpperCase()
+      : `${deptPrefix}-${crypto.randomInt(100, 1000)}`;
+
     // One department per name (and per code) in a branch: "General Medicine" twice would split
     // doctors, schedules and reports between two copies.
     const clash = await req.prismaTenant.department.findFirst({
       where: {
         branchId,
         OR: [
-          { name: { equals: body.name.trim(), mode: 'insensitive' } },
-          { code: { equals: body.code.trim(), mode: 'insensitive' } },
+          { name: { equals: trimmedName, mode: 'insensitive' } },
+          { code: { equals: deptCode, mode: 'insensitive' } },
         ],
       },
       select: { name: true, code: true, isActive: true },
     });
     if (clash) {
-      const what = clash.name.toLowerCase() === body.name.trim().toLowerCase() ? `"${clash.name}"` : `code ${clash.code}`;
+      const what = clash.name.toLowerCase() === trimmedName.toLowerCase() ? `"${clash.name}"` : `code ${clash.code}`;
       return next(
         AppError.conflict(
           `This branch already has a department with ${what}${clash.isActive ? '' : ' (disabled: enable it instead)'}`
@@ -153,8 +160,8 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
 
     const department = await req.prismaTenant.department.create({
       data: {
-        name: body.name.trim(),
-        code: body.code,
+        name: trimmedName,
+        code: deptCode,
         type: body.type,
         description: body.description,
         branchId,

@@ -508,18 +508,7 @@ export default function BiomedicalAssetsDashboard() {
           <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
             <h2 className="text-lg font-bold text-text">Register Biomedical Equipment</h2>
             <form onSubmit={handleRegisterAsset} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold text-text">Asset Code</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. BME-VENT-04"
-                    value={assetForm.assetCode}
-                    onChange={(e) => setAssetForm({ ...assetForm, assetCode: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg font-mono focus:ring-2 focus:ring-ring"
-                  />
-                </div>
+              <div>
                 <div>
                   <label className="text-xs font-semibold text-text">Category</label>
                   <Select

@@ -392,16 +392,6 @@ export default function HospitalsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Branch Code</label>
-              <input
-                required
-                value={branchForm.code}
-                onChange={(e) => setBranchForm({ ...branchForm, code: e.target.value })}
-                placeholder="e.g. BR-02"
-                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
-              />
-            </div>
-            <div>
               <label className="block text-xs font-medium text-text mb-1">Address</label>
               <input
                 value={branchForm.address}
@@ -453,16 +443,6 @@ export default function HospitalsPage() {
                 required
                 value={deptForm.name}
                 onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
-                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-text mb-1">Department Code</label>
-              <input
-                required
-                value={deptForm.code}
-                onChange={(e) => setDeptForm({ ...deptForm, code: e.target.value })}
-                placeholder="e.g. CARD"
                 className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
               />
             </div>
