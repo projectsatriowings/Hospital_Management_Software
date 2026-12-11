@@ -70,7 +70,7 @@ export default function EmergencyDashboard() {
   const [isSubmittingFastReg, setIsSubmittingFastReg] = useState(false);
   const [fastRegForm, setFastRegForm] = useState({
     firstName: 'Unknown',
-    lastName: '(Trauma)',
+    lastName: '',
     gender: 'UNKNOWN',
     estimatedAge: '',
     arrivalMode: 'AMBULANCE',
@@ -128,7 +128,7 @@ export default function EmergencyDashboard() {
       setIsFastRegOpen(false);
       setFastRegForm({
         firstName: 'Unknown',
-        lastName: '(Trauma)',
+        lastName: '',
         gender: 'UNKNOWN',
         estimatedAge: '',
         arrivalMode: 'AMBULANCE',
@@ -200,7 +200,7 @@ export default function EmergencyDashboard() {
             <Activity className="w-6 h-6 text-critical" />
             <h1 className="text-2xl font-bold text-text tracking-tight">Emergency Department (ER)</h1>
           </div>
-          <p className="text-text-muted mt-1">Live ESI Triage tracking board, trauma intake, and resuscitation management.</p>
+          <p className="text-text-muted mt-1">Live ESI Triage tracking board, emergency intake, and resuscitation management.</p>
         </div>
         <div className="flex items-center space-x-3">
           <Button variant="secondary" onClick={() => fetchBoard()} disabled={loading}>
@@ -209,7 +209,7 @@ export default function EmergencyDashboard() {
           </Button>
           <Button variant="destructive" onClick={() => setIsFastRegOpen(true)}>
             <UserPlus className="w-4 h-4 mr-1.5" />
-            Fast-Track Trauma Intake
+            Fast-Track ER Intake
           </Button>
         </div>
       </div>
@@ -294,7 +294,7 @@ export default function EmergencyDashboard() {
         <EmptyState
           title="No Active Emergency Patients"
           description="The Emergency Department tracking board currently has no waiting or admitted patients."
-          actionLabel="Intake Trauma Walk-in"
+          actionLabel="Register Emergency Walk-in"
           onAction={() => setIsFastRegOpen(true)}
         />
       ) : (
@@ -413,7 +413,7 @@ export default function EmergencyDashboard() {
         </div>
       )}
 
-      {/* Fast-Track Trauma Intake Modal */}
+      {/* Fast-Track Emergency Intake Modal */}
       <Dialog
         isOpen={isFastRegOpen}
         onClose={() => setIsFastRegOpen(false)}
@@ -421,7 +421,7 @@ export default function EmergencyDashboard() {
       >
         <form onSubmit={handleFastRegister} className="space-y-4">
           <p className="text-xs text-text-muted">
-            Rapid intake for trauma, ambulance, and unidentified walk-in patients. An emergency MRN will be auto-generated.
+            Rapid intake for ambulance, walk-in, and unidentified emergency patients. An emergency MRN will be auto-generated.
           </p>
 
           <div className="grid grid-cols-2 gap-3">
@@ -433,9 +433,9 @@ export default function EmergencyDashboard() {
             />
             <Input
               label="Last Name"
+              placeholder="Optional"
               value={fastRegForm.lastName}
               onChange={(e) => setFastRegForm({ ...fastRegForm, lastName: e.target.value })}
-              required
             />
           </div>
 
@@ -471,8 +471,8 @@ export default function EmergencyDashboard() {
           </div>
 
           <Textarea
-            label="Chief Complaint / Trauma Assessment"
-            placeholder="e.g., Road traffic accident with severe head injury and active bleeding..."
+            label="Chief Complaint / Triage Assessment"
+            placeholder="e.g., Acute chest pain, shortness of breath, or injury details..."
             value={fastRegForm.chiefComplaint}
             onChange={(e) => setFastRegForm({ ...fastRegForm, chiefComplaint: e.target.value })}
             required

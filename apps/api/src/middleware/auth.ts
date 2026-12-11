@@ -251,14 +251,14 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 }
 
 export function requirePermission(permissionCode: string) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
       return next(AppError.unauthorized());
     }
 
     const permissions = req.user.permissions || [];
     const roles = req.user.roles || [];
-    const hasPermission =
+    let hasPermission =
       roles.includes('System Administrator') ||
       roles.includes('Super Admin') ||
       permissions.includes('*') ||
@@ -271,6 +271,33 @@ export function requirePermission(permissionCode: string) {
         }
         return false;
       });
+
+    // Fall back to live DB role permissions in case the user's role was updated after token issuance
+    if (!hasPermission && req.user.userId) {
+      const [category, ...rest] = permissionCode.split('.');
+      const action = rest.join('.');
+      if (category && action) {
+        const dbMatch = await prisma.userRole
+          .findFirst({
+            where: {
+              userId: req.user.userId,
+              role: {
+                permissions: {
+                  some: {
+                    permission: { category, action },
+                  },
+                },
+              },
+            },
+            select: { userId: true },
+          })
+          .catch(() => null);
+
+        if (dbMatch) {
+          hasPermission = true;
+        }
+      }
+    }
 
     if (!hasPermission) {
       authService

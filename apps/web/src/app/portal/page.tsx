@@ -29,6 +29,12 @@ import { Button, Badge, Input, Select } from '@enterprise-hms/ui';
 
 type PortalTab = 'overview' | 'profile' | 'appointments' | 'history' | 'reports' | 'billing';
 
+interface HospitalBranch {
+  id: string;
+  name: string;
+  code: string;
+}
+
 function addMinutesToClock(clock: string, minutes: number): string {
   const [hStr, mStr] = clock.split(':');
   const h = Number(hStr);
@@ -41,7 +47,7 @@ function addMinutesToClock(clock: string, minutes: number): string {
 }
 
 export default function PatientPortalPage() {
-  const [mode, setMode] = useState<'login' | 'activate'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any | null>(null);
   const [bookingOptions, setBookingOptions] = useState<{
@@ -56,11 +62,15 @@ export default function PatientPortalPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [tenantCode, setTenantCode] = useState('');
-  const [mrn, setMrn] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [hospitalName, setHospitalName] = useState<string | null>(null);
+  const [branches, setBranches] = useState<HospitalBranch[]>([]);
+  const [branchId, setBranchId] = useState('');
+
+  const [identifier, setIdentifier] = useState('');
+  const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
-  const [dob, setDob] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   // Appointment booking form
   const [showBookForm, setShowBookForm] = useState(false);
@@ -115,6 +125,33 @@ export default function PatientPortalPage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const urlCode = params?.get('hospital') || params?.get('tenant') || undefined;
+
+    (async () => {
+      try {
+        const res = await patientPortalApi.getHospitalInfo(urlCode || undefined);
+        if (cancelled) return;
+        const resolvedCode = res.data?.tenantCode || '';
+        const fetchedBranches: HospitalBranch[] = res.data?.branches || [];
+        setTenantCode(resolvedCode);
+        setHospitalName(res.data?.hospitalName || null);
+        setBranches(fetchedBranches);
+        if (fetchedBranches.length === 1) {
+          setBranchId(fetchedBranches[0].id);
+        }
+      } catch {
+        // Ignore if no default hospital is configured yet
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const saved = sessionStorage.getItem('hms_portal_token');
     if (!saved) {
@@ -136,10 +173,26 @@ export default function PatientPortalPage() {
     setError(null);
     setNotice(null);
     try {
+      if (mode === 'register' && branches.length > 1 && !branchId) {
+        setError('Please select a branch');
+        setLoading(false);
+        return;
+      }
       const res =
-        mode === 'activate'
-          ? await patientPortalApi.activate({ tenantCode, mrn, mobile, dateOfBirth: dob, password })
-          : await patientPortalApi.login({ tenantCode, mrn, password });
+        mode === 'register'
+          ? await patientPortalApi.register({
+            tenantCode: tenantCode.trim(),
+            fullName: fullName.trim(),
+            branchId: branchId || undefined,
+            mobile: mobile.trim(),
+            email: email.trim(),
+            password,
+          })
+          : await patientPortalApi.login({
+            tenantCode: tenantCode.trim(),
+            identifier: identifier.trim(),
+            password,
+          });
       const token = res.data?.token;
       if (token) {
         if (typeof window !== 'undefined') {
@@ -285,44 +338,36 @@ export default function PatientPortalPage() {
   if (!portalToken || !dashboard) {
     return (
       <div className="min-h-screen bg-surface-subtle flex items-center justify-center p-4">
-        <div className="bg-surface border border-border rounded-2xl max-w-md w-full p-6 sm:p-8 shadow-sm space-y-5">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand text-brand-foreground flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
+        <div className="bg-surface border border-border rounded-2xl max-w-md w-full p-6 shadow-sm space-y-5">
+          <div className="flex items-center gap-2 text-brand">
+            <ShieldCheck className="w-6 h-6" />
             <div>
-              <h1 className="text-lg font-bold text-text">Patient Self-Service Portal</h1>
-              <p className="text-xs text-text-muted">
-                Access appointments, verified reports, prescriptions &amp; bills
-              </p>
+              <h1 className="text-xl font-bold text-text">Patient Self-Service Portal</h1>
+              {hospitalName && <p className="text-xs text-text-muted">{hospitalName}</p>}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-surface-subtle border border-border">
-            <button
-              type="button"
+          <div className="flex gap-2 border-b border-border pb-3">
+            <Button
+              size="sm"
+              variant={mode === 'login' ? 'primary' : 'outline'}
               onClick={() => {
                 setMode('login');
                 setError(null);
               }}
-              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                mode === 'login' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
-              }`}
             >
               Sign In
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
+              variant={mode === 'register' ? 'primary' : 'outline'}
               onClick={() => {
-                setMode('activate');
+                setMode('register');
                 setError(null);
               }}
-              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                mode === 'activate' ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
-              }`}
             >
-              Activate Account
-            </button>
+              Create Account
+            </Button>
           </div>
 
           {error && (
@@ -331,59 +376,82 @@ export default function PatientPortalPage() {
             </div>
           )}
 
-          <form onSubmit={handleAuth} className="space-y-3.5">
-            <Input
-              label="Hospital / Organization Code *"
-              value={tenantCode}
-              onChange={(e) => setTenantCode(e.target.value.toUpperCase())}
-              placeholder="e.g. SRI-01"
-              required
-            />
-            <Input
-              label="Medical Record Number (MRN) *"
-              value={mrn}
-              onChange={(e) => setMrn(e.target.value.toUpperCase())}
-              placeholder="MRN-000001"
-              required
-            />
-            {mode === 'activate' && (
+          <form onSubmit={handleAuth} className="space-y-3">
+            {mode === 'register' ? (
               <>
-                <Input
-                  label="Registered Mobile *"
-                  value={mobile}
-                  onChange={(e) => setMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                  placeholder="10-digit mobile"
-                  required
-                />
-                <Input
-                  label="Date of Birth *"
-                  type="date"
-                  value={dob}
-                  onChange={(e) => setDob(e.target.value)}
-                  required
-                />
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Patient Name *</label>
+                  <Input
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Enter your full name"
+                    required
+                  />
+                </div>
+                {branches.length > 1 && (
+                  <Select
+                    label="Select Branch *"
+                    value={branchId}
+                    onChange={(e) => setBranchId(e.target.value)}
+                    options={[
+                      { value: '', label: 'Choose a branch...' },
+                      ...branches.map((b) => ({ value: b.id, label: b.name })),
+                    ]}
+                    required
+                  />
+                )}
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Mobile Number *</label>
+                  <Input
+                    type="tel"
+                    value={mobile}
+                    onChange={(e) => setMobile(e.target.value)}
+                    placeholder="10-digit mobile number"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Email *</label>
+                  <Input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Create Password *</label>
+                  <Input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    minLength={8}
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Email, Mobile, or MRN *</label>
+                  <Input
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="e.g. you@example.com or MRN-10001"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Password *</label>
+                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                </div>
               </>
             )}
-            <div className="relative">
-              <Input
-                label="Password *"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                required
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-3 top-8 text-text-muted hover:text-text cursor-pointer"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-            <Button type="submit" className="w-full" isLoading={loading}>
-              {mode === 'activate' ? 'Verify Identity & Activate' : 'Sign In to Portal'}
+
+            <Button type="submit" className="w-full" disabled={loading}>
+              {loading ? 'Please wait...' : mode === 'register' ? 'Create Account' : 'Sign In'}
             </Button>
           </form>
         </div>
@@ -461,11 +529,10 @@ export default function PatientPortalPage() {
                   key={id}
                   type="button"
                   onClick={() => setActiveTab(id)}
-                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    active
+                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${active
                       ? 'bg-brand text-brand-foreground'
                       : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-                  }`}
+                    }`}
                 >
                   <span className="flex items-center gap-2">
                     <Icon className="w-4 h-4 shrink-0" />
@@ -473,9 +540,8 @@ export default function PatientPortalPage() {
                   </span>
                   {count !== undefined && (
                     <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                        active ? 'bg-brand-foreground/20 text-brand-foreground' : 'bg-surface-subtle text-text-muted'
-                      }`}
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${active ? 'bg-brand-foreground/20 text-brand-foreground' : 'bg-surface-subtle text-text-muted'
+                        }`}
                     >
                       {count}
                     </span>
@@ -879,8 +945,8 @@ export default function PatientPortalPage() {
                               a.status === 'CANCELLED'
                                 ? 'critical'
                                 : a.status === 'SCHEDULED' || a.status === 'CHECKED_IN'
-                                ? 'stable'
-                                : 'neutral'
+                                  ? 'stable'
+                                  : 'neutral'
                             }
                             size="sm"
                           >

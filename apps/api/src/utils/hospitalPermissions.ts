@@ -70,6 +70,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'ipd.rounds.read',
   'icu.read',
   'emergency.board.view',
+  'emergency.triage',
   'ot.theatres.read',
   'ot.requests.read',
   'ot.schedules.read',

@@ -2469,6 +2469,22 @@ export const privacyApi = {
 };
 
 export const patientPortalApi = {
+  getHospitalInfo: async (tenantCode?: string) => {
+    const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';
+    return request(`/patient-portal/public/hospital-info${qs}`);
+  },
+  register: async (data: {
+    tenantCode: string;
+    fullName: string;
+    branchId?: string;
+    mobile: string;
+    email: string;
+    password: string;
+  }) =>
+    request('/patient-portal/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   activate: async (data: {
     tenantCode?: string;
     mrn: string;
@@ -2480,7 +2496,7 @@ export const patientPortalApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  login: async (data: { mrn: string; password: string; tenantCode?: string }) =>
+  login: async (data: { identifier?: string; mrn?: string; password: string; tenantCode: string }) =>
     request('/patient-portal/auth/login', {
       method: 'POST',
       body: JSON.stringify(data),
