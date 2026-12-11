@@ -46,6 +46,79 @@ function addMinutesToClock(clock: string, minutes: number): string {
   return `${nh}:${nm}`;
 }
 
+function PortalRadiologyImage({
+  image,
+  portalToken,
+}: {
+  image: { id: string; fileName: string; mimeType: string };
+  portalToken: string;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let url: string | null = null;
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+
+    fetch(`${base}/patient-portal/me/radiology-images/${encodeURIComponent(image.id)}`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error('Failed to load image');
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setObjectUrl(url);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [image.id, portalToken]);
+
+  if (failed) {
+    return <span className="text-[11px] text-text-muted">Unable to load {image.fileName}</span>;
+  }
+  if (!objectUrl) {
+    return <span className="text-[11px] text-text-muted">Loading {image.fileName}...</span>;
+  }
+
+  if (image.mimeType?.startsWith('image/')) {
+    return (
+      <div className="space-y-1">
+        <img
+          src={objectUrl}
+          alt={image.fileName}
+          onClick={() => window.open(objectUrl, '_blank')}
+          className="max-h-64 rounded-lg border border-border object-contain bg-surface-subtle cursor-pointer hover:opacity-95"
+          title="Click to open full size"
+        />
+        <p className="text-[11px] text-text-muted">{image.fileName}</p>
+      </div>
+    );
+  }
+
+  return (
+    <a
+      href={objectUrl}
+      target="_blank"
+      rel="noreferrer"
+      download={image.fileName}
+      className="inline-flex items-center gap-1.5 text-xs font-medium text-brand hover:underline"
+    >
+      <FileText className="w-3.5 h-3.5" />
+      {image.fileName}
+    </a>
+  );
+}
+
 export default function PatientPortalPage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
@@ -403,20 +476,6 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && (
-              <div>
-                <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
-                <Input
-                  value={tenantCode}
-                  onChange={(e) => setTenantCode(e.target.value)}
-                  onBlur={() => {
-                    if (tenantCode.trim().length >= 2) lookupHospital(tenantCode.trim());
-                  }}
-                  placeholder="Enter your hospital code (e.g. SRI_01)"
-                  required
-                />
-              </div>
-            )}
             {mode === 'register' ? (
               <>
                 <div>
@@ -1176,6 +1235,16 @@ export default function PatientPortalPage() {
                         {rad.report?.impression && (
                           <div>
                             <span className="text-text-muted">Impression:</span> {rad.report.impression}
+                          </div>
+                        )}
+                        {Array.isArray(rad.images) && rad.images.length > 0 && portalToken && (
+                          <div className="pt-2 space-y-2 border-t border-border">
+                            <span className="text-text-muted font-medium block">Uploaded Images:</span>
+                            <div className="flex flex-wrap gap-3">
+                              {rad.images.map((img: any) => (
+                                <PortalRadiologyImage key={img.id} image={img} portalToken={portalToken} />
+                              ))}
+                            </div>
                           </div>
                         )}
                       </div>
