@@ -144,6 +144,7 @@ export default function PatientsDirectoryPage() {
   });
 
   const [duplicates, setDuplicates] = useState<any[]>([]);
+  const [pinStatus, setPinStatus] = useState<string | null>(null);
 
   const loadPatients = useCallback(async () => {
     try {
@@ -201,6 +202,43 @@ export default function PatientsDirectoryPage() {
     return () => clearTimeout(timer);
   }, [formData.firstName, formData.lastName, formData.mobile, formData.dateOfBirth]);
 
+  // Auto-fill City when a valid 6-digit Indian PIN code is entered
+  useEffect(() => {
+    const pin = formData.postalCode.trim();
+    if (!/^[1-9][0-9]{5}$/.test(pin)) {
+      setPinStatus(null);
+      return;
+    }
+    const controller = new AbortController();
+    setPinStatus('Looking up PIN code...');
+    fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((json) => {
+        const entry = Array.isArray(json) ? json[0] : null;
+        if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
+          const po = entry.PostOffice[0];
+          const fetchedCity = String(po.District || po.Block || po.Name || '').trim();
+          if (fetchedCity) {
+            setFormData((prev) => ({
+              ...prev,
+              city: fetchedCity,
+              address:
+                prev.address.trim().length > 0
+                  ? prev.address
+                  : [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
+                      .filter(Boolean)
+                      .join(', '),
+            }));
+          }
+          setPinStatus(fetchedCity ? `Auto-filled city: ${fetchedCity}` : null);
+        } else {
+          setPinStatus('PIN code not found.');
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [formData.postalCode]);
+
   const fieldErrors = useMemo(() => {
     const errs: Record<string, string | null> = {};
     errs.firstName = validatePersonName(formData.firstName, 'First name');
@@ -217,7 +255,7 @@ export default function PatientsDirectoryPage() {
     if (formData.alternatePhone.trim()) {
       errs.alternatePhone = validateIndianMobile(formData.alternatePhone, 'Alternate phone');
     }
-    errs.email = validateEmail(formData.email, false, 'Email');
+    errs.email = validateEmail(formData.email, true, 'Email');
     errs.aadhaarNumber = validateAadhaar(formData.aadhaarNumber, false);
     if (formData.abhaNumber.trim() && !/^\d{14}$/.test(formData.abhaNumber.replace(/[-\s]/g, ''))) {
       errs.abhaNumber = 'ABHA number must be 14 digits';
@@ -425,7 +463,7 @@ export default function PatientsDirectoryPage() {
         gender: formData.gender,
         mobile: formData.mobile.trim(),
         alternatePhone: formData.alternatePhone.trim() || undefined,
-        email: formData.email.trim() || undefined,
+        email: formData.email.trim(),
         bloodGroup: formData.bloodGroup || undefined,
         aadhaarNumber: formData.aadhaarNumber.trim() || undefined,
         abhaNumber: formData.abhaNumber.trim() ? formData.abhaNumber.replace(/[-\s]/g, '') : undefined,
@@ -1019,8 +1057,10 @@ export default function PatientsDirectoryPage() {
             <div>
               <Input
                 data-field="email"
-                label="Email (Optional)"
+                label="Email"
                 type="email"
+                autoComplete="off"
+                required
                 placeholder="patient@example.org"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -1134,6 +1174,7 @@ export default function PatientsDirectoryPage() {
                   onBlur={() => markTouched('postalCode')}
                 />
                 <FieldError msg={showErr('postalCode')} />
+                {pinStatus && <p className="text-[11px] text-text-muted mt-1">{pinStatus}</p>}
               </div>
               <div>
                 <Input

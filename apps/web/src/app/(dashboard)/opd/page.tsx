@@ -2,12 +2,20 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
-import { opdApi } from '@/lib/api';
+import { opdApi, schedulingApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 
 export default function OpdOverviewPage() {
+  const router = useRouter();
+  const { can } = useUserPermissions();
+  const canConsult = can('opd.consultation.create');
+
   const [encounters, setEncounters] = useState<any[]>([]);
+  const [waitingQueue, setWaitingQueue] = useState<any[]>([]);
+  const [startingQueueId, setStartingQueueId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -16,8 +24,13 @@ export default function OpdOverviewPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await opdApi.getEncounters(statusFilter ? { status: statusFilter } : undefined);
-      setEncounters(Array.isArray(res?.data) ? res.data : []);
+      const [encRes, queueRes] = await Promise.all([
+        opdApi.getEncounters(statusFilter ? { status: statusFilter } : undefined),
+        schedulingApi.getQueue().catch(() => ({ data: [] })),
+      ]);
+      setEncounters(Array.isArray(encRes?.data) ? encRes.data : []);
+      const qList = Array.isArray(queueRes?.data) ? queueRes.data : [];
+      setWaitingQueue(qList.filter((q: any) => q.status === 'WAITING' || q.status === 'CALLED'));
     } catch (err: any) {
       setError(err?.message || 'Failed to load OPD consultations');
     } finally {
@@ -28,6 +41,34 @@ export default function OpdOverviewPage() {
   useEffect(() => {
     loadEncounters();
   }, [loadEncounters]);
+
+  const handleStartConsult = async (item: any) => {
+    if (startingQueueId) return;
+    setError(null);
+    try {
+      setStartingQueueId(item.id);
+      if (item.status !== 'IN_CONSULTATION') {
+        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+      }
+      const res = await opdApi.startEncounter({
+        patientId: item.patientId,
+        doctorId: item.doctorId,
+        branchId: item.branchId,
+        departmentId: item.departmentId,
+        appointmentId: item.appointmentId,
+        type: 'OPD',
+      });
+      if (res.data?.id) {
+        router.push(`/opd/consultation/${res.data.id}`);
+        return;
+      }
+      await loadEncounters();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to start consultation');
+    } finally {
+      setStartingQueueId(null);
+    }
+  };
 
   const inProgress = encounters.filter((e) => e.status === 'IN_PROGRESS' || e.status === 'OPEN').length;
   const completed = encounters.filter((e) => e.status === 'COMPLETED').length;
@@ -41,7 +82,7 @@ export default function OpdOverviewPage() {
             OPD Supervisory Overview
           </h1>
           <p className="text-xs text-text-muted mt-0.5">
-            Monitor outpatient consultations, doctor workload, and active visit statuses.
+            Monitor checked-in waiting patients, active consultations, and completed visits.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -77,7 +118,11 @@ export default function OpdOverviewPage() {
 
       {error && <ErrorState title="OPD overview unavailable" message={error} onRetry={loadEncounters} />}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="bg-surface border border-border rounded-xl p-4">
+          <div className="text-xs text-text-muted">Checked-In / Waiting</div>
+          <div className="text-2xl font-bold font-mono text-warning-text mt-1">{waitingQueue.length}</div>
+        </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Total Encounters</div>
           <div className="text-2xl font-bold font-mono text-text mt-1">{encounters.length}</div>
@@ -91,6 +136,61 @@ export default function OpdOverviewPage() {
           <div className="text-2xl font-bold font-mono text-stable-text mt-1">{completed}</div>
         </div>
       </div>
+
+      {waitingQueue.length > 0 && (
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
+          <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
+              <Clock className="w-4 h-4 text-brand" />
+              Checked-In Patients Waiting ({waitingQueue.length})
+            </h2>
+            <Link href="/queue" className="text-xs font-medium text-brand hover:underline">
+              Open Full Queue Board
+            </Link>
+          </div>
+          <div className="divide-y divide-border">
+            {waitingQueue.map((item) => (
+              <div key={item.id} className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-subtle/40 text-xs">
+                <div className="flex items-center gap-3">
+                  <span className="px-2.5 py-1 rounded-md bg-brand/10 text-brand font-mono font-bold">
+                    {item.tokenNumber}
+                  </span>
+                  <div>
+                    <div className="font-semibold text-text">
+                      {item.patient ? `${item.patient.firstName} ${item.patient.lastName}` : item.patientId}
+                      {item.patient?.mrn ? (
+                        <span className="ml-2 font-mono text-[11px] text-text-muted">({item.patient.mrn})</span>
+                      ) : null}
+                    </div>
+                    <div className="text-text-muted">
+                      {item.doctor?.user
+                        ? `Dr. ${item.doctor.user.firstName} ${item.doctor.user.lastName}`
+                        : 'Assigned Doctor'}
+                      {item.department?.name ? ` · ${item.department.name}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={item.status === 'CALLED' ? 'info' : 'warning'} size="sm">
+                    {item.status}
+                  </Badge>
+                  {canConsult && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={startingQueueId === item.id}
+                      onClick={() => handleStartConsult(item)}
+                    >
+                      <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                      {startingQueueId === item.id ? 'Starting...' : 'Start Consult'}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
         <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between">

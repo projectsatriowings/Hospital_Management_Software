@@ -31,27 +31,39 @@ const OVERVIEW_ROLES = ['Hospital Admin', 'Super Admin', 'System Administrator']
 export default function DashboardPage() {
   const [view, setView] = useState<'loading' | 'overview' | 'my-day'>('loading');
   const [userName, setUserName] = useState<string | undefined>();
+  const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
+  const [defaultBranchId, setDefaultBranchId] = useState<string>('all');
 
   useEffect(() => {
     let cancelled = false;
-    const decide = (roles: string[], permissions: string[]) => {
-      const overview =
+    const decide = (roles: string[], permissions: string[], userBranchId?: string) => {
+      const admin =
         roles.some((r) => OVERVIEW_ROLES.includes(r)) ||
-        permissions.includes('*') ||
-        permissions.includes('analytics.view');
-      if (!cancelled) setView(overview ? 'overview' : 'my-day');
+        permissions.includes('*');
+      const overview = admin || permissions.includes('analytics.view');
+      const storedBranch =
+        typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') || '' : '';
+      if (!cancelled) {
+        setIsAdminUser(admin);
+        setDefaultBranchId(admin ? 'all' : userBranchId || storedBranch || '');
+        setView(overview ? 'overview' : 'my-day');
+      }
     };
     authApi
       .getMe()
       .then((res: any) => {
         const d = res?.data || {};
         setUserName(d.firstName || d.user?.firstName);
-        decide(Array.isArray(d.roles) ? d.roles : [], Array.isArray(d.permissions) ? d.permissions : []);
+        decide(
+          Array.isArray(d.roles) ? d.roles : [],
+          Array.isArray(d.permissions) ? d.permissions : [],
+          d.branchId || d.user?.branchId
+        );
       })
       .catch(() => {
         try {
           const u = JSON.parse(localStorage.getItem('hms_user') || '{}');
-          decide(u.roles || [], u.permissions || []);
+          decide(u.roles || [], u.permissions || [], u.branchId);
         } catch {
           decide([], []);
         }
@@ -69,7 +81,11 @@ export default function DashboardPage() {
       </div>
     );
   }
-  return view === 'overview' ? <HospitalOverviewDashboard /> : <MyDayDashboard userName={userName} />;
+  return view === 'overview' ? (
+    <HospitalOverviewDashboard isAdminProp={isAdminUser} initialBranchId={defaultBranchId} />
+  ) : (
+    <MyDayDashboard userName={userName} />
+  );
 }
 
 function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: string } {
@@ -86,7 +102,13 @@ function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: str
   return { from: start.toISOString(), to };
 }
 
-function HospitalOverviewDashboard() {
+function HospitalOverviewDashboard({
+  isAdminProp,
+  initialBranchId,
+}: {
+  isAdminProp: boolean;
+  initialBranchId: string;
+}) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,7 +124,7 @@ function HospitalOverviewDashboard() {
   const [datePreset, setDatePreset] = useState<'today' | '7d' | '30d' | 'custom'>('today');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
-  const [branchId, setBranchId] = useState<string>('all');
+  const [branchId, setBranchId] = useState<string>(initialBranchId || (isAdminProp ? 'all' : ''));
   const [departmentId, setDepartmentId] = useState<string>('all');
   const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
   const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
@@ -135,13 +157,14 @@ function HospitalOverviewDashboard() {
             : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
         const { from, to } = bounds;
         const needMeta = isManual || !metaLoadedRef.current;
+        const effectiveBranchParam = !isAdminProp && branchId === 'all' ? undefined : branchId || undefined;
         const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
-          analyticsApi.getDashboard({ from, to, branchId, departmentId }),
+          analyticsApi.getDashboard({ from, to, branchId: effectiveBranchParam, departmentId }),
           needMeta ? authApi.getCapabilities().catch(() => null) : Promise.resolve(null),
           needMeta ? authApi.getMe().catch(() => null) : Promise.resolve(null),
           needMeta ? branchesApi.getAllowedBranches().catch(() => ({ data: [] })) : Promise.resolve(null),
           departmentsApi
-            .getDepartments({ branchId: branchId !== 'all' ? branchId : undefined })
+            .getDepartments({ branchId: effectiveBranchParam && effectiveBranchParam !== 'all' ? effectiveBranchParam : undefined })
             .catch(() => ({ data: [] })),
         ]);
 
@@ -166,7 +189,12 @@ function HospitalOverviewDashboard() {
             setIsPlatformTenant(meRes.data.isPlatformTenant);
           }
         }
-        if (Array.isArray(branchesRes?.data)) setBranches(branchesRes.data);
+        if (Array.isArray(branchesRes?.data)) {
+          setBranches(branchesRes.data);
+          if (!isAdminProp && (!branchId || branchId === 'all') && branchesRes.data.length > 0) {
+            setBranchId(branchesRes.data[0].id);
+          }
+        }
         if (Array.isArray(deptsRes?.data)) setDepartments(deptsRes.data);
 
         if (dashRes?.data) {
@@ -184,7 +212,7 @@ function HospitalOverviewDashboard() {
         setRefreshing(false);
       }
     },
-    [datePreset, customFrom, customTo, branchId, departmentId]
+    [datePreset, customFrom, customTo, branchId, departmentId, isAdminProp]
   );
 
   useEffect(() => {
@@ -294,7 +322,7 @@ function HospitalOverviewDashboard() {
             aria-label="Branch filter"
             className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
           >
-            <option value="all">All Branches</option>
+            {isAdminUser && <option value="all">All Branches</option>}
             {branches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
@@ -361,49 +389,51 @@ function HospitalOverviewDashboard() {
 
       <QuickActions />
 
-      {/* A. Hospital Overview */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <StatCard
-          label="Active Branches"
-          value={ho?.activeBranches ?? 0}
-          subValue={`of ${ho?.totalBranches ?? 0} total`}
-          icon={Building2}
-          loading={loading}
-          badge="Branches"
-        />
-        <StatCard
-          label="Active Departments"
-          value={ho?.activeDepartments ?? 0}
-          subValue={`of ${ho?.totalDepartments ?? 0} total`}
-          icon={Layers}
-          loading={loading}
-          badge="Units"
-        />
-        <StatCard
-          label="Active Staff"
-          value={ho?.activeStaff ?? 0}
-          subValue={`of ${ho?.totalStaff ?? 0} total`}
-          icon={Users}
-          loading={loading}
-          badge="Staff"
-        />
-        <StatCard
-          label="Active Users"
-          value={ho?.activeUsers ?? 0}
-          subValue={`of ${ho?.totalUsers ?? 0} accounts`}
-          icon={UserCheck}
-          loading={loading}
-          badge="Users"
-        />
-        <StatCard
-          label="RBAC Roles"
-          value={ho?.activeRoles ?? 0}
-          subValue={`${enabledModules?.length ?? 0} enabled modules`}
-          icon={ShieldCheck}
-          loading={loading}
-          badge="Security"
-        />
-      </div>
+      {/* A. Hospital Overview (Administrators only) */}
+      {isAdminUser && (
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          <StatCard
+            label="Active Branches"
+            value={ho?.activeBranches ?? 0}
+            subValue={`of ${ho?.totalBranches ?? 0} total`}
+            icon={Building2}
+            loading={loading}
+            badge="Branches"
+          />
+          <StatCard
+            label="Active Departments"
+            value={ho?.activeDepartments ?? 0}
+            subValue={`of ${ho?.totalDepartments ?? 0} total`}
+            icon={Layers}
+            loading={loading}
+            badge="Units"
+          />
+          <StatCard
+            label="Active Staff"
+            value={ho?.activeStaff ?? 0}
+            subValue={`of ${ho?.totalStaff ?? 0} total`}
+            icon={Users}
+            loading={loading}
+            badge="Staff"
+          />
+          <StatCard
+            label="Active Users"
+            value={ho?.activeUsers ?? 0}
+            subValue={`of ${ho?.totalUsers ?? 0} accounts`}
+            icon={UserCheck}
+            loading={loading}
+            badge="Users"
+          />
+          <StatCard
+            label="RBAC Roles"
+            value={ho?.activeRoles ?? 0}
+            subValue={`${enabledModules?.length ?? 0} enabled modules`}
+            icon={ShieldCheck}
+            loading={loading}
+            badge="Security"
+          />
+        </div>
+      )}
 
       {/* B. Patient & Clinical Operations (strictly module-gated) */}
       {(po || co) && (
@@ -616,44 +646,46 @@ function HospitalOverviewDashboard() {
         </div>
       )}
 
-      {/* D. Approved Modules & Recent Hospital Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
-          <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
-          <div className="flex flex-wrap gap-1.5">
-            {(enabledModules || []).map((mod) => (
-              <Badge key={mod} variant="neutral" size="sm">
-                {mod}
-              </Badge>
-            ))}
+      {/* D. Approved Modules & Recent Hospital Activity (Administrators only) */}
+      {isAdminUser && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
+            <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
+            <div className="flex flex-wrap gap-1.5">
+              {(enabledModules || []).map((mod) => (
+                <Badge key={mod} variant="neutral" size="sm">
+                  {mod}
+                </Badge>
+              ))}
+            </div>
           </div>
-        </div>
 
-        <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-bold text-text">Recent Hospital Activity</h2>
-            <span className="text-[11px] text-text-muted">Latest 10 audit events</span>
-          </div>
-          <div className="divide-y divide-border">
-            {recentAudit.length === 0 ? (
-              <div className="py-8 text-center text-xs text-text-muted">No recent activity recorded.</div>
-            ) : (
-              recentAudit.map((item) => (
-                <div key={item.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-text">{item.action}</span>{' '}
-                    <span className="text-text-muted">on {item.entity}</span>{' '}
-                    {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
+          <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-sm font-bold text-text">Recent Hospital Activity</h2>
+              <span className="text-[11px] text-text-muted">Latest 10 audit events</span>
+            </div>
+            <div className="divide-y divide-border">
+              {recentAudit.length === 0 ? (
+                <div className="py-8 text-center text-xs text-text-muted">No recent activity recorded.</div>
+              ) : (
+                recentAudit.map((item) => (
+                  <div key={item.id} className="py-2.5 flex items-center justify-between gap-4 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-text">{item.action}</span>{' '}
+                      <span className="text-text-muted">on {item.entity}</span>{' '}
+                      {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
+                    </div>
+                    <span className="text-[11px] font-mono text-text-muted shrink-0">
+                      {new Date(item.createdAt).toLocaleString()}
+                    </span>
                   </div>
-                  <span className="text-[11px] font-mono text-text-muted shrink-0">
-                    {new Date(item.createdAt).toLocaleString()}
-                  </span>
-                </div>
-              ))
-            )}
+                ))
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

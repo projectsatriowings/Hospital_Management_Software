@@ -119,8 +119,27 @@ export default function PatientDetailPage({
     modules: string[];
     canConsult: boolean;
     canBook: boolean;
+    canUpdatePatient: boolean;
+    canMergePatient: boolean;
+    canReadIpd: boolean;
+    canReadOpd: boolean;
+    canReadReports: boolean;
+    canReadClinicalHistory: boolean;
+    canReadAppointments: boolean;
     userId?: string;
-  }>({ loaded: false, modules: [], canConsult: false, canBook: false });
+  }>({
+    loaded: false,
+    modules: [],
+    canConsult: false,
+    canBook: false,
+    canUpdatePatient: false,
+    canMergePatient: false,
+    canReadIpd: false,
+    canReadOpd: false,
+    canReadReports: false,
+    canReadClinicalHistory: false,
+    canReadAppointments: false,
+  });
 
   useEffect(() => {
     Promise.all([authApi.getMe().catch(() => null), authApi.getCapabilities().catch(() => null)]).then(
@@ -129,18 +148,34 @@ export default function PatientDetailPage({
         const roles: string[] = me?.data?.roles || [];
         const modules: string[] = Array.isArray(cap?.data?.enabledModules) ? cap.data.enabledModules : [];
         const has = (p: string) =>
-          perms.includes('*') || roles.includes('Super Admin') || roles.includes('System Administrator') || perms.includes(p);
+          perms.includes('*') ||
+          roles.includes('Super Admin') ||
+          roles.includes('System Administrator') ||
+          roles.includes('Hospital Admin') ||
+          perms.includes(p);
+        const canReadOpd = modules.includes('opd') && has('opd.consultation.read');
+        const canReadIpd = modules.includes('ipd') && has('ipd.admissions.read');
+        const canReadReports =
+          (modules.includes('laboratory') && (has('laboratory.results.read') || has('laboratory.worklist.read'))) ||
+          (modules.includes('radiology') && has('radiology.worklist.read'));
         setAccess({
           loaded: true,
           modules,
           canConsult: modules.includes('opd') && has('opd.consultation.create'),
           canBook: modules.includes('scheduling') && has('scheduling.appointments.create'),
+          canUpdatePatient: has('patients.update'),
+          canMergePatient: has('patients.merge'),
+          canReadIpd,
+          canReadOpd,
+          canReadReports,
+          canReadClinicalHistory: canReadOpd || canReadIpd || canReadReports || has('*'),
+          canReadAppointments: modules.includes('scheduling') && has('scheduling.appointments.read'),
           userId: me?.data?.id,
         });
       }
     );
   }, []);
-  const ipdEnabled = access.modules.includes('ipd');
+  const ipdEnabled = access.canReadIpd;
 
   useEffect(() => {
     schedulingApi.getDoctors().then((res) => {
@@ -828,49 +863,53 @@ export default function PatientDetailPage({
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setIsAddAllergyOpen(true)}
-            aria-label="Add Patient Allergy"
-            title="Document a new allergy for this patient"
-            className="bg-warning/15 text-warning-text hover:bg-warning/25 hover:text-warning-text border border-transparent hover:border-warning/30 font-medium"
-          >
-            <ShieldAlert className="w-4 h-4 mr-1 text-warning" aria-hidden="true" />
-            Allergy
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setIsAddAlertOpen(true)}
-            aria-label="Add Clinical Alert"
-            title="Add a critical clinical alert"
-            className="bg-critical/15 text-critical-text hover:bg-critical/25 hover:text-critical-text border border-transparent hover:border-critical/30 font-medium"
-          >
-            <AlertTriangle className="w-4 h-4 mr-1 text-critical" aria-hidden="true" />
-            Alert
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setIsAddDocOpen(true)}
-            aria-label="Upload Document"
-            title="Upload a new patient document"
-            className="bg-info/15 text-info-text hover:bg-info/25 hover:text-info-text border border-transparent hover:border-info/30 font-medium"
-          >
-            <FilePlus className="w-4 h-4 mr-1 text-info" aria-hidden="true" />
-            Document
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={openEditPatient}
-            className="text-text-muted"
-          >
-            <Pencil className="w-3.5 h-3.5 mr-1" />
-            Edit Patient
-          </Button>
-          {!patient.mergedIntoPatientId && (
+          {access.canUpdatePatient && (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsAddAllergyOpen(true)}
+                aria-label="Add Patient Allergy"
+                title="Document a new allergy for this patient"
+                className="bg-warning/15 text-warning-text hover:bg-warning/25 hover:text-warning-text border border-transparent hover:border-warning/30 font-medium"
+              >
+                <ShieldAlert className="w-4 h-4 mr-1 text-warning" aria-hidden="true" />
+                Allergy
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsAddAlertOpen(true)}
+                aria-label="Add Clinical Alert"
+                title="Add a critical clinical alert"
+                className="bg-critical/15 text-critical-text hover:bg-critical/25 hover:text-critical-text border border-transparent hover:border-critical/30 font-medium"
+              >
+                <AlertTriangle className="w-4 h-4 mr-1 text-critical" aria-hidden="true" />
+                Alert
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsAddDocOpen(true)}
+                aria-label="Upload Document"
+                title="Upload a new patient document"
+                className="bg-info/15 text-info-text hover:bg-info/25 hover:text-info-text border border-transparent hover:border-info/30 font-medium"
+              >
+                <FilePlus className="w-4 h-4 mr-1 text-info" aria-hidden="true" />
+                Document
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={openEditPatient}
+                className="text-text-muted"
+              >
+                <Pencil className="w-3.5 h-3.5 mr-1" />
+                Edit Patient
+              </Button>
+            </>
+          )}
+          {access.canMergePatient && !patient.mergedIntoPatientId && (
             <Button
               variant="ghost"
               size="sm"
@@ -889,14 +928,14 @@ export default function PatientDetailPage({
         <Tabs
           tabs={[
             { id: 'overview', label: 'Demographics & IDs' },
-            { id: 'history', label: 'Medical History' },
-            { id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length },
-            ...(ipdEnabled ? [{ id: 'admissions', label: 'IPD Admissions', count: admissions.length }] : []),
-            { id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length },
-            { id: 'reports', label: 'Lab & Scan Reports' },
-            { id: 'treatment', label: 'Treatment & Follow-ups' },
-            { id: 'timeline', label: 'Clinical Timeline', count: timeline.length },
-            { id: 'appointments', label: 'Appointments', count: patient.appointments?.length },
+            ...(access.canReadClinicalHistory ? [{ id: 'history', label: 'Medical History' }] : []),
+            ...(access.canReadOpd ? [{ id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length }] : []),
+            ...(access.canReadIpd ? [{ id: 'admissions', label: 'IPD Admissions', count: admissions.length }] : []),
+            ...(access.canReadOpd ? [{ id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length }] : []),
+            ...(access.canReadReports ? [{ id: 'reports', label: 'Lab & Scan Reports' }] : []),
+            ...(access.canReadOpd ? [{ id: 'treatment', label: 'Treatment & Follow-ups' }] : []),
+            ...(access.canReadClinicalHistory ? [{ id: 'timeline', label: 'Clinical Timeline', count: timeline.length }] : []),
+            ...(access.canReadAppointments ? [{ id: 'appointments', label: 'Appointments', count: patient.appointments?.length }] : []),
             { id: 'safety', label: 'Allergies & Clinical Alerts', count: activeAllergies.length + activeAlerts.length },
             { id: 'documents', label: 'Documents & Consent', count: (patient.documents?.length || 0) + (patient.consents?.length || 0) },
           ]}
