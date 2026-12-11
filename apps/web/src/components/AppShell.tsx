@@ -143,7 +143,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
-      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update'] },
+      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
     ],
   },
@@ -169,7 +169,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
   {
     title: 'Pharmacy & Supplies',
     items: [
-      { id: 'pharmacy', label: 'Pharmacy', route: '/pharmacy', icon: 'Pill', moduleId: 'pharmacy', permissions: ['pharmacy.dispense', 'pharmacy.pos'] },
+      { id: 'pharmacy', label: 'Pharmacy', route: '/pharmacy', icon: 'Pill', moduleId: 'pharmacy', permissions: ['pharmacy.dispense', 'pharmacy.pos', 'pharmacy.read'] },
       { id: 'inventory', label: 'Stock & Stores', route: '/inventory', icon: 'Package', moduleId: 'inventory', permissions: ['inventory.view', 'inventory.adjust'] },
       { id: 'cssd', label: 'Sterilization (CSSD)', route: '/operations/cssd', icon: 'Sparkles', moduleId: 'cssd', permissions: ['cssd.cycles.read', 'cssd.cycles.create'] },
       { id: 'dietary', label: 'Diet & Kitchen', route: '/operations/dietary', icon: 'UtensilsCrossed', moduleId: 'dietary', permissions: ['dietary.orders.read', 'dietary.orders.create'] },
@@ -559,6 +559,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       };
     }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
   }, [enabledModules, userPermissions, currentUser, isPlatformTenant]);
+
+  // Platform super admins work in the platform portal only: never show them a hospital's
+  // patient, billing or clinical screens (the API refuses those calls too).
+  useEffect(() => {
+    if (sessionReady && isPlatformTenant) router.replace('/platform');
+  }, [sessionReady, isPlatformTenant, router]);
 
   // Route Access Guard for direct URL navigation
   const routeBlockReason = useMemo<'platform' | 'module' | 'permission' | null>(() => {
@@ -1672,7 +1678,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               ease: MOTION_EASINGS.decelerate,
             }}
           >
-            {routeBlockReason ? (
+            {sessionReady && isPlatformTenant ? null : routeBlockReason ? (
               <div className="max-w-lg mx-auto mt-12 bg-surface border border-border rounded-xl p-6 text-center space-y-3 shadow-xs">
                 <ShieldCheck className="w-8 h-8 text-text-muted mx-auto" />
                 <h1 className="text-lg font-bold text-text">

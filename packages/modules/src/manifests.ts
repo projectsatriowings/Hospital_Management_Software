@@ -70,6 +70,7 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     requires: ['patients', 'scheduling'],
     integratesWith: ['opd', 'billing'],
     permissions: [
+      { code: 'telemedicine.read', name: 'View Video Consultations', category: 'telemedicine' },
       { code: 'telemedicine.create', name: 'Schedule Video Consultation', category: 'telemedicine' },
       { code: 'telemedicine.consult', name: 'Conduct Video Consultation', category: 'telemedicine' },
       { code: 'telemedicine.update', name: 'Cancel / No-show Video Consultation', category: 'telemedicine' },
@@ -219,6 +220,7 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     requires: ['patients', 'inventory'],
     integratesWith: ['billing', 'opd', 'ipd'],
     permissions: [
+      { code: 'pharmacy.read', name: 'View Pharmacy Queue & Dispensing Records', category: 'pharmacy' },
       { code: 'pharmacy.dispense', name: 'Dispense Medications', category: 'pharmacy' },
       { code: 'pharmacy.pos', name: 'Walk-in OTC Sale', category: 'pharmacy' },
     ],

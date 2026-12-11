@@ -279,7 +279,7 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
     expect(restoredLogin.status).toBe(200);
   });
 
-  it('10. License lifecycle: Revoked license blocks writes (403) while preserving reads (200); renewal restores writes', async () => {
+  it('10. License lifecycle: Revoked license locks the tenant out (sign-in, reads, writes); renewal restores access', async () => {
     const rev = await request(app)
       .put(`/api/v1/platform-admin/customers/${hospitalATenantId}/license`)
       .set('Authorization', `Bearer ${platformToken}`)
@@ -291,11 +291,18 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
     expect(rev.status).toBe(200);
     expect(rev.body.data.status).toBe('REVOKED');
 
-    // Reads still work for clinical safety
+    // The tenant is locked out: existing sessions cannot read, and nobody can sign in
     const readRes = await request(app)
       .get('/api/v1/patients')
       .set('Authorization', `Bearer ${hospitalAToken}`);
-    expect(readRes.status).toBe(200);
+    expect(readRes.status).toBe(403);
+    expect(readRes.body.error.code).toBe('LICENSE_REVOKED');
+    const blockedLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: hospAEmail, password: testPassword });
+    expect(blockedLogin.status).toBe(403);
+    expect(blockedLogin.body.error.code).toBe('LICENSE_REVOKED');
 
     // Writes blocked
     const writeRes = await request(app)
@@ -327,14 +334,48 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
       });
     expect(ren.status).toBe(200);
     expect(ren.body.data.status).toBe('VALID');
+    const loginAgain = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: hospAEmail, password: testPassword });
+    expect(loginAgain.status).toBe(200);
   });
 
   it('11. Demo status endpoint exposes both demo experiences when enabled', async () => {
+    // Demo login is off unless ENABLE_DEMO_LOGIN=true (and never in production)
+    const previous = process.env.ENABLE_DEMO_LOGIN;
+    process.env.ENABLE_DEMO_LOGIN = 'true';
     const res = await request(app).get('/api/v1/auth/demo-status');
+    if (previous === undefined) delete process.env.ENABLE_DEMO_LOGIN;
+    else process.env.ENABLE_DEMO_LOGIN = previous;
     expect(res.status).toBe(200);
     expect(res.body.data.enabled).toBe(true);
     const types = res.body.data.options.map((o: any) => o.type);
     expect(types).toContain('platform_admin');
     expect(types).toContain('hospital_admin');
+  });
+
+  it('12. Platform accounts cannot use hospital modules; hospital admins can view pharmacy and video visits', async () => {
+    for (const path of ['/api/v1/patients', '/api/v1/billing/bills', '/api/v1/scheduling/appointments']) {
+      const res = await request(app).get(path).set('Authorization', `Bearer ${platformToken}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('PLATFORM_ACCOUNT_NO_HOSPITAL_ACCESS');
+    }
+    // The platform portal itself still works
+    const overview = await request(app)
+      .get('/api/v1/platform-admin/overview')
+      .set('Authorization', `Bearer ${platformToken}`);
+    expect(overview.status).toBe(200);
+
+    const login = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: hospAEmail, password: testPassword });
+    expect(login.status).toBe(200);
+    const perms: string[] = login.body.data.user.permissions;
+    expect(perms).toEqual(expect.arrayContaining(['pharmacy.read', 'telemedicine.read']));
+    // View-only: no dispensing or consulting
+    expect(perms).not.toContain('pharmacy.dispense');
+    expect(perms).not.toContain('telemedicine.consult');
   });
 });

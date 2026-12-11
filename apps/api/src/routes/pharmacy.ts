@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
@@ -54,7 +54,7 @@ const ReturnMedicationSchema = z.object({
 });
 
 // GET /api/v1/pharmacy/queue (Prescription Queue)
-router.get('/queue', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+router.get('/queue', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
 
@@ -106,7 +106,7 @@ router.get('/queue', requirePermission('pharmacy.dispense'), async (req, res, ne
 });
 
 // GET /api/v1/pharmacy/prescriptions/:id (Prescription Detail & FEFO Batch Options)
-router.get('/prescriptions/:id', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const rx = await req.prismaTenant.prescription.findFirst({
@@ -668,7 +668,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
 });
 
 // GET /api/v1/pharmacy/dispensings (History)
-router.get('/dispensings', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+router.get('/dispensings', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
 
@@ -698,7 +698,7 @@ router.get('/dispensings', requirePermission('pharmacy.dispense'), async (req, r
 });
 
 // GET /api/v1/pharmacy/controlled-register (Narcotics & Controlled Substances)
-router.get('/controlled-register', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+router.get('/controlled-register', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
 

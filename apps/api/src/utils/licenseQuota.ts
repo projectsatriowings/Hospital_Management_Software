@@ -1,6 +1,7 @@
 import { prisma } from '@enterprise-hms/database';
 import { verifyLicense, SignedLicense } from '@enterprise-hms/modules';
 import { AppError } from '../utils/errors';
+import { isPlatformTenantCode } from './platformTenant';
 
 export type LicenseQuotaResource = 'users' | 'beds' | 'hospitals';
 
@@ -73,4 +74,42 @@ export async function enforceLicenseQuota(
       );
     }
   }
+}
+
+/**
+ * Returns why a customer tenant may not use the system because of its licence, or null.
+ * A revoked licence, or one expired past its grace period, stops sign-in and all API use
+ * (platform tenants and tenants without a signed licence are not affected). During the
+ * grace period the tenant keeps working and sees a renewal warning.
+ */
+export async function getTenantLicenseBlock(
+  tenantId: string,
+  tenantCode?: string | null
+): Promise<AppError | null> {
+  if (isPlatformTenantCode(tenantCode)) return null;
+  const licSetting = await prisma.systemSetting.findFirst({
+    where: { tenantId, key: 'license_signed_json' },
+    select: { value: true },
+  });
+  if (!licSetting?.value) return null;
+
+  let parsed: SignedLicense & { revoked?: boolean };
+  try {
+    parsed = JSON.parse(licSetting.value);
+  } catch {
+    return AppError.forbidden('Invalid organization license configuration.', 'LICENSE_INVALID');
+  }
+  if (parsed.revoked) {
+    return AppError.forbidden(
+      'Your organization licence has been revoked. Please contact Atriowings support.',
+      'LICENSE_REVOKED'
+    );
+  }
+  if (verifyLicense(parsed).isReadOnly) {
+    return AppError.forbidden(
+      'Your organization licence has expired. Please contact Atriowings to renew it.',
+      'LICENSE_EXPIRED'
+    );
+  }
+  return null;
 }

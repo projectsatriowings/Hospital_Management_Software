@@ -468,7 +468,7 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       expect(listRes.status).toBe(200);
     });
 
-    it('2) Past Grace Period: allows reading patients but blocks writes with 403 LICENSE_EXPIRED_READ_ONLY', async () => {
+    it('2) Past Grace Period: blocks the whole tenant (reads and writes) with 403 LICENSE_EXPIRED', async () => {
       const twentyDaysAgo = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
       const issueRes = await request(app)
         .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
@@ -486,11 +486,11 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       expect(statusRes.body.data.isReadOnly).toBe(true);
       expect(statusRes.body.data.error).toBe('LICENSE_EXPIRED_READ_ONLY');
 
-      // Reads MUST still succeed
+      // The tenant is locked out: reads are refused too
       const listRes = await request(app)
         .get('/api/v1/patients')
         .set('Authorization', `Bearer ${customerToken}`);
-      expect(listRes.status).toBe(200);
+      expect(listRes.status).toBe(403);
 
       // Writes MUST be blocked
       const createRes = await request(app)
@@ -503,10 +503,11 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
           phone: '9876543211',
         });
       expect(createRes.status).toBe(403);
-      expect(createRes.body.error.code).toBe('LICENSE_EXPIRED_READ_ONLY');
+      expect(createRes.body.error.code).toBe('LICENSE_EXPIRED');
+      expect(listRes.body.error.code).toBe('LICENSE_EXPIRED');
     });
 
-    it('3) Revoked License: allows reading patients but blocks writes with 403 LICENSE_REVOKED', async () => {
+    it('3) Revoked License: blocks the whole tenant (reads and writes) with 403 LICENSE_REVOKED', async () => {
       const nextYear = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
       await request(app)
         .put(`/api/v1/platform-admin/customers/${customerTenantId}/license`)
@@ -528,11 +529,11 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
       expect(statusRes.body.data.isReadOnly).toBe(true);
       expect(statusRes.body.data.error).toBe('LICENSE_REVOKED');
 
-      // Reads MUST still succeed
+      // The tenant is locked out: reads are refused too
       const listRes = await request(app)
         .get('/api/v1/patients')
         .set('Authorization', `Bearer ${customerToken}`);
-      expect(listRes.status).toBe(200);
+      expect(listRes.status).toBe(403);
 
       // Writes MUST be blocked
       const createRes = await request(app)
@@ -546,6 +547,7 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
         });
       expect(createRes.status).toBe(403);
       expect(createRes.body.error.code).toBe('LICENSE_REVOKED');
+      expect(listRes.body.error.code).toBe('LICENSE_REVOKED');
     });
 
     it('4) Renewed / Re-issued License: restores full read/write access', async () => {
