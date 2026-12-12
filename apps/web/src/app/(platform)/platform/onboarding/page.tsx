@@ -934,12 +934,16 @@ export default function OnboardingWizardPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-text mb-1">
+                <label htmlFor="admin-initial-password" className="block text-xs font-medium text-text mb-1">
                   Initial Password (min 8 chars) *
                 </label>
                 <div className="relative">
                   <input
+                    id="admin-initial-password"
+                    name="adminInitialPassword"
                     type={showAdminPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    data-preserve-case="true"
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder="Min 8 characters"
@@ -956,12 +960,16 @@ export default function OnboardingWizardPage() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-text mb-1">
+                <label htmlFor="admin-confirm-password" className="block text-xs font-medium text-text mb-1">
                   Confirm Password *
                 </label>
                 <div className="relative">
                   <input
+                    id="admin-confirm-password"
+                    name="adminConfirmPassword"
                     type={showAdminConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    data-preserve-case="true"
                     value={adminConfirmPassword}
                     onChange={(e) => setAdminConfirmPassword(e.target.value)}
                     placeholder="Re-enter password"
