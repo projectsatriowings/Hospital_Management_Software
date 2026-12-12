@@ -225,6 +225,8 @@ export default function AdmissionsPage() {
                               {bed.ward?.name || 'General'} ({bed.bedType})
                             </span>
                           </div>
+                        ) : adm.status === 'DISCHARGED' || adm.status === 'CANCELLED' ? (
+                          <span className="text-xs text-text-muted">Released</span>
                         ) : (
                           <button
                             onClick={() => openAllocateModal(adm)}

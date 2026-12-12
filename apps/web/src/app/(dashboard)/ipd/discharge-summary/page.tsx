@@ -1,0 +1,776 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  FileText,
+  Search,
+  Plus,
+  Edit3,
+  Eye,
+  Printer,
+  Download,
+  CheckCircle2,
+  Send,
+  Trash2,
+  RefreshCw,
+} from 'lucide-react';
+import { dischargeSummaryApi } from '@/lib/api';
+import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea } from '@enterprise-hms/ui';
+
+const CATEGORIES = [
+  { key: 'all', label: 'All Discharges' },
+  { key: 'ready', label: 'Ready for Discharge' },
+  { key: 'draft', label: 'Draft' },
+  { key: 'pending_approval', label: 'Pending Approval' },
+  { key: 'completed', label: 'Completed' },
+] as const;
+
+const DISCHARGE_TYPES = [
+  { value: 'NORMAL', label: 'Normal Discharge' },
+  { value: 'DISCHARGE_ON_REQUEST', label: 'Discharge on Request' },
+  { value: 'LAMA', label: 'LAMA / DAMA' },
+  { value: 'REFERRED', label: 'Referred / Transferred' },
+  { value: 'ABSCONDED', label: 'Absconded' },
+  { value: 'DEATH', label: 'Death' },
+];
+
+function calcAge(dob?: string) {
+  if (!dob) return '—';
+  const diff = Date.now() - new Date(dob).getTime();
+  return `${Math.max(0, Math.floor(diff / (365.25 * 24 * 60 * 60 * 1000)))}y`;
+}
+
+function statusBadge(status: string) {
+  switch (status) {
+    case 'COMPLETED':
+    case 'AMENDED':
+      return <Badge variant="stable" size="sm">{status}</Badge>;
+    case 'PENDING_APPROVAL':
+      return <Badge variant="warning" size="sm">PENDING APPROVAL</Badge>;
+    case 'DRAFT':
+      return <Badge variant="info" size="sm">DRAFT</Badge>;
+    case 'READY':
+      return <Badge variant="warning" size="sm">READY</Badge>;
+    default:
+      return <Badge variant="neutral" size="sm">NOT STARTED</Badge>;
+  }
+}
+
+export default function DischargeSummaryPage() {
+  const [category, setCategory] = useState<string>('all');
+  const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [counts, setCounts] = useState({ all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+  const [items, setItems] = useState<any[]>([]);
+
+  // Editor modal state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [prefillData, setPrefillData] = useState<any | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState<any>({});
+  const [medications, setMedications] = useState<any[]>([]);
+
+  // Preview / Print modal
+  const [previewRow, setPreviewRow] = useState<any | null>(null);
+
+  // Confirm / Amend dialog
+  const [amendTarget, setAmendTarget] = useState<any | null>(null);
+  const [amendReason, setAmendReason] = useState('');
+
+  const fetchList = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res: any = await dischargeSummaryApi.list({
+        category,
+        search: search.trim() || undefined,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+      });
+      setCounts(res.data?.counts || { all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+      setItems(res.data?.items || []);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load discharge summaries');
+    } finally {
+      setLoading(false);
+    }
+  }, [category, search, fromDate, toDate]);
+
+  useEffect(() => {
+    fetchList();
+  }, [fetchList]);
+
+  const openEditor = async (admissionId: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res: any = await dischargeSummaryApi.prefill(admissionId);
+      const data = res.data;
+      setPrefillData(data);
+      const existing = data.existingSummary;
+      const adm = data.admission;
+      const roundNotes = (data.doctorRounds || []).map((r: any) => `${new Date(r.roundTime).toLocaleDateString()}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
+      const procNotes = (data.procedures || []).map((p: any) => p.procedureName || p.name).filter(Boolean).join(', ');
+      const labNotes = (data.labSamples || []).map((l: any) => `${l.orderItem?.testName || l.sampleId}: Verified`).join('; ');
+      const radNotes = (data.radStudies || []).map((r: any) => `${r.orderItem?.testName || r.studyNumber}: ${r.report?.impression || 'Verified'}`).join('; ');
+      const allergyText = (data.allergies || []).map((a: any) => `${a.allergen} (${a.severity || 'Recorded'})`).join(', ');
+
+      setForm({
+        id: existing?.id || null,
+        admissionId: adm.id,
+        status: existing?.status || 'DRAFT',
+        isLocked: Boolean(existing?.isLocked),
+        dischargeType: existing?.dischargeType || 'NORMAL',
+        dischargeDate: existing?.dischargeDate ? new Date(existing.dischargeDate).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 16),
+        chiefComplaints: existing?.chiefComplaints || adm.reason || '',
+        historyOfPresentIllness: existing?.historyOfPresentIllness || '',
+        pastMedicalHistory: existing?.pastMedicalHistory || '',
+        pastSurgicalHistory: existing?.pastSurgicalHistory || '',
+        knownAllergies: existing?.knownAllergies || allergyText || 'No known allergies',
+        clinicalExamFindings: existing?.clinicalExamFindings || '',
+        provisionalDiagnosis: existing?.provisionalDiagnosis || '',
+        finalDiagnosis: existing?.finalDiagnosis || '',
+        primaryDiagnosis: existing?.primaryDiagnosis || '',
+        secondaryDiagnosis: existing?.secondaryDiagnosis || '',
+        comorbidities: existing?.comorbidities || '',
+        reasonForAdmission: existing?.reasonForAdmission || adm.reason || '',
+        treatmentProvided: existing?.treatmentProvided || '',
+        proceduresPerformed: existing?.proceduresPerformed || procNotes || '',
+        doctorProgressNotes: existing?.doctorProgressNotes || roundNotes || '',
+        hospitalCourse: existing?.hospitalCourse || '',
+        responseToTreatment: existing?.responseToTreatment || '',
+        complications: existing?.complications || '',
+        investigationResults: existing?.investigationResults || [labNotes, radNotes].filter(Boolean).join('\n') || '',
+        dischargeCondition: existing?.dischargeCondition || 'STABLE',
+        vitalSigns: existing?.vitalSigns || '',
+        clinicalStatus: existing?.clinicalStatus || '',
+        mobilityStatus: existing?.mobilityStatus || '',
+        woundStatus: existing?.woundStatus || '',
+        typeSpecificNotes: existing?.typeSpecificNotes || '',
+        acknowledgementBy: existing?.acknowledgementBy || '',
+        referredHospital: existing?.referredHospital || '',
+        referralReason: existing?.referralReason || '',
+        causeOfDeath: existing?.causeOfDeath || '',
+        policeIntimated: Boolean(existing?.policeIntimated),
+        preparedByName: existing?.preparedByName || '',
+        doctorRegNumber: existing?.doctorRegNumber || '',
+        doctorSignature: existing?.doctorSignature || `Dr. ${adm.attendingDoctor?.user?.firstName || ''} ${adm.attendingDoctor?.user?.lastName || ''}`.trim(),
+        dietInstructions: existing?.instructions?.dietInstructions || '',
+        activityRestrictions: existing?.instructions?.activityRestrictions || '',
+        woundCareInstructions: existing?.instructions?.woundCareInstructions || '',
+        medicationInstructions: existing?.instructions?.medicationInstructions || '',
+        precautions: existing?.instructions?.precautions || '',
+        emergencyInstructions: existing?.instructions?.emergencyInstructions || '',
+        followUpDate: existing?.followUp?.followUpDate ? new Date(existing.followUp.followUpDate).toISOString().slice(0, 10) : '',
+        followUpDoctor: existing?.followUp?.doctorName || `Dr. ${adm.attendingDoctor?.user?.firstName || ''} ${adm.attendingDoctor?.user?.lastName || ''}`.trim(),
+        followUpDepartment: existing?.followUp?.departmentName || adm.department?.name || '',
+        additionalInvestigations: existing?.followUp?.additionalInvestigations || '',
+        followUpInstructions: existing?.followUp?.instructions || '',
+      });
+
+      if (existing?.medicationItems?.length > 0) {
+        setMedications(existing.medicationItems);
+      } else if (data.medicationOrders?.length > 0) {
+        setMedications(
+          data.medicationOrders.map((m: any) => ({
+            medicineName: m.medicationName || m.drugName || '',
+            dosage: m.dosage || '1 tab',
+            frequency: m.frequency || 'OD',
+            route: m.route || 'Oral',
+            duration: m.duration || '5 days',
+            instructions: m.instructions || '',
+          }))
+        );
+      } else {
+        setMedications([]);
+      }
+
+      setEditorOpen(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load admission details');
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        ...form,
+        medications,
+        instructions: {
+          dietInstructions: form.dietInstructions,
+          activityRestrictions: form.activityRestrictions,
+          woundCareInstructions: form.woundCareInstructions,
+          medicationInstructions: form.medicationInstructions,
+          precautions: form.precautions,
+          emergencyInstructions: form.emergencyInstructions,
+        },
+        followUp: {
+          followUpDate: form.followUpDate || undefined,
+          doctorName: form.followUpDoctor,
+          departmentName: form.followUpDepartment,
+          additionalInvestigations: form.additionalInvestigations,
+          instructions: form.followUpInstructions,
+        },
+      };
+      const res: any = await dischargeSummaryApi.saveDraft(payload);
+      setForm((prev: any) => ({ ...prev, id: res.data?.id, status: res.data?.status }));
+      setNotice('Discharge summary saved as draft.');
+      await fetchList();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save draft');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitForApproval = async (id: string) => {
+    setError(null);
+    try {
+      await dischargeSummaryApi.submit(id);
+      setNotice('Submitted for doctor approval.');
+      setEditorOpen(false);
+      await fetchList();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to submit for approval');
+    }
+  };
+
+  const handleApprove = async (id: string) => {
+    setError(null);
+    try {
+      await dischargeSummaryApi.approve(id, {
+        doctorRegNumber: form.doctorRegNumber,
+        doctorSignature: form.doctorSignature,
+      });
+      setNotice('Discharge summary approved & finalized.');
+      setEditorOpen(false);
+      await fetchList();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to approve summary');
+    }
+  };
+
+  const handleFinalizeDischarge = async (id: string) => {
+    setError(null);
+    try {
+      await dischargeSummaryApi.finalizeDischarge(id);
+      setNotice('Patient discharged and bed released.');
+      await fetchList();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to finalize patient discharge');
+    }
+  };
+
+  const handleAmend = async () => {
+    if (!amendTarget || amendReason.trim().length < 5) return;
+    try {
+      await dischargeSummaryApi.amend(amendTarget.id, { amendmentReason: amendReason.trim() });
+      setAmendTarget(null);
+      setAmendReason('');
+      setNotice('Amendment recorded.');
+      await fetchList();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to record amendment');
+    }
+  };
+
+  const handleDownloadPdf = async (id: string, admissionNumber: string) => {
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+    const res = await fetch(dischargeSummaryApi.downloadPdfUrl(id), {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      setError('Failed to download PDF');
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Discharge-Summary-${admissionNumber}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const adm = prefillData?.admission;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <FileText className="w-6 h-6 text-brand" />
+            <h1 className="text-2xl font-bold text-text tracking-tight">Discharge Summary</h1>
+          </div>
+          <p className="text-text-muted text-sm mt-1">
+            Clinical discharge summaries, medication reconciliation, approvals, and A4 printable reports.
+          </p>
+        </div>
+        <Button variant="secondary" onClick={fetchList} disabled={loading}>
+          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </Button>
+      </div>
+
+      {error && (
+        <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="p-3 rounded-lg bg-stable-bg border border-stable-border text-stable-text text-xs font-medium">
+          {notice}
+        </div>
+      )}
+
+      {/* Status Category Tabs with Counts */}
+      <div className="flex flex-wrap gap-2">
+        {CATEGORIES.map((c) => {
+          const count = (counts as any)[c.key] ?? 0;
+          const active = category === c.key;
+          return (
+            <button
+              key={c.key}
+              onClick={() => setCategory(c.key)}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition ${
+                active
+                  ? 'bg-brand text-white border-brand'
+                  : 'bg-surface text-text border-border hover:bg-surface-subtle'
+              }`}
+            >
+              {c.label} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Filters */}
+      <div className="bg-surface border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="md:col-span-2 relative">
+          <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by Patient Name, UHID/MRN, or IP Admission No..."
+            className="pl-9"
+          />
+        </div>
+        <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+        <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+      </div>
+
+      {/* Patient Table */}
+      {loading && items.length === 0 ? (
+        <div className="bg-surface border border-border rounded-xl p-6 text-sm text-text-muted">Loading discharge summaries...</div>
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="No Discharge Records Found"
+          description="No inpatient admissions match the selected status or filters."
+        />
+      ) : (
+        <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-text-muted">
+              <thead className="bg-surface-subtle border-b border-border uppercase font-semibold">
+                <tr>
+                  <th className="px-4 py-3">Patient ID / UHID</th>
+                  <th className="px-4 py-3">Patient Name</th>
+                  <th className="px-4 py-3">IP Admission No</th>
+                  <th className="px-4 py-3">Age / Gender</th>
+                  <th className="px-4 py-3">Ward / Bed</th>
+                  <th className="px-4 py-3">Admission Date</th>
+                  <th className="px-4 py-3">Discharge Date</th>
+                  <th className="px-4 py-3">Treating Doctor</th>
+                  <th className="px-4 py-3">Discharge Type</th>
+                  <th className="px-4 py-3">Summary Status</th>
+                  <th className="px-4 py-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {items.map((row) => (
+                  <tr key={row.admissionId} className="hover:bg-surface-subtle/60">
+                    <td className="px-4 py-3 font-mono text-text">{row.patient?.mrn}</td>
+                    <td className="px-4 py-3 font-medium text-text">
+                      {row.patient?.firstName} {row.patient?.lastName}
+                    </td>
+                    <td className="px-4 py-3 font-mono">{row.admissionNumber}</td>
+                    <td className="px-4 py-3">
+                      {calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}
+                    </td>
+                    <td className="px-4 py-3">{row.wardBed}</td>
+                    <td className="px-4 py-3">{new Date(row.admissionDate).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">
+                      {row.dischargeDate ? new Date(row.dischargeDate).toLocaleDateString() : '—'}
+                    </td>
+                    <td className="px-4 py-3">
+                      Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
+                    </td>
+                    <td className="px-4 py-3">{row.dischargeType}</td>
+                    <td className="px-4 py-3">{statusBadge(row.summaryStatus)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <div className="flex justify-end gap-1.5 flex-wrap">
+                        {!row.summary ? (
+                          <Button size="sm" onClick={() => openEditor(row.admissionId)}>
+                            <Plus className="w-3.5 h-3.5 mr-1" />
+                            Create Summary
+                          </Button>
+                        ) : (
+                          <>
+                            <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)}>
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              Preview
+                            </Button>
+                            {!row.summary.isLocked && (
+                              <Button size="sm" variant="secondary" onClick={() => openEditor(row.admissionId)}>
+                                <Edit3 className="w-3.5 h-3.5 mr-1" />
+                                Edit Draft
+                              </Button>
+                            )}
+                            {row.summary.status === 'DRAFT' && (
+                              <Button size="sm" onClick={() => handleSubmitForApproval(row.summary.id)}>
+                                <Send className="w-3.5 h-3.5 mr-1" />
+                                Submit
+                              </Button>
+                            )}
+                            {row.summary.status === 'PENDING_APPROVAL' && (
+                              <Button size="sm" onClick={() => handleApprove(row.summary.id)}>
+                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                                Approve
+                              </Button>
+                            )}
+                            {(row.summary.status === 'COMPLETED' || row.summary.status === 'AMENDED') && (
+                              <>
+                                <Button size="sm" variant="outline" onClick={() => handleDownloadPdf(row.summary.id, row.admissionNumber)}>
+                                  <Download className="w-3.5 h-3.5 mr-1" />
+                                  PDF
+                                </Button>
+                                {row.admissionStatus !== 'DISCHARGED' && (
+                                  <Button size="sm" onClick={() => handleFinalizeDischarge(row.summary.id)}>
+                                    Finalize Discharge
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Discharge Summary Modal */}
+      <Dialog
+        isOpen={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        title={form.isLocked ? 'View Finalized Discharge Summary' : 'Discharge Summary'}
+      >
+        <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1 text-xs">
+          {/* A. Patient & Admission Details */}
+          {adm && (
+            <div className="bg-surface-subtle border border-border rounded-lg p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div><span className="text-text-muted">UHID/MRN:</span> <span className="font-mono font-semibold">{adm.patient?.mrn}</span></div>
+              <div><span className="text-text-muted">Patient:</span> <span className="font-semibold">{adm.patient?.firstName} {adm.patient?.lastName}</span></div>
+              <div><span className="text-text-muted">Age/Gender:</span> {calcAge(adm.patient?.dateOfBirth)} / {adm.patient?.gender}</div>
+              <div><span className="text-text-muted">Admission No:</span> <span className="font-mono">{adm.admissionNumber}</span></div>
+              <div><span className="text-text-muted">Admitted:</span> {new Date(adm.admissionDate).toLocaleString()}</div>
+              <div><span className="text-text-muted">Consultant:</span> Dr. {adm.attendingDoctor?.user?.firstName} {adm.attendingDoctor?.user?.lastName}</div>
+            </div>
+          )}
+
+          {/* Discharge Type & Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Discharge Type"
+              value={form.dischargeType || 'NORMAL'}
+              onChange={(e) => setForm({ ...form, dischargeType: e.target.value })}
+              options={DISCHARGE_TYPES}
+              disabled={form.isLocked}
+            />
+            <Input
+              label="Discharge Date & Time"
+              type="datetime-local"
+              value={form.dischargeDate || ''}
+              onChange={(e) => setForm({ ...form, dischargeDate: e.target.value })}
+              disabled={form.isLocked}
+            />
+          </div>
+
+          {/* Type-specific documentation */}
+          {(form.dischargeType === 'LAMA' || form.dischargeType === 'DISCHARGE_ON_REQUEST') && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-warning-bg border border-warning-border">
+              <Input
+                label="Acknowledgement By (Patient / Attendant)"
+                value={form.acknowledgementBy || ''}
+                onChange={(e) => setForm({ ...form, acknowledgementBy: e.target.value })}
+                disabled={form.isLocked}
+              />
+              <Input
+                label="Risk Explained / Reason Notes"
+                value={form.typeSpecificNotes || ''}
+                onChange={(e) => setForm({ ...form, typeSpecificNotes: e.target.value })}
+                disabled={form.isLocked}
+              />
+            </div>
+          )}
+
+          {form.dischargeType === 'REFERRED' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-info-bg border border-info-border">
+              <Input
+                label="Referred Hospital"
+                value={form.referredHospital || ''}
+                onChange={(e) => setForm({ ...form, referredHospital: e.target.value })}
+                disabled={form.isLocked}
+              />
+              <Input
+                label="Reason for Referral"
+                value={form.referralReason || ''}
+                onChange={(e) => setForm({ ...form, referralReason: e.target.value })}
+                disabled={form.isLocked}
+              />
+            </div>
+          )}
+
+          {form.dischargeType === 'DEATH' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-critical-bg border border-critical-border">
+              <Input
+                label="Cause of Death"
+                value={form.causeOfDeath || ''}
+                onChange={(e) => setForm({ ...form, causeOfDeath: e.target.value })}
+                disabled={form.isLocked}
+              />
+              <label className="flex items-center gap-2 pt-5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.policeIntimated)}
+                  onChange={(e) => setForm({ ...form, policeIntimated: e.target.checked })}
+                  disabled={form.isLocked}
+                />
+                Police / MLC Intimated
+              </label>
+            </div>
+          )}
+
+          {/* B. Clinical Information */}
+          <div className="space-y-3 border-t border-border pt-3">
+            <h4 className="font-bold text-text uppercase">B. Clinical Information</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Textarea label="Chief Complaints" rows={2} value={form.chiefComplaints || ''} onChange={(e) => setForm({ ...form, chiefComplaints: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Known Allergies" rows={2} value={form.knownAllergies || ''} onChange={(e) => setForm({ ...form, knownAllergies: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="History of Present Illness" rows={2} value={form.historyOfPresentIllness || ''} onChange={(e) => setForm({ ...form, historyOfPresentIllness: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Clinical Examination Findings" rows={2} value={form.clinicalExamFindings || ''} onChange={(e) => setForm({ ...form, clinicalExamFindings: e.target.value })} disabled={form.isLocked} />
+              <Input label="Provisional Diagnosis" value={form.provisionalDiagnosis || ''} onChange={(e) => setForm({ ...form, provisionalDiagnosis: e.target.value })} disabled={form.isLocked} />
+              <Input label="Final Diagnosis *" value={form.finalDiagnosis || ''} onChange={(e) => setForm({ ...form, finalDiagnosis: e.target.value })} disabled={form.isLocked} required />
+              <Input label="Primary Diagnosis" value={form.primaryDiagnosis || ''} onChange={(e) => setForm({ ...form, primaryDiagnosis: e.target.value })} disabled={form.isLocked} />
+              <Input label="Comorbidities" value={form.comorbidities || ''} onChange={(e) => setForm({ ...form, comorbidities: e.target.value })} disabled={form.isLocked} />
+            </div>
+          </div>
+
+          {/* C. Treatment & Hospital Course */}
+          <div className="space-y-3 border-t border-border pt-3">
+            <h4 className="font-bold text-text uppercase">C. Treatment & Hospital Course</h4>
+            <Textarea label="Hospital Course *" rows={3} value={form.hospitalCourse || ''} onChange={(e) => setForm({ ...form, hospitalCourse: e.target.value })} disabled={form.isLocked} required />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Textarea label="Treatment Provided" rows={2} value={form.treatmentProvided || ''} onChange={(e) => setForm({ ...form, treatmentProvided: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Procedures / Surgeries Performed" rows={2} value={form.proceduresPerformed || ''} onChange={(e) => setForm({ ...form, proceduresPerformed: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Investigation Results (Labs & Radiology)" rows={2} value={form.investigationResults || ''} onChange={(e) => setForm({ ...form, investigationResults: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Complications During Stay" rows={2} value={form.complications || ''} onChange={(e) => setForm({ ...form, complications: e.target.value })} disabled={form.isLocked} />
+            </div>
+          </div>
+
+          {/* D. Discharge Medications */}
+          <div className="space-y-2 border-t border-border pt-3">
+            <div className="flex items-center justify-between">
+              <h4 className="font-bold text-text uppercase">D. Discharge Medications</h4>
+              {!form.isLocked && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setMedications([
+                      ...medications,
+                      { medicineName: '', dosage: '', frequency: 'OD', route: 'Oral', duration: '5 days', instructions: '' },
+                    ])
+                  }
+                >
+                  <Plus className="w-3.5 h-3.5 mr-1" />
+                  Add Medicine
+                </Button>
+              )}
+            </div>
+            {medications.map((m, idx) => (
+              <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end bg-surface-subtle p-2 rounded border border-border">
+                <Input label="Medicine" value={m.medicineName} onChange={(e) => { const next = [...medications]; next[idx].medicineName = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                <Input label="Dosage" value={m.dosage} onChange={(e) => { const next = [...medications]; next[idx].dosage = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                <Input label="Frequency" value={m.frequency} onChange={(e) => { const next = [...medications]; next[idx].frequency = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                <Input label="Route" value={m.route} onChange={(e) => { const next = [...medications]; next[idx].route = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                <Input label="Duration" value={m.duration} onChange={(e) => { const next = [...medications]; next[idx].duration = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                <div className="flex gap-1">
+                  <Input label="Notes" value={m.instructions || ''} onChange={(e) => { const next = [...medications]; next[idx].instructions = e.target.value; setMedications(next); }} disabled={form.isLocked} />
+                  {!form.isLocked && (
+                    <Button size="sm" variant="outline" onClick={() => setMedications(medications.filter((_, i) => i !== idx))}>
+                      <Trash2 className="w-3.5 h-3.5 text-critical" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* E. Condition at Discharge & F. Instructions */}
+          <div className="space-y-3 border-t border-border pt-3">
+            <h4 className="font-bold text-text uppercase">E. Condition at Discharge & F. Instructions</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Input label="General Condition *" value={form.dischargeCondition || ''} onChange={(e) => setForm({ ...form, dischargeCondition: e.target.value })} disabled={form.isLocked} required />
+              <Input label="Vital Signs" value={form.vitalSigns || ''} onChange={(e) => setForm({ ...form, vitalSigns: e.target.value })} disabled={form.isLocked} />
+              <Input label="Mobility Status" value={form.mobilityStatus || ''} onChange={(e) => setForm({ ...form, mobilityStatus: e.target.value })} disabled={form.isLocked} />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Textarea label="Diet Instructions" rows={2} value={form.dietInstructions || ''} onChange={(e) => setForm({ ...form, dietInstructions: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Activity Restrictions" rows={2} value={form.activityRestrictions || ''} onChange={(e) => setForm({ ...form, activityRestrictions: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Precautions / Warning Signs" rows={2} value={form.precautions || ''} onChange={(e) => setForm({ ...form, precautions: e.target.value })} disabled={form.isLocked} />
+              <Textarea label="Emergency Instructions" rows={2} value={form.emergencyInstructions || ''} onChange={(e) => setForm({ ...form, emergencyInstructions: e.target.value })} disabled={form.isLocked} />
+            </div>
+          </div>
+
+          {/* G. Follow-up & H. Doctor Authorization */}
+          <div className="space-y-3 border-t border-border pt-3">
+            <h4 className="font-bold text-text uppercase">G. Follow-up & H. Doctor Authorization</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <Input label="Follow-up Date" type="date" value={form.followUpDate || ''} onChange={(e) => setForm({ ...form, followUpDate: e.target.value })} disabled={form.isLocked} />
+              <Input label="Follow-up Doctor" value={form.followUpDoctor || ''} onChange={(e) => setForm({ ...form, followUpDoctor: e.target.value })} disabled={form.isLocked} />
+              <Input label="Department" value={form.followUpDepartment || ''} onChange={(e) => setForm({ ...form, followUpDepartment: e.target.value })} disabled={form.isLocked} />
+              <Input label="Doctor Reg. Number" value={form.doctorRegNumber || ''} onChange={(e) => setForm({ ...form, doctorRegNumber: e.target.value })} disabled={form.isLocked} />
+              <Input label="Doctor Signature" value={form.doctorSignature || ''} onChange={(e) => setForm({ ...form, doctorSignature: e.target.value })} disabled={form.isLocked} />
+            </div>
+          </div>
+
+          {/* Footer Actions */}
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button variant="outline" onClick={() => setEditorOpen(false)}>Close</Button>
+            {!form.isLocked && (
+              <>
+                <Button variant="secondary" onClick={handleSaveDraft} disabled={saving}>
+                  {saving ? 'Saving...' : 'Save Draft'}
+                </Button>
+                {form.id && form.status === 'DRAFT' && (
+                  <Button onClick={() => handleSubmitForApproval(form.id)}>Submit for Approval</Button>
+                )}
+                {form.id && form.status === 'PENDING_APPROVAL' && (
+                  <Button onClick={() => handleApprove(form.id)}>Approve & Finalize</Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </Dialog>
+
+      {/* A4 Print / Preview Modal */}
+      <Dialog
+        isOpen={Boolean(previewRow)}
+        onClose={() => setPreviewRow(null)}
+        title="A4 Discharge Summary Preview"
+      >
+        {previewRow?.summary && (
+          <div className="space-y-4 text-xs max-h-[78vh] overflow-y-auto">
+            <div className="border border-border rounded-lg p-6 bg-white text-black space-y-4 print:border-0">
+              <div className="text-center border-b pb-3">
+                <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
+                <p className="text-[11px] text-gray-600">
+                  IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-gray-50 p-3 rounded">
+                <div><strong>Patient:</strong> {previewRow.patient?.firstName} {previewRow.patient?.lastName}</div>
+                <div><strong>UHID/MRN:</strong> {previewRow.patient?.mrn}</div>
+                <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
+                <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
+                <div><strong>Admitted:</strong> {new Date(previewRow.admissionDate).toLocaleString()}</div>
+                <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
+              </div>
+              <div><strong>Final Diagnosis:</strong><p className="mt-0.5">{previewRow.summary.finalDiagnosis}</p></div>
+              <div><strong>Hospital Course:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.hospitalCourse}</p></div>
+              <div><strong>Condition at Discharge:</strong><p className="mt-0.5">{previewRow.summary.dischargeCondition}</p></div>
+              {previewRow.summary.medicationItems?.length > 0 && (
+                <div>
+                  <strong>Discharge Medications:</strong>
+                  <table className="w-full mt-1 border border-gray-300 text-[11px]">
+                    <thead className="bg-gray-100">
+                      <tr>
+                        <th className="border p-1 text-left">Medicine</th>
+                        <th className="border p-1 text-left">Dosage</th>
+                        <th className="border p-1 text-left">Frequency</th>
+                        <th className="border p-1 text-left">Route</th>
+                        <th className="border p-1 text-left">Duration</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewRow.summary.medicationItems.map((m: any) => (
+                        <tr key={m.id}>
+                          <td className="border p-1">{m.medicineName}</td>
+                          <td className="border p-1">{m.dosage}</td>
+                          <td className="border p-1">{m.frequency}</td>
+                          <td className="border p-1">{m.route}</td>
+                          <td className="border p-1">{m.duration}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="pt-4 border-t flex justify-between text-[11px]">
+                <span>Status: {previewRow.summary.status}</span>
+                <span>Authorized: {previewRow.summary.doctorSignature || `Dr. ${previewRow.attendingDoctor?.user?.firstName || ''}`}</span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => window.print()}>
+                <Printer className="w-4 h-4 mr-1" />
+                Print A4
+              </Button>
+              <Button onClick={() => handleDownloadPdf(previewRow.summary.id, previewRow.admissionNumber)}>
+                <Download className="w-4 h-4 mr-1" />
+                Download PDF
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      {/* Amendment Dialog */}
+      <Dialog
+        isOpen={Boolean(amendTarget)}
+        onClose={() => setAmendTarget(null)}
+        title="Amend Finalized Discharge Summary"
+      >
+        <div className="space-y-3 text-xs">
+          <Textarea
+            label="Amendment Reason *"
+            value={amendReason}
+            onChange={(e) => setAmendReason(e.target.value)}
+            placeholder="Describe the reason for amending this finalized summary..."
+            rows={3}
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setAmendTarget(null)}>Cancel</Button>
+            <Button onClick={handleAmend} disabled={amendReason.trim().length < 5}>Record Amendment</Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}

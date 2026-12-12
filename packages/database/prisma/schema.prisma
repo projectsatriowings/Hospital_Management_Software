@@ -1389,20 +1389,260 @@ model DischargePlan {
 }
 
 model DischargeSummary {
-  id                 String   @id @default(uuid())
-  admissionId        String   @unique
-  finalDiagnosis     String   @db.Text
-  hospitalCourse     String   @db.Text
+  id                 String    @id @default(uuid())
+  tenantId           String?
+  hospitalId         String?
+  patientId          String?
+  admissionId        String    @unique
+  doctorId           String?
+  status             String    @default("DRAFT") // DRAFT, PENDING_APPROVAL, COMPLETED, AMENDED
+  dischargeType      String    @default("NORMAL") // NORMAL, DISCHARGE_ON_REQUEST, LAMA, REFERRED, ABSCONDED, DEATH
+  dischargeDate      DateTime?
+  isLocked           Boolean   @default(false)
+
+  // Clinical Information
+  chiefComplaints    String?   @db.Text
+  historyOfPresentIllness String? @db.Text
+  pastMedicalHistory String?   @db.Text
+  pastSurgicalHistory String?  @db.Text
+  knownAllergies     String?   @db.Text
+  clinicalExamFindings String? @db.Text
+  provisionalDiagnosis String? @db.Text
+  finalDiagnosis     String    @db.Text
+  primaryDiagnosis   String?   @db.Text
+  secondaryDiagnosis String?   @db.Text
+  comorbidities      String?   @db.Text
+
+  // Treatment & Hospital Course
+  reasonForAdmission String?   @db.Text
+  treatmentProvided  String?   @db.Text
+  proceduresPerformed String?  @db.Text
+  doctorProgressNotes String?  @db.Text
+  hospitalCourse     String    @db.Text
+  responseToTreatment String?  @db.Text
+  complications      String?   @db.Text
+  investigationResults String? @db.Text
+
+  // Patient Condition at Discharge
   dischargeCondition String
-  medications        String?  @db.Text
-  followUpPlan       String?  @db.Text
+  vitalSigns         String?   @db.Text
+  clinicalStatus     String?
+  mobilityStatus     String?
+  woundStatus        String?
+
+  // Legacy text fields (kept for backward compatibility)
+  medications        String?   @db.Text
+  followUpPlan       String?   @db.Text
+
+  // Discharge Type Specific Documentation & Acknowledgements
+  typeSpecificNotes  String?   @db.Text
+  acknowledgementBy  String?
+  referredHospital   String?
+  referralReason     String?   @db.Text
+  timeOfDeath        DateTime?
+  causeOfDeath       String?   @db.Text
+  policeIntimated    Boolean   @default(false)
+
+  // Authorization & Audit
+  preparedByName     String?
+  doctorRegNumber    String?
+  doctorSignature    String?
   completedById      String
-  createdAt          DateTime @default(now())
+  createdById        String?
+  updatedById        String?
+  approvedById       String?
+  approvedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @default(now()) @updatedAt
 
   admission   Admission @relation(fields: [admissionId], references: [id])
   completedBy User      @relation(fields: [completedById], references: [id])
 
+  diagnoses     DischargeDiagnosis[]
+  medicationItems DischargeMedication[]
+  instructions  DischargeInstruction?
+  followUp      DischargeFollowUp?
+  approvals     DischargeApproval[]
+
+  @@index([tenantId, status])
+  @@index([patientId])
   @@map("discharge_summaries")
+}
+
+model DischargeDiagnosis {
+  id            String   @id @default(uuid())
+  summaryId     String
+  diagnosisType String   // PROVISIONAL, FINAL, PRIMARY, SECONDARY, COMORBIDITY
+  icdCode       String?
+  description   String   @db.Text
+  notes         String?  @db.Text
+  createdAt     DateTime @default(now())
+
+  summary DischargeSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@index([summaryId])
+  @@map("discharge_diagnoses")
+}
+
+model DischargeMedication {
+  id           String   @id @default(uuid())
+  summaryId    String
+  medicineName String
+  dosage       String
+  frequency    String
+  route        String
+  duration     String
+  instructions String?  @db.Text
+  createdAt    DateTime @default(now())
+
+  summary DischargeSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@index([summaryId])
+  @@map("discharge_medications")
+}
+
+model DischargeInstruction {
+  id                     String   @id @default(uuid())
+  summaryId              String   @unique
+  dietInstructions       String?  @db.Text
+  activityRestrictions   String?  @db.Text
+  woundCareInstructions  String?  @db.Text
+  medicationInstructions String?  @db.Text
+  precautions            String?  @db.Text
+  emergencyInstructions  String?  @db.Text
+  updatedAt              DateTime @updatedAt
+
+  summary DischargeSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@map("discharge_instructions")
+}
+
+model DischargeFollowUp {
+  id                       String    @id @default(uuid())
+  summaryId                String    @unique
+  followUpDate             DateTime?
+  doctorName               String?
+  doctorId                 String?
+  departmentName           String?
+  departmentId             String?
+  additionalInvestigations String?   @db.Text
+  instructions             String?   @db.Text
+  updatedAt                DateTime  @updatedAt
+
+  summary DischargeSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@map("discharge_follow_ups")
+}
+
+model DischargeApproval {
+  id              String   @id @default(uuid())
+  summaryId       String
+  action          String   // SUBMITTED, APPROVED, REJECTED, AMENDED
+  actorId         String
+  actorName       String?
+  comments        String?  @db.Text
+  amendmentReason String?  @db.Text
+  createdAt       DateTime @default(now())
+
+  summary DischargeSummary @relation(fields: [summaryId], references: [id], onDelete: Cascade)
+
+  @@index([summaryId])
+  @@map("discharge_approvals")
+}
+
+// ============================================================================
+// MEDICAL DOCUMENT REPOSITORY
+// ============================================================================
+
+model DocumentCategory {
+  id          String   @id @default(uuid())
+  tenantId    String
+  code        String
+  name        String
+  description String?
+  subTypes    String[] // Configurable document types within this category
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  documents MedicalDocument[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("document_categories")
+}
+
+model MedicalDocument {
+  id             String    @id @default(uuid())
+  documentCode   String    @unique
+  tenantId       String
+  hospitalId     String?
+  patientId      String
+  admissionId    String?
+  visitId        String?
+  categoryId     String
+  documentName   String
+  documentType   String
+  documentDate   DateTime  @default(now())
+  storagePath    String
+  fileName       String
+  mimeType       String
+  fileSize       Int
+  uploadedById   String
+  uploadedByName String?
+  description    String?   @db.Text
+  status         String    @default("ACTIVE") // ACTIVE, ARCHIVED
+  sourceModule   String?   // MANUAL, LAB, RADIOLOGY, DISCHARGE, OPD, IPD
+  sourceRecordId String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  category  DocumentCategory   @relation(fields: [categoryId], references: [id])
+  versions  DocumentVersion[]
+  auditLogs DocumentAuditLog[]
+
+  @@index([tenantId, patientId])
+  @@index([tenantId, categoryId])
+  @@index([admissionId])
+  @@index([visitId])
+  @@map("medical_documents")
+}
+
+model DocumentVersion {
+  id            String   @id @default(uuid())
+  documentId    String
+  versionNumber Int
+  storagePath   String
+  fileName      String
+  mimeType      String
+  fileSize      Int
+  uploadedById  String
+  uploadedByName String?
+  changeNotes   String?  @db.Text
+  createdAt     DateTime @default(now())
+
+  document MedicalDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@map("document_versions")
+}
+
+model DocumentAuditLog {
+  id         String   @id @default(uuid())
+  documentId String
+  tenantId   String
+  action     String   // UPLOADED, VIEWED, PREVIEWED, DOWNLOADED, UPDATED, VERSION_ADDED, ARCHIVED
+  actorId    String
+  actorName  String?
+  details    String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  document MedicalDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@index([tenantId, createdAt])
+  @@map("document_audit_logs")
 }
 
 // ============================================================================

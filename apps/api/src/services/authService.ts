@@ -131,7 +131,9 @@ export class AuthService {
   }
 
   generateAccessToken(payload: AuthTokenPayload): string {
-    return jwt.sign({ ...payload, issuedAtMs: Date.now() }, getJwtSecret(), {
+    // Omit large permissions array from JWT so the HttpOnly cookie stays well under the 4096-byte browser limit
+    const { permissions: _omitted, ...compactPayload } = payload as any;
+    return jwt.sign({ ...compactPayload, issuedAtMs: Date.now() }, getJwtSecret(), {
       expiresIn: ACCESS_TOKEN_EXPIRY,
       issuer: 'enterprise-hms',
       subject: payload.userId,

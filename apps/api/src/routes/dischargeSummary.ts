@@ -1,0 +1,673 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import PDFDocument from 'pdfkit';
+import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
+import { AppError } from '../utils/errors';
+
+const router = Router();
+
+router.use(authenticateToken);
+router.use(requireModule('ipd'));
+
+const MedicationItemSchema = z.object({
+  medicineName: z.string().min(1),
+  dosage: z.string().min(1),
+  frequency: z.string().min(1),
+  route: z.string().min(1),
+  duration: z.string().min(1),
+  instructions: z.string().optional().default(''),
+});
+
+const DiagnosisItemSchema = z.object({
+  diagnosisType: z.enum(['PROVISIONAL', 'FINAL', 'PRIMARY', 'SECONDARY', 'COMORBIDITY']),
+  icdCode: z.string().optional(),
+  description: z.string().min(1),
+  notes: z.string().optional(),
+});
+
+const SaveDischargeSummarySchema = z.object({
+  admissionId: z.string().min(1),
+  dischargeType: z.enum(['NORMAL', 'DISCHARGE_ON_REQUEST', 'LAMA', 'REFERRED', 'ABSCONDED', 'DEATH']).default('NORMAL'),
+  dischargeDate: z.string().optional(),
+  chiefComplaints: z.string().optional(),
+  historyOfPresentIllness: z.string().optional(),
+  pastMedicalHistory: z.string().optional(),
+  pastSurgicalHistory: z.string().optional(),
+  knownAllergies: z.string().optional(),
+  clinicalExamFindings: z.string().optional(),
+  provisionalDiagnosis: z.string().optional(),
+  finalDiagnosis: z.string().optional().default(''),
+  primaryDiagnosis: z.string().optional(),
+  secondaryDiagnosis: z.string().optional(),
+  comorbidities: z.string().optional(),
+  reasonForAdmission: z.string().optional(),
+  treatmentProvided: z.string().optional(),
+  proceduresPerformed: z.string().optional(),
+  doctorProgressNotes: z.string().optional(),
+  hospitalCourse: z.string().optional().default(''),
+  responseToTreatment: z.string().optional(),
+  complications: z.string().optional(),
+  investigationResults: z.string().optional(),
+  dischargeCondition: z.string().optional().default('STABLE'),
+  vitalSigns: z.string().optional(),
+  clinicalStatus: z.string().optional(),
+  mobilityStatus: z.string().optional(),
+  woundStatus: z.string().optional(),
+  typeSpecificNotes: z.string().optional(),
+  acknowledgementBy: z.string().optional(),
+  referredHospital: z.string().optional(),
+  referralReason: z.string().optional(),
+  timeOfDeath: z.string().optional(),
+  causeOfDeath: z.string().optional(),
+  policeIntimated: z.boolean().optional().default(false),
+  preparedByName: z.string().optional(),
+  doctorRegNumber: z.string().optional(),
+  doctorSignature: z.string().optional(),
+  diagnoses: z.array(DiagnosisItemSchema).optional().default([]),
+  medications: z.array(MedicationItemSchema).optional().default([]),
+  instructions: z
+    .object({
+      dietInstructions: z.string().optional(),
+      activityRestrictions: z.string().optional(),
+      woundCareInstructions: z.string().optional(),
+      medicationInstructions: z.string().optional(),
+      precautions: z.string().optional(),
+      emergencyInstructions: z.string().optional(),
+    })
+    .optional(),
+  followUp: z
+    .object({
+      followUpDate: z.string().optional(),
+      doctorName: z.string().optional(),
+      doctorId: z.string().optional(),
+      departmentName: z.string().optional(),
+      departmentId: z.string().optional(),
+      additionalInvestigations: z.string().optional(),
+      instructions: z.string().optional(),
+    })
+    .optional(),
+});
+
+// GET /api/v1/discharge-summaries
+router.get(
+  '/',
+  requireAnyPermission(['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const category = String(req.query.category || 'all').toLowerCase();
+      const search = String(req.query.search || '').trim().toLowerCase();
+      const patientId = String(req.query.patientId || '').trim();
+      const fromDate = req.query.fromDate ? new Date(String(req.query.fromDate)) : null;
+      const toDate = req.query.toDate ? new Date(String(req.query.toDate)) : null;
+
+      const admissions = await req.prismaTenant.admission.findMany({
+        where: {
+          tenantId,
+          status: { in: ['ADMITTED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
+          ...(patientId ? { patientId } : {}),
+        },
+        include: {
+          patient: {
+            select: { id: true, mrn: true, firstName: true, lastName: true, dateOfBirth: true, gender: true, mobile: true },
+          },
+          department: { select: { id: true, name: true } },
+          attendingDoctor: {
+            include: { user: { select: { firstName: true, lastName: true } } },
+          },
+          bedAllocations: {
+            orderBy: { startTime: 'desc' },
+            take: 1,
+            include: { bed: { include: { ward: { select: { name: true } } } } },
+          },
+          dischargePlan: true,
+          dischargeSummary: {
+            include: {
+              medicationItems: true,
+              instructions: true,
+              followUp: true,
+              approvals: { orderBy: { createdAt: 'desc' } },
+            },
+          },
+        },
+        orderBy: { admissionDate: 'desc' },
+        take: 200,
+      });
+
+      const counts = {
+        all: 0,
+        ready: 0,
+        draft: 0,
+        pending_approval: 0,
+        completed: 0,
+      };
+
+      const mapped = admissions
+        .map((adm: any) => {
+          const sum = adm.dischargeSummary;
+          const summaryStatus = sum ? sum.status : adm.status === 'DISCHARGE_PLANNED' || adm.dischargePlan?.status === 'READY' ? 'READY' : 'NOT_STARTED';
+          const bedAlloc = adm.bedAllocations?.[0];
+          return {
+            admissionId: adm.id,
+            admissionNumber: adm.admissionNumber,
+            admissionDate: adm.admissionDate,
+            admissionStatus: adm.status,
+            dischargeDate: sum?.dischargeDate || adm.actualDischargeDate || adm.expectedDischargeDate || null,
+            patient: adm.patient,
+            department: adm.department,
+            attendingDoctor: adm.attendingDoctor,
+            wardBed: bedAlloc?.bed ? `${bedAlloc.bed.ward?.name || ''} / ${bedAlloc.bed.bedNumber}`.replace(/^ \/ /, '') : 'Unassigned',
+            dischargeType: sum?.dischargeType || 'NORMAL',
+            summaryStatus,
+            summary: sum || null,
+          };
+        })
+        .filter((row: any) => {
+          if (search) {
+            const fullName = `${row.patient?.firstName || ''} ${row.patient?.lastName || ''}`.toLowerCase();
+            const mrn = (row.patient?.mrn || '').toLowerCase();
+            const admNo = (row.admissionNumber || '').toLowerCase();
+            if (!fullName.includes(search) && !mrn.includes(search) && !admNo.includes(search)) return false;
+          }
+          if (fromDate && new Date(row.admissionDate) < fromDate) return false;
+          if (toDate) {
+            const end = new Date(toDate);
+            end.setHours(23, 59, 59, 999);
+            if (new Date(row.admissionDate) > end) return false;
+          }
+          return true;
+        });
+
+      for (const row of mapped) {
+        counts.all++;
+        if (row.summaryStatus === 'READY') counts.ready++;
+        else if (row.summaryStatus === 'DRAFT') counts.draft++;
+        else if (row.summaryStatus === 'PENDING_APPROVAL') counts.pending_approval++;
+        else if (row.summaryStatus === 'COMPLETED' || row.summaryStatus === 'AMENDED') counts.completed++;
+      }
+
+      const items = mapped.filter((row: any) => {
+        if (category === 'ready') return row.summaryStatus === 'READY';
+        if (category === 'draft') return row.summaryStatus === 'DRAFT';
+        if (category === 'pending_approval') return row.summaryStatus === 'PENDING_APPROVAL';
+        if (category === 'completed') return row.summaryStatus === 'COMPLETED' || row.summaryStatus === 'AMENDED';
+        return true;
+      });
+
+      res.json({ success: true, data: { counts, items } });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// GET /api/v1/discharge-summaries/admissions/:admissionId/prefill
+router.get(
+  '/admissions/:admissionId/prefill',
+  requireAnyPermission(['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: req.params.admissionId, tenantId },
+        include: {
+          patient: true,
+          department: true,
+          admittingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+          attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+          bedAllocations: {
+            orderBy: { startTime: 'desc' },
+            take: 1,
+            include: { bed: { include: { ward: true } } },
+          },
+          dischargeSummary: {
+            include: {
+              diagnoses: true,
+              medicationItems: true,
+              instructions: true,
+              followUp: true,
+              approvals: { orderBy: { createdAt: 'desc' } },
+            },
+          },
+        },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+
+      const [allergies, doctorRounds, procedures, medicationOrders, labSamples, radStudies] = await Promise.all([
+        req.prismaTenant.patientAllergy.findMany({ where: { patientId: admission.patientId } }),
+        req.prismaTenant.doctorRound.findMany({
+          where: { admissionId: admission.id },
+          take: 10,
+        }),
+        req.prismaTenant.clinicalProcedure.findMany({
+          where: { admissionId: admission.id },
+          take: 10,
+        }),
+        req.prismaTenant.medicationOrder.findMany({
+          where: { admissionId: admission.id },
+          orderBy: { createdAt: 'desc' },
+          take: 15,
+        }),
+        req.prismaTenant.labSample.findMany({
+          where: { tenantId, patientId: admission.patientId, status: 'VERIFIED' },
+          include: { orderItem: { select: { testName: true } }, results: true },
+          orderBy: { updatedAt: 'desc' },
+          take: 10,
+        }),
+        req.prismaTenant.radiologyStudy.findMany({
+          where: { tenantId, patientId: admission.patientId, status: 'VERIFIED' },
+          include: { orderItem: { select: { testName: true } }, report: true },
+          orderBy: { updatedAt: 'desc' },
+          take: 10,
+        }),
+      ]);
+
+      res.json({
+        success: true,
+        data: {
+          admission,
+          allergies,
+          doctorRounds,
+          procedures,
+          medicationOrders,
+          labSamples,
+          radStudies,
+          existingSummary: admission.dischargeSummary || null,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/discharge-summaries (Create or Update Draft)
+router.post(
+  '/',
+  requireAnyPermission(['ipd.admissions.edit', 'ipd.rounds.create', 'ipd.nursing.create']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const userId = req.user!.userId;
+      const body = SaveDischargeSummarySchema.parse(req.body);
+
+      const admission = await req.prismaTenant.admission.findFirst({
+        where: { id: body.admissionId, tenantId },
+      });
+      if (!admission) throw AppError.notFound('Admission not found');
+
+      const existing = await req.prismaTenant.dischargeSummary.findUnique({
+        where: { admissionId: admission.id },
+      });
+      if (existing?.isLocked) {
+        throw AppError.conflict('Finalized discharge summary is locked. Use the amendment workflow for corrections.');
+      }
+
+      const summaryData: any = {
+        tenantId,
+        hospitalId: admission.hospitalId,
+        patientId: admission.patientId,
+        admissionId: admission.id,
+        doctorId: admission.attendingDocId,
+        status: 'DRAFT',
+        dischargeType: body.dischargeType,
+        dischargeDate: body.dischargeDate ? new Date(body.dischargeDate) : null,
+        chiefComplaints: body.chiefComplaints,
+        historyOfPresentIllness: body.historyOfPresentIllness,
+        pastMedicalHistory: body.pastMedicalHistory,
+        pastSurgicalHistory: body.pastSurgicalHistory,
+        knownAllergies: body.knownAllergies,
+        clinicalExamFindings: body.clinicalExamFindings,
+        provisionalDiagnosis: body.provisionalDiagnosis,
+        finalDiagnosis: body.finalDiagnosis || body.primaryDiagnosis || 'Pending final diagnosis',
+        primaryDiagnosis: body.primaryDiagnosis,
+        secondaryDiagnosis: body.secondaryDiagnosis,
+        comorbidities: body.comorbidities,
+        reasonForAdmission: body.reasonForAdmission,
+        treatmentProvided: body.treatmentProvided,
+        proceduresPerformed: body.proceduresPerformed,
+        doctorProgressNotes: body.doctorProgressNotes,
+        hospitalCourse: body.hospitalCourse || 'Pending hospital course',
+        responseToTreatment: body.responseToTreatment,
+        complications: body.complications,
+        investigationResults: body.investigationResults,
+        dischargeCondition: body.dischargeCondition || 'STABLE',
+        vitalSigns: body.vitalSigns,
+        clinicalStatus: body.clinicalStatus,
+        mobilityStatus: body.mobilityStatus,
+        woundStatus: body.woundStatus,
+        typeSpecificNotes: body.typeSpecificNotes,
+        acknowledgementBy: body.acknowledgementBy,
+        referredHospital: body.referredHospital,
+        referralReason: body.referralReason,
+        timeOfDeath: body.timeOfDeath ? new Date(body.timeOfDeath) : null,
+        causeOfDeath: body.causeOfDeath,
+        policeIntimated: body.policeIntimated ?? false,
+        preparedByName: body.preparedByName,
+        doctorRegNumber: body.doctorRegNumber,
+        doctorSignature: body.doctorSignature,
+        completedById: existing?.completedById || userId,
+        createdById: existing?.createdById || userId,
+        updatedById: userId,
+      };
+
+      const summary = existing
+        ? await req.prismaTenant.dischargeSummary.update({
+            where: { id: existing.id },
+            data: summaryData,
+          })
+        : await req.prismaTenant.dischargeSummary.create({
+            data: summaryData,
+          });
+
+      await req.prismaTenant.dischargeDiagnosis.deleteMany({ where: { summaryId: summary.id } });
+      if (body.diagnoses.length > 0) {
+        await req.prismaTenant.dischargeDiagnosis.createMany({
+          data: body.diagnoses.map((d) => ({ ...d, summaryId: summary.id })),
+        });
+      }
+
+      await req.prismaTenant.dischargeMedication.deleteMany({ where: { summaryId: summary.id } });
+      if (body.medications.length > 0) {
+        await req.prismaTenant.dischargeMedication.createMany({
+          data: body.medications.map((m) => ({ ...m, summaryId: summary.id })),
+        });
+      }
+
+      if (body.instructions) {
+        await req.prismaTenant.dischargeInstruction.upsert({
+          where: { summaryId: summary.id },
+          update: { ...body.instructions },
+          create: { summaryId: summary.id, ...body.instructions },
+        });
+      }
+
+      if (body.followUp) {
+        await req.prismaTenant.dischargeFollowUp.upsert({
+          where: { summaryId: summary.id },
+          update: {
+            ...body.followUp,
+            followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
+          },
+          create: {
+            summaryId: summary.id,
+            ...body.followUp,
+            followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
+          },
+        });
+      }
+
+      const full = await req.prismaTenant.dischargeSummary.findUnique({
+        where: { id: summary.id },
+        include: { diagnoses: true, medicationItems: true, instructions: true, followUp: true, approvals: true },
+      });
+
+      res.status(existing ? 200 : 201).json({ success: true, data: full });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/discharge-summaries/:id/submit
+router.post(
+  '/:id/submit',
+  requireAnyPermission(['ipd.admissions.edit', 'ipd.rounds.create']),
+  async (req, res, next) => {
+    try {
+      const summary = await req.prismaTenant.dischargeSummary.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+      });
+      if (!summary) throw AppError.notFound('Discharge summary not found');
+      if (summary.isLocked) throw AppError.conflict('Summary is already finalized');
+      if (!summary.finalDiagnosis?.trim() || !summary.hospitalCourse?.trim() || !summary.dischargeCondition?.trim()) {
+        throw AppError.badRequest('Final diagnosis, hospital course, and discharge condition are required before submission');
+      }
+
+      const updated = await req.prismaTenant.dischargeSummary.update({
+        where: { id: summary.id },
+        data: { status: 'PENDING_APPROVAL', updatedById: req.user!.userId },
+      });
+
+      await req.prismaTenant.dischargeApproval.create({
+        data: {
+          summaryId: summary.id,
+          action: 'SUBMITTED',
+          actorId: req.user!.userId,
+          actorName: req.user!.email,
+          comments: req.body?.comments || 'Submitted for doctor approval',
+        },
+      });
+
+      res.json({ success: true, data: updated });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/discharge-summaries/:id/approve
+router.post(
+  '/:id/approve',
+  requireAnyPermission(['ipd.admissions.edit', 'ipd.rounds.create']),
+  async (req, res, next) => {
+    try {
+      const summary = await req.prismaTenant.dischargeSummary.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+      });
+      if (!summary) throw AppError.notFound('Discharge summary not found');
+      if (summary.isLocked) throw AppError.conflict('Discharge summary is already finalized');
+
+      const updated = await req.prismaTenant.dischargeSummary.update({
+        where: { id: summary.id },
+        data: {
+          status: 'COMPLETED',
+          isLocked: true,
+          approvedById: req.user!.userId,
+          approvedAt: new Date(),
+          doctorRegNumber: req.body?.doctorRegNumber || summary.doctorRegNumber,
+          doctorSignature: req.body?.doctorSignature || summary.doctorSignature,
+          updatedById: req.user!.userId,
+        },
+      });
+
+      await req.prismaTenant.dischargeApproval.create({
+        data: {
+          summaryId: summary.id,
+          action: 'APPROVED',
+          actorId: req.user!.userId,
+          actorName: req.user!.email,
+          comments: req.body?.comments || 'Approved & finalized',
+        },
+      });
+
+      res.json({ success: true, data: updated });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/discharge-summaries/:id/amend
+router.post(
+  '/:id/amend',
+  requireAnyPermission(['ipd.admissions.edit', 'ipd.rounds.create']),
+  async (req, res, next) => {
+    try {
+      const reason = String(req.body?.amendmentReason || '').trim();
+      if (reason.length < 5) throw AppError.badRequest('Amendment reason (min 5 characters) is required');
+
+      const summary = await req.prismaTenant.dischargeSummary.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+      });
+      if (!summary) throw AppError.notFound('Discharge summary not found');
+      if (!summary.isLocked) throw AppError.badRequest('Only finalized summaries require an amendment');
+
+      const updated = await req.prismaTenant.dischargeSummary.update({
+        where: { id: summary.id },
+        data: {
+          status: 'AMENDED',
+          finalDiagnosis: req.body?.finalDiagnosis ?? summary.finalDiagnosis,
+          hospitalCourse: req.body?.hospitalCourse ?? summary.hospitalCourse,
+          dischargeCondition: req.body?.dischargeCondition ?? summary.dischargeCondition,
+          updatedById: req.user!.userId,
+        },
+      });
+
+      await req.prismaTenant.dischargeApproval.create({
+        data: {
+          summaryId: summary.id,
+          action: 'AMENDED',
+          actorId: req.user!.userId,
+          actorName: req.user!.email,
+          amendmentReason: reason,
+        },
+      });
+
+      res.json({ success: true, data: updated });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// POST /api/v1/discharge-summaries/:id/finalize-discharge
+router.post(
+  '/:id/finalize-discharge',
+  requireAnyPermission(['ipd.admissions.edit', 'billing.bills.finalize']),
+  async (req, res, next) => {
+    try {
+      const summary = await req.prismaTenant.dischargeSummary.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+      });
+      if (!summary) throw AppError.notFound('Discharge summary not found');
+      if (!['COMPLETED', 'AMENDED'].includes(summary.status)) {
+        throw AppError.badRequest('Discharge summary must be approved and finalized before discharging the patient');
+      }
+
+      const now = new Date();
+      await req.prismaTenant.admission.update({
+        where: { id: summary.admissionId },
+        data: { status: 'DISCHARGED', actualDischargeDate: now },
+      });
+
+      const activeAllocs = await req.prismaTenant.bedAllocation.findMany({
+        where: { admissionId: summary.admissionId, endTime: null },
+      });
+      for (const alloc of activeAllocs) {
+        await req.prismaTenant.bedAllocation.update({
+          where: { id: alloc.id },
+          data: { endTime: now, status: 'RELEASED' },
+        });
+        await req.prismaTenant.bed.update({
+          where: { id: alloc.bedId },
+          data: { status: 'CLEANING' },
+        });
+      }
+
+      await req.prismaTenant.dischargePlan.updateMany({
+        where: { admissionId: summary.admissionId },
+        data: { status: 'COMPLETED' },
+      });
+
+      res.json({ success: true, message: 'Patient discharged and bed released' });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// GET /api/v1/discharge-summaries/:id/pdf
+router.get(
+  '/:id/pdf',
+  requireAnyPermission(['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read']),
+  async (req, res, next) => {
+    try {
+      const summary = await req.prismaTenant.dischargeSummary.findFirst({
+        where: { id: req.params.id, tenantId: req.tenantId! },
+        include: {
+          admission: {
+            include: {
+              patient: true,
+              department: true,
+              attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+              bedAllocations: { orderBy: { startTime: 'desc' }, take: 1, include: { bed: { include: { ward: true } } } },
+            },
+          },
+          medicationItems: true,
+          instructions: true,
+          followUp: true,
+        },
+      });
+      if (!summary) throw AppError.notFound('Discharge summary not found');
+
+      const hospital = summary.hospitalId
+        ? await req.prismaTenant.hospital.findUnique({ where: { id: summary.hospitalId } })
+        : null;
+
+      const doc = new PDFDocument({ size: 'A4', margin: 40 });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="Discharge-Summary-${summary.admission.admissionNumber}.pdf"`);
+      doc.pipe(res);
+
+      doc.fontSize(16).font('Helvetica-Bold').text(hospital?.name || 'Hospital Discharge Summary', { align: 'center' });
+      if (hospital?.address) doc.fontSize(9).font('Helvetica').text(hospital.address, { align: 'center' });
+      doc.moveDown(0.5);
+      doc.fontSize(13).font('Helvetica-Bold').text('DISCHARGE SUMMARY', { align: 'center' });
+      doc.moveDown(0.5);
+
+      const p = summary.admission.patient;
+      const bed = summary.admission.bedAllocations?.[0]?.bed;
+      doc.fontSize(9).font('Helvetica');
+      doc.text(`Patient: ${p.firstName} ${p.lastName}   |   UHID/MRN: ${p.mrn}   |   Gender: ${p.gender}`);
+      doc.text(`Admission No: ${summary.admission.admissionNumber}   |   Ward/Bed: ${bed ? `${bed.ward?.name} / ${bed.bedNumber}` : 'N/A'}`);
+      doc.text(`Admitted: ${new Date(summary.admission.admissionDate).toLocaleString()}   |   Discharge Type: ${summary.dischargeType}`);
+      doc.text(`Treating Doctor: Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`);
+      doc.moveDown(0.7);
+
+      const section = (title: string, body?: string | null) => {
+        if (!body) return;
+        doc.fontSize(10).font('Helvetica-Bold').text(title);
+        doc.fontSize(9).font('Helvetica').text(body);
+        doc.moveDown(0.4);
+      };
+
+      section('Chief Complaints', summary.chiefComplaints);
+      section('Final Diagnosis', summary.finalDiagnosis);
+      section('Clinical Examination Findings', summary.clinicalExamFindings);
+      section('Hospital Course & Treatment Provided', summary.hospitalCourse);
+      section('Investigation Results', summary.investigationResults);
+      section('Condition at Discharge', `${summary.dischargeCondition}${summary.vitalSigns ? ` | Vitals: ${summary.vitalSigns}` : ''}`);
+
+      if (summary.medicationItems?.length > 0) {
+        doc.fontSize(10).font('Helvetica-Bold').text('Discharge Medications');
+        doc.fontSize(9).font('Helvetica');
+        for (const m of summary.medicationItems) {
+          doc.text(`• ${m.medicineName} — ${m.dosage}, ${m.frequency}, ${m.route}, for ${m.duration}${m.instructions ? ` (${m.instructions})` : ''}`);
+        }
+        doc.moveDown(0.4);
+      }
+
+      if (summary.instructions) {
+        section('Diet & Activity Instructions', [summary.instructions.dietInstructions, summary.instructions.activityRestrictions].filter(Boolean).join(' | '));
+        section('Warning Signs & Emergency Instructions', [summary.instructions.precautions, summary.instructions.emergencyInstructions].filter(Boolean).join(' | '));
+      }
+
+      if (summary.followUp) {
+        section(
+          'Follow-Up Plan',
+          `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString() : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
+        );
+      }
+
+      doc.moveDown(1);
+      doc.fontSize(9).font('Helvetica-Bold').text(`Authorized By: ${summary.doctorSignature || `Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`}${summary.doctorRegNumber ? ` (Reg: ${summary.doctorRegNumber})` : ''}`);
+
+      doc.end();
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+export default router;

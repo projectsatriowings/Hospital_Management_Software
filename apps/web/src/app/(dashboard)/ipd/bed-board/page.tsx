@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Button, Dialog, Input } from '@enterprise-hms/ui';
 
 export default function BedBoardPage() {
   const [loading, setLoading] = useState(true);
@@ -12,6 +12,11 @@ export default function BedBoardPage() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [actionSuccess, setActionSuccess] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
+  const [isWardOpen, setIsWardOpen] = useState(false);
+  const [isBedOpen, setIsBedOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [wardForm, setWardForm] = useState({ name: '', code: '', wardType: 'GENERAL', capacity: '10', floor: '' });
+  const [bedForm, setBedForm] = useState({ wardId: '', bedNumber: '', bedType: 'REGULAR', dailyRate: '1500' });
 
   const loadBoard = async () => {
     try {
@@ -104,12 +109,28 @@ export default function BedBoardPage() {
             Real-time visual telemetry of beds, occupancy, and environmental cleaning states.
           </p>
         </div>
-        <Link
-          href="/ipd/admissions"
-          className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
-        >
-          View Admissions
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" onClick={() => setIsWardOpen(true)}>
+            + Add Ward
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (!bedForm.wardId && wards[0]?.wardId) {
+                setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
+              }
+              setIsBedOpen(true);
+            }}
+          >
+            + Add Bed
+          </Button>
+          <Link
+            href="/ipd/admissions"
+            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+          >
+            View Admissions
+          </Link>
+        </div>
       </div>
 
       {actionSuccess && (
@@ -339,6 +360,115 @@ export default function BedBoardPage() {
           );
         })
       )}
+      {/* Add Ward Modal */}
+      <Dialog isOpen={isWardOpen} onClose={() => setIsWardOpen(false)} title="Add Ward">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            setActionError('');
+            try {
+              await ipdApi.createWard({
+                name: wardForm.name.trim(),
+                code: wardForm.code.trim(),
+                wardType: wardForm.wardType,
+                capacity: Number(wardForm.capacity) || 10,
+                floor: wardForm.floor.trim() || undefined,
+              });
+              setIsWardOpen(false);
+              setWardForm({ name: '', code: '', wardType: 'GENERAL', capacity: '10', floor: '' });
+              setActionSuccess('Ward created.');
+              await loadBoard();
+            } catch (err: any) {
+              setActionError(err?.message || 'Failed to create ward');
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <Input label="Ward Name *" value={wardForm.name} onChange={(e) => setWardForm({ ...wardForm, name: e.target.value })} placeholder="e.g. General Ward A" required />
+          <Input label="Ward Code *" value={wardForm.code} onChange={(e) => setWardForm({ ...wardForm, code: e.target.value })} placeholder="e.g. GW-A" required />
+          <Select
+            label="Ward Type *"
+            value={wardForm.wardType}
+            onChange={(e) => setWardForm({ ...wardForm, wardType: e.target.value })}
+            options={[
+              { value: 'GENERAL', label: 'GENERAL' },
+              { value: 'ICU', label: 'ICU' },
+              { value: 'PRIVATE', label: 'PRIVATE' },
+              { value: 'MATERNITY', label: 'MATERNITY' },
+            ]}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Capacity *" type="number" value={wardForm.capacity} onChange={(e) => setWardForm({ ...wardForm, capacity: e.target.value })} required />
+            <Input label="Floor" value={wardForm.floor} onChange={(e) => setWardForm({ ...wardForm, floor: e.target.value })} placeholder="e.g. 1st Floor" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setIsWardOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Create Ward'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Add Bed Modal */}
+      <Dialog isOpen={isBedOpen} onClose={() => setIsBedOpen(false)} title="Add Bed">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSaving(true);
+            setActionError('');
+            try {
+              await ipdApi.createBed({
+                wardId: bedForm.wardId,
+                bedNumber: bedForm.bedNumber.trim(),
+                bedType: bedForm.bedType,
+                dailyRate: Number(bedForm.dailyRate) || 0,
+              });
+              setIsBedOpen(false);
+              setBedForm({ wardId: wards[0]?.wardId || '', bedNumber: '', bedType: 'REGULAR', dailyRate: '1500' });
+              setActionSuccess('Bed created.');
+              await loadBoard();
+            } catch (err: any) {
+              setActionError(err?.message || 'Failed to create bed');
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <Select
+            label="Ward *"
+            value={bedForm.wardId}
+            onChange={(e) => setBedForm({ ...bedForm, wardId: e.target.value })}
+            options={[
+              { value: '', label: 'Select a ward...' },
+              ...wards.map((w: any) => ({ value: w.wardId, label: w.wardName })),
+            ]}
+            required
+          />
+          <Input label="Bed Number *" value={bedForm.bedNumber} onChange={(e) => setBedForm({ ...bedForm, bedNumber: e.target.value })} placeholder="e.g. GW-102" required />
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Bed Type *"
+              value={bedForm.bedType}
+              onChange={(e) => setBedForm({ ...bedForm, bedType: e.target.value })}
+              options={[
+                { value: 'REGULAR', label: 'REGULAR' },
+                { value: 'ICU', label: 'ICU' },
+                { value: 'OXYGEN', label: 'OXYGEN' },
+                { value: 'VENTILATOR', label: 'VENTILATOR' },
+                { value: 'ISOLATION', label: 'ISOLATION' },
+              ]}
+            />
+            <Input label="Daily Rate" type="number" value={bedForm.dailyRate} onChange={(e) => setBedForm({ ...bedForm, dailyRate: e.target.value })} required />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setIsBedOpen(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Create Bed'}</Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

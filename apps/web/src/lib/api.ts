@@ -2472,6 +2472,119 @@ export const privacyApi = {
   getIncidents: async () => request('/privacy/incidents'),
 };
 
+export const medicalDocumentsApi = {
+  listCategories: async () => request('/medical-documents/categories'),
+  createCategory: async (data: { code: string; name: string; description?: string; subTypes: string[] }) =>
+    request('/medical-documents/categories', { method: 'POST', body: JSON.stringify(data) }),
+  updateCategory: async (id: string, data: any) =>
+    request(`/medical-documents/categories/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  list: async (params?: {
+    search?: string;
+    patientId?: string;
+    categoryId?: string;
+    documentType?: string;
+    admissionId?: string;
+    visitId?: string;
+    status?: string;
+    fromDate?: string;
+    toDate?: string;
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') qs.set(k, String(v));
+    });
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/medical-documents${query}`);
+  },
+  upload: async (formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+    const res = await fetch(`${base}/medical-documents/upload`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error?.message || 'Upload failed');
+    return json;
+  },
+  uploadVersion: async (id: string, formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+    const res = await fetch(`${base}/medical-documents/${encodeURIComponent(id)}/versions`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error?.message || 'Version upload failed');
+    return json;
+  },
+  updateMetadata: async (id: string, data: any) =>
+    request(`/medical-documents/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  history: async (id: string) => request(`/medical-documents/${encodeURIComponent(id)}/history`),
+  fileUrl: (id: string, download = false) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    return `${base}/medical-documents/${encodeURIComponent(id)}/file${download ? '?download=1' : ''}`;
+  },
+};
+
+export const dischargeSummaryApi = {
+  list: async (params?: { category?: string; search?: string; patientId?: string; fromDate?: string; toDate?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set('category', params.category);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.patientId) qs.set('patientId', params.patientId);
+    if (params?.fromDate) qs.set('fromDate', params.fromDate);
+    if (params?.toDate) qs.set('toDate', params.toDate);
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/discharge-summaries${query}`);
+  },
+  prefill: async (admissionId: string) =>
+    request(`/discharge-summaries/admissions/${encodeURIComponent(admissionId)}/prefill`),
+  saveDraft: async (data: any) =>
+    request('/discharge-summaries', { method: 'POST', body: JSON.stringify(data) }),
+  submit: async (id: string, comments?: string) =>
+    request(`/discharge-summaries/${encodeURIComponent(id)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ comments }),
+    }),
+  approve: async (id: string, data?: { doctorRegNumber?: string; doctorSignature?: string; comments?: string }) =>
+    request(`/discharge-summaries/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(data || {}),
+    }),
+  amend: async (id: string, data: { amendmentReason: string; finalDiagnosis?: string; hospitalCourse?: string; dischargeCondition?: string }) =>
+    request(`/discharge-summaries/${encodeURIComponent(id)}/amend`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  finalizeDischarge: async (id: string) =>
+    request(`/discharge-summaries/${encodeURIComponent(id)}/finalize-discharge`, {
+      method: 'POST',
+    }),
+  downloadPdfUrl: (id: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    return `${base}/discharge-summaries/${encodeURIComponent(id)}/pdf`;
+  },
+};
+
 export const patientPortalApi = {
   getHospitalInfo: async (tenantCode?: string) => {
     const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';

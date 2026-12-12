@@ -140,6 +140,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
     title: 'Clinical Services',
     items: [
       { id: 'patients', label: 'Patients', route: '/patients', icon: 'Users', moduleId: 'patients', permissions: ['patients.read', 'patients.create'] },
+      { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.read', 'patients.update'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
@@ -156,6 +157,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
       { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create', 'ipd.admissions.read'] },
       { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
+      { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read'] },
       { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },
     ],
   },

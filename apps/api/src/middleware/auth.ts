@@ -8,6 +8,40 @@ import { AppError } from '../utils/errors';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
+const permissionCache = new Map<string, { permissions: string[]; expiresAt: number }>();
+
+async function loadUserPermissions(userId: string): Promise<string[]> {
+  const cached = permissionCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.permissions;
+  }
+
+  const userRoles = await prisma.userRole.findMany({
+    where: { userId },
+    include: {
+      role: {
+        include: {
+          permissions: { include: { permission: true } },
+        },
+      },
+    },
+  });
+
+  const perms = new Set<string>();
+  for (const ur of userRoles) {
+    if (ur.role.name === 'System Administrator' || ur.role.name === 'Super Admin') {
+      perms.add('*');
+    }
+    for (const rp of ur.role.permissions) {
+      perms.add(`${rp.permission.category}.${rp.permission.action}`);
+    }
+  }
+
+  const result = perms.has('*') ? ['*'] : Array.from(perms);
+  permissionCache.set(userId, { permissions: result, expiresAt: Date.now() + 60_000 });
+  return result;
+}
+
 declare global {
   namespace Express {
     interface Request {
@@ -57,6 +91,9 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
   try {
     const payload = authService.verifyAccessToken(token);
+    if (!payload.permissions || payload.permissions.length === 0) {
+      payload.permissions = await loadUserPermissions(payload.userId);
+    }
 
     if (authService.isTokenRevoked(payload.userId, (payload as any).issuedAtMs)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
