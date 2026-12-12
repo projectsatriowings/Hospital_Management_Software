@@ -1465,7 +1465,7 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
         success: false,
         error: {
           code: 'BILLING_CLEARANCE_REQUIRED',
-          message: `Inpatient discharge requires billing clearance. Outstanding balance: $${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
+          message: `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
           outstandingBills: clearance.outstandingBills,
         },
       });

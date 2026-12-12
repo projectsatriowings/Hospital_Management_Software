@@ -1706,6 +1706,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </Link>
                 </div>
               </div>
+            ) : !sessionReady ? (
+              // Wait for the session before showing a page, so a switched-off module or a page the
+              // role cannot use never flashes its content (or fires its API calls) first
+              <div className="flex items-center justify-center py-24 text-sm text-text-muted" aria-busy="true">
+                Loading…
+              </div>
             ) : (
               children
             )}

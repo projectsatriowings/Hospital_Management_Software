@@ -139,6 +139,14 @@ router.post('/orders', requirePermission('dietary.orders.create'), async (req, r
       doctorId = doc?.id;
     }
     if (!doctorId) {
+      // A ward nurse orders the diet on behalf of the patient's treating doctor for this stay
+      const enc = await req.prismaTenant.encounter.findFirst({
+        where: { id: data.encounterId, patientId: data.patientId },
+        select: { doctorId: true },
+      });
+      doctorId = enc?.doctorId || undefined;
+    }
+    if (!doctorId) {
       throw AppError.badRequest('Doctor identity required for clinical diet order');
     }
 

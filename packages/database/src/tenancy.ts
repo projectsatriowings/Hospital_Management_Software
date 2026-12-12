@@ -516,7 +516,8 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
   Admission: (h) => ({ hospitalId: h }),
   InventoryLocation: (h) => ({ hospitalId: h }),
   Bill: (h) => ({ hospitalId: h }),
-  Payment: (h) => ({ bill: { hospitalId: h } }),
+  // Advance deposits have no bill yet: they belong to the hospital through the patient
+  Payment: (h) => ({ OR: [{ bill: { hospitalId: h } }, { billId: null, patient: { hospitalId: h } }] }),
   Department: (h) => ({ branch: { hospitalId: h } }),
   Staff: (h) => ({ branch: { hospitalId: h } }),
   Doctor: (h) => ({ branch: { hospitalId: h } }),
@@ -584,7 +585,9 @@ export const HOSPITAL_OWNERSHIP_PATH: Record<string, (hospitalId: string) => Rec
   DischargePlan: (h) => ({ admission: { hospitalId: h } }),
   DischargeSummary: (h) => ({ admission: { hospitalId: h } }),
   BillItem: (h) => ({ bill: { hospitalId: h } }),
-  Refund: (h) => ({ payment: { bill: { hospitalId: h } } }),
+  Refund: (h) => ({
+    payment: { OR: [{ bill: { hospitalId: h } }, { billId: null, patient: { hospitalId: h } }] },
+  }),
   Attendance: (h) => ({
     employee: {
       OR: [

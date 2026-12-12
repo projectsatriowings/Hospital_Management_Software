@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Badge, Button, Input, Select } from '@enterprise-hms/ui';
 
 function AuthenticatedRadiologyImage({
@@ -83,6 +84,7 @@ function AuthenticatedRadiologyImage({
 }
 
 export default function RadiologyWorklist() {
+  const { can } = useUserPermissions();
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -322,7 +324,9 @@ export default function RadiologyWorklist() {
           <Link href="/radiology">
             <Button variant="outline">Back to Dashboard</Button>
           </Link>
-          <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
+          {can('radiology.orders.create') && (
+            <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
+          )}
           <Button variant="primary" onClick={loadWorklist}>Refresh Worklist</Button>
         </div>
       </div>
@@ -439,7 +443,7 @@ export default function RadiologyWorklist() {
                       </div>
                     </td>
                     <td className="px-6 py-4 text-right space-x-2">
-                      {study.status === 'SCHEDULED' && (
+                      {study.status === 'SCHEDULED' && can('radiology.perform') && (
                         <>
                           <Button
                             size="sm"
@@ -464,7 +468,7 @@ export default function RadiologyWorklist() {
                           </Button>
                         </>
                       )}
-                      {(study.status === 'IN_PROGRESS' || study.status === 'SCHEDULED') && (
+                      {(study.status === 'IN_PROGRESS' || study.status === 'SCHEDULED') && can('radiology.report.create') && (
                         <Button
                           size="sm"
                           variant="primary"
@@ -482,13 +486,15 @@ export default function RadiologyWorklist() {
                           >
                             View Report
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => handleVerify(study.id)}
-                          >
-                            Sign & Verify
-                          </Button>
+                          {can('radiology.report.verify') && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => handleVerify(study.id)}
+                            >
+                              Sign & Verify
+                            </Button>
+                          )}
                         </>
                       )}
                       {study.status === 'VERIFIED' && (

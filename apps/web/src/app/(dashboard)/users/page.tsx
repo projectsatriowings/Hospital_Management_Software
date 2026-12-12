@@ -12,6 +12,8 @@ import {
   Trash2,
   UserPlus,
   Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
@@ -52,6 +54,7 @@ export default function UsersPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('all');
 
@@ -77,6 +80,9 @@ export default function UsersPage() {
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetDone, setResetDone] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const emptyNewUser = {
     firstName: '',
     lastName: '',
@@ -181,13 +187,14 @@ export default function UsersPage() {
   };
 
   const handleToggleUserStatus = async (user: any) => {
+    setActionError(null);
     try {
       await userApi.updateUserStatus(user.id, !user.isActive);
       setUsers((prev) =>
         prev.map((u) => (u.id === user.id ? { ...u, isActive: !u.isActive } : u))
       );
     } catch (err: any) {
-      setError(err?.message || 'Failed to update user status');
+      setActionError(err?.message || 'Failed to update user status');
     }
   };
 
@@ -195,6 +202,8 @@ export default function UsersPage() {
     setResetUser(user);
     setResetPassword('');
     setResetConfirm('');
+    setShowResetPassword(false);
+    setShowResetConfirm(false);
     setResetError(null);
     setResetDone(null);
   };
@@ -366,6 +375,7 @@ export default function UsersPage() {
               leftIcon={<UserPlus className="w-4 h-4" aria-hidden="true" />}
               onClick={() => {
                 setCreateUserError(null);
+                setShowCreatePassword(false);
                 setNewUser({ ...emptyNewUser, branchId: branches[0]?.id || '' });
                 setShowCreateUser(true);
               }}
@@ -433,6 +443,23 @@ export default function UsersPage() {
       </div>
 
       {error && <ErrorState title="Unable to load access data" message={error} onRetry={loadData} />}
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-critical-border bg-critical-bg px-4 py-3 text-xs text-critical-text flex items-center justify-between gap-3"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Dismiss error"
+            className="text-critical-text hover:opacity-80 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {activeTab === 'users' && (
         <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
@@ -557,21 +584,23 @@ export default function UsersPage() {
                         >
                           Edit Access
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleUserStatus(user)}
-                          className="text-text-muted hover:text-text hover:underline font-medium text-xs"
-                        >
-                          {user.isActive ? 'Deactivate' : 'Activate'}
-                        </button>
                         {user.id !== currentUserId && (
-                          <button
-                            type="button"
-                            onClick={() => openReset(user)}
-                            className="text-text-muted hover:text-text hover:underline font-medium text-xs"
-                          >
-                            Reset Password
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleUserStatus(user)}
+                              className="text-text-muted hover:text-text hover:underline font-medium text-xs"
+                            >
+                              {user.isActive ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openReset(user)}
+                              className="text-text-muted hover:text-text hover:underline font-medium text-xs"
+                            >
+                              Reset Password
+                            </button>
+                          </>
                         )}
                       </td>
                     </tr>
@@ -742,31 +771,51 @@ export default function UsersPage() {
                   <label className="block text-xs font-medium text-text mb-1" htmlFor="reset-password">
                     New Temporary Password (min 8 chars)
                   </label>
-                  <input
-                    id="reset-password"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={8}
-                    required
-                    value={resetPassword}
-                    onChange={(e) => setResetPassword(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-border rounded-lg text-sm bg-surface text-text"
-                  />
+                  <div className="relative">
+                    <input
+                      id="reset-password"
+                      type={showResetPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      value={resetPassword}
+                      onChange={(e) => setResetPassword(e.target.value)}
+                      className="w-full px-3 py-1.5 pr-9 border border-border rounded-lg text-sm bg-surface text-text"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                    >
+                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-text mb-1" htmlFor="reset-password-confirm">
                     Type it again
                   </label>
-                  <input
-                    id="reset-password-confirm"
-                    type="password"
-                    autoComplete="new-password"
-                    minLength={8}
-                    required
-                    value={resetConfirm}
-                    onChange={(e) => setResetConfirm(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-border rounded-lg text-sm bg-surface text-text"
-                  />
+                  <div className="relative">
+                    <input
+                      id="reset-password-confirm"
+                      type={showResetConfirm ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      value={resetConfirm}
+                      onChange={(e) => setResetConfirm(e.target.value)}
+                      className="w-full px-3 py-1.5 pr-9 border border-border rounded-lg text-sm bg-surface text-text"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetConfirm((v) => !v)}
+                      aria-label={showResetConfirm ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                    >
+                      {showResetConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="ghost" onClick={() => setResetUser(null)}>
@@ -787,6 +836,7 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <form
             onSubmit={handleCreateUser}
+            autoComplete="off"
             className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
           >
             <div className="flex items-center justify-between">
@@ -824,6 +874,8 @@ export default function UsersPage() {
               <label className="block text-xs font-medium text-text mb-1">Work Email</label>
               <input
                 type="email"
+                name="hospital_user_work_email"
+                autoComplete="off"
                 required
                 value={newUser.email}
                 onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
@@ -832,14 +884,26 @@ export default function UsersPage() {
             </div>
             <div>
               <label className="block text-xs font-medium text-text mb-1">Temporary Password (min 8 chars)</label>
-              <input
-                type="password"
-                required
-                minLength={8}
-                value={newUser.password}
-                onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-                className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
-              />
+              <div className="relative">
+                <input
+                  type={showCreatePassword ? 'text' : 'password'}
+                  name="hospital_user_temp_password"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={newUser.password}
+                  onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+                  className="w-full px-3 py-1.5 pr-9 border border-border rounded-lg text-xs bg-surface"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePassword((v) => !v)}
+                  aria-label={showCreatePassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                >
+                  {showCreatePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs font-medium text-text mb-1">Branch</label>

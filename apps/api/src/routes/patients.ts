@@ -1525,7 +1525,12 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
           date: d.createdAt,
           status: d.status,
           items: (d.items || []).map((i: any) => ({
-            name: [i.product?.name, i.product?.strength].filter(Boolean).join(' '),
+            // "Paracetamol 500mg" already carries its strength: add it only when the name lacks it
+            name:
+              i.product?.strength &&
+              !String(i.product?.name || '').toLowerCase().includes(String(i.product.strength).toLowerCase())
+                ? `${i.product?.name || ''} ${i.product.strength}`.trim()
+                : i.product?.name || '',
             quantity: i.quantity,
           })),
         })),

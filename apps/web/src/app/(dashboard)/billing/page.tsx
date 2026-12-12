@@ -4,9 +4,11 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { CreditCard, FileText, ArrowUpRight, IndianRupee, Clock, CheckCircle2, AlertCircle, Plus } from 'lucide-react';
 import { billingApi, patientsApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
 
 export default function BillingDashboard() {
+  const { can } = useUserPermissions();
   const [bills, setBills] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
@@ -92,10 +94,12 @@ export default function BillingDashboard() {
           <Link href="/billing/invoices">
             <Button variant="secondary">All Invoices</Button>
           </Link>
-          <Button onClick={() => setIsCreateOpen(true)}>
-            <Plus className="w-4 h-4 mr-1.5" />
-            Create Bill
-          </Button>
+          {can('billing.bills.create') && (
+            <Button onClick={() => setIsCreateOpen(true)}>
+              <Plus className="w-4 h-4 mr-1.5" />
+              Create Bill
+            </Button>
+          )}
         </div>
       </div>
 

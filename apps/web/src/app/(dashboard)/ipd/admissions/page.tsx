@@ -3,9 +3,11 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
 
 export default function AdmissionsPage() {
+  const { can } = useUserPermissions();
   const [loading, setLoading] = useState(true);
   const [admissions, setAdmissions] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -136,12 +138,14 @@ export default function AdmissionsPage() {
             Admission lifecycle, bed allocations, and clinical inpatient transfers.
           </p>
         </div>
-        <button
-          onClick={openNewAdmission}
-          className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
-        >
-          + New Admission
-        </button>
+        {can('ipd.admissions.create') && (
+          <button
+            onClick={openNewAdmission}
+            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+          >
+            + New Admission
+          </button>
+        )}
       </div>
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">

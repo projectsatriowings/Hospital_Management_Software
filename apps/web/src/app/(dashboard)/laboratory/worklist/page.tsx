@@ -3,9 +3,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { FlaskConical, CheckCircle2, Download, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { laboratoryApi } from '@/lib/api';
+import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
 
 export default function LaboratoryWorklist() {
+  const { can } = useUserPermissions();
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -285,17 +287,19 @@ export default function LaboratoryWorklist() {
                         </Badge>
                       </td>
                       <td className="px-5 py-3.5 align-top text-right space-x-2 space-y-2">
-                        {!sample && (
+                        {!sample && can('laboratory.samples.collect') && (
                           <Button size="sm" onClick={() => handleOpenCollect(item)}>
                             Collect Sample
                           </Button>
                         )}
                         {sample && status !== 'VERIFIED' && (
                           <>
-                            <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
-                              Enter Result
-                            </Button>
-                            {sample.results?.length > 0 && (
+                            {can('laboratory.results.enter') && (
+                              <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
+                                Enter Result
+                              </Button>
+                            )}
+                            {sample.results?.length > 0 && can('laboratory.validate') && (
                               <Button size="sm" onClick={() => handleValidate(sample.id)}>
                                 Validate
                               </Button>

@@ -150,8 +150,8 @@ export class PdfService {
         doc.text(item.serviceName, 48, currentY, { width: 185 });
         doc.text(item.sourceModule || 'OPD', 240, currentY);
         doc.text(item.quantity.toString(), 330, currentY, { width: 30, align: 'right' });
-        doc.text(`$${item.unitPrice.toFixed(2)}`, 380, currentY, { width: 60, align: 'right' });
-        doc.text(`$${item.lineTotal.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+        doc.text(`Rs. ${item.unitPrice.toFixed(2)}`, 380, currentY, { width: 60, align: 'right' });
+        doc.text(`Rs. ${item.lineTotal.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
         currentY += 20;
       }
@@ -164,18 +164,18 @@ export class PdfService {
       doc.font('Helvetica').fontSize(9).fillColor('#475569');
 
       doc.text('Subtotal:', summaryLeft, currentY);
-      doc.text(`$${(data.subTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+      doc.text(`Rs. ${(data.subTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
       currentY += 16;
 
       if (data.discountAmount) {
         doc.text('Total Discount:', summaryLeft, currentY);
-        doc.text(`-$${data.discountAmount.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+        doc.text(`-Rs. ${data.discountAmount.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
         currentY += 16;
       }
 
       if (data.totalTax) {
         doc.text('Taxes / GST:', summaryLeft, currentY);
-        doc.text(`+$${data.totalTax.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+        doc.text(`+Rs. ${data.totalTax.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
         currentY += 16;
       }
 
@@ -184,17 +184,17 @@ export class PdfService {
 
       doc.font('Helvetica-Bold').fontSize(11).fillColor('#0f172a');
       doc.text('Gross Total:', summaryLeft, currentY);
-      doc.text(`$${(data.grossTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+      doc.text(`Rs. ${(data.grossTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
       currentY += 18;
 
       doc.font('Helvetica').fontSize(9).fillColor('#047857');
       doc.text('Amount Paid:', summaryLeft, currentY);
-      doc.text(`$${(data.paidAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+      doc.text(`Rs. ${(data.paidAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
       currentY += 16;
 
       doc.font('Helvetica-Bold').fontSize(10).fillColor((data.outstandingAmount || 0) > 0 ? '#b91c1c' : '#047857');
       doc.text('Balance Due:', summaryLeft, currentY);
-      doc.text(`$${(data.outstandingAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
+      doc.text(`Rs. ${(data.outstandingAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
       // 5. Footer & Terms
       doc.fontSize(8).fillColor('#94a3b8').text('This is an electronically generated tax invoice requiring no physical signature.', 40, 780, {
@@ -283,7 +283,7 @@ export class PdfService {
       rowY += 10;
       doc.font('Helvetica-Bold').fontSize(11).fillColor('#047857');
       doc.text('AMOUNT RECEIVED:', leftCol, rowY);
-      doc.text(`$${data.amount.toFixed(2)}`, rightCol, rowY);
+      doc.text(`Rs. ${data.amount.toFixed(2)}`, rightCol, rowY);
 
       // Sign-off
       doc.fontSize(8).fillColor('#64748b').text(`Received by: ${data.cashierName || 'Cashier Desk'}`, 55, startY + 180);
@@ -315,7 +315,13 @@ export class PdfService {
       doctorName: `${doctorObj.firstName || ''} ${doctorObj.lastName || ''}`.trim() || undefined,
       specimenType: rawSample.specimenType?.name || rawSample.specimenType || 'Specimen',
       results: (rawSample.results || []).map((r: any) => ({
-        parameterName: r.parameterName || r.parameter || 'Analyte',
+        // Results store the catalog parameter (or, for free-typed tests, "Name: note" in notes)
+        parameterName:
+          r.parameter?.name ||
+          r.parameterName ||
+          (typeof r.parameter === 'string' ? r.parameter : '') ||
+          (typeof r.notes === 'string' && r.notes.includes(':') ? r.notes.split(':')[0].trim() : '') ||
+          'Analyte',
         value: String(r.value ?? r.numericValue ?? ''),
         unit: r.unit || '',
         referenceRange: r.referenceRange || '',
@@ -352,14 +358,23 @@ export class PdfService {
       doc.text(`MRN: ${data.patient?.mrn}`, 50, infoY + 22);
       doc.text(`Gender: ${data.patient?.gender}`, 50, infoY + 36);
 
-      const collDateStr = new Date(data.collectionTime || new Date()).toISOString().slice(0, 16).replace('T', ' ');
-      const verDateStr = new Date(data.verifiedTime || new Date()).toISOString().slice(0, 16).replace('T', ' ');
+      // Print times in the hospital's own time zone, not UTC
+      const tz = rawHospital?.timezone || 'Asia/Kolkata';
+      const fmt = (d: any) => {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+        }).formatToParts(new Date(d || new Date()));
+        const g = (t: string) => parts.find((p) => p.type === t)?.value || '';
+        return `${g('year')}-${g('month')}-${g('day')} ${g('hour') === '24' ? '00' : g('hour')}:${g('minute')}`;
+      };
+      const collDateStr = fmt(data.collectionTime);
+      const verDateStr = fmt(data.verifiedTime);
 
       doc.text(`Sample ID: ${data.sampleId}`, 230, infoY + 8);
       doc.text(`Specimen: ${data.specimenType}`, 230, infoY + 22);
       doc.text(`Collected: ${collDateStr}`, 230, infoY + 36);
 
-      doc.text(`Report ID: ${data.reportId}`, 400, infoY + 8);
+      doc.text(`Report ID: ${String(data.reportId).slice(0, 8).toUpperCase()}`, 400, infoY + 8);
       doc.text(`Verified: ${verDateStr}`, 400, infoY + 22);
       if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 400, infoY + 36);
 
