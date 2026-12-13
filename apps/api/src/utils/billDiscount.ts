@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 import { AppError } from './errors';
 import { roundMoney } from './money';
 
@@ -124,7 +125,7 @@ export async function requestDiscountApproval(
     } catch {}
   }
 
-  const id = `APR-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+  const id = `APR-${Date.now()}-${randomInt(100, 1000)}`;
   const record = {
     id,
     tenantId: ctx.tenantId,
