@@ -344,7 +344,7 @@ export default function DischargeSummaryPage() {
               onClick={() => setCategory(c.key)}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition ${
                 active
-                  ? 'bg-brand text-white border-brand'
+                  ? 'bg-brand text-brand-foreground border-brand'
                   : 'bg-surface text-text border-border hover:bg-surface-subtle'
               }`}
             >
@@ -687,14 +687,14 @@ export default function DischargeSummaryPage() {
       >
         {previewRow?.summary && (
           <div className="space-y-4 text-xs max-h-[78vh] overflow-y-auto">
-            <div className="border border-border rounded-lg p-6 bg-white text-black space-y-4 print:border-0">
+            <div className="border border-border rounded-lg p-6 bg-surface text-text space-y-4 print:border-0">
               <div className="text-center border-b pb-3">
                 <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
-                <p className="text-[11px] text-gray-600">
+                <p className="text-[11px] text-text-muted">
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] bg-gray-50 p-3 rounded">
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-surface-subtle p-3 rounded">
                 <div><strong>Patient:</strong> {previewRow.patient?.firstName} {previewRow.patient?.lastName}</div>
                 <div><strong>UHID/MRN:</strong> {previewRow.patient?.mrn}</div>
                 <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
@@ -708,8 +708,8 @@ export default function DischargeSummaryPage() {
               {previewRow.summary.medicationItems?.length > 0 && (
                 <div>
                   <strong>Discharge Medications:</strong>
-                  <table className="w-full mt-1 border border-gray-300 text-[11px]">
-                    <thead className="bg-gray-100">
+                  <table className="w-full mt-1 border border-border-strong text-[11px]">
+                    <thead className="bg-surface-subtle">
                       <tr>
                         <th className="border p-1 text-left">Medicine</th>
                         <th className="border p-1 text-left">Dosage</th>
