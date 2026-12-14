@@ -468,7 +468,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         charge: chargeResult,
         idempotentReplay: false,
       };
-    });
+    }, { timeout: 20000 });
 
     res.status(outcome.idempotentReplay ? 200 : 201).json({
       success: true,
@@ -911,7 +911,7 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       });
 
       return { status: nextStatus, returnCreditAmount };
-    });
+    }, { timeout: 20000 });
 
     res.json({
       success: true,

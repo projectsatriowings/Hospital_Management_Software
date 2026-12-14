@@ -16,7 +16,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { assetsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BiomedicalAssetsDashboard() {
   const [activeTab, setActiveTab] = useState<'assets' | 'maintenance'>('assets');
@@ -218,7 +218,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Device Inventory</p>
-            <p className="text-2xl font-bold text-text mt-1">{totalAssets}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{totalAssets}</p>}
             <p className="text-xs text-text-muted mt-1">Biomedical equipment units</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">
@@ -229,7 +229,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Active & In Service</p>
-            <p className="text-2xl font-bold text-stable mt-1">{activeAssets}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-stable mt-1">{activeAssets}</p>}
             <p className="text-xs text-text-muted mt-1">Clinical uptime verified</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -240,7 +240,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Out for Maintenance</p>
-            <p className="text-2xl font-bold text-critical mt-1">{inMaintenance}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-critical mt-1">{inMaintenance}</p>}
             <p className="text-xs text-critical mt-1">Breakdown / Calibration lock</p>
           </div>
           <div className="p-3 bg-critical-bg text-critical rounded-lg">
@@ -251,7 +251,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Open Work Orders</p>
-            <p className="text-2xl font-bold text-warning mt-1">{pendingTasks}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-warning mt-1">{pendingTasks}</p>}
             <p className="text-xs text-text-muted mt-1">CMMS maintenance queue</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">

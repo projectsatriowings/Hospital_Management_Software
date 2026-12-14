@@ -60,6 +60,19 @@ export default function DashboardPage() {
         setView(overview ? 'overview' : 'my-day');
       }
     };
+
+    // Mount dashboard view immediately from cached session while validating in background
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (u?.firstName) setUserName(u.firstName);
+        if (Array.isArray(u?.roles) || Array.isArray(u?.permissions)) {
+          decide(u.roles || [], u.permissions || [], u.branchId, Boolean(u.isPlatformTenant));
+        }
+      }
+    } catch {}
+
     authApi
       .getMe()
       .then((res: any) => {
@@ -504,6 +517,12 @@ function HospitalOverviewDashboard({
       )}
 
       {/* B. Patient & Clinical Operations (strictly module-gated) */}
+      {loading && !data && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="lg:col-span-2 h-64 rounded-xl" />
+          <Skeleton className="h-64 rounded-xl" />
+        </div>
+      )}
       {(po || co) && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs space-y-5">
@@ -786,13 +805,18 @@ function StatCard({
       <div>
         <div className="text-[11px] font-medium text-text-muted">{label}</div>
         {loading ? (
-          <Skeleton className="h-7 w-16 mt-1" />
+          <>
+            <Skeleton className="h-7 w-16 mt-1" />
+            {subValue && <Skeleton className="h-3 w-20 mt-1.5" />}
+          </>
         ) : (
-          <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
-            <NumberCounter value={value} />
-          </div>
+          <>
+            <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
+              <NumberCounter value={value} />
+            </div>
+            {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
+          </>
         )}
-        {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
       </div>
     </div>
   );

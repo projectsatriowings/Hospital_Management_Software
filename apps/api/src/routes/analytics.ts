@@ -81,12 +81,26 @@ router.get('/my-day', async (req, res, next) => {
     const isAll = perms.includes('*') || roles.includes('Super Admin') || roles.includes('System Administrator');
     const can = (p: string) =>
       isAll || perms.includes(p) || perms.some((up) => up.endsWith('.*') && p.startsWith(up.slice(0, -1)));
-    const modules = await entitlementService.getTenantModules(tenantId);
-    const has = (m: string) => modules.includes(m);
     const db = req.prismaTenant as any;
     const branchId = req.branchId || undefined;
 
-    const tz = await resolveHospitalTimeZone(req, branchId);
+    const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
+    if (process.env.NODE_ENV !== 'test') {
+      const cached = getCachedAnalytics<any>(tenantId, cacheKey);
+      if (cached) {
+        return res.json({ success: true, data: cached });
+      }
+    }
+
+    const [modules, tz, doctor] = await Promise.all([
+      entitlementService.getTenantModules(tenantId),
+      resolveHospitalTimeZone(req, branchId),
+      db.doctor
+        .findFirst({ where: { userId: req.user!.userId, isActive: true }, select: { id: true } })
+        .catch(() => null),
+    ]);
+    const has = (m: string) => modules.includes(m);
+
     const today = todayInTimeZone(tz);
     const dayStart = zonedWallTimeToUtc(today, '00:00', tz);
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
@@ -94,46 +108,131 @@ router.get('/my-day', async (req, res, next) => {
     const todayRange = { gte: dayStart, lt: dayEnd };
 
     // A doctor login sees only their own patients
-    const doctor = await db.doctor
-      .findFirst({ where: { userId: req.user!.userId, isActive: true }, select: { id: true } })
-      .catch(() => null);
     const doctorId: string | undefined = doctor?.id;
     const branchWhere = branchId ? { branchId } : {};
     const mine = doctorId ? { doctorId } : branchWhere;
 
-    const sections: Array<{ id: string; title: string; href: string; items: Array<{ label: string; value: number; href?: string; tone?: string }> }> = [];
-    let upcoming: any[] = [];
-
     const next7DaysEnd = new Date(dayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
     const upcomingRange = { gte: dayStart, lt: next7DaysEnd };
 
-    if (has('scheduling') && can('scheduling.appointments.read')) {
-      const base = { ...mine, startTime: todayRange };
-      const [total, waiting, done, cancelled, upcoming7d, next] = await Promise.all([
-        db.appointment.count({ where: { ...base, status: { notIn: ['CANCELLED'] } } }),
-        db.appointment.count({ where: { ...base, status: { in: ['SCHEDULED', 'CONFIRMED', 'ARRIVED'] } } }),
-        db.appointment.count({ where: { ...base, status: 'COMPLETED' } }),
-        db.appointment.count({ where: { ...base, status: { in: ['CANCELLED', 'NO_SHOW'] } } }),
-        db.appointment.count({
-          where: {
-            ...mine,
-            startTime: { gte: dayEnd, lt: next7DaysEnd },
-            status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
-          },
-        }),
-        db.appointment.findMany({
-          where: { ...mine, startTime: upcomingRange, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
-          orderBy: { startTime: 'asc' },
-          take: 8,
-          select: {
-            id: true,
-            startTime: true,
-            status: true,
-            patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
-            doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
-          },
-        }),
-      ]);
+    const showAppts = has('scheduling') && can('scheduling.appointments.read');
+    const showEr = has('emergency') && can('emergency.board.view');
+    const showQueue = has('scheduling') && can('scheduling.queue.read');
+    const showOpd = has('opd') && can('opd.consultation.create');
+    const showPatients = has('patients') && can('patients.create');
+    const showIpd = has('ipd') && (can('ipd.nursing.read') || can('ipd.admissions.read'));
+    const showPharmacy = has('pharmacy') && can('pharmacy.dispense');
+    const showLab = has('laboratory') && (can('laboratory.samples.collect') || can('laboratory.results.enter'));
+    const showRad = has('radiology') && (can('radiology.perform') || can('radiology.report.create') || can('radiology.worklist.read'));
+    const showBilling = has('billing') && (can('billing.bills.read') || can('billing.payments.read'));
+
+    const apptBase = { ...mine, startTime: todayRange };
+    const queueBase = { ...mine, queueDate };
+
+    const [
+      apptData,
+      erData,
+      queueData,
+      opdData,
+      registeredPatients,
+      ipdData,
+      pharmacyData,
+      labData,
+      radData,
+      billingData,
+    ] = await Promise.all([
+      showAppts
+        ? Promise.all([
+            db.appointment.count({ where: { ...apptBase, status: { notIn: ['CANCELLED'] } } }),
+            db.appointment.count({ where: { ...apptBase, status: { in: ['SCHEDULED', 'CONFIRMED', 'ARRIVED'] } } }),
+            db.appointment.count({ where: { ...apptBase, status: 'COMPLETED' } }),
+            db.appointment.count({ where: { ...apptBase, status: { in: ['CANCELLED', 'NO_SHOW'] } } }),
+            db.appointment.count({
+              where: {
+                ...mine,
+                startTime: { gte: dayEnd, lt: next7DaysEnd },
+                status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
+              },
+            }),
+            db.appointment.findMany({
+              where: { ...mine, startTime: upcomingRange, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
+              orderBy: { startTime: 'asc' },
+              take: 8,
+              select: {
+                id: true,
+                startTime: true,
+                status: true,
+                patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
+                doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+              },
+            }),
+          ])
+        : Promise.resolve(null),
+      showEr
+        ? Promise.all([
+            db.encounter.count({
+              where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] }, triageAssessment: { is: null } },
+            }),
+            db.encounter.count({
+              where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] } },
+            }),
+          ])
+        : Promise.resolve(null),
+      showQueue
+        ? Promise.all([
+            db.queue.count({ where: { ...queueBase, status: { in: ['WAITING', 'CALLED'] } } }),
+            db.queue.count({ where: { ...queueBase, status: 'IN_CONSULTATION' } }),
+            db.queue.count({ where: { ...queueBase, status: 'COMPLETED' } }),
+          ])
+        : Promise.resolve(null),
+      showOpd
+        ? Promise.all([
+            db.encounter.count({ where: { ...mine, status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+            db.encounter.count({ where: { ...mine, status: 'COMPLETED', updatedAt: todayRange } }),
+            db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
+          ])
+        : Promise.resolve(null),
+      showPatients ? db.patient.count({ where: { createdAt: todayRange } }) : Promise.resolve(null),
+      showIpd
+        ? Promise.all([
+            db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
+            db.admission.count({ where: { ...branchWhere, admissionDate: todayRange } }),
+            db.bed.count({ where: { status: 'AVAILABLE' } }).catch(() => 0),
+          ])
+        : Promise.resolve(null),
+      showPharmacy
+        ? Promise.all([
+            db.prescription.count({ where: { status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED'] } } }),
+            db.pharmacyDispensing.count({ where: { createdAt: todayRange } }),
+          ])
+        : Promise.resolve(null),
+      showLab
+        ? Promise.all([
+            db.labSample.count({ where: { status: 'PENDING' } }),
+            db.labSample.count({ where: { status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } } }),
+            db.labResult.count({ where: { createdAt: todayRange } }).catch(() => 0),
+          ])
+        : Promise.resolve(null),
+      showRad
+        ? Promise.all([
+            db.radiologyStudy.count({ where: { status: { in: ['SCHEDULED', 'ARRIVED', 'IN_PROGRESS'] } } }),
+            db.radiologyStudy.count({ where: { status: 'COMPLETED' } }),
+          ])
+        : Promise.resolve(null),
+      showBilling
+        ? Promise.all([
+            db.payment.aggregate({ where: { paymentDate: todayRange, status: 'SUCCESS' }, _sum: { amount: true } }),
+            db.bill.count({ where: { ...branchWhere, status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] } } }),
+            db.bill.count({ where: { ...branchWhere, createdAt: todayRange, status: { not: 'CANCELLED' } } }),
+          ])
+        : Promise.resolve(null),
+    ]);
+
+    const sections: Array<{ id: string; title: string; href: string; items: Array<{ label: string; value: number; href?: string; tone?: string }> }> = [];
+    let upcoming: any[] = [];
+
+    if (apptData) {
+      const [total, waiting, done, cancelled, upcoming7d, next] = apptData;
       upcoming = next;
       sections.push({
         id: 'appointments',
@@ -148,16 +247,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('emergency') && can('emergency.board.view')) {
-      const [erWaiting, erTotal] = await Promise.all([
-        db.encounter.count({
-          where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] }, triageAssessment: { is: null } },
-        }),
-        db.encounter.count({
-          where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] } },
-        }),
-      ]);
+    if (erData) {
+      const [erWaiting, erTotal] = erData;
       sections.push({
         id: 'emergency',
         title: 'Emergency (ER)',
@@ -168,14 +259,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('scheduling') && can('scheduling.queue.read')) {
-      const base = { ...mine, queueDate };
-      const [waiting, inConsult, done] = await Promise.all([
-        db.queue.count({ where: { ...base, status: { in: ['WAITING', 'CALLED'] } } }),
-        db.queue.count({ where: { ...base, status: 'IN_CONSULTATION' } }),
-        db.queue.count({ where: { ...base, status: 'COMPLETED' } }),
-      ]);
+    if (queueData) {
+      const [waiting, inConsult, done] = queueData;
       sections.push({
         id: 'queue',
         title: doctorId ? 'My queue' : 'Patient queue',
@@ -187,13 +272,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('opd') && can('opd.consultation.create')) {
-      const [open, closedToday, rxToday] = await Promise.all([
-        db.encounter.count({ where: { ...mine, status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
-        db.encounter.count({ where: { ...mine, status: 'COMPLETED', updatedAt: todayRange } }),
-        db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
-      ]);
+    if (opdData) {
+      const [open, closedToday, rxToday] = opdData;
       sections.push({
         id: 'opd',
         title: 'Consultations',
@@ -205,23 +285,16 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('patients') && can('patients.create')) {
-      const registered = await db.patient.count({ where: { createdAt: todayRange } });
+    if (registeredPatients !== null) {
       sections.push({
         id: 'patients',
         title: 'Registrations',
         href: '/patients',
-        items: [{ label: 'New patients today', value: registered }],
+        items: [{ label: 'New patients today', value: registeredPatients }],
       });
     }
-
-    if (has('ipd') && (can('ipd.nursing.read') || can('ipd.admissions.read'))) {
-      const [admitted, admittedToday, freeBeds] = await Promise.all([
-        db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
-        db.admission.count({ where: { ...branchWhere, admissionDate: todayRange } }),
-        db.bed.count({ where: { status: 'AVAILABLE' } }).catch(() => 0),
-      ]);
+    if (ipdData) {
+      const [admitted, admittedToday, freeBeds] = ipdData;
       sections.push({
         id: 'ipd',
         title: 'Inpatients',
@@ -233,12 +306,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('pharmacy') && can('pharmacy.dispense')) {
-      const [pending, dispensedToday] = await Promise.all([
-        db.prescription.count({ where: { status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED'] } } }),
-        db.pharmacyDispensing.count({ where: { createdAt: todayRange } }),
-      ]);
+    if (pharmacyData) {
+      const [pending, dispensedToday] = pharmacyData;
       sections.push({
         id: 'pharmacy',
         title: 'Pharmacy',
@@ -249,13 +318,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('laboratory') && (can('laboratory.samples.collect') || can('laboratory.results.enter'))) {
-      const [toCollect, inLab, resultsToday] = await Promise.all([
-        db.labSample.count({ where: { status: 'PENDING' } }),
-        db.labSample.count({ where: { status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } } }),
-        db.labResult.count({ where: { createdAt: todayRange } }).catch(() => 0),
-      ]);
+    if (labData) {
+      const [toCollect, inLab, resultsToday] = labData;
       sections.push({
         id: 'laboratory',
         title: 'Laboratory',
@@ -267,12 +331,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('radiology') && (can('radiology.perform') || can('radiology.report.create') || can('radiology.worklist.read'))) {
-      const [scheduled, toReport] = await Promise.all([
-        db.radiologyStudy.count({ where: { status: { in: ['SCHEDULED', 'ARRIVED', 'IN_PROGRESS'] } } }),
-        db.radiologyStudy.count({ where: { status: 'COMPLETED' } }),
-      ]);
+    if (radData) {
+      const [scheduled, toReport] = radData;
       sections.push({
         id: 'radiology',
         title: 'Radiology',
@@ -283,13 +343,8 @@ router.get('/my-day', async (req, res, next) => {
         ],
       });
     }
-
-    if (has('billing') && (can('billing.bills.read') || can('billing.payments.read'))) {
-      const [collected, unpaid, billsToday] = await Promise.all([
-        db.payment.aggregate({ where: { paymentDate: todayRange, status: 'SUCCESS' }, _sum: { amount: true } }),
-        db.bill.count({ where: { ...branchWhere, status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] } } }),
-        db.bill.count({ where: { ...branchWhere, createdAt: todayRange, status: { not: 'CANCELLED' } } }),
-      ]);
+    if (billingData) {
+      const [collected, unpaid, billsToday] = billingData;
       sections.push({
         id: 'billing',
         title: 'Billing',
@@ -302,25 +357,31 @@ router.get('/my-day', async (req, res, next) => {
       });
     }
 
+    const payload = {
+      date: today,
+      timeZone: tz,
+      isDoctor: Boolean(doctorId),
+      roles,
+      sections,
+      upcomingAppointments: upcoming.map((a: any) => ({
+        id: a.id,
+        startTime: a.startTime,
+        status: a.status,
+        patientId: a.patient?.id,
+        patientName: [a.patient?.firstName, a.patient?.lastName].filter(Boolean).join(' '),
+        mrn: a.patient?.mrn,
+        doctorName: a.doctor?.user ? `Dr. ${[a.doctor.user.firstName, a.doctor.user.lastName].filter(Boolean).join(' ')}` : undefined,
+      })),
+      lastUpdated: new Date().toISOString(),
+    };
+
+    if (process.env.NODE_ENV !== 'test') {
+      setCachedAnalytics(tenantId, cacheKey, payload, 10_000);
+    }
+
     res.json({
       success: true,
-      data: {
-        date: today,
-        timeZone: tz,
-        isDoctor: Boolean(doctorId),
-        roles,
-        sections,
-        upcomingAppointments: upcoming.map((a: any) => ({
-          id: a.id,
-          startTime: a.startTime,
-          status: a.status,
-          patientId: a.patient?.id,
-          patientName: [a.patient?.firstName, a.patient?.lastName].filter(Boolean).join(' '),
-          mrn: a.patient?.mrn,
-          doctorName: a.doctor?.user ? `Dr. ${[a.doctor.user.firstName, a.doctor.user.lastName].filter(Boolean).join(' ')}` : undefined,
-        })),
-        lastUpdated: new Date().toISOString(),
-      },
+      data: payload,
     });
   } catch (error) {
     next(error);
@@ -343,13 +404,6 @@ router.get(
         userPerms.includes('*');
       const isAdminOrAnalytics = isAdminOrWildcard || userPerms.includes('analytics.view');
 
-      const enabledModules = await entitlementService.getTenantModules(tenantId);
-      const hasMod = (m: string) => enabledModules.includes(m);
-      const hasPerm = (p: string) =>
-        isAdminOrAnalytics ||
-        userPerms.includes(p) ||
-        userPerms.some((up) => up.endsWith('.*') && p.startsWith(up.slice(0, -1)));
-
       const scopedHospitalId = req.hospitalId;
 
       // Parse & validate branchId ("all" only for admins within their hospital; specific branch validated against hospital)
@@ -361,44 +415,63 @@ router.get(
           return next(AppError.forbidden('All-branches dashboard scope requires administrator privileges'));
         }
         scopedBranchId = undefined;
-      } else if (scopedBranchId) {
-        const b = await prisma.branch.findFirst({
-          where: {
-            id: scopedBranchId,
-            isActive: true,
-            ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
-            hospital: { tenantId },
-          },
-          select: { id: true },
-        });
-        if (!b) {
-          return next(AppError.forbidden('Invalid or unauthorized branchId for this hospital'));
-        }
       }
 
       const rawDeptId = (req.query.departmentId as string | undefined)?.trim();
-      let scopedDeptId: string | undefined;
-      if (rawDeptId && rawDeptId.toLowerCase() !== 'all') {
-        const d = await prisma.department.findFirst({
-          where: {
-            id: rawDeptId,
-            branch: {
-              ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
-              hospital: { tenantId },
-            },
-          },
-          select: { id: true },
-        });
-        if (!d) {
-          return next(AppError.forbidden('Invalid or unauthorized departmentId for this hospital'));
+      const hasDeptFilter = Boolean(rawDeptId && rawDeptId.toLowerCase() !== 'all');
+
+      const dashCacheKey = `dashboard:${scopedHospitalId || 'all'}:${scopedBranchId || 'all'}:${hasDeptFilter ? rawDeptId : 'all'}:${String(req.query.from || '')}:${String(req.query.to || '')}:${isAdminOrAnalytics ? 'admin' : req.user!.userId}`;
+      if (process.env.NODE_ENV !== 'test') {
+        const cachedDash = getCachedAnalytics<any>(tenantId, dashCacheKey);
+        if (cachedDash) {
+          return res.json({ success: true, data: cachedDash });
         }
-        scopedDeptId = d.id;
       }
 
-      // Determine hospital IANA timezone (default Asia/Kolkata if unset) & compute accurate day start
-      const tzSetting = await prisma.systemSetting
-        .findFirst({ where: { tenantId, key: 'hospital_timezone' }, select: { value: true } })
-        .catch(() => null);
+      const [enabledModules, branchRow, deptRow, tzSetting] = await Promise.all([
+        entitlementService.getTenantModules(tenantId),
+        scopedBranchId
+          ? prisma.branch.findFirst({
+              where: {
+                id: scopedBranchId,
+                isActive: true,
+                ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+                hospital: { tenantId },
+              },
+              select: { id: true },
+            })
+          : Promise.resolve({ id: 'skip' }),
+        hasDeptFilter
+          ? prisma.department.findFirst({
+              where: {
+                id: rawDeptId,
+                branch: {
+                  ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+                  hospital: { tenantId },
+                },
+              },
+              select: { id: true },
+            })
+          : Promise.resolve(null),
+        prisma.systemSetting
+          .findFirst({ where: { tenantId, key: 'hospital_timezone' }, select: { value: true } })
+          .catch(() => null),
+      ]);
+
+      if (scopedBranchId && !branchRow) {
+        return next(AppError.forbidden('Invalid or unauthorized branchId for this hospital'));
+      }
+      if (hasDeptFilter && !deptRow) {
+        return next(AppError.forbidden('Invalid or unauthorized departmentId for this hospital'));
+      }
+      const scopedDeptId = deptRow ? deptRow.id : undefined;
+
+      const hasMod = (m: string) => enabledModules.includes(m);
+      const hasPerm = (p: string) =>
+        isAdminOrAnalytics ||
+        userPerms.includes(p) ||
+        userPerms.some((up) => up.endsWith('.*') && p.startsWith(up.slice(0, -1)));
+
       const timeZone = tzSetting?.value || 'Asia/Kolkata';
 
       const now = new Date();
@@ -432,56 +505,109 @@ router.get(
         (hasPerm('hr.employees.manage') || hasPerm('assets.manage'));
       const canSeeAudit = isAdminOrWildcard || hasPerm('audit.read');
 
+      const warnings: string[] = [];
+      const safeQuery = async <T>(section: string, promise: Promise<T>, fallback: T): Promise<T> => {
+        try {
+          return await promise;
+        } catch {
+          warnings.push(section);
+          return fallback;
+        }
+      };
+
+      const nearExpiryCutoff = new Date(now.getTime() + 90 * 86400_000);
+      const in30Days = new Date(now.getTime() + 30 * 86400_000);
+      const empScope: any = {
+        tenantId,
+        ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+        ...(scopedHospitalId || scopedBranchId
+          ? {
+              AND: [
+                ...(scopedHospitalId
+                  ? [
+                      {
+                        OR: [
+                          { department: { branch: { hospitalId: scopedHospitalId } } },
+                          { user: { staffRecord: { branch: { hospitalId: scopedHospitalId } } } },
+                          { user: { doctorRecord: { branch: { hospitalId: scopedHospitalId } } } },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...(scopedBranchId
+                  ? [
+                      {
+                        OR: [
+                          { department: { branchId: scopedBranchId } },
+                          { user: { staffRecord: { branchId: scopedBranchId } } },
+                          { user: { doctorRecord: { branchId: scopedBranchId } } },
+                        ],
+                      },
+                    ]
+                  : []),
+              ],
+            }
+          : {}),
+      };
+
       const [
         hospital,
-        totalBranches,
-        hospitalBranches,
-        totalDepartments,
-        clinicalUnits,
-        totalStaff,
-        activePersonnel,
-        totalUsers,
-        activeUsers,
+        branchRows,
+        deptRows,
+        staffGroups,
+        userRows,
         activeRoles,
         recentAuditRaw,
+        totalPatients,
+        newPatientsPeriod,
+        todayRegistrations,
+        appointmentsPeriod,
+        appointmentsToday,
+        completedAppointments,
+        cancelledAppointments,
+        opdIntake,
+        bedGroups,
+        activeAdmissions,
+        dischargesPeriod,
+        erVisits,
+        pendingLabSamples,
+        criticalLabAlerts,
+        pendingRadiologyStudies,
+        dispensesToday,
+        todayEncounters,
+        queueEntries,
+        completedOrders,
+        billingResult,
+        inventoryResult,
+        hrResult,
+        pendingPrivacyRequests,
+        activePrescriptionsCount,
       ] = await Promise.all([
         prisma.hospital.findFirst({
           where: { tenantId, ...(scopedHospitalId ? { id: scopedHospitalId } : {}) },
           select: { id: true, name: true, isActive: true, verificationStatus: true },
           orderBy: { createdAt: 'asc' },
         }),
-        prisma.branch.count({ where: hospitalBranchWhere }),
-        prisma.branch.count({ where: { ...hospitalBranchWhere, isActive: true } }),
-        prisma.department.count({
+        prisma.branch.findMany({ where: hospitalBranchWhere, select: { isActive: true } }),
+        prisma.department.findMany({
           where: {
             branch: hospitalBranchWhere,
             ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
           },
+          select: { id: true, name: true, code: true, type: true, isActive: true },
+          orderBy: { name: 'asc' },
         }),
-        prisma.department.count({
-          where: {
-            branch: hospitalBranchWhere,
-            isActive: true,
-            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-          },
-        }),
-        prisma.staff.count({
+        prisma.staff.groupBy({
+          by: ['isActive'],
           where: {
             branch: hospitalBranchWhere,
             ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
             ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
           },
-        }),
-        prisma.staff.count({
-          where: {
-            isActive: true,
-            branch: hospitalBranchWhere,
-            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
-          },
+          _count: { _all: true },
         }),
         scopedHospitalId
-          ? prisma.user.count({
+          ? prisma.user.findMany({
               where: {
                 tenantId,
                 OR: [
@@ -489,20 +615,9 @@ router.get(
                   { doctorRecord: { branch: { hospitalId: scopedHospitalId } } },
                 ],
               },
+              select: { isActive: true },
             })
-          : prisma.user.count({ where: { tenantId } }),
-        scopedHospitalId
-          ? prisma.user.count({
-              where: {
-                tenantId,
-                isActive: true,
-                OR: [
-                  { staffRecord: { branch: { hospitalId: scopedHospitalId } } },
-                  { doctorRecord: { branch: { hospitalId: scopedHospitalId } } },
-                ],
-              },
-            })
-          : prisma.user.count({ where: { tenantId, isActive: true } }),
+          : prisma.user.findMany({ where: { tenantId }, select: { isActive: true } }),
         req.prismaTenant.role.count({ where: { tenantId } }),
         canSeeAudit
           ? prisma.auditLog.findMany({
@@ -519,18 +634,6 @@ router.get(
               },
             })
           : Promise.resolve([]),
-      ]);
-
-      // Patient & Scheduling overview
-      const [
-        totalPatients,
-        newPatientsPeriod,
-        todayRegistrations,
-        appointmentsPeriod,
-        appointmentsToday,
-        completedAppointments,
-        cancelledAppointments,
-      ] = await Promise.all([
         canSeePatients
           ? prisma.patient.count({
               where: { tenantId, ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}) },
@@ -569,7 +672,6 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
-                // Today only: future bookings are not today's appointments
                 appointmentDate: { gte: todayStart, lt: new Date(todayStart.getTime() + 24 * 60 * 60 * 1000) },
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
@@ -601,24 +703,6 @@ router.get(
               },
             })
           : Promise.resolve(0),
-      ]);
-
-      // Clinical operations (strictly module-gated AND permission-gated)
-      const [
-        opdIntake,
-        totalBeds,
-        occupiedBeds,
-        activeAdmissions,
-        dischargesPeriod,
-        erVisits,
-        pendingLabSamples,
-        criticalLabAlerts,
-        pendingRadiologyStudies,
-        dispensesToday,
-        todayEncounters,
-        queueEntries,
-        completedOrders,
-      ] = await Promise.all([
         canSeeOpd
           ? prisma.encounter.count({
               where: {
@@ -632,7 +716,8 @@ router.get(
             })
           : Promise.resolve(0),
         canSeeIpd
-          ? prisma.bed.count({
+          ? prisma.bed.groupBy({
+              by: ['status'],
               where: {
                 ward: {
                   tenantId,
@@ -640,20 +725,9 @@ router.get(
                   ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
                 },
               },
+              _count: { _all: true },
             })
-          : Promise.resolve(0),
-        canSeeIpd
-          ? prisma.bed.count({
-              where: {
-                status: 'OCCUPIED',
-                ward: {
-                  tenantId,
-                  ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
-                  ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-                },
-              },
-            })
-          : Promise.resolve(0),
+          : Promise.resolve([]),
         canSeeIpd
           ? prisma.admission.count({
               where: {
@@ -745,63 +819,168 @@ router.get(
               select: { createdAt: true, updatedAt: true },
             })
           : Promise.resolve([]),
+        canSeeBilling
+          ? Promise.all([
+              prisma.bill.aggregate({
+                where: {
+                  tenantId,
+                  status: { not: 'CANCELLED' },
+                  billDate: dateRange,
+                  ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
+                  ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                },
+                _sum: { grossTotal: true, paidAmount: true, outstandingAmount: true },
+              }),
+              prisma.bill.aggregate({
+                where: {
+                  tenantId,
+                  status: { not: 'CANCELLED' },
+                  billDate: { gte: todayStart },
+                  ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
+                  ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                },
+                _sum: { grossTotal: true },
+              }),
+              prisma.payment.aggregate({
+                where: {
+                  tenantId,
+                  paymentDate: dateRange,
+                  status: 'SUCCESS',
+                  paymentMethod: { not: 'ADVANCE' },
+                  ...(scopedHospitalId
+                    ? { OR: [{ bill: { hospitalId: scopedHospitalId } }, { billId: null, patient: { hospitalId: scopedHospitalId } }] }
+                    : {}),
+                },
+                _sum: { amount: true },
+              }),
+              prisma.bill.count({
+                where: {
+                  tenantId,
+                  status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
+                  outstandingAmount: { gt: 0 },
+                  ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
+                  ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                },
+              }),
+              prisma.refund.count({ where: { tenantId, createdAt: dateRange } }).catch(() => 0),
+              hasMod('insurance') && hasPerm('insurance.claims.read')
+                ? prisma.claim
+                    .count({ where: { tenantId, status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } })
+                    .catch(() => 0)
+                : Promise.resolve(0),
+            ])
+          : Promise.resolve(null),
+        canSeeInventory
+          ? Promise.all([
+              prisma.inventoryBatch
+                .findMany({
+                  where: { tenantId },
+                  select: {
+                    availableQty: true,
+                    expiryDate: true,
+                    product: { select: { reorderLevel: true } },
+                  },
+                })
+                .catch(() => []),
+              hasMod('procurement') && hasPerm('procurement.create_po')
+                ? prisma.purchaseOrder
+                    .count({ where: { tenantId, status: { in: ['DRAFT', 'ISSUED', 'APPROVED'] } } })
+                    .catch(() => 0)
+                : Promise.resolve(0),
+              hasMod('procurement') && hasPerm('procurement.create_po')
+                ? prisma.purchaseRequest
+                    .count({ where: { tenantId, status: 'PENDING_APPROVAL' } })
+                    .catch(() => 0)
+                : Promise.resolve(0),
+            ])
+          : Promise.resolve(null),
+        canSeeHr
+          ? Promise.all([
+              hasMod('hr') && hasPerm('hr.employees.manage')
+                ? safeQuery(
+                    'hr.employees',
+                    prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }),
+                    0
+                  )
+                : Promise.resolve(0),
+              hasMod('hr') && hasPerm('hr.employees.manage')
+                ? safeQuery(
+                    'hr.attendance',
+                    prisma.attendance.count({
+                      where: { employee: empScope, date: { gte: todayStart }, status: 'PRESENT' },
+                    }),
+                    0
+                  )
+                : Promise.resolve(0),
+              hasMod('hr') && hasPerm('hr.employees.manage')
+                ? safeQuery(
+                    'hr.leaves',
+                    prisma.leaveRequest.count({ where: { employee: empScope, status: 'PENDING' } }),
+                    0
+                  )
+                : Promise.resolve(0),
+              hasMod('assets') && hasPerm('assets.manage')
+                ? safeQuery('assets.active', prisma.asset.count({ where: { tenantId, status: 'ACTIVE' } }), 0)
+                : Promise.resolve(0),
+              hasMod('hr') && hasPerm('hr.employees.manage')
+                ? safeQuery(
+                    'hr.credentials',
+                    prisma.employeeCredential.count({
+                      where: { employee: { tenantId }, expiryDate: { lte: in30Days, gte: now } },
+                    }),
+                    0
+                  )
+                : Promise.resolve(0),
+              hasMod('assets') && hasPerm('assets.manage')
+                ? safeQuery(
+                    'assets.breakdowns',
+                    prisma.asset.count({
+                      where: { tenantId, status: { in: ['MAINTENANCE', 'DOWN', 'BROKEN', 'OUT_OF_SERVICE'] } },
+                    }),
+                    0
+                  )
+                : Promise.resolve(0),
+            ])
+          : Promise.resolve(null),
+        hasPerm('privacy.requests.read')
+          ? safeQuery(
+              'privacy.requests',
+              prisma.dataPrincipalRequest.count({
+                where: { tenantId, status: { in: ['SUBMITTED', 'PENDING', 'IN_REVIEW'] } },
+              }),
+              0
+            )
+          : Promise.resolve(0),
+        canSeePharmacy
+          ? safeQuery(
+              'pharmacy.prescriptions',
+              prisma.prescription.count({ where: { tenantId, status: 'ACTIVE' } }),
+              0
+            )
+          : Promise.resolve(0),
       ]);
 
-      // Financial overview (only if billing enabled AND permitted)
+      const totalBranches = branchRows.length;
+      const hospitalBranches = branchRows.filter((b) => b.isActive).length;
+      const totalDepartments = deptRows.length;
+      const clinicalUnits = deptRows.filter((d) => d.isActive).length;
+      const totalStaff = staffGroups.reduce((s, g) => s + g._count._all, 0);
+      const activePersonnel = staffGroups.find((g) => g.isActive)?._count._all || 0;
+      const totalUsers = userRows.length;
+      const activeUsers = userRows.filter((u) => u.isActive).length;
+      const totalBeds = (bedGroups as Array<{ status: string; _count: { _all: number } }>).reduce(
+        (s, g) => s + g._count._all,
+        0
+      );
+      const occupiedBeds =
+        (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
+          (g) => g.status === 'OCCUPIED'
+        )?._count._all || 0;
+
       let financialOverview: any = null;
-      if (canSeeBilling) {
+      if (billingResult) {
         const [billAgg, todayBillAgg, paymentAgg, pendingBillsCount, refundCount, claimsCount] =
-          await Promise.all([
-            prisma.bill.aggregate({
-              where: {
-                tenantId,
-                status: { not: 'CANCELLED' },
-                billDate: dateRange,
-                ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
-                ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-              },
-              _sum: { grossTotal: true, paidAmount: true, outstandingAmount: true },
-            }),
-            prisma.bill.aggregate({
-              where: {
-                tenantId,
-                status: { not: 'CANCELLED' },
-                billDate: { gte: todayStart },
-                ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
-                ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-              },
-              _sum: { grossTotal: true },
-            }),
-            prisma.payment.aggregate({
-              where: {
-                tenantId,
-                paymentDate: dateRange,
-                status: 'SUCCESS',
-                // Applying an advance moves money already collected as the deposit; counting it
-                // again would double the collections figure
-                paymentMethod: { not: 'ADVANCE' },
-                ...(scopedHospitalId
-                  ? { OR: [{ bill: { hospitalId: scopedHospitalId } }, { billId: null, patient: { hospitalId: scopedHospitalId } }] }
-                  : {}),
-              },
-              _sum: { amount: true },
-            }),
-            prisma.bill.count({
-              where: {
-                tenantId,
-                status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
-                outstandingAmount: { gt: 0 },
-                ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
-                ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-              },
-            }),
-            prisma.refund.count({ where: { tenantId, createdAt: dateRange } }).catch(() => 0),
-            hasMod('insurance') && hasPerm('insurance.claims.read')
-              ? prisma.claim
-                  .count({ where: { tenantId, status: { in: ['SUBMITTED', 'UNDER_REVIEW'] } } })
-                  .catch(() => 0)
-              : Promise.resolve(0),
-          ]);
+          billingResult;
         financialOverview = {
           todayBilling: roundMoney(Number(todayBillAgg._sum.grossTotal || 0)),
           periodBilling: roundMoney(Number(billAgg._sum.grossTotal || 0)),
@@ -813,33 +992,9 @@ router.get(
         };
       }
 
-      // Pharmacy & Inventory overview
       let inventoryOverview: any = null;
-      if (canSeeInventory) {
-        // Same 90-day near-expiry window as the inventory alerts screen
-        const nearExpiryCutoff = new Date(now.getTime() + 90 * 86400_000);
-        const [allBatches, pendingPOs, pendingPRs] = await Promise.all([
-          prisma.inventoryBatch
-            .findMany({
-              where: { tenantId },
-              select: {
-                availableQty: true,
-                expiryDate: true,
-                product: { select: { reorderLevel: true } },
-              },
-            })
-            .catch(() => []),
-          hasMod('procurement') && hasPerm('procurement.create_po')
-            ? prisma.purchaseOrder
-                .count({ where: { tenantId, status: { in: ['DRAFT', 'ISSUED', 'APPROVED'] } } })
-                .catch(() => 0)
-            : Promise.resolve(0),
-          hasMod('procurement') && hasPerm('procurement.create_po')
-            ? prisma.purchaseRequest
-                .count({ where: { tenantId, status: 'PENDING_APPROVAL' } })
-                .catch(() => 0)
-            : Promise.resolve(0),
-        ]);
+      if (inventoryResult) {
+        const [allBatches, pendingPOs, pendingPRs] = inventoryResult;
         const availableStock = allBatches.reduce(
           (s: number, b: any) => s + Number(b.availableQty || 0),
           0
@@ -864,117 +1019,12 @@ router.get(
         };
       }
 
-      const warnings: string[] = [];
-      const safeQuery = async <T>(section: string, promise: Promise<T>, fallback: T): Promise<T> => {
-        try {
-          return await promise;
-        } catch {
-          warnings.push(section);
-          return fallback;
-        }
-      };
-
-      // HR & Admin overview
       let hrOverview: any = null;
       let expiringCredentials = 0;
       let assetBreakdowns = 0;
-      if (canSeeHr) {
-        const in30Days = new Date(now.getTime() + 30 * 86400_000);
-        const empScope: any = {
-          tenantId,
-          ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
-          ...(scopedHospitalId || scopedBranchId
-            ? {
-                AND: [
-                  ...(scopedHospitalId
-                    ? [
-                        {
-                          OR: [
-                            { department: { branch: { hospitalId: scopedHospitalId } } },
-                            { user: { staffRecord: { branch: { hospitalId: scopedHospitalId } } } },
-                            { user: { doctorRecord: { branch: { hospitalId: scopedHospitalId } } } },
-                          ],
-                        },
-                      ]
-                    : []),
-                  ...(scopedBranchId
-                    ? [
-                        {
-                          OR: [
-                            { department: { branchId: scopedBranchId } },
-                            { user: { staffRecord: { branchId: scopedBranchId } } },
-                            { user: { doctorRecord: { branchId: scopedBranchId } } },
-                          ],
-                        },
-                      ]
-                    : []),
-                ],
-              }
-            : {}),
-        };
-        const [activeEmployees, presentToday, pendingLeaves, activeAssets, expCreds, brokenAssets] = await Promise.all([
-          hasMod('hr') && hasPerm('hr.employees.manage')
-            ? safeQuery(
-                'hr.employees',
-                prisma.employee.count({
-                  where: {
-                    ...empScope,
-                    status: 'ACTIVE',
-                  },
-                }),
-                0
-              )
-            : Promise.resolve(0),
-          hasMod('hr') && hasPerm('hr.employees.manage')
-            ? safeQuery(
-                'hr.attendance',
-                prisma.attendance.count({
-                  where: {
-                    employee: empScope,
-                    date: { gte: todayStart },
-                    status: 'PRESENT',
-                  },
-                }),
-                0
-              )
-            : Promise.resolve(0),
-          hasMod('hr') && hasPerm('hr.employees.manage')
-            ? safeQuery(
-                'hr.leaves',
-                prisma.leaveRequest.count({
-                  where: {
-                    employee: empScope,
-                    status: 'PENDING',
-                  },
-                }),
-                0
-              )
-            : Promise.resolve(0),
-          hasMod('assets') && hasPerm('assets.manage')
-            ? safeQuery('assets.active', prisma.asset.count({ where: { tenantId, status: 'ACTIVE' } }), 0)
-            : Promise.resolve(0),
-          hasMod('hr') && hasPerm('hr.employees.manage')
-            ? safeQuery(
-                'hr.credentials',
-                prisma.employeeCredential.count({
-                  where: {
-                    employee: { tenantId },
-                    expiryDate: { lte: in30Days, gte: now },
-                  },
-                }),
-                0
-              )
-            : Promise.resolve(0),
-          hasMod('assets') && hasPerm('assets.manage')
-            ? safeQuery(
-                'assets.breakdowns',
-                prisma.asset.count({
-                  where: { tenantId, status: { in: ['MAINTENANCE', 'DOWN', 'BROKEN', 'OUT_OF_SERVICE'] } },
-                }),
-                0
-              )
-            : Promise.resolve(0),
-        ]);
+      if (hrResult) {
+        const [activeEmployees, presentToday, pendingLeaves, activeAssets, expCreds, brokenAssets] =
+          hrResult;
         expiringCredentials = expCreds;
         assetBreakdowns = brokenAssets;
         hrOverview = {
@@ -987,26 +1037,59 @@ router.get(
         };
       }
 
-      const [pendingPrivacyRequests, activePrescriptionsCount] = await Promise.all([
-        hasPerm('privacy.requests.read')
+      const canDeptComparison = isAdminOrAnalytics || hasPerm('departments.read');
+      const depts = canDeptComparison
+        ? deptRows
+            .filter((d) => d.isActive && (!scopedDeptId || d.id === scopedDeptId))
+            .slice(0, 25)
+        : [];
+      const deptIds = depts.map((d) => d.id);
+      const auditUserIds = Array.from(
+        new Set(recentAuditRaw.map((a: any) => a.userId).filter(Boolean))
+      ) as string[];
+
+      const [encGroups, queuePendingGroups, apptCompletedGroups, auditUsers] = await Promise.all([
+        deptIds.length > 0
           ? safeQuery(
-              'privacy.requests',
-              prisma.dataPrincipalRequest.count({
-                where: { tenantId, status: { in: ['SUBMITTED', 'PENDING', 'IN_REVIEW'] } },
+              'departments.encounters',
+              prisma.encounter.groupBy({
+                by: ['departmentId'],
+                where: { tenantId, departmentId: { in: deptIds }, createdAt: dateRange },
+                _count: { _all: true },
               }),
-              0
+              []
             )
-          : Promise.resolve(0),
-        canSeePharmacy
+          : Promise.resolve([]),
+        deptIds.length > 0
           ? safeQuery(
-              'pharmacy.prescriptions',
-              prisma.prescription.count({ where: { tenantId, status: 'ACTIVE' } }),
-              0
+              'departments.queue',
+              prisma.queue.groupBy({
+                by: ['departmentId'],
+                where: { tenantId, departmentId: { in: deptIds }, status: { in: ['WAITING', 'CALLED'] } },
+                _count: { _all: true },
+              }),
+              []
             )
-          : Promise.resolve(0),
+          : Promise.resolve([]),
+        deptIds.length > 0
+          ? safeQuery(
+              'departments.completed',
+              prisma.appointment.groupBy({
+                by: ['departmentId'],
+                where: { tenantId, departmentId: { in: deptIds }, appointmentDate: dateRange, status: 'COMPLETED' },
+                _count: { _all: true },
+              }),
+              []
+            )
+          : Promise.resolve([]),
+        auditUserIds.length > 0
+          ? prisma.user.findMany({
+              where: { id: { in: auditUserIds } },
+              select: { id: true, firstName: true, lastName: true },
+            })
+          : Promise.resolve([]),
       ]);
 
-      // Department Performance Comparison (real DB aggregation, zero N+1)
       let departmentComparison: Array<{
         departmentId: string;
         departmentName: string;
@@ -1018,78 +1101,31 @@ router.get(
         status: string;
         drilldownHref: string;
       }> = [];
-      if (isAdminOrAnalytics || hasPerm('departments.read')) {
-        const depts = await safeQuery(
-          'departments.comparison',
-          prisma.department.findMany({
-            where: {
-              branch: hospitalBranchWhere,
-              isActive: true,
-              ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-              ...(scopedDeptId ? { id: scopedDeptId } : {}),
-            },
-            select: { id: true, name: true, code: true, type: true },
-            orderBy: { name: 'asc' },
-            take: 25,
-          }),
-          []
-        );
-        if (depts.length > 0) {
-          const deptIds = depts.map((d) => d.id);
-          const [encGroups, queuePendingGroups, apptCompletedGroups] = await Promise.all([
-            safeQuery(
-              'departments.encounters',
-              prisma.encounter.groupBy({
-                by: ['departmentId'],
-                where: { tenantId, departmentId: { in: deptIds }, createdAt: dateRange },
-                _count: { _all: true },
-              }),
-              []
-            ),
-            safeQuery(
-              'departments.queue',
-              prisma.queue.groupBy({
-                by: ['departmentId'],
-                where: { tenantId, departmentId: { in: deptIds }, status: { in: ['WAITING', 'CALLED'] } },
-                _count: { _all: true },
-              }),
-              []
-            ),
-            safeQuery(
-              'departments.completed',
-              prisma.appointment.groupBy({
-                by: ['departmentId'],
-                where: { tenantId, departmentId: { in: deptIds }, appointmentDate: dateRange, status: 'COMPLETED' },
-                _count: { _all: true },
-              }),
-              []
-            ),
-          ]);
-          const encMap = new Map(encGroups.map((g: any) => [g.departmentId, g._count._all]));
-          const qMap = new Map(queuePendingGroups.map((g: any) => [g.departmentId, g._count._all]));
-          const compMap = new Map(apptCompletedGroups.map((g: any) => [g.departmentId, g._count._all]));
+      if (depts.length > 0) {
+        const encMap = new Map(encGroups.map((g: any) => [g.departmentId, g._count._all]));
+        const qMap = new Map(queuePendingGroups.map((g: any) => [g.departmentId, g._count._all]));
+        const compMap = new Map(apptCompletedGroups.map((g: any) => [g.departmentId, g._count._all]));
 
-          departmentComparison = depts.map((d) => {
-            const deptType = (d.type || 'CLINICAL').toUpperCase();
-            const drilldownHref =
-              deptType === 'DIAGNOSTIC'
-                ? '/laboratory'
-                : deptType === 'ADMIN'
-                ? '/hospitals'
-                : '/opd';
-            return {
-              departmentId: d.id,
-              departmentName: d.name,
-              code: d.code,
-              type: deptType,
-              workload: Number(encMap.get(d.id) || 0),
-              pendingTasks: Number(qMap.get(d.id) || 0),
-              completedTasks: Number(compMap.get(d.id) || 0),
-              status: 'ACTIVE',
-              drilldownHref,
-            };
-          });
-        }
+        departmentComparison = depts.map((d) => {
+          const deptType = (d.type || 'CLINICAL').toUpperCase();
+          const drilldownHref =
+            deptType === 'DIAGNOSTIC'
+              ? '/laboratory'
+              : deptType === 'ADMIN'
+              ? '/hospitals'
+              : '/opd';
+          return {
+            departmentId: d.id,
+            departmentName: d.name,
+            code: d.code,
+            type: deptType,
+            workload: Number(encMap.get(d.id) || 0),
+            pendingTasks: Number(qMap.get(d.id) || 0),
+            completedTasks: Number(compMap.get(d.id) || 0),
+            status: 'ACTIVE',
+            drilldownHref,
+          };
+        });
       }
 
       const availableBeds = Math.max(0, totalBeds - occupiedBeds);
@@ -1170,104 +1206,100 @@ router.get(
         tatMinutes = Math.round(totalTat / completedOrders.length);
       }
 
-      const auditUserIds = Array.from(
-        new Set(recentAuditRaw.map((a: any) => a.userId).filter(Boolean))
-      ) as string[];
-      const auditUsers =
-        auditUserIds.length > 0
-          ? await prisma.user.findMany({
-              where: { id: { in: auditUserIds } },
-              select: { id: true, firstName: true, lastName: true },
-            })
-          : [];
       const auditUserMap = new Map(
         auditUsers.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()])
       );
 
+      const dashboardPayload = {
+        lastUpdated: now.toISOString(),
+        timeZone,
+        enabledModules,
+        warnings,
+        departmentComparison,
+        hospitalOverview: {
+          hospitalName: hospital?.name || 'Hospital',
+          status: hospital?.isActive ? 'ACTIVE' : 'INACTIVE',
+          verificationStatus: hospital?.verificationStatus || 'PENDING',
+          totalBranches,
+          activeBranches: hospitalBranches,
+          totalDepartments,
+          activeDepartments: clinicalUnits,
+          totalStaff,
+          activeStaff: activePersonnel,
+          totalUsers,
+          activeUsers,
+          activeRoles,
+        },
+        patientOverview: canSeePatients
+          ? {
+              totalPatients,
+              newRegistrationsPeriod: newPatientsPeriod,
+              todayRegistrations,
+              appointmentsPeriod: canSeeScheduling ? appointmentsPeriod : null,
+              appointmentsToday: canSeeScheduling ? appointmentsToday : null,
+              completedAppointments: canSeeScheduling ? completedAppointments : null,
+              cancelledAppointments: canSeeScheduling ? cancelledAppointments : null,
+              activeAdmissions: canSeeIpd ? activeAdmissions : null,
+              dischargesPeriod: canSeeIpd ? dischargesPeriod : null,
+              bedOccupancy: canSeeIpd ? bedOccupancy : null,
+              occupiedBeds: canSeeIpd ? occupiedBeds : null,
+              availableBeds: canSeeIpd ? availableBeds : null,
+              totalBeds: canSeeIpd ? totalBeds : null,
+            }
+          : null,
+        clinicalOperations: {
+          opdIntake: canSeeOpd ? opdIntake : null,
+          activeAdmissions: canSeeIpd ? activeAdmissions : null,
+          bedOccupancy: canSeeIpd ? bedOccupancy : null,
+          occupiedBeds: canSeeIpd ? occupiedBeds : null,
+          availableBeds: canSeeIpd ? availableBeds : null,
+          totalBeds: canSeeIpd ? totalBeds : null,
+          erVisits: canSeeEr ? erVisits : null,
+          pendingLabSamples: canSeeLab ? pendingLabSamples : null,
+          criticalLabAlerts: canSeeLab ? criticalLabAlerts : null,
+          pendingRadiologyStudies: canSeeRad ? pendingRadiologyStudies : null,
+          dispensesToday: canSeePharmacy ? dispensesToday : null,
+        },
+        financialOverview,
+        inventoryOverview,
+        hrOverview,
+        pendingActions,
+        stats: {
+          opdIntakeToday: opdIntake,
+          pharmacyDispensesToday: dispensesToday,
+          activeAdmissions,
+          bedOccupancyRate: bedOccupancy,
+        },
+        metrics: {
+          activePersonnel,
+          hospitalBranches,
+          clinicalUnits,
+          activeRoles,
+          opdIntake,
+          bedOccupancy,
+          diagnosticsTat: tatMinutes > 0 ? `${tatMinutes}m` : '0m',
+          dispensesToday,
+        },
+        onTimePercent,
+        averageVisitsPerHour,
+        hourlyDistribution: hourlyPercentages,
+        recentAudit: recentAuditRaw.map((a: any) => ({
+          id: a.id,
+          action: a.action,
+          entity: a.entity,
+          entityId: a.entityId,
+          actorName: (a.userId && auditUserMap.get(a.userId)) || 'System',
+          createdAt: a.createdAt.toISOString(),
+        })),
+      };
+
+      if (process.env.NODE_ENV !== 'test') {
+        setCachedAnalytics(tenantId, dashCacheKey, dashboardPayload, 15_000);
+      }
+
       res.json({
         success: true,
-        data: {
-          lastUpdated: now.toISOString(),
-          timeZone,
-          enabledModules,
-          warnings,
-          departmentComparison,
-          hospitalOverview: {
-            hospitalName: hospital?.name || 'Hospital',
-            status: hospital?.isActive ? 'ACTIVE' : 'INACTIVE',
-            verificationStatus: hospital?.verificationStatus || 'PENDING',
-            totalBranches,
-            activeBranches: hospitalBranches,
-            totalDepartments,
-            activeDepartments: clinicalUnits,
-            totalStaff,
-            activeStaff: activePersonnel,
-            totalUsers,
-            activeUsers,
-            activeRoles,
-          },
-          patientOverview: canSeePatients
-            ? {
-                totalPatients,
-                newRegistrationsPeriod: newPatientsPeriod,
-                todayRegistrations,
-                appointmentsPeriod: canSeeScheduling ? appointmentsPeriod : null,
-                appointmentsToday: canSeeScheduling ? appointmentsToday : null,
-                completedAppointments: canSeeScheduling ? completedAppointments : null,
-                cancelledAppointments: canSeeScheduling ? cancelledAppointments : null,
-                activeAdmissions: canSeeIpd ? activeAdmissions : null,
-                dischargesPeriod: canSeeIpd ? dischargesPeriod : null,
-                bedOccupancy: canSeeIpd ? bedOccupancy : null,
-                occupiedBeds: canSeeIpd ? occupiedBeds : null,
-                availableBeds: canSeeIpd ? availableBeds : null,
-                totalBeds: canSeeIpd ? totalBeds : null,
-              }
-            : null,
-          clinicalOperations: {
-            opdIntake: canSeeOpd ? opdIntake : null,
-            activeAdmissions: canSeeIpd ? activeAdmissions : null,
-            bedOccupancy: canSeeIpd ? bedOccupancy : null,
-            occupiedBeds: canSeeIpd ? occupiedBeds : null,
-            availableBeds: canSeeIpd ? availableBeds : null,
-            totalBeds: canSeeIpd ? totalBeds : null,
-            erVisits: canSeeEr ? erVisits : null,
-            pendingLabSamples: canSeeLab ? pendingLabSamples : null,
-            criticalLabAlerts: canSeeLab ? criticalLabAlerts : null,
-            pendingRadiologyStudies: canSeeRad ? pendingRadiologyStudies : null,
-            dispensesToday: canSeePharmacy ? dispensesToday : null,
-          },
-          financialOverview,
-          inventoryOverview,
-          hrOverview,
-          pendingActions,
-          stats: {
-            opdIntakeToday: opdIntake,
-            pharmacyDispensesToday: dispensesToday,
-            activeAdmissions,
-            bedOccupancyRate: bedOccupancy,
-          },
-          metrics: {
-            activePersonnel,
-            hospitalBranches,
-            clinicalUnits,
-            activeRoles,
-            opdIntake,
-            bedOccupancy,
-            diagnosticsTat: tatMinutes > 0 ? `${tatMinutes}m` : '0m',
-            dispensesToday,
-          },
-          onTimePercent,
-          averageVisitsPerHour,
-          hourlyDistribution: hourlyPercentages,
-          recentAudit: recentAuditRaw.map((a: any) => ({
-            id: a.id,
-            action: a.action,
-            entity: a.entity,
-            entityId: a.entityId,
-            actorName: (a.userId && auditUserMap.get(a.userId)) || 'System',
-            createdAt: a.createdAt.toISOString(),
-          })),
-        },
+        data: dashboardPayload,
       });
     } catch (err) {
       next(err);

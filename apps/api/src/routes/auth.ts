@@ -8,9 +8,8 @@ import {
 import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
-import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
-import { standardRolePermissionKeys } from '../utils/standardRoles';
-import { authenticateToken } from '../middleware/auth';
+import { resolveUserRolesAndPermissions } from '../utils/standardRoles';
+import { authenticateToken, invalidateAuthCaches } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
@@ -52,40 +51,7 @@ async function assertTenantCanAccess(tenant: any) {
 }
 
 function buildRolePermissions(user: any): { roles: string[]; permissions: string[] } {
-  const roles: string[] = [];
-  const permissionsSet = new Set<string>();
-  const isPlatTenant = isPlatformTenantCode(user.tenant?.code);
-
-  for (const ur of user.roles) {
-    roles.push(ur.role.name);
-    if (
-      ur.role.name === 'System Administrator' ||
-      ur.role.name === 'Super Admin' ||
-      (isPlatTenant && ur.role.name === 'Platform Super Admin')
-    ) {
-      permissionsSet.add('*');
-    } else if (ur.role.name === 'Hospital Admin') {
-      // The Hospital Admin role is administrative only. Its stored permission rows are
-      // ignored, so older tenants seeded with every permission do not get clinical write access
-      // (prescribing, dispensing, result entry). Clinical work goes through clinical roles.
-      for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
-        permissionsSet.add(perm);
-      }
-      continue;
-    }
-    // Standard roles always get their built-in permissions (even if the tenant's stored
-    // role rows are out of date); extra permissions granted in the Roles screen still apply.
-    for (const perm of standardRolePermissionKeys(ur.role.name) || []) {
-      permissionsSet.add(perm);
-    }
-    for (const rp of ur.role.permissions) {
-      permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
-    }
-  }
-  return {
-    roles,
-    permissions: permissionsSet.has('*') ? ['*'] : Array.from(permissionsSet),
-  };
+  return resolveUserRolesAndPermissions(user.roles, isPlatformTenantCode(user.tenant?.code));
 }
 
 // Demo login signs in without a password, so it must be switched on explicitly
@@ -171,16 +137,19 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     const { roles, permissions } = buildRolePermissions(user);
 
     // Generate tokens
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     const refreshToken = authService.generateRefreshToken();
     await authService.createSession(user.id, refreshToken);
@@ -267,16 +236,19 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
 
     const { roles, permissions } = buildRolePermissions(user);
 
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     await authService.logSecurityEvent(
       user.tenantId,
@@ -359,16 +331,25 @@ router.get('/me', authenticateToken, async (req, res, next) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.userId },
-      include: {
-        tenant: true,
-        roles: {
-          include: {
-            role: true,
-          },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        tenantId: true,
+        tenant: {
+          select: { name: true, code: true, organizationType: true },
         },
         staffRecord: {
-          include: {
-            branch: true,
+          select: {
+            branchId: true,
+            branch: { select: { hospitalId: true } },
+          },
+        },
+        doctorRecord: {
+          select: {
+            branchId: true,
+            branch: { select: { hospitalId: true } },
           },
         },
       },
@@ -393,8 +374,8 @@ router.get('/me', authenticateToken, async (req, res, next) => {
           isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(req.user!.roles),
         roles: req.user!.roles,
         permissions: req.user!.permissions,
-        hospitalId: user.staffRecord?.branch?.hospitalId,
-        branchId: user.staffRecord?.branchId,
+        hospitalId: user.staffRecord?.branch?.hospitalId || user.doctorRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId || user.doctorRecord?.branchId,
       },
     });
   } catch (err) {
@@ -411,7 +392,7 @@ router.get('/capabilities', authenticateToken, async (req, res, next) => {
       req.user!.permissions
     );
     const platformTenant =
-      (await isPlatformTenant(req.tenantId!)) && isPlatformAdminRole(req.user!.roles);
+      Boolean((req as any).isPlatformTenant) && isPlatformAdminRole(req.user!.roles);
 
     let editionId = 'custom';
     let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
@@ -472,6 +453,7 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
     });
     await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
     authService.revokeUserTokens(user.id);
+    invalidateAuthCaches({ userId: user.id });
 
     await authService.logSecurityEvent(
       user.tenantId,
@@ -630,16 +612,19 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     const refreshToken = authService.generateRefreshToken();
     await authService.createSession(user.id, refreshToken);

@@ -86,15 +86,15 @@ export default function PharmacyDashboard() {
       setProducts(prodsRes.data || []);
       const locList = locsRes.data || [];
       setLocations(locList);
-      if (locList.length > 0 && !posForm.locationId) {
-        setPosForm((prev) => ({ ...prev, locationId: locList[0].id }));
+      if (locList.length > 0) {
+        setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load pharmacy data');
     } finally {
       setLoading(false);
     }
-  }, [posForm.locationId]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -236,16 +236,26 @@ export default function PharmacyDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Prescriptions Waiting</span>
-          <div className="text-3xl font-bold text-text mt-1 tabular-nums">{queueCount}</div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-text mt-1 tabular-nums">{queueCount}</div>
+          )}
           <span className="text-xs text-info font-medium">Pending fulfillment</span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Dispensed Value</span>
-          <div className="text-3xl font-bold text-stable mt-1 tabular-nums">
-            ₹{revenueTotal.toFixed(2)}
-          </div>
-          <span className="text-xs text-text-muted font-medium">{dispensings.length} completed transactions</span>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-28 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-stable mt-1 tabular-nums">
+              ₹{revenueTotal.toFixed(2)}
+            </div>
+          )}
+          <span className="text-xs text-text-muted font-medium">
+            {loading && dispensings.length === 0 ? 'Loading transactions...' : `${dispensings.length} completed transactions`}
+          </span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/30">
@@ -253,9 +263,13 @@ export default function PharmacyDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Low Stock Alerts</span>
             <AlertTriangle className="w-4 h-4 text-warning" />
           </div>
-          <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
-            {inventoryAlerts.lowStock.length}
-          </div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
+              {inventoryAlerts.lowStock.length}
+            </div>
+          )}
           <span className="text-xs text-warning font-medium">At or below reorder level</span>
         </div>
 
@@ -264,9 +278,13 @@ export default function PharmacyDashboard() {
             <span className="text-xs font-semibold text-critical-text uppercase">Near Expiry (&lt;90d)</span>
             <AlertOctagon className="w-4 h-4 text-critical" />
           </div>
-          <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
-            {inventoryAlerts.expiringBatches.length}
-          </div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
+              {inventoryAlerts.expiringBatches.length}
+            </div>
+          )}
           <span className="text-xs text-critical font-medium">Batches requiring FEFO priority</span>
         </div>
       </div>

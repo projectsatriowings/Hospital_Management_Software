@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { otApi, patientsApi, encountersApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function OTDashboard() {
   const [loading, setLoading] = useState(true);
@@ -235,28 +235,40 @@ export default function OTDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active Theatres</p>
-          <p className="text-2xl font-bold text-text mt-2">{theatres.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2">{theatres.length}</p>}
           <p className="text-xs text-text-muted mt-1">Major, Minor, Cardiac, Endoscopy</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Surgeries Scheduled</p>
-          <p className="text-2xl font-bold text-info mt-2">
-            {schedules.filter((s) => s.status === 'SCHEDULED' || s.status === 'PREPARING').length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-info mt-2">
+              {schedules.filter((s) => s.status === 'SCHEDULED' || s.status === 'PREPARING').length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Pending operative execution</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Surgeries In-Progress</p>
-          <p className="text-2xl font-bold text-warning mt-2">
-            {schedules.filter((s) => s.status === 'IN_PROGRESS').length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-warning mt-2">
+              {schedules.filter((s) => s.status === 'IN_PROGRESS').length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Currently on table</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Surgeries Completed</p>
-          <p className="text-2xl font-bold text-stable mt-2">
-            {schedules.filter((s) => s.status === 'COMPLETED').length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-stable mt-2">
+              {schedules.filter((s) => s.status === 'COMPLETED').length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Post-op recovery and cleaning</p>
         </div>
       </div>

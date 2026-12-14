@@ -17,7 +17,7 @@ import {
   FolderPlus,
 } from 'lucide-react';
 import { medicalDocumentsApi, patientsApi } from '@/lib/api';
-import { Badge, Button, Dialog, EmptyState, Input, Select, Textarea } from '@enterprise-hms/ui';
+import { Badge, Button, Dialog, EmptyState, Input, Select, Skeleton, Textarea } from '@enterprise-hms/ui';
 
 export default function MedicalDocumentsPage() {
   const [loading, setLoading] = useState(true);
@@ -302,7 +302,11 @@ export default function MedicalDocumentsPage() {
         ].map((s) => (
           <div key={s.label} className="bg-surface border border-border rounded-xl p-3">
             <p className="text-[11px] font-semibold uppercase text-text-muted">{s.label}</p>
-            <p className="text-xl font-bold text-text mt-1 tabular-nums">{s.value}</p>
+            {loading ? (
+              <Skeleton className="h-7 w-12 mt-1.5" />
+            ) : (
+              <p className="text-xl font-bold text-text mt-1 tabular-nums">{s.value}</p>
+            )}
           </div>
         ))}
       </div>

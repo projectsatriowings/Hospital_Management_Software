@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
-import { Badge, Button, Input, Select } from '@enterprise-hms/ui';
+import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 function AuthenticatedRadiologyImage({
   fileUrl,
@@ -361,6 +361,9 @@ export default function RadiologyWorklist() {
             </Select>
           </div>
         </div>
+        {loading && studies.length === 0 ? (
+          <TableSkeletonRows rows={5} cols={6} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-xs font-semibold uppercase text-text-muted">
@@ -520,6 +523,7 @@ export default function RadiologyWorklist() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Drafting Report Modal */}

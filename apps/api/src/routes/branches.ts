@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requirePermission } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -80,23 +80,24 @@ router.get('/allowed', async (req, res, next) => {
         orderBy: { name: 'asc' },
       });
     } else {
-      const staffRecords = await req.prismaTenant.staff.findMany({
-        where: { userId, isActive: true },
-        include: {
-          branch: {
-            include: { hospital: { select: { id: true, name: true } } },
+      const [staffRecords, doctorRecords] = await Promise.all([
+        req.prismaTenant.staff.findMany({
+          where: { userId, isActive: true },
+          include: {
+            branch: {
+              include: { hospital: { select: { id: true, name: true } } },
+            },
           },
-        },
-      });
-
-      const doctorRecords = await req.prismaTenant.doctor.findMany({
-        where: { userId, isActive: true },
-        include: {
-          branch: {
-            include: { hospital: { select: { id: true, name: true } } },
+        }),
+        req.prismaTenant.doctor.findMany({
+          where: { userId, isActive: true },
+          include: {
+            branch: {
+              include: { hospital: { select: { id: true, name: true } } },
+            },
           },
-        },
-      });
+        }),
+      ]);
 
       const branchMap = new Map<string, any>();
       for (const s of staffRecords) {
@@ -247,6 +248,7 @@ router.put('/:id', requirePermission('settings.update'), async (req, res, next) 
       },
       include: { hospital: { select: { id: true, name: true } } },
     });
+    invalidateAuthCaches({ branchId: req.params.id });
 
     await prisma.auditLog
       .create({

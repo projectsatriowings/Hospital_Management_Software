@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { MODULE_CATALOG } from '@enterprise-hms/modules';
-import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenant } from '../utils/platformTenant';
@@ -310,6 +310,7 @@ router.put('/:id', requirePermission('roles.update'), async (req, res, next) => 
       });
       if (assignedUsers.length > 0) {
         for (const u of assignedUsers) {
+          invalidateAuthCaches({ userId: u.userId });
           await authService.revokeUserTokensPersistent(u.userId);
         }
       }
@@ -395,6 +396,7 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       data: { userId: body.userId, roleId: req.params.id },
     });
 
+    invalidateAuthCaches({ userId: body.userId });
     await authService.revokeUserTokensPersistent(body.userId);
     await recordRoleAudit(req, 'ROLE_ASSIGNED', req.params.id, {
       userId: body.userId,
@@ -445,6 +447,7 @@ router.delete(
 
         await tx.session.deleteMany({ where: { userId: req.params.userId } });
       });
+      invalidateAuthCaches({ userId: req.params.userId });
       await authService.revokeUserTokensPersistent(req.params.userId);
       await recordRoleAudit(req, 'ROLE_REVOKED', req.params.id, {
         userId: req.params.userId,

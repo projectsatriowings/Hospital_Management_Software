@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
-import { getHospitalProfile } from '../utils/hospitalProfile';
+import { getHospitalProfile, invalidateHospitalProfileCache } from '../utils/hospitalProfile';
+import { invalidateHospitalTimeZoneCache } from '../utils/hospitalTime';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
 import { entitlementService } from '../services/entitlementService';
 import { prisma } from '@enterprise-hms/database';
@@ -133,10 +134,24 @@ router.get('/hospital-profile', async (req, res, next) => {
   }
 });
 
+const setupReadinessCache = new Map<string, { data: any; expiresAt: number }>();
+const SETUP_READINESS_TTL_MS = 15_000;
+
+export function invalidateSetupReadinessCache(tenantId?: string) {
+  if (tenantId) setupReadinessCache.delete(tenantId);
+  else setupReadinessCache.clear();
+}
+
 // GET /api/v1/settings/setup-readiness - Guided clinical readiness status for Hospital Admin
 router.get('/setup-readiness', requireAnyPermission(['settings.update', 'settings.read', 'dashboard.view']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    if (process.env.NODE_ENV !== 'test') {
+      const cached = setupReadinessCache.get(tenantId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.json({ success: true, data: cached.data });
+      }
+    }
     const enabledList = await entitlementService.getTenantModules(tenantId);
     const enabled = new Set(enabledList);
     const db = req.prismaTenant;
@@ -231,14 +246,18 @@ router.get('/setup-readiness', requireAnyPermission(['settings.update', 'setting
     ];
 
     const completed = items.filter((i) => i.ready).length;
+    const payload = {
+      items,
+      completed,
+      total: items.length,
+      allReady: completed === items.length,
+    };
+    if (process.env.NODE_ENV !== 'test') {
+      setupReadinessCache.set(tenantId, { data: payload, expiresAt: Date.now() + SETUP_READINESS_TTL_MS });
+    }
     res.json({
       success: true,
-      data: {
-        items,
-        completed,
-        total: items.length,
-        allReady: completed === items.length,
-      },
+      data: payload,
     });
   } catch (error) {
     next(error);
@@ -270,6 +289,7 @@ router.post('/seed-starter-masters', requirePermission('settings.update'), async
       });
     });
 
+    invalidateSetupReadinessCache(tenantId);
     res.json({ success: true, message: 'Starter hospital masters initialized for missing items.' });
   } catch (error) {
     next(error);
@@ -316,6 +336,9 @@ router.put('/', requirePermission('settings.update'), async (req, res, next) => 
     const body = UpsertSettingSchema.parse(req.body);
     const scope = body.scope || 'system';
     const row = await upsertSetting(req, scope, body.key, body.value);
+    invalidateHospitalProfileCache(req.tenantId);
+    invalidateHospitalTimeZoneCache();
+    invalidateSetupReadinessCache(req.tenantId);
 
     res.json({
       success: true,
@@ -335,6 +358,9 @@ router.put('/bulk', requirePermission('settings.update'), async (req, res, next)
     for (const [key, value] of Object.entries(body.settings)) {
       await upsertSetting(req, scope, key, value);
     }
+    invalidateHospitalProfileCache(req.tenantId);
+    invalidateHospitalTimeZoneCache();
+    invalidateSetupReadinessCache(req.tenantId);
 
     const rows = await listSettings(req, scope);
     res.json({ success: true, data: { scope, values: toValuesMap(rows) } });

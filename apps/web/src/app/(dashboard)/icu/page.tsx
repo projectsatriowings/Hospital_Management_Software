@@ -240,17 +240,29 @@ export default function IcuPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Active IPD / ICU Admissions</div>
-          <div className="text-2xl font-bold font-mono text-text mt-1">{admissions.length}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-text mt-1">{admissions.length}</div>
+          )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Recorded ICU Flowsheets</div>
-          <div className="text-2xl font-bold font-mono text-text mt-1">{flowsheets.length}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-text mt-1">{flowsheets.length}</div>
+          )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-critical-text" /> Critical Acuity Alarms
           </div>
-          <div className="text-2xl font-bold font-mono text-critical-text mt-1">{criticalCount}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-critical-text mt-1">{criticalCount}</div>
+          )}
         </div>
       </div>
 

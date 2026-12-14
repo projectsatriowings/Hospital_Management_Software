@@ -5,6 +5,70 @@ import { isPlatformTenantCode } from './platformTenant';
 
 export type LicenseQuotaResource = 'users' | 'beds' | 'hospitals';
 
+const LICENSE_BLOCK_TTL_MS = 15_000;
+const licenseBlockCache = new Map<
+  string,
+  { rawValue: string | null; block: { message: string; code: string } | null; expiresAt: number }
+>();
+
+export function invalidateLicenseCache(tenantId?: string) {
+  if (tenantId) {
+    licenseBlockCache.delete(tenantId);
+  } else {
+    licenseBlockCache.clear();
+  }
+}
+
+export function evaluateLicenseBlockFromValue(
+  rawValue: string | null | undefined
+): { message: string; code: string } | null {
+  if (!rawValue) return null;
+
+  let parsed: SignedLicense & { revoked?: boolean };
+  try {
+    parsed = JSON.parse(rawValue);
+  } catch {
+    return { message: 'Invalid organization license configuration.', code: 'LICENSE_INVALID' };
+  }
+  if (parsed.revoked) {
+    return {
+      message: 'Your organization licence has been revoked. Please contact Atriowings support.',
+      code: 'LICENSE_REVOKED',
+    };
+  }
+  if (verifyLicense(parsed).isReadOnly) {
+    return {
+      message: 'Your organization licence has expired. Please contact Atriowings to renew it.',
+      code: 'LICENSE_EXPIRED',
+    };
+  }
+  return null;
+}
+
+export function setCachedLicenseBlock(tenantId: string, rawValue: string | null | undefined) {
+  if (process.env.NODE_ENV === 'test') return null;
+  const block = evaluateLicenseBlockFromValue(rawValue);
+  licenseBlockCache.set(tenantId, {
+    rawValue: rawValue ?? null,
+    block,
+    expiresAt: Date.now() + LICENSE_BLOCK_TTL_MS,
+  });
+  return block ? AppError.forbidden(block.message, block.code) : null;
+}
+
+export function getCachedLicenseBlockIfFresh(tenantId: string): { hit: boolean; error: AppError | null } {
+  if (process.env.NODE_ENV === 'test') return { hit: false, error: null };
+  const entry = licenseBlockCache.get(tenantId);
+  if (!entry || entry.expiresAt <= Date.now()) {
+    if (entry) licenseBlockCache.delete(tenantId);
+    return { hit: false, error: null };
+  }
+  return {
+    hit: true,
+    error: entry.block ? AppError.forbidden(entry.block.message, entry.block.code) : null,
+  };
+}
+
 /**
  * Enforces signed license quota limits (maxUsers, maxBeds, maxHospitals) for a tenant.
  * No-ops if the tenant has no signed license installed; rejects if the license is
@@ -87,29 +151,20 @@ export async function getTenantLicenseBlock(
   tenantCode?: string | null
 ): Promise<AppError | null> {
   if (isPlatformTenantCode(tenantCode)) return null;
+  const cached = getCachedLicenseBlockIfFresh(tenantId);
+  if (cached.hit) return cached.error;
+
   const licSetting = await prisma.systemSetting.findFirst({
     where: { tenantId, key: 'license_signed_json' },
     select: { value: true },
   });
-  if (!licSetting?.value) return null;
-
-  let parsed: SignedLicense & { revoked?: boolean };
-  try {
-    parsed = JSON.parse(licSetting.value);
-  } catch {
-    return AppError.forbidden('Invalid organization license configuration.', 'LICENSE_INVALID');
+  const block = evaluateLicenseBlockFromValue(licSetting?.value);
+  if (process.env.NODE_ENV !== 'test') {
+    licenseBlockCache.set(tenantId, {
+      rawValue: licSetting?.value ?? null,
+      block,
+      expiresAt: Date.now() + LICENSE_BLOCK_TTL_MS,
+    });
   }
-  if (parsed.revoked) {
-    return AppError.forbidden(
-      'Your organization licence has been revoked. Please contact Atriowings support.',
-      'LICENSE_REVOKED'
-    );
-  }
-  if (verifyLicense(parsed).isReadOnly) {
-    return AppError.forbidden(
-      'Your organization licence has expired. Please contact Atriowings to renew it.',
-      'LICENSE_EXPIRED'
-    );
-  }
-  return null;
+  return block ? AppError.forbidden(block.message, block.code) : null;
 }

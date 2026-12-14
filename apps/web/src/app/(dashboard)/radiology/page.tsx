@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi } from '@/lib/api';
-import { Badge, Button } from '@enterprise-hms/ui';
+import { Badge, Button, Skeleton, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function RadiologyDashboard() {
   const [studies, setStudies] = useState<any[]>([]);
@@ -56,22 +56,22 @@ export default function RadiologyDashboard() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Scheduled</p>
-          <p className="text-3xl font-bold text-text mt-2">{loading ? '...' : scheduled}</p>
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-text mt-2 tabular-nums">{scheduled}</p>}
           <p className="text-xs text-text-muted mt-1">Pending acquisition</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">In Progress</p>
-          <p className="text-3xl font-bold text-info mt-2">{loading ? '...' : inProgress}</p>
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-info mt-2 tabular-nums">{inProgress}</p>}
           <p className="text-xs text-text-muted mt-1">Modality acquisition</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Awaiting Verification</p>
-          <p className="text-3xl font-bold text-warning mt-2">{loading ? '...' : verificationPending}</p>
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-warning mt-2 tabular-nums">{verificationPending}</p>}
           <p className="text-xs text-text-muted mt-1">Report drafted</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Verified Reports</p>
-          <p className="text-3xl font-bold text-stable mt-2">{loading ? '...' : verified}</p>
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-stable mt-2 tabular-nums">{verified}</p>}
           <p className="text-xs text-text-muted mt-1">Signed by radiologist</p>
         </div>
       </div>
@@ -81,6 +81,9 @@ export default function RadiologyDashboard() {
           <h2 className="text-base font-semibold text-text">Recent Imaging Studies</h2>
           <Button variant="ghost" size="sm" onClick={loadDashboard}>Refresh</Button>
         </div>
+        {loading && studies.length === 0 ? (
+          <TableSkeletonRows rows={5} cols={6} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-xs font-semibold uppercase text-text-muted">
@@ -156,6 +159,7 @@ export default function RadiologyDashboard() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </div>
   );
