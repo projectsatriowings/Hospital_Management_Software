@@ -275,7 +275,6 @@ export default function OnboardingWizardPage() {
 
   // Auto-fetch City, State, Country, and area suggestions from 6-digit Indian PIN code
   useEffect(() => {
-    if (lastGeoEditRef.current !== 'pin') return;
     const pin = postalCode.trim();
     if (!/^[1-9][0-9]{5}$/.test(pin)) {
       setPinAreas([]);
@@ -283,8 +282,11 @@ export default function OnboardingWizardPage() {
       return;
     }
 
+    const isPinEdit = lastGeoEditRef.current === 'pin';
     const controller = new AbortController();
-    setPinLookupStatus('Looking up PIN code...');
+    if (isPinEdit) {
+      setPinLookupStatus('Looking up PIN code...');
+    }
     fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
@@ -303,25 +305,29 @@ export default function OnboardingWizardPage() {
             )
           );
 
-          if (fetchedCity) setCity(fetchedCity);
-          if (fetchedState) setState(fetchedState);
-          if (fetchedCountry) setCountry(fetchedCountry);
           setPinAreas(areas);
-          setAddress((prev) => {
-            if (prev.trim().length > 0) return prev;
-            const areaPart = [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
-              .filter(Boolean)
-              .join(', ');
-            return areaPart;
-          });
-          setPinLookupStatus(`Auto-filled from PIN ${pin}: ${fetchedCity}, ${fetchedState}`);
+          if (isPinEdit) {
+            if (fetchedCity) setCity(fetchedCity);
+            if (fetchedState) setState(fetchedState);
+            if (fetchedCountry) setCountry(fetchedCountry);
+            setAddress((prev) => {
+              if (prev.trim().length > 0) return prev;
+              const areaPart = [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
+                .filter(Boolean)
+                .join(', ');
+              return areaPart;
+            });
+            setPinLookupStatus(`Auto-filled from PIN ${pin}: ${fetchedCity}, ${fetchedState}`);
+          }
         } else {
           setPinAreas([]);
-          setPinLookupStatus('PIN code not found — please verify or enter City/State manually.');
+          if (isPinEdit) {
+            setPinLookupStatus('PIN code not found — please verify or enter City/State manually.');
+          }
         }
       })
       .catch((err) => {
-        if (err?.name !== 'AbortError') {
+        if (err?.name !== 'AbortError' && isPinEdit) {
           setPinLookupStatus(null);
         }
       });
