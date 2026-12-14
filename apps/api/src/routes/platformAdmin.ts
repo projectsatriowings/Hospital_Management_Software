@@ -25,7 +25,8 @@ import {
   freeTextSchema,
   sanitizeText,
 } from '@enterprise-hms/types';
-import { authenticateToken, clearEntitlementsCache } from '../middleware/auth';
+import { authenticateToken, clearEntitlementsCache, invalidateAuthCaches } from '../middleware/auth';
+import { invalidateLicenseCache } from '../utils/licenseQuota';
 import { requirePlatformTenant, PLATFORM_TENANT_CODE } from '../utils/platformTenant';
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
@@ -1180,6 +1181,8 @@ async function transitionCustomerStatus(
     return t;
   });
 
+  invalidateAuthCaches({ tenantId });
+
   await recordPlatformAudit(
     platformTenantId,
     actorUserId,
@@ -1326,6 +1329,7 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
     });
 
     clearEntitlementsCache(tenantId);
+    invalidateLicenseCache(tenantId);
 
     await recordPlatformAudit(
       req.tenantId!,
@@ -1488,6 +1492,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
       req.headers['user-agent'] as string
     );
 
+    invalidateLicenseCache(tenantId);
     res.json({
       success: true,
       data: evaluateTenantLicense(storedValue),

@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { hrApi, departmentsApi } from '@/lib/api';
 import { validatePersonName, validateEmail } from '@/lib/validation';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HumanResourcesDashboard() {
   const [activeTab, setActiveTab] = useState<'employees' | 'credentials' | 'attendance' | 'leave' | 'payroll'>('employees');
@@ -361,7 +361,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Active Workforce</p>
-            <p className="text-2xl font-bold text-text mt-1">{totalEmployees}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{totalEmployees}</p>}
             <p className="text-xs text-text-muted mt-1">Registered hospital personnel</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">
@@ -372,7 +372,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">License Expiry Alerts</p>
-            <p className="text-2xl font-bold text-warning mt-1">{criticalCredentials}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-warning mt-1">{criticalCredentials}</p>}
             <p className="text-xs text-warning mt-1">Expiring within 90 days / Expired</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -383,7 +383,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Present Today</p>
-            <p className="text-2xl font-bold text-stable mt-1">{presentToday}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-stable mt-1">{presentToday}</p>}
             <p className="text-xs text-text-muted mt-1">Biometric clock-ins verified</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -394,7 +394,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Pending Leave Requests</p>
-            <p className="text-2xl font-bold text-info mt-1">{pendingLeaves}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-info mt-1">{pendingLeaves}</p>}
             <p className="text-xs text-text-muted mt-1">Awaiting department approval</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">

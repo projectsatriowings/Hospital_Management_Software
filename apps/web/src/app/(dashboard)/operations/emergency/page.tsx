@@ -269,9 +269,13 @@ export default function EmergencyDashboard() {
             <Flame className="w-4 h-4" />
             <span>Level 1: Red</span>
           </div>
-          <div className="text-2xl font-bold text-critical-text mt-1 tabular-nums">
-            {boardData.counts.red}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-critical-text mt-1 tabular-nums">
+              {boardData.counts.red}
+            </div>
+          )}
           <span className="text-xs text-critical">Immediate / Resus</span>
         </div>
 
@@ -280,9 +284,13 @@ export default function EmergencyDashboard() {
             <AlertOctagon className="w-4 h-4" />
             <span>Level 2: Orange</span>
           </div>
-          <div className="text-2xl font-bold text-warning-text mt-1 tabular-nums">
-            {boardData.counts.orange}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-warning-text mt-1 tabular-nums">
+              {boardData.counts.orange}
+            </div>
+          )}
           <span className="text-xs text-warning">Emergent (&lt;15m)</span>
         </div>
 
@@ -291,9 +299,13 @@ export default function EmergencyDashboard() {
             <Clock className="w-4 h-4" />
             <span>Level 3: Yellow</span>
           </div>
-          <div className="text-2xl font-bold text-warning-text mt-1 tabular-nums">
-            {boardData.counts.yellow}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-warning-text mt-1 tabular-nums">
+              {boardData.counts.yellow}
+            </div>
+          )}
           <span className="text-xs text-warning">Urgent (&lt;60m)</span>
         </div>
 
@@ -302,9 +314,13 @@ export default function EmergencyDashboard() {
             <HeartPulse className="w-4 h-4" />
             <span>Level 4: Green</span>
           </div>
-          <div className="text-2xl font-bold text-stable-text mt-1 tabular-nums">
-            {boardData.counts.green}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-stable-text mt-1 tabular-nums">
+              {boardData.counts.green}
+            </div>
+          )}
           <span className="text-xs text-stable">Less Urgent</span>
         </div>
 
@@ -313,17 +329,25 @@ export default function EmergencyDashboard() {
             <User className="w-4 h-4" />
             <span>Level 5: Blue</span>
           </div>
-          <div className="text-2xl font-bold text-info-text mt-1 tabular-nums">
-            {boardData.counts.blue}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-info-text mt-1 tabular-nums">
+              {boardData.counts.blue}
+            </div>
+          )}
           <span className="text-xs text-info">Non-Urgent</span>
         </div>
 
         <div className="bg-surface-subtle border border-border p-4 rounded-xl">
           <div className="text-text-muted text-xs font-semibold uppercase">Total Active</div>
-          <div className="text-2xl font-bold text-text mt-1 tabular-nums">
-            {boardData.counts.total}
-          </div>
+          {loading && boardData.patients.length === 0 ? (
+            <Skeleton className="h-8 w-12 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold text-text mt-1 tabular-nums">
+              {boardData.counts.total}
+            </div>
+          )}
           <span className="text-xs text-text-muted">In ER</span>
         </div>
       </div>

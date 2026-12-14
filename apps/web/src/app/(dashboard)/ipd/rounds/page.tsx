@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function DoctorRoundsPage() {
   const [loading, setLoading] = useState(true);
@@ -110,7 +110,11 @@ export default function DoctorRoundsPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Total Inpatients to Round</p>
-          <p className="text-2xl font-bold text-text mt-2">{inpatients.length}</p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-text mt-2">{inpatients.length}</p>
+          )}
           <p className="text-xs text-text-muted mt-1">Currently admitted under care</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">

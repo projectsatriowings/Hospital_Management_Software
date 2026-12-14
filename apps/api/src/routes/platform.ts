@@ -551,92 +551,95 @@ router.get(
 // 6. SIDEBAR LIVE BADGES (REAL API DATA)
 // ==========================================
 
+const sidebarBadgesCache = new Map<string, { data: any; expiresAt: number }>();
+const SIDEBAR_BADGES_TTL_MS = 10_000;
+
 router.get('/sidebar-badges', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const branchId = req.branchId || (req.user as any)?.branchId;
+    const cacheKey = `${tenantId}:${branchId || 'all'}`;
 
-    // 1. OPD queue badge: count only today's WAITING (and CALLED) entries for current branch using queueDate
-    let queueCount: number | null = null;
-    try {
-      const today = new Date(
-        `${todayInTimeZone(await resolveHospitalTimeZone(req, branchId))}T00:00:00.000Z`
-      );
-
-      const whereClause: any = {
-        status: { in: ['WAITING', 'CALLED'] },
-        queueDate: today,
-      };
-      if (branchId) {
-        whereClause.branchId = branchId;
+    if (process.env.NODE_ENV !== 'test') {
+      const cached = sidebarBadgesCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.json({ success: true, data: cached.data });
       }
-
-      queueCount = await req.prismaTenant.queue.count({
-        where: whereClause,
-      });
-    } catch (err: any) {
-      console.error('Failed to count queue badge:', err.message);
-      queueCount = null;
     }
 
-    // 2. Lab badge: only pending items (ORDERED) for the current branch
-    let labCount: number | null = null;
-    try {
-      const whereClause: any = {
-        category: 'LABORATORY',
-        order: {
-          tenantId,
-          status: 'ORDERED',
-          ...(branchId ? { encounter: { branchId } } : {}),
+    const queuePromise = resolveHospitalTimeZone(req, branchId)
+      .then((tz) => {
+        const today = new Date(`${todayInTimeZone(tz)}T00:00:00.000Z`);
+        const whereClause: any = {
+          status: { in: ['WAITING', 'CALLED'] },
+          queueDate: today,
+        };
+        if (branchId) whereClause.branchId = branchId;
+        return req.prismaTenant.queue.count({ where: whereClause });
+      })
+      .catch((err: any) => {
+        console.error('Failed to count queue badge:', err.message);
+        return null;
+      });
+
+    const labPromise = req.prismaTenant.investigationOrderItem
+      .count({
+        where: {
+          category: 'LABORATORY',
+          order: {
+            tenantId,
+            status: 'ORDERED',
+            ...(branchId ? { encounter: { branchId } } : {}),
+          },
         },
-      };
-
-      labCount = await req.prismaTenant.investigationOrderItem.count({
-        where: whereClause,
+      })
+      .catch((err: any) => {
+        console.error('Failed to count lab badge:', err.message);
+        return null;
       });
-    } catch (err: any) {
-      console.error('Failed to count lab badge:', err.message);
-      labCount = null;
-    }
 
-    // 3. Emergency badge: count only patients currently in ER (not discharged, admitted or transferred)
-    // status in ['OPEN', 'IN_PROGRESS'], for the current branch
-    let emergencyCount: number | null = null;
-    try {
-      const whereClause: any = {
-        tenantId,
-        type: 'EMERGENCY',
-        status: { in: ['OPEN', 'IN_PROGRESS'] },
-      };
-      if (branchId) {
-        whereClause.branchId = branchId;
+    const emergencyPromise = req.prismaTenant.encounter
+      .count({
+        where: {
+          tenantId,
+          type: 'EMERGENCY',
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+          ...(branchId ? { branchId } : {}),
+        },
+      })
+      .catch((err: any) => {
+        console.error('Failed to count emergency badge:', err.message);
+        return null;
+      });
+
+    const criticalPromise = getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant).catch(
+      (err: any) => {
+        console.error('Failed to count critical alerts badge:', err.message);
+        return 0;
       }
+    );
 
-      emergencyCount = await req.prismaTenant.encounter.count({
-        where: whereClause,
-      });
-    } catch (err: any) {
-      console.error('Failed to count emergency badge:', err.message);
-      emergencyCount = null;
-    }
+    const [queueCount, labCount, emergencyCount, criticalAlertsCount] = await Promise.all([
+      queuePromise,
+      labPromise,
+      emergencyPromise,
+      criticalPromise,
+    ]);
 
-    // 4. Critical alerts badge: aggregate unacknowledged critical panic lab results + active alerts
-    let criticalAlertsCount: number | null = null;
-    try {
-      criticalAlertsCount = await getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant);
-    } catch (err: any) {
-      console.error('Failed to count critical alerts badge:', err.message);
-      criticalAlertsCount = 0;
+    const payload = {
+      queue: queueCount,
+      lab: labCount,
+      emergency: emergencyCount,
+      criticalAlerts: criticalAlertsCount,
+    };
+
+    if (process.env.NODE_ENV !== 'test') {
+      sidebarBadgesCache.set(cacheKey, { data: payload, expiresAt: Date.now() + SIDEBAR_BADGES_TTL_MS });
     }
 
     res.json({
       success: true,
-      data: {
-        queue: queueCount,
-        lab: labCount,
-        emergency: emergencyCount,
-        criticalAlerts: criticalAlertsCount,
-      },
+      data: payload,
     });
   } catch (err) {
     next(err);

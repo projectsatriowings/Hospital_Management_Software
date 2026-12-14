@@ -329,6 +329,58 @@ export function standardRolePermissionKeys(roleName: string): string[] | null {
   return patterns ? expandRolePermissions(patterns) : null;
 }
 
+export interface RoleWithPermissionsLike {
+  role: {
+    name: string;
+    permissions?: Array<{ permission: { category: string; action: string } }>;
+  };
+}
+
+/**
+ * Resolve role names and authoritative permission keys from a user's assigned DB roles.
+ * Matches login/session token generation and middleware permission hydration identically.
+ */
+export function resolveUserRolesAndPermissions(
+  userRoles: RoleWithPermissionsLike[],
+  isPlatformTenant = false
+): { roles: string[]; permissions: string[] } {
+  const roles: string[] = [];
+  const permissionsSet = new Set<string>();
+
+  for (const ur of userRoles) {
+    const roleName = ur.role.name;
+    roles.push(roleName);
+    if (
+      roleName === 'System Administrator' ||
+      roleName === 'Super Admin' ||
+      (isPlatformTenant && roleName === 'Platform Super Admin')
+    ) {
+      permissionsSet.add('*');
+    } else if (roleName === 'Hospital Admin') {
+      // The Hospital Admin role is administrative only. Its stored permission rows are
+      // ignored, so older tenants seeded with every permission do not get clinical write access
+      // (prescribing, dispensing, result entry). Clinical work goes through clinical roles.
+      for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
+        permissionsSet.add(perm);
+      }
+      continue;
+    }
+    // Standard roles always get their built-in permissions (even if the tenant's stored
+    // role rows are out of date); extra permissions granted in the Roles screen still apply.
+    for (const perm of standardRolePermissionKeys(roleName) || []) {
+      permissionsSet.add(perm);
+    }
+    for (const rp of ur.role.permissions || []) {
+      permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
+    }
+  }
+
+  return {
+    roles,
+    permissions: permissionsSet.has('*') ? ['*'] : Array.from(permissionsSet),
+  };
+}
+
 /**
  * Makes sure every permission key the code checks exists in the permission catalog,
  * so roles can be granted them from the Roles screen. Safe to run on every start.

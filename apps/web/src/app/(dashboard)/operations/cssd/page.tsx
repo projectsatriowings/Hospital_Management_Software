@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { cssdApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function CSSDDashboard() {
   const [loading, setLoading] = useState(true);
@@ -127,22 +127,22 @@ export default function CSSDDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Cycles Run Today</p>
-          <p className="text-2xl font-bold text-text mt-2">{stats?.totalToday ?? cycles.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2">{stats?.totalToday ?? cycles.length}</p>}
           <p className="text-xs text-text-muted mt-1">Processed batches</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active In-Chamber</p>
-          <p className="text-2xl font-bold text-info mt-2">{stats?.activeCycles ?? cycles.filter((c) => c.result === 'PENDING').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-info mt-2">{stats?.activeCycles ?? cycles.filter((c) => c.result === 'PENDING').length}</p>}
           <p className="text-xs text-text-muted mt-1">Currently undergoing cycle</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Passed / Certified</p>
-          <p className="text-2xl font-bold text-stable mt-2">{stats?.passedToday ?? cycles.filter((c) => c.result === 'PASSED').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-stable mt-2">{stats?.passedToday ?? cycles.filter((c) => c.result === 'PASSED').length}</p>}
           <p className="text-xs text-text-muted mt-1">Ready for OT dispatch</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Failed / Quarantined</p>
-          <p className="text-2xl font-bold text-critical mt-2">{stats?.failedToday ?? cycles.filter((c) => c.result === 'FAILED').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2">{stats?.failedToday ?? cycles.filter((c) => c.result === 'FAILED').length}</p>}
           <p className="text-xs text-text-muted mt-1">Indicator test failures</p>
         </div>
       </div>

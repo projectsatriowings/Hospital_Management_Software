@@ -18,7 +18,7 @@ import {
   ArrowDownLeft,
 } from 'lucide-react';
 import { financeApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function GeneralLedgerPage() {
   const [activeTab, setActiveTab] = useState<'journals' | 'accounts' | 'trialBalance' | 'aging'>('journals');
@@ -208,13 +208,21 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Trial Balance Total</p>
-            <p className="text-2xl font-bold text-text mt-1">
-              ₹{Number(trialBalance?.totalDebits || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-text mt-1">
+                ₹{Number(trialBalance?.totalDebits || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <div className="flex items-center gap-1.5 mt-1">
-              <span className={`inline-flex items-center text-xs font-semibold ${trialBalance?.isBalanced ?'text-stable-text' : 'text-critical'}`}>
-                {trialBalance?.isBalanced ? 'Strictly Balanced' : 'Imbalance Detected'}
-              </span>
+              {loading ? (
+                <Skeleton className="h-3.5 w-24" />
+              ) : (
+                <span className={`inline-flex items-center text-xs font-semibold ${trialBalance?.isBalanced ?'text-stable-text' : 'text-critical'}`}>
+                  {trialBalance?.isBalanced ? 'Strictly Balanced' : 'Imbalance Detected'}
+                </span>
+              )}
             </div>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -225,9 +233,13 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Accounts Receivable (AR)</p>
-            <p className="text-2xl font-bold text-info mt-1">
-              ₹{Number(agingSummary?.totalOutstandingAR || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-info mt-1">
+                ₹{Number(agingSummary?.totalOutstandingAR || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Patient & Payer receivables</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">
@@ -238,9 +250,13 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Accounts Payable (AP)</p>
-            <p className="text-2xl font-bold text-warning mt-1">
-              ₹{Number(agingSummary?.totalOutstandingAP || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-warning mt-1">
+                ₹{Number(agingSummary?.totalOutstandingAP || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Vendor & Supplier liabilities</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -251,7 +267,11 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Chart of Accounts</p>
-            <p className="text-2xl font-bold text-text mt-1">{accounts.length}</p>
+            {loading ? (
+              <Skeleton className="h-8 w-14 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-text mt-1">{accounts.length}</p>
+            )}
             <p className="text-xs text-text-muted mt-1">Configured general ledger codes</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">

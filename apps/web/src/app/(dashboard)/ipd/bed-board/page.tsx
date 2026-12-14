@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
-import { Select, Button, Dialog, Input } from '@enterprise-hms/ui';
+import { Select, Button, Dialog, Input, Skeleton } from '@enterprise-hms/ui';
 
 export default function BedBoardPage() {
   const { can } = usePermissions();
@@ -159,23 +159,23 @@ export default function BedBoardPage() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Total Beds</p>
-          <p className="text-xl font-bold text-text mt-1">{bedBoard?.totalBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{bedBoard?.totalBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Available</p>
-          <p className="text-xl font-bold text-stable mt-1">{bedBoard?.availableBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{bedBoard?.availableBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Occupied</p>
-          <p className="text-xl font-bold text-critical mt-1">{bedBoard?.occupiedBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-critical mt-1">{bedBoard?.occupiedBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Cleaning</p>
-          <p className="text-xl font-bold text-warning mt-1">{bedBoard?.cleaningBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{bedBoard?.cleaningBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Occupancy</p>
-          <p className="text-xl font-bold text-info mt-1">{bedBoard?.metrics?.occupancyRatePercent ?? 0}%</p>
+          {loading ? <Skeleton className="h-7 w-14 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{bedBoard?.metrics?.occupancyRatePercent ?? 0}%</p>}
         </div>
       </div>
 

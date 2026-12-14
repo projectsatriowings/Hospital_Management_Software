@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { CreditCard, Download, RefreshCw, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
-import { Button, Badge, Input, Dialog, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Input, Dialog, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function PaymentsList() {
   const [payments, setPayments] = useState<any[]>([]);
@@ -111,6 +111,9 @@ export default function PaymentsList() {
           />
         </div>
 
+        {loading && payments.length === 0 ? (
+          <TableSkeletonRows rows={5} cols={7} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
@@ -194,6 +197,7 @@ export default function PaymentsList() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Refund Modal */}
