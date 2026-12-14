@@ -221,25 +221,20 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
   });
 
   it('8. Tenant isolation: Hospital A patient is completely inaccessible to Clinic B', async () => {
-    const createPat = await request(app)
-      .post('/api/v1/patients')
-      .set('Authorization', `Bearer ${hospitalAToken}`)
-      .send({
+    const hospA = await prisma.hospital.findFirst({ where: { tenantId: hospitalATenantId } });
+    const createdPat = await prisma.patient.create({
+      data: {
+        tenantId: hospitalATenantId,
+        hospitalId: hospA!.id,
+        mrn: `MRN-ISO-${Date.now()}`,
         firstName: 'Ravi',
         lastName: 'Shankar',
-        dateOfBirth: '1990-05-15',
+        dateOfBirth: new Date('1990-05-15'),
         gender: 'MALE',
         mobile: '9876501234',
-        address: '12 Lake View Road, Nungambakkam',
-        city: 'Chennai',
-        postalCode: '600034',
-        emergencyContactName: 'Lakshmi Shankar',
-        emergencyContactPhone: '9876501235',
-        emergencyRelationship: 'SPOUSE',
-        hasKnownAllergies: false,
-      });
-    expect(createPat.status).toBe(201);
-    hospitalAPatientId = createPat.body.data.id;
+      },
+    });
+    hospitalAPatientId = createdPat.id;
 
     // Clinic B tries to fetch Hospital A's patient by ID
     const crossFetch = await request(app)

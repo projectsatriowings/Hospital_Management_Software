@@ -625,8 +625,8 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
         itemsCreateData.push({
           category: 'LABORATORY',
           testName: t.testName,
-          testCode: t.testCode,
-          serviceId: svc?.id || null,
+          ...(t.testCode ? { testCode: t.testCode } : {}),
+          ...(svc?.id ? { serviceId: svc.id } : {}),
           status: 'ORDERED',
         });
       }
@@ -634,9 +634,9 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
       const createdOrder = await tx.investigationOrder.create({
         data: {
           tenantId,
-          patientId: body.patientId,
-          encounterId: encounterId!,
-          doctorId: doctorId || null,
+          patient: { connect: { id: body.patientId } },
+          encounter: { connect: { id: encounterId! } },
+          ...(doctorId ? { doctor: { connect: { id: doctorId } } } : {}),
           departmentId: departmentId!,
           priority: body.priority,
           status: 'ORDERED',

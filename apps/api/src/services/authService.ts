@@ -131,8 +131,13 @@ export class AuthService {
   }
 
   generateAccessToken(payload: AuthTokenPayload): string {
-    // Omit large permissions array from JWT so the HttpOnly cookie stays well under the 4096-byte browser limit
-    const { permissions: _omitted, ...compactPayload } = payload as any;
+    // Omit large permissions arrays (>25 entries) from JWT so the HttpOnly cookie stays well under
+    // the 4096-byte browser limit; auth middleware loads full role permissions from DB when omitted.
+    const { permissions, ...rest } = payload as any;
+    const compactPayload =
+      Array.isArray(permissions) && permissions.length > 0 && permissions.length <= 25
+        ? { ...rest, permissions }
+        : rest;
     return jwt.sign({ ...compactPayload, issuedAtMs: Date.now() }, getJwtSecret(), {
       expiresIn: ACCESS_TOKEN_EXPIRY,
       issuer: 'enterprise-hms',
