@@ -3,9 +3,13 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { otApi, patientsApi, encountersApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function OTDashboard() {
+  const { can } = usePermissions();
+  const canCreateRequest = can('ot.requests.create');
+  const canScheduleOt = can('ot.schedules.create');
   const [loading, setLoading] = useState(true);
   const [theatres, setTheatres] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -200,21 +204,25 @@ export default function OTDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <button
-            onClick={openNewRequestModal}
-            className="inline-flex items-center px-3.5 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm"
-          >
-            + Surgery Request
-          </button>
-          <button
-            onClick={() => {
-              setShowScheduleModal(true);
-              setNotice(null);
-            }}
-            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
-          >
-            Schedule OT Slot
-          </button>
+          {canCreateRequest && (
+            <button
+              onClick={openNewRequestModal}
+              className="inline-flex items-center px-3.5 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm"
+            >
+              + Surgery Request
+            </button>
+          )}
+          {canScheduleOt && (
+            <button
+              onClick={() => {
+                setShowScheduleModal(true);
+                setNotice(null);
+              }}
+              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+            >
+              Schedule OT Slot
+            </button>
+          )}
         </div>
       </div>
 

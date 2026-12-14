@@ -10,6 +10,7 @@ import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/
 
 export default function LaboratoryDashboard() {
   const [samples, setSamples] = useState<any[]>([]);
+  const [worklist, setWorklist] = useState<any[]>([]);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -25,11 +26,13 @@ export default function LaboratoryDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [sRes, cRes] = await Promise.all([
+      const [sRes, wRes, cRes] = await Promise.all([
         laboratoryApi.getSamples(),
+        laboratoryApi.getWorklist().catch(() => ({ data: [] })),
         laboratoryApi.getCriticalResults().catch(() => ({ data: [] })),
       ]);
       if (sRes.data) setSamples(sRes.data);
+      if (wRes.data) setWorklist(wRes.data);
       if (cRes.data) setCriticalResults(cRes.data);
     } catch (err: any) {
       setError(err.message || 'Failed to load laboratory data');
@@ -85,7 +88,10 @@ export default function LaboratoryDashboard() {
     }
   };
 
-  const pendingCollection = samples.filter((s) => s.status === 'PENDING').length;
+  const pendingCollection = Math.max(
+    samples.filter((s) => s.status === 'PENDING').length,
+    worklist.filter((w) => ['PENDING', 'ORDERED'].includes(w.status)).length
+  );
   const processing = samples.filter((s) =>
     ['PROCESSING', 'COLLECTED', 'TESTED', 'CRITICAL'].includes(s.status)
   ).length;

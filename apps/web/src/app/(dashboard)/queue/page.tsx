@@ -61,6 +61,7 @@ export default function QueueBoardPage() {
   // Permissions & Concurrency Guards
   const [canManageQueue, setCanManageQueue] = useState(true);
   const [canConsult, setCanConsult] = useState(true);
+  const [canRecordVitals, setCanRecordVitals] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -72,6 +73,7 @@ export default function QueueBoardPage() {
         const roles: string[] = res?.data?.roles || [];
         setCanManageQueue(hasPerm(perms, roles, 'scheduling.queue.manage'));
         setCanConsult(hasPerm(perms, roles, 'opd.consultation.create'));
+        setCanRecordVitals(hasPerm(perms, roles, 'opd.vitals.create'));
       })
       .catch(() => {});
 
@@ -155,6 +157,46 @@ export default function QueueBoardPage() {
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
       await loadQueue();
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  // Nurse / triage vitals entry: open or create the encounter without moving the queue status to IN_CONSULTATION
+  const handleRecordVitals = async (item: any) => {
+    if (updatingId) return;
+    setFeedback(null);
+    try {
+      setUpdatingId(item.id);
+      const res = await opdApi.getEncounters({ patientId: item.patientId });
+      const encounters: any[] = res.data || [];
+      const open = encounters.find(
+        (e) =>
+          (item.appointmentId ? e.appointmentId === item.appointmentId : true) &&
+          e.status !== 'COMPLETED' &&
+          e.status !== 'CANCELLED' &&
+          e.status !== 'CLOSED'
+      ) || encounters.find((e) => e.status !== 'COMPLETED' && e.status !== 'CANCELLED' && e.status !== 'CLOSED');
+
+      if (open?.id) {
+        router.push(`/opd/consultation/${open.id}`);
+        return;
+      }
+      const created = await opdApi.startEncounter({
+        patientId: item.patientId,
+        doctorId: item.doctorId,
+        branchId: item.branchId,
+        departmentId: item.departmentId,
+        appointmentId: item.appointmentId,
+        type: 'OPD',
+      });
+      if (created?.data?.id) {
+        router.push(`/opd/consultation/${created.data.id}`);
+      } else {
+        throw new Error('Could not open encounter for vitals entry');
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Open vitals failed: ${err.message}` });
     } finally {
       setUpdatingId(null);
     }
@@ -508,6 +550,18 @@ export default function QueueBoardPage() {
                                   Start Consult
                                 </Button>
                               )}
+                              {!canConsult && canRecordVitals && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleRecordVitals(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Record Vitals
+                                </Button>
+                              )}
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -530,6 +584,19 @@ export default function QueueBoardPage() {
                             </>
                           )}
 
+                          {!canManageQueue && !canConsult && canRecordVitals && (item.status === 'WAITING' || item.status === 'CALLED') && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              isLoading={isRowBusy}
+                              disabled={anyBusy}
+                              onClick={() => handleRecordVitals(item)}
+                            >
+                              <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                              Record Vitals
+                            </Button>
+                          )}
+
                           {canManageQueue && item.status === 'CALLED' && (
                             <>
                               {canConsult && (
@@ -542,6 +609,18 @@ export default function QueueBoardPage() {
                                 >
                                   <Stethoscope className="w-3.5 h-3.5 mr-1" />
                                   Start Consult
+                                </Button>
+                              )}
+                              {!canConsult && canRecordVitals && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleRecordVitals(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Record Vitals
                                 </Button>
                               )}
                               <Button
@@ -586,7 +665,7 @@ export default function QueueBoardPage() {
                                 onClick={() => handleOpenConsultation(item)}
                               >
                                 <Stethoscope className="w-3.5 h-3.5 mr-1" />
-                                Open Consultation
+                                {!canConsult && canRecordVitals ? 'Record Vitals' : 'Open Consultation'}
                               </Button>
                               {canManageQueue && (
                                 <>

@@ -206,6 +206,8 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'analytics', label: 'Reports & Analytics', route: '/analytics', icon: 'BarChart3', moduleId: 'analytics', permissions: ['analytics.view'] },
       { id: 'import', label: 'Import Data (CSV)', route: '/settings/import', icon: 'FileSpreadsheet', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospital-settings', label: 'Hospital Settings', route: '/settings/hospital', icon: 'Settings', moduleId: 'foundation', permissions: ['settings.update'] },
+      { id: 'integrations', label: 'Integrations', route: '/settings/integrations', icon: 'Activity', moduleId: 'foundation', permissions: ['settings.update', 'audit.read'] },
+      { id: 'audit-logs', label: 'Audit Logs', route: '/settings/audit', icon: 'ClipboardList', moduleId: 'foundation', permissions: ['audit.read', 'settings.update'] },
       { id: 'privacy-dpdp', label: 'Privacy & DPDP Rights', route: '/settings/privacy', icon: 'ShieldCheck', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospitals', label: 'Hospital Master', route: '/hospitals', icon: 'Building', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'users', label: 'Users & Roles', route: '/users', icon: 'Users', moduleId: 'foundation', permissions: ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'] },
@@ -1602,34 +1604,79 @@ export function AppShell({ children }: { children: ReactNode }) {
                 )}
               </button>
 
-              {isNotificationsOpen && (
+              {isNotificationsOpen && (() => {
+                const totalNotifs =
+                  badges.criticalAlerts +
+                  badges.emergency +
+                  badges.lab +
+                  badges.queue;
+                return (
                 <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
-                      <span>Clinical Alerts</span>
+                      <span>Notifications &amp; Alerts</span>
                     </span>
-                    <Badge variant="critical" size="sm">
-                      {badges.criticalAlerts} New
+                    <Badge variant={badges.criticalAlerts > 0 ? 'critical' : 'info'} size="sm">
+                      {totalNotifs} Active
                     </Badge>
                   </div>
-                  <div className="space-y-2 text-xs">
-                    {badges.criticalAlerts === 0 ? (
+                  <div className="space-y-1.5 text-xs">
+                    {totalNotifs === 0 ? (
                       <div className="p-3 text-center text-text-muted text-xs">
-                        No active clinical alerts at this time.
+                        All queues and clinical alerts are clear.
                       </div>
                     ) : (
-                      <div className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text">
-                        <div className="font-semibold flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3 text-critical" />
-                          <span>{badges.criticalAlerts} Unacknowledged Critical Notifications</span>
-                        </div>
-                        <div className="text-[11px] opacity-90">Review urgent notifications in clinical record.</div>
-                      </div>
+                      <>
+                        {badges.criticalAlerts > 0 && (
+                          <Link
+                            href="/laboratory"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-critical-bg border border-critical-border text-critical-text hover:opacity-90"
+                          >
+                            <div className="font-semibold flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 text-critical" />
+                              <span>{badges.criticalAlerts} Critical Lab Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
+                            </div>
+                            <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
+                          </Link>
+                        )}
+                        {badges.emergency > 0 && (
+                          <Link
+                            href="/operations/emergency"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-warning-bg border border-warning-border text-warning-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.emergency} Active Emergency Case{badges.emergency === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Emergency / Triage Board</div>
+                          </Link>
+                        )}
+                        {badges.lab > 0 && (
+                          <Link
+                            href="/laboratory/worklist"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-info-bg border border-info-border text-info-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.lab} Pending Lab Order{badges.lab === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Laboratory Worklist</div>
+                          </Link>
+                        )}
+                        {badges.queue > 0 && (
+                          <Link
+                            href="/queue"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-surface-subtle border border-border text-text hover:bg-surface"
+                          >
+                            <div className="font-semibold">{badges.queue} Patient{badges.queue === 1 ? '' : 's'} Waiting in OPD Queue</div>
+                            <div className="text-[11px] text-text-muted">Open Live Queue Board</div>
+                          </Link>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Theme Toggle in Topbar: Icon + Text label, Keyboard accessible */}

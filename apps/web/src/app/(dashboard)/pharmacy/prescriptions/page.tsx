@@ -130,16 +130,16 @@ export default function PrescriptionQueuePage() {
            if (!resolvedProductId) {
               throw new Error(`Select an inventory product for "${medLabel}" before dispensing.`);
            }
-           const batch = item.fefoBatches?.find((b: any) => b.id === formItem.batchId);
+           const batch = item.fefoBatches?.find((b: any) => b.id === formItem.batchId && b.locationId === selectedLocationId);
            if (batch && qty > batch.availableQty) {
               throw new Error(`Not enough stock for ${medLabel} in the selected batch. Available: ${batch.availableQty}, Requested: ${qty}`);
            }
            
            itemsToDispense.push({
              productId: resolvedProductId,
-             batchId: formItem.batchId || undefined,
+             batchId: batch ? batch.id : undefined,
              quantity: qty,
-             instructions: item.instructions,
+             instructions: item.instructions || undefined,
            });
         }
       }

@@ -230,7 +230,7 @@ router.get('/encounters', requirePermission('opd.consultation.read'), async (req
 });
 
 // POST /api/v1/opd/encounters (Start Consultation Encounter)
-router.post('/encounters', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd.vitals.create']), async (req, res, next) => {
   try {
     const validatedData = StartEncounterSchema.parse(req.body);
 

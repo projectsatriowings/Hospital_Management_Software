@@ -435,7 +435,9 @@ export default function PatientsDirectoryPage() {
         abhaAddress: formData.abhaAddress.trim() || undefined,
         insuranceProvider: formData.insuranceProvider.trim() || undefined,
         insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
-        address: formData.address.trim(),
+        address: [formData.address.trim(), locality.trim()]
+          .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase())))
+          .join(', '),
         city: formData.city.trim(),
         state: formData.state.trim() || undefined,
         postalCode: formData.postalCode.trim(),

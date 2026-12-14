@@ -43,7 +43,7 @@ export default function PatientCrmDashboard() {
   const [feedbackForm, setFeedbackForm] = useState({
     patientId: '',
     rating: 5,
-    category: 'NURSING_CARE',
+    category: 'NURSING',
     comments: '',
   });
 
@@ -103,7 +103,7 @@ export default function PatientCrmDashboard() {
       setFeedbackForm({
         patientId: '',
         rating: 5,
-        category: 'NURSING_CARE',
+        category: 'NURSING',
         comments: '',
       });
       await loadData();
@@ -136,10 +136,11 @@ export default function PatientCrmDashboard() {
 
   const filteredFeed = feedbackList.filter((f) => {
     const q = searchQuery.toLowerCase();
+    const fullName = `${f.patient?.firstName || ''} ${f.patient?.lastName || ''}`.trim().toLowerCase();
     const matchesQuery =
       f.comments?.toLowerCase().includes(q) ||
       f.category?.toLowerCase().includes(q) ||
-      f.patient?.fullName?.toLowerCase().includes(q) ||
+      fullName.includes(q) ||
       f.patient?.mrn?.toLowerCase().includes(q);
 
     if (categoryFilter === 'ALL') return matchesQuery;
@@ -595,12 +596,12 @@ export default function PatientCrmDashboard() {
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, category: e.target.value })}
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="NURSING_CARE">Nursing Care</option>
-                  <option value="DOCTOR_CONSULTATION">Doctor Consultation</option>
-                  <option value="BILLING_TRANSPARENCY">Billing Transparency</option>
-                  <option value="DIETARY_FOOD">Dietary & Food Quality</option>
-                  <option value="CLEANLINESS_FACILITIES">Cleanliness & Facilities</option>
-                  <option value="WAIT_TIMES">Wait Times & Flow</option>
+                  <option value="NURSING">Nursing Care</option>
+                  <option value="CLINICAL">Doctor Consultation</option>
+                  <option value="BILLING">Billing Transparency</option>
+                  <option value="FOOD">Dietary & Food Quality</option>
+                  <option value="CLEANLINESS">Cleanliness & Facilities</option>
+                  <option value="FACILITY">Wait Times & Facilities</option>
                 </Select>
               </div>
 
@@ -654,8 +655,8 @@ export default function PatientCrmDashboard() {
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
                   <option value="RESOLVED">RESOLVED</option>
-                  <option value="CLOSED">CLOSED</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="REVIEWED">REVIEWED</option>
+                  <option value="NEW">NEW</option>
                 </Select>
               </div>
 

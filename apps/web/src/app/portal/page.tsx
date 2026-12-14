@@ -120,7 +120,7 @@ function PortalRadiologyImage({
 }
 
 export default function PatientPortalPage() {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'activate'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any | null>(null);
   const [bookingOptions, setBookingOptions] = useState<{
@@ -141,6 +141,8 @@ export default function PatientPortalPage() {
   const [branchId, setBranchId] = useState('');
 
   const [identifier, setIdentifier] = useState('');
+  const [mrnInput, setMrnInput] = useState('');
+  const [dobInput, setDobInput] = useState('');
   const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
@@ -286,6 +288,14 @@ export default function PatientPortalPage() {
             branchId: branchId || undefined,
             mobile: mobile.trim(),
             email: email.trim(),
+            password,
+          })
+          : mode === 'activate'
+          ? await patientPortalApi.activate({
+            tenantCode: tenantCode.trim(),
+            mrn: mrnInput.trim(),
+            mobile: mobile.trim(),
+            dateOfBirth: dobInput,
             password,
           })
           : await patientPortalApi.login({
@@ -468,6 +478,16 @@ export default function PatientPortalPage() {
             >
               Create Account
             </Button>
+            <Button
+              size="sm"
+              variant={mode === 'activate' ? 'primary' : 'outline'}
+              onClick={() => {
+                setMode('activate');
+                setError(null);
+              }}
+            >
+              Activate MRN
+            </Button>
           </div>
 
           {error && (
@@ -477,7 +497,62 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {mode === 'register' ? (
+            {mode === 'activate' ? (
+              <>
+                <p className="text-[11px] text-text-muted">
+                  Already registered at the hospital reception? Enter your MRN, registered mobile, and date of birth to set your portal password.
+                </p>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Medical Record Number (MRN) *</label>
+                  <Input
+                    value={mrnInput}
+                    onChange={(e) => setMrnInput(e.target.value)}
+                    placeholder="e.g. MRN-20261214-437443"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Registered Mobile Number *</label>
+                  <Input
+                    type="tel"
+                    value={mobile}
+                    onChange={(e) => setMobile(e.target.value)}
+                    placeholder="10-digit mobile registered at reception"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth *</label>
+                  <Input
+                    type="date"
+                    value={dobInput}
+                    onChange={(e) => setDobInput(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Set Portal Password *</label>
+                  <div className="relative">
+                    <Input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      minLength={8}
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : mode === 'register' ? (
               <>
                 <div>
                   <label className="block text-xs font-semibold text-text mb-1">Patient Name *</label>
@@ -576,7 +651,13 @@ export default function PatientPortalPage() {
             )}
 
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Please wait...' : mode === 'register' ? 'Create Account' : 'Sign In'}
+              {loading
+                ? 'Please wait...'
+                : mode === 'register'
+                ? 'Create Account'
+                : mode === 'activate'
+                ? 'Verify & Activate Portal'
+                : 'Sign In'}
             </Button>
           </form>
         </div>

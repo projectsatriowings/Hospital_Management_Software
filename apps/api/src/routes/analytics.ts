@@ -899,7 +899,11 @@ router.get(
               hasMod('hr') && hasPerm('hr.employees.manage')
                 ? safeQuery(
                     'hr.employees',
-                    prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }),
+                    prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }).then(async (cnt: number) =>
+                      cnt > 0
+                        ? cnt
+                        : prisma.user.count({ where: { tenantId, isActive: true } })
+                    ),
                     0
                   )
                 : Promise.resolve(0),

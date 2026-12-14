@@ -288,7 +288,10 @@ function AppointmentsContent() {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];
         setRescheduleSlots(slots);
-        const firstAvail = slots.find(isSlotSelectable);
+        const currentMatch = slots.find(
+          (s) => s.startTime === selectedAppointment.startTime && isSlotSelectable(s)
+        );
+        const firstAvail = currentMatch || slots.find(isSlotSelectable);
         setRescheduleStartTime(firstAvail?.startTime || '');
         setRescheduleEndTime(firstAvail?.endTime || '');
       })
@@ -391,6 +394,9 @@ function AppointmentsContent() {
       setIsBookOpen(false);
       setSelectedPatient(null);
       setBookForm((prev) => ({ ...prev, patientId: '', reason: '' }));
+      if (preselectedPatientId && typeof window !== 'undefined') {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
       setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
       await loadAppointments();
     } catch (err: any) {
@@ -541,7 +547,7 @@ function AppointmentsContent() {
         cell: ({ row }) => (
           <div>
             <div className="font-semibold text-text tabular-nums">
-              {new Date(row.original.appointmentDate).toLocaleDateString()}
+              {new Date(row.original.appointmentDate).toLocaleDateString('en-IN')}
             </div>
             <div className="text-xs text-text-muted tabular-nums">
               {new Date(row.original.startTime).toLocaleTimeString([], {
@@ -610,7 +616,7 @@ function AppointmentsContent() {
             apt.status !== 'NO_SHOW' &&
             apt.status !== 'IN_CONSULTATION';
           return (
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
               <Button
                 variant="ghost"
                 size="sm"
@@ -626,11 +632,12 @@ function AppointmentsContent() {
                 <Button
                   variant="primary"
                   size="sm"
+                  className="whitespace-nowrap shrink-0"
                   isLoading={checkingInId === apt.id}
                   disabled={checkingInId !== null}
                   onClick={() => handleCheckIn(apt)}
                 >
-                  <UserCheck className="w-3.5 h-3.5 mr-1" />
+                  <UserCheck className="w-3.5 h-3.5 mr-1 shrink-0" />
                   Check In
                 </Button>
               )}
@@ -859,7 +866,7 @@ function AppointmentsContent() {
             <div key={dateKey} className="bg-surface border border-border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <h3 className="font-semibold text-sm text-text">
-                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString(undefined, {
+                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString('en-IN', {
                     weekday: 'long',
                     year: 'numeric',
                     month: 'short',
@@ -934,7 +941,12 @@ function AppointmentsContent() {
       {/* Book Appointment Modal */}
       <Dialog
         isOpen={isBookOpen}
-        onClose={() => setIsBookOpen(false)}
+        onClose={() => {
+          setIsBookOpen(false);
+          if (preselectedPatientId && typeof window !== 'undefined') {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        }}
         title="Book Patient Appointment"
         description="Select patient MRN, doctor, and available slot."
         bodyOverflowVisible
@@ -945,6 +957,30 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
+          {(() => {
+            const pid = selectedPatient?.id || bookForm.patientId;
+            const existingSameDay =
+              pid && bookForm.doctorId && bookForm.appointmentDate
+                ? appointments.find(
+                    (a) =>
+                      a.patientId === pid &&
+                      a.doctorId === bookForm.doctorId &&
+                      a.status !== 'CANCELLED' &&
+                      a.status !== 'NO_SHOW' &&
+                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
+                  )
+                : null;
+            return existingSameDay ? (
+              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
+                Warning: This patient already has an appointment with this doctor on{' '}
+                {bookForm.appointmentDate} at{' '}
+                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}.
+              </div>
+            ) : null;
+          })()}
           <PatientPicker
             label="Patient"
             required
@@ -1148,7 +1184,7 @@ function AppointmentsContent() {
               <div>
                 <div className="text-text-muted">Date</div>
                 <div className="font-semibold text-text">
-                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString()}
+                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString('en-IN')}
                 </div>
               </div>
               <div>
@@ -1223,6 +1259,30 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
+          {(() => {
+            const pid = selectedPatient?.id || bookForm.patientId;
+            const existingSameDay =
+              pid && bookForm.doctorId && bookForm.appointmentDate
+                ? appointments.find(
+                    (a) =>
+                      a.patientId === pid &&
+                      a.doctorId === bookForm.doctorId &&
+                      a.status !== 'CANCELLED' &&
+                      a.status !== 'NO_SHOW' &&
+                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
+                  )
+                : null;
+            return existingSameDay ? (
+              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
+                Warning: This patient already has an appointment with this doctor on{' '}
+                {bookForm.appointmentDate} at{' '}
+                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}.
+              </div>
+            ) : null;
+          })()}
           <Input
             label="New Date"
             type="date"
@@ -1314,6 +1374,30 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
+          {(() => {
+            const pid = selectedPatient?.id || bookForm.patientId;
+            const existingSameDay =
+              pid && bookForm.doctorId && bookForm.appointmentDate
+                ? appointments.find(
+                    (a) =>
+                      a.patientId === pid &&
+                      a.doctorId === bookForm.doctorId &&
+                      a.status !== 'CANCELLED' &&
+                      a.status !== 'NO_SHOW' &&
+                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
+                  )
+                : null;
+            return existingSameDay ? (
+              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
+                Warning: This patient already has an appointment with this doctor on{' '}
+                {bookForm.appointmentDate} at{' '}
+                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}.
+              </div>
+            ) : null;
+          })()}
           <Input
             label="Cancellation Reason"
             required

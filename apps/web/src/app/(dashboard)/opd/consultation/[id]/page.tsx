@@ -156,7 +156,10 @@ export default function ConsultationWorkspacePage({
       if (res.data?.vitals?.[0] && !dirtyVitalsRef.current) {
         const v = res.data.vitals[0];
         setVitals({
-          temperature: v.temperature,
+          temperature:
+            v.temperature !== undefined && v.temperature !== null
+              ? Number(Number(v.temperature).toFixed(1))
+              : undefined,
           pulse: v.pulse,
           bpSystolic: v.bpSystolic,
           bpDiastolic: v.bpDiastolic,
@@ -437,7 +440,33 @@ export default function ConsultationWorkspacePage({
     setFeedback(null);
     try {
       setClosingEncounter(true);
-      await opdApi.closeEncounter(encounterId);
+      if (dirtyVitalsRef.current && canRecordVitals) {
+        const hasAnyVital = Object.values(vitals).some((v) => v !== undefined && v !== null);
+        if (hasAnyVital) {
+          await opdApi.recordVitals(encounterId, vitals);
+          dirtyVitalsRef.current = false;
+          setDirtyVitals(false);
+        }
+      }
+      if (dirtySoapRef.current && canConsult) {
+        const hasAnySoap =
+          soap.chiefComplaint.trim() ||
+          soap.historyOfPresent.trim() ||
+          soap.pastMedical.trim() ||
+          soap.examinationFindings.trim() ||
+          soap.assessmentPlan.trim();
+        if (hasAnySoap) {
+          await opdApi.recordSoap(encounterId, soap);
+          dirtySoapRef.current = false;
+          setDirtySoap(false);
+        }
+      }
+      const closeRes = await opdApi.closeEncounter(encounterId);
+      if (closeRes?.data) {
+        setEncounter((prev: any) =>
+          prev ? { ...prev, ...closeRes.data, status: closeRes.data.status || 'COMPLETED' } : prev
+        );
+      }
       setIsCloseDialogOpen(false);
       setFeedback({
         type: 'success',
@@ -752,6 +781,7 @@ export default function ConsultationWorkspacePage({
                 disabled={isClosed}
                 value={soap.chiefComplaint}
                 onChange={(e) => {
+                  dirtySoapRef.current = true;
                   setDirtySoap(true);
                   setSoap({ ...soap, chiefComplaint: e.target.value });
                 }}
@@ -763,6 +793,7 @@ export default function ConsultationWorkspacePage({
                   disabled={isClosed}
                   value={soap.historyOfPresent}
                   onChange={(e) => {
+                    dirtySoapRef.current = true;
                     setDirtySoap(true);
                     setSoap({ ...soap, historyOfPresent: e.target.value });
                   }}
@@ -773,6 +804,7 @@ export default function ConsultationWorkspacePage({
                   disabled={isClosed}
                   value={soap.pastMedical}
                   onChange={(e) => {
+                    dirtySoapRef.current = true;
                     setDirtySoap(true);
                     setSoap({ ...soap, pastMedical: e.target.value });
                   }}
@@ -784,6 +816,7 @@ export default function ConsultationWorkspacePage({
                 disabled={isClosed}
                 value={soap.examinationFindings}
                 onChange={(e) => {
+                  dirtySoapRef.current = true;
                   setDirtySoap(true);
                   setSoap({ ...soap, examinationFindings: e.target.value });
                 }}
@@ -794,16 +827,22 @@ export default function ConsultationWorkspacePage({
                 disabled={isClosed}
                 value={soap.assessmentPlan}
                 onChange={(e) => {
+                  dirtySoapRef.current = true;
                   setDirtySoap(true);
                   setSoap({ ...soap, assessmentPlan: e.target.value });
                 }}
               />
             </div>
           </div>
+
+          {/* Lab and scan orders for this visit */}
+          {encounter?.patientId && !isClosed && (
+            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
+          )}
         </div>
 
-        {/* Right Column: Diagnoses & Prescriptions (1 Col) */}
-        <div className="space-y-6">
+        {/* Right Column: Diagnoses, Prescriptions & Follow-up (1 Col) */}
+        <div className="lg:col-span-1 space-y-6">
           {/* ICD-10 Diagnoses Card */}
           <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
@@ -868,8 +907,6 @@ export default function ConsultationWorkspacePage({
             </div>
           </div>
 
-          {/* Right Column (1 Col) */}
-          <div className="lg:col-span-1 space-y-6">
           {/* E-Prescribing & Allergy Check Card */}
           <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
@@ -1235,6 +1272,7 @@ export default function ConsultationWorkspacePage({
                           {(rx.items || []).map((it: any) => (
                             <li key={it.id}>
                               <span className="font-medium text-text">{it.medicationName}</span>
+                              {it.strength ? ` ${it.strength}` : ''}
                               {it.dosage ? ` · ${it.dosage}` : ''}
                               {it.frequency ? ` · ${it.frequency}` : ''}
                               {it.duration ? ` · ${it.duration}` : ''}
@@ -1304,11 +1342,6 @@ export default function ConsultationWorkspacePage({
                 </Button>
               </form>
             </div>
-          )}
-
-          {/* Lab and scan orders for this visit */}
-          {encounter?.patientId && !isClosed && (
-            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
           )}
 
           {/* Follow-up Scheduling & History */}
@@ -1408,7 +1441,6 @@ export default function ConsultationWorkspacePage({
               </div>
             </div>
           </div>
-        </div>
         </div>
       </div>
 

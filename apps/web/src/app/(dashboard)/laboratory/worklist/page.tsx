@@ -31,6 +31,7 @@ export default function LaboratoryWorklist() {
   // Collect Sample Modal
   const [isCollectOpen, setIsCollectOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<any | null>(null);
+  const [viewingReportItem, setViewingReportItem] = useState<any | null>(null);
   const [specimenType, setSpecimenType] = useState('Whole Blood (EDTA)');
   const [isCollecting, setIsCollecting] = useState(false);
 
@@ -366,11 +367,11 @@ export default function LaboratoryWorklist() {
                         {sample && status === 'VERIFIED' && (
                           <button
                             type="button"
-                            onClick={() => laboratoryApi.downloadReportPdf(sample.id, `LabReport-${sample.sampleId || sample.id}.pdf`)}
+                            onClick={() => setViewingReportItem(item)}
                             className="inline-flex justify-center items-center text-xs font-semibold px-3 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle transition-colors shadow-sm bg-surface cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5 mr-1" />
-                            Report
+                            View Report
                           </button>
                         )}
                       </td>
@@ -488,6 +489,100 @@ export default function LaboratoryWorklist() {
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* Visible Lab Report Modal */}
+      <Dialog
+        isOpen={Boolean(viewingReportItem)}
+        onClose={() => setViewingReportItem(null)}
+        title="Laboratory Diagnostic Report"
+        description={
+          viewingReportItem
+            ? `${viewingReportItem.testName || viewingReportItem.testCode} · Sample ${viewingReportItem.sample?.sampleId || viewingReportItem.sample?.barcode || ''}`
+            : ''
+        }
+      >
+        {viewingReportItem && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-2 p-3 rounded-lg bg-surface-subtle border border-border">
+              <div>
+                <span className="text-text-muted">Patient:</span>{' '}
+                <strong className="text-text">
+                  {viewingReportItem.order?.patient?.firstName} {viewingReportItem.order?.patient?.lastName}
+                </strong>
+              </div>
+              <div>
+                <span className="text-text-muted">MRN:</span>{' '}
+                <strong className="text-text font-mono">{viewingReportItem.order?.patient?.mrn || '-'}</strong>
+              </div>
+              <div>
+                <span className="text-text-muted">Sample ID:</span>{' '}
+                <strong className="text-text font-mono">
+                  {viewingReportItem.sample?.sampleId || viewingReportItem.sample?.barcode || '-'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-text-muted">Status:</span>{' '}
+                <Badge variant="stable">{viewingReportItem.sample?.status || 'VERIFIED'}</Badge>
+              </div>
+            </div>
+
+            <div className="border border-border rounded-lg overflow-hidden">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-surface-subtle text-text-muted uppercase text-[11px]">
+                  <tr>
+                    <th className="px-3 py-2">Parameter</th>
+                    <th className="px-3 py-2">Result</th>
+                    <th className="px-3 py-2">Unit</th>
+                    <th className="px-3 py-2">Reference Range</th>
+                    <th className="px-3 py-2">Flag</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {(viewingReportItem.sample?.results || []).length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-4 text-center text-text-muted">
+                        No parameter values recorded.
+                      </td>
+                    </tr>
+                  ) : (
+                    (viewingReportItem.sample?.results || []).map((r: any, idx: number) => (
+                      <tr key={r.id || idx}>
+                        <td className="px-3 py-2 font-medium text-text">{r.parameterName}</td>
+                        <td className="px-3 py-2 font-semibold text-text tabular-nums">{r.value}</td>
+                        <td className="px-3 py-2 text-text-muted">{r.unit || '-'}</td>
+                        <td className="px-3 py-2 text-text-muted">{r.referenceRange || '-'}</td>
+                        <td className="px-3 py-2">
+                          <Badge variant={r.flag === 'CRITICAL' ? 'critical' : r.flag === 'NORMAL' ? 'stable' : 'warning'}>
+                            {r.flag || 'NORMAL'}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <Button variant="secondary" type="button" onClick={() => setViewingReportItem(null)}>
+                Close
+              </Button>
+              <Button
+                type="button"
+                onClick={() =>
+                  laboratoryApi.downloadReportPdf(
+                    viewingReportItem.sample.id,
+                    `LabReport-${viewingReportItem.sample.sampleId || viewingReportItem.sample.id}.pdf`
+                  )
+                }
+              >
+                <Download className="w-3.5 h-3.5 mr-1.5" />
+                Download PDF
+              </Button>
+            </div>
+          </div>
+        )}
       </Dialog>
     </div>
   );

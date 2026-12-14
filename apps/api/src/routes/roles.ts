@@ -380,11 +380,15 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       return next(AppError.badRequest('User not found'));
     }
 
-    const existingAssignment = await req.prismaTenant.userRole.findFirst({
-      where: { userId: body.userId, roleId: req.params.id },
+    const existingAssignments = await req.prismaTenant.userRole.findMany({
+      where: { userId: body.userId },
+      select: { roleId: true },
     });
-    if (existingAssignment) {
+    if (existingAssignments.some((a: any) => a.roleId === req.params.id)) {
       return next(AppError.conflict('User already has this role'));
+    }
+    if (existingAssignments.length > 0) {
+      return next(AppError.conflict('A user can only have one role. Unassign the existing role before assigning another.'));
     }
 
     if (role.name === DOCTOR_ROLE_NAME) {

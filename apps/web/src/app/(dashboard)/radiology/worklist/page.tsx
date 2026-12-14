@@ -177,7 +177,11 @@ export default function RadiologyWorklist() {
   const handleOpenReportModal = (study: any) => {
     setReportingStudy(study);
     setReportForm({
-      indication: study.report?.clinicalIndication || study.report?.indication || 'Clinical evaluation',
+      indication:
+        study.report?.clinicalIndication ||
+        study.report?.indication ||
+        study.orderItem?.order?.notes ||
+        '',
       technique: study.report?.technique || `${study.modality} standard multi-planar imaging`,
       findings: study.report?.findings || '',
       impression: study.report?.impression || '',
@@ -622,10 +626,10 @@ export default function RadiologyWorklist() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-2 p-3 bg-surface-subtle rounded-lg text-xs">
-                  <div><span className="font-semibold text-text-muted">Patient:</span> {viewingStudy.orderItem?.order?.patient?.firstName} {viewingStudy.orderItem?.order?.patient?.lastName}</div>
-                  <div><span className="font-semibold text-text-muted">MRN:</span> {viewingStudy.orderItem?.order?.patient?.mrn}</div>
+                  <div><span className="font-semibold text-text-muted">Patient:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.firstName} {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.lastName}</div>
+                  <div><span className="font-semibold text-text-muted">MRN:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.mrn}</div>
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
-                  <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName}</div>
+                  <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
                 </div>
                 <div>
                   <span className="font-semibold text-text text-xs uppercase block">Indication:</span>

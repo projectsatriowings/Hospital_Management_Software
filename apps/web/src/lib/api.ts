@@ -165,6 +165,7 @@ async function request<T = any>(
 
   try {
     const res = await fetch(url, {
+      cache: 'no-store',
       ...options,
       credentials: 'include',
       headers,
@@ -2307,6 +2308,13 @@ export const settingsApi = {
   seedStarterMasters: async () => request('/settings/seed-starter-masters', { method: 'POST', body: JSON.stringify({}) }),
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
     return request(`/settings?scope=${scope}`);
+  },
+  getAuditLogs: async (params?: { action?: string; entity?: string; search?: string; limit?: number }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/platform/audit-logs' + (qs ? '?' + qs : ''));
+  },
+  getIntegrations: async () => {
+    return request('/platform/integrations');
   },
   updateSetting: async (
     key: string,

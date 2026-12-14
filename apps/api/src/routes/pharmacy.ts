@@ -16,26 +16,26 @@ router.use(requireModule('pharmacy'));
 // Zod Schemas
 const DispenseItemSchema = z.object({
   productId: z.string().min(1, 'Product ID is required'),
-  batchId: z.string().optional(),
-  quantity: z.number().int().positive('Quantity must be greater than zero'),
-  unitPrice: z.number().min(0).optional(),
-  instructions: z.string().optional(),
+  batchId: z.string().nullish(),
+  quantity: z.coerce.number().int().positive('Quantity must be greater than zero'),
+  unitPrice: z.coerce.number().min(0).nullish(),
+  instructions: z.string().nullish(),
 });
 
 const DispenseSchema = z.object({
-  prescriptionId: z.string().optional(),
-  patientId: z.string().optional(),
+  prescriptionId: z.string().nullish(),
+  patientId: z.string().nullish(),
   locationId: z.string().min(1, 'Pharmacy location ID is required'),
   items: z.array(DispenseItemSchema).min(1, 'At least one item must be dispensed'),
   isNarcotic: z.boolean().default(false),
-  doctorLicense: z.string().optional(),
-  notes: z.string().optional(),
+  doctorLicense: z.string().nullish(),
+  notes: z.string().nullish(),
 });
 
 const WalkInPosSchema = z.object({
   customerName: z.string().default('Walk-in Customer'),
-  customerPhone: z.string().optional(),
-  patientId: z.string().optional(),
+  customerPhone: z.string().nullish(),
+  patientId: z.string().nullish(),
   locationId: z.string().min(1, 'Location ID is required'),
   items: z.array(DispenseItemSchema).min(1, 'At least one item must be dispensed'),
   paymentMethod: z.enum(['CASH', 'CARD', 'UPI']).default('CASH'),
@@ -516,8 +516,8 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         const p = await tx.patient.findFirst({ where: { tenantId, id: patientId } });
         if (!p) throw AppError.notFound('Patient not found');
       } else {
-        const rawCustName = (body.customerName || 'Walk-in Customer').trim();
-        const nameParts = rawCustName.split(/\s+/);
+        const rawCustName = (body.customerName || 'Walk-in Customer').trim().replace(/\s+/g, ' ');
+        const nameParts = rawCustName.split(' ').filter(Boolean);
         const walkInFirstName =
           rawCustName.toLowerCase() === 'walk-in customer'
             ? 'Walk-in'
@@ -525,7 +525,11 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         const walkInLastName =
           rawCustName.toLowerCase() === 'walk-in customer'
             ? 'Customer'
-            : nameParts.slice(1).join(' ') || 'Customer';
+            : nameParts.length > 1
+              ? nameParts.slice(1).join(' ')
+              : nameParts[0]?.toLowerCase() === 'walk-in'
+                ? 'Customer'
+                : '.';
         const walkInPatient = await tx.patient.create({
           data: {
             tenantId,
@@ -718,7 +722,17 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         });
       }
 
-      return { dispensing, itemsProcessed, totalAmount, charge, patientId, paymentRecord };
+      return {
+        dispensing,
+        itemsProcessed,
+        subtotal: totalAmount,
+        gstPercent,
+        taxAmount: totalTaxAmount,
+        totalAmount: grandTotal,
+        charge,
+        patientId,
+        paymentRecord,
+      };
     }, { timeout: 20000 });
 
     const receiptNumber =
@@ -734,9 +748,13 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         dispensingId: result.dispensing.id,
         customerName: body.customerName,
         paymentMethod: body.paymentMethod,
+        subtotal: result.subtotal,
+        gstPercent: result.gstPercent,
+        taxAmount: result.taxAmount,
         totalAmount: result.totalAmount,
-        receiptMode: result.charge.receiptMode,
-        isBilled: result.charge.isBilled,
+        grandTotal: result.totalAmount,
+        receiptMode: result.charge?.receiptMode || 'RECEIPT',
+        isBilled: Boolean(result.charge?.isBilled),
         items: result.itemsProcessed,
       },
     });
