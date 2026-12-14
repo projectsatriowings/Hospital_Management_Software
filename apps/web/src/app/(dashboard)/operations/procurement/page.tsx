@@ -16,7 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { procurementApi, inventoryApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function ProcurementDashboard() {
   const [activeTab, setActiveTab] = useState<'requests' | 'orders' | 'receipts' | 'suppliers'>('requests');
@@ -250,9 +250,9 @@ export default function ProcurementDashboard() {
           <div className="flex justify-between items-start">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Active PRs</p>
-              <h3 className="text-2xl font-bold text-text mt-1">{requests.length}</h3>
+              {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <h3 className="text-2xl font-bold text-text mt-1">{requests.length}</h3>}
               <p className="text-xs text-warning mt-1 flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" /> {requests.filter((r) => r.status === 'PENDING_APPROVAL').length} pending approval
+                <Clock className="w-3.5 h-3.5" /> {loading ? '...' : `${requests.filter((r) => r.status === 'PENDING_APPROVAL').length} pending approval`}
               </p>
             </div>
             <span className="p-2.5 bg-warning-bg text-warning rounded-lg">
@@ -265,9 +265,9 @@ export default function ProcurementDashboard() {
           <div className="flex justify-between items-start">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Issued POs</p>
-              <h3 className="text-2xl font-bold text-text mt-1">{orders.length}</h3>
+              {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <h3 className="text-2xl font-bold text-text mt-1">{orders.length}</h3>}
               <p className="text-xs text-brand mt-1 flex items-center gap-1">
-                <ArrowRight className="w-3.5 h-3.5" /> {orders.filter((o) => o.status === 'SENT').length} in transit
+                <ArrowRight className="w-3.5 h-3.5" /> {loading ? '...' : `${orders.filter((o) => o.status === 'SENT').length} in transit`}
               </p>
             </div>
             <span className="p-2.5 bg-surface-subtle text-brand rounded-lg">
@@ -280,7 +280,7 @@ export default function ProcurementDashboard() {
           <div className="flex justify-between items-start">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Received GRNs</p>
-              <h3 className="text-2xl font-bold text-text mt-1">{receipts.length}</h3>
+              {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <h3 className="text-2xl font-bold text-text mt-1">{receipts.length}</h3>}
               <p className="text-xs text-stable mt-1 flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5" /> Restocked into pharmacy batches
               </p>
@@ -295,7 +295,7 @@ export default function ProcurementDashboard() {
           <div className="flex justify-between items-start">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Active Suppliers</p>
-              <h3 className="text-2xl font-bold text-text mt-1">{suppliers.length}</h3>
+              {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <h3 className="text-2xl font-bold text-text mt-1">{suppliers.length}</h3>}
               <button
                 onClick={() => setShowSupplierModal(true)}
                 className="text-xs text-brand font-medium hover:underline mt-1 block"

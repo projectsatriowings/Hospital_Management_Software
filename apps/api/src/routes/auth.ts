@@ -10,7 +10,7 @@ import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
 import { standardRolePermissionKeys } from '../utils/standardRoles';
-import { authenticateToken } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
@@ -359,16 +359,25 @@ router.get('/me', authenticateToken, async (req, res, next) => {
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.userId },
-      include: {
-        tenant: true,
-        roles: {
-          include: {
-            role: true,
-          },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        tenantId: true,
+        tenant: {
+          select: { name: true, code: true, organizationType: true },
         },
         staffRecord: {
-          include: {
-            branch: true,
+          select: {
+            branchId: true,
+            branch: { select: { hospitalId: true } },
+          },
+        },
+        doctorRecord: {
+          select: {
+            branchId: true,
+            branch: { select: { hospitalId: true } },
           },
         },
       },
@@ -393,8 +402,8 @@ router.get('/me', authenticateToken, async (req, res, next) => {
           isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(req.user!.roles),
         roles: req.user!.roles,
         permissions: req.user!.permissions,
-        hospitalId: user.staffRecord?.branch?.hospitalId,
-        branchId: user.staffRecord?.branchId,
+        hospitalId: user.staffRecord?.branch?.hospitalId || user.doctorRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId || user.doctorRecord?.branchId,
       },
     });
   } catch (err) {
@@ -411,7 +420,7 @@ router.get('/capabilities', authenticateToken, async (req, res, next) => {
       req.user!.permissions
     );
     const platformTenant =
-      (await isPlatformTenant(req.tenantId!)) && isPlatformAdminRole(req.user!.roles);
+      Boolean((req as any).isPlatformTenant) && isPlatformAdminRole(req.user!.roles);
 
     let editionId = 'custom';
     let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
@@ -472,6 +481,7 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
     });
     await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
     authService.revokeUserTokens(user.id);
+    invalidateAuthCaches({ userId: user.id });
 
     await authService.logSecurityEvent(
       user.tenantId,

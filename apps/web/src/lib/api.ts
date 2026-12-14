@@ -31,12 +31,55 @@ export class ApiClientError extends Error {
 let inMemoryAccessToken: string | null = null;
 let refreshSessionPromise: Promise<boolean> | null = null;
 
+interface ClientCacheEntry {
+  promise?: Promise<any>;
+  value?: any;
+  expiresAt: number;
+}
+const clientGetCache = new Map<string, ClientCacheEntry>();
+
+export function invalidateClientGetCache(prefix?: string) {
+  if (!prefix) {
+    clientGetCache.clear();
+    return;
+  }
+  for (const key of clientGetCache.keys()) {
+    if (key.startsWith(prefix)) clientGetCache.delete(key);
+  }
+}
+
+function cachedGet<T>(key: string, fetcher: () => Promise<T>, ttlMs = 30_000): Promise<T> {
+  if (typeof window === 'undefined') return fetcher();
+  const now = Date.now();
+  const entry = clientGetCache.get(key);
+  if (entry) {
+    if (entry.value !== undefined && entry.expiresAt > now) {
+      return Promise.resolve(entry.value as T);
+    }
+    if (entry.promise) {
+      return entry.promise as Promise<T>;
+    }
+  }
+  const promise = fetcher()
+    .then((res) => {
+      clientGetCache.set(key, { value: res, expiresAt: Date.now() + ttlMs });
+      return res;
+    })
+    .catch((err) => {
+      clientGetCache.delete(key);
+      throw err;
+    });
+  clientGetCache.set(key, { promise, expiresAt: now + ttlMs });
+  return promise;
+}
+
 export function setSessionAccessToken(token: string | null) {
   inMemoryAccessToken = token;
 }
 
 export function clearClientSessionState() {
   inMemoryAccessToken = null;
+  clientGetCache.clear();
   if (typeof window !== 'undefined') {
     localStorage.removeItem('hms_access_token');
     localStorage.removeItem('hms_refresh_token');
@@ -179,18 +222,21 @@ export const authApi = {
   getDemoAccounts: async () => request('/auth/demo-accounts', { method: 'GET' }),
   getDemoStatus: async () => request('/auth/demo-status', { method: 'GET' }),
   demoLogin: async (type: 'platform_admin' | 'hospital_admin') => {
+    clientGetCache.clear();
     return request('/auth/demo-login', {
       method: 'POST',
       body: JSON.stringify({ type }),
     });
   },
   login: async (credentials: { email: string; password: string }) => {
+    clientGetCache.clear();
     return request('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
     });
   },
   verifyMfa: async (data: { email: string; token: string }) => {
+    clientGetCache.clear();
     return request('/auth/mfa/verify', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -209,8 +255,9 @@ export const authApi = {
       clearClientSessionState();
     }
   },
-  getCapabilities: async () => request('/auth/capabilities'),
-  getMe: async () => request('/auth/me'),
+  getCapabilities: async () =>
+    cachedGet('auth:capabilities', () => request('/auth/capabilities'), 30_000),
+  getMe: async () => cachedGet('auth:me', () => request('/auth/me'), 30_000),
 };
 
 // ==========================================
@@ -710,7 +757,7 @@ export const enterpriseApi = {
 
 export const licensingApi = {
   getStatus: async () => {
-    return request('/licensing/status');
+    return cachedGet('licensing:status', () => request('/licensing/status'), 60_000);
   },
 };
 
@@ -2150,11 +2197,20 @@ export const permissionsApi = {
 
 export const branchesApi = {
   getBranches: async () => request('/branches'),
-  getAllowedBranches: async () => request('/branches/allowed'),
-  createBranch: async (data: { name: string; code: string; address?: string; contact?: string; hospitalId?: string }) =>
-    request('/branches', { method: 'POST', body: JSON.stringify(data) }),
-  updateBranch: async (id: string, data: { name?: string; address?: string; contact?: string; isActive?: boolean }) =>
-    request(`/branches/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  getAllowedBranches: async () =>
+    cachedGet(
+      `branches:allowed:${getStoredTenantId() || 'default'}`,
+      () => request('/branches/allowed'),
+      30_000
+    ),
+  createBranch: async (data: { name: string; code: string; address?: string; contact?: string; hospitalId?: string }) => {
+    invalidateClientGetCache('branches:');
+    return request('/branches', { method: 'POST', body: JSON.stringify(data) });
+  },
+  updateBranch: async (id: string, data: { name?: string; address?: string; contact?: string; isActive?: boolean }) => {
+    invalidateClientGetCache('branches:');
+    return request(`/branches/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+  },
 };
 
 export const departmentsApi = {

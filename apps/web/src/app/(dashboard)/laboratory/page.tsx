@@ -6,7 +6,7 @@ import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, 
 import { laboratoryApi } from '@/lib/api';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
-import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function LaboratoryDashboard() {
   const [samples, setSamples] = useState<any[]>([]);
@@ -136,7 +136,11 @@ export default function LaboratoryDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Pending Accession</span>
             <Clock className="w-4 h-4 text-text-muted" />
           </div>
-          <p className="text-3xl font-bold text-text mt-2 tabular-nums">{pendingCollection}</p>
+          {loading ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{pendingCollection}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-info-border shadow-sm bg-info-bg/20">
@@ -144,7 +148,11 @@ export default function LaboratoryDashboard() {
             <span className="text-xs font-semibold text-info-text uppercase">Processing / Testing</span>
             <FlaskConical className="w-4 h-4 text-info" />
           </div>
-          <p className="text-3xl font-bold text-info-text mt-2 tabular-nums">{processing}</p>
+          {loading ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-info-text mt-2 tabular-nums">{processing}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
@@ -152,7 +160,11 @@ export default function LaboratoryDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Authorized & Reported</span>
             <CheckCircle2 className="w-4 h-4 text-stable" />
           </div>
-          <p className="text-3xl font-bold text-stable mt-2 tabular-nums">{completed}</p>
+          {loading ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">{completed}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-critical-border shadow-sm bg-critical-bg/40">
@@ -160,7 +172,11 @@ export default function LaboratoryDashboard() {
             <span className="text-xs font-semibold text-critical-text uppercase">Critical Value Alerts</span>
             <AlertTriangle className="w-4 h-4 text-critical" />
           </div>
-          <p className="text-3xl font-bold text-critical-text mt-2 tabular-nums">{pendingCritical}</p>
+          {loading ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-critical-text mt-2 tabular-nums">{pendingCritical}</p>
+          )}
         </div>
       </div>
 
@@ -172,11 +188,19 @@ export default function LaboratoryDashboard() {
               <AlertTriangle className="w-4 h-4 text-critical" />
               <h3 className="font-semibold text-critical-text text-sm">Urgent Panic / Critical Values</h3>
             </div>
-            <span className="text-xs font-bold text-critical-text">{pendingCritical} Pending</span>
+            <span className="text-xs font-bold text-critical-text">
+              {loading ? '...' : `${pendingCritical} Pending`}
+            </span>
           </div>
 
           <div className="divide-y divide-border">
-            {criticalResults.map((c) => (
+            {loading && criticalResults.length === 0 ? (
+              <div className="p-4 space-y-3">
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
+              </div>
+            ) : (
+              criticalResults.map((c) => (
               <div key={c.id} className="p-4 bg-critical-bg/20 hover:bg-critical-bg/50 transition-colors flex justify-between items-center">
                 <div>
                   <div className="font-semibold text-text text-sm">
@@ -200,7 +224,8 @@ export default function LaboratoryDashboard() {
                   )}
                 </div>
               </div>
-            ))}
+              ))
+            )}
             {criticalResults.length === 0 && !loading && (
               <div className="p-6 text-center text-sm text-text-muted">
                 No active critical test alerts. Laboratory panic limits normal.
@@ -219,7 +244,14 @@ export default function LaboratoryDashboard() {
           </div>
 
           <div className="divide-y divide-border">
-            {samples.slice(0, 6).map((s) => (
+            {loading && samples.length === 0 ? (
+              <div className="p-4 space-y-3">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+              </div>
+            ) : (
+              samples.slice(0, 6).map((s) => (
               <div key={s.id} className="p-4 hover:bg-surface-subtle/60 transition-colors flex justify-between items-center">
                 <div>
                   <div className="font-mono font-bold text-text text-sm">{s.sampleId}</div>
@@ -255,7 +287,8 @@ export default function LaboratoryDashboard() {
                   )}
                 </div>
               </div>
-            ))}
+              ))
+            )}
             {samples.length === 0 && !loading && (
               <div className="p-6 text-center text-sm text-text-muted">No diagnostic samples found.</div>
             )}

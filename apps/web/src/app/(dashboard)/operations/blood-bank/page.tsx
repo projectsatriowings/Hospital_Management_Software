@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
   const [loading, setLoading] = useState(true);
@@ -203,17 +203,17 @@ export default function BloodBankDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Available Blood Units</p>
-          <p className="text-2xl font-bold text-critical mt-2">{summary?.totalAvailableUnits ?? components.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2">{summary?.totalAvailableUnits ?? components.length}</p>}
           <p className="text-xs text-text-muted mt-1">Tested & unexpired inventory</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Registered Donors</p>
-          <p className="text-2xl font-bold text-text mt-2">{donors.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2">{donors.length}</p>}
           <p className="text-xs text-text-muted mt-1">Eligible voluntary donors</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Units Issued</p>
-          <p className="text-2xl font-bold text-info mt-2">{issues.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-info mt-2">{issues.length}</p>}
           <p className="text-xs text-text-muted mt-1">Transfusions fulfilled</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">

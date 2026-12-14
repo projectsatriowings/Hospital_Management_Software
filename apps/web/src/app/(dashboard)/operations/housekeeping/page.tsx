@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { housekeepingApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HousekeepingDashboard() {
   const [loading, setLoading] = useState(true);
@@ -141,23 +141,23 @@ export default function HousekeepingDashboard() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Total Tasks</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.total ?? tasks.length}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.total ?? tasks.length}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Requested</p>
-          <p className="text-xl font-bold text-warning mt-1">{stats?.requested ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{stats?.requested ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">In Progress</p>
-          <p className="text-xl font-bold text-info mt-1">{stats?.inProgress ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{stats?.inProgress ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Completed</p>
-          <p className="text-xl font-bold text-stable mt-1">{stats?.completed ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{stats?.completed ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Verified QA</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.verified ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.verified ?? 0}</p>}
         </div>
       </div>
 

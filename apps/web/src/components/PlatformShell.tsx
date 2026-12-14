@@ -56,6 +56,15 @@ export function PlatformShell({ children }: { children: ReactNode }) {
       return;
     }
 
+    try {
+      const cached = JSON.parse(rawSessionUser);
+      if (cached && cached.isPlatformTenant) {
+        setUser(cached);
+        setAuthorized(true);
+        setChecking(false);
+      }
+    } catch {}
+
     authApi
       .getMe()
       .then((res: any) => {

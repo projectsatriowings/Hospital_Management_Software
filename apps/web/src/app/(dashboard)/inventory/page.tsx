@@ -122,30 +122,34 @@ export default function InventoryDashboard() {
       setAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
       setValuation(valRes?.data || null);
 
-      if (itemList.length > 0 && !batchForm.productId) {
-        setBatchForm((prev) => ({ ...prev, productId: itemList[0].id }));
-        setAdjustForm((prev) => ({ ...prev, productId: itemList[0].id }));
+      if (itemList.length > 0) {
+        setBatchForm((prev) => (prev.productId ? prev : { ...prev, productId: itemList[0].id }));
+        setAdjustForm((prev) => (prev.productId ? prev : { ...prev, productId: itemList[0].id }));
       }
-      if (locList.length > 0 && !batchForm.locationId) {
-        setBatchForm((prev) => ({ ...prev, locationId: locList[0].id }));
-        setAdjustForm((prev) => ({ ...prev, locationId: locList[0].id }));
+      if (locList.length > 0) {
+        setBatchForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
+        setAdjustForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
       }
-      if (batchList.length > 0 && !adjustForm.batchId) {
-        setAdjustForm((prev) => ({ ...prev, batchId: batchList[0].id }));
-        setTransferForm((prev) => ({
-          ...prev,
-          batchId: batchList[0].id,
-          productId: batchList[0].productId,
-          fromLocationId: batchList[0].locationId,
-          toLocationId: locList.find((l: any) => l.id !== batchList[0].locationId)?.id || '',
-        }));
+      if (batchList.length > 0) {
+        setAdjustForm((prev) => (prev.batchId ? prev : { ...prev, batchId: batchList[0].id }));
+        setTransferForm((prev) =>
+          prev.batchId
+            ? prev
+            : {
+                ...prev,
+                batchId: batchList[0].id,
+                productId: batchList[0].productId,
+                fromLocationId: batchList[0].locationId,
+                toLocationId: locList.find((l: any) => l.id !== batchList[0].locationId)?.id || '',
+              }
+        );
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load inventory data');
     } finally {
       setLoading(false);
     }
-  }, [batchForm.productId, batchForm.locationId, adjustForm.batchId]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -341,14 +345,24 @@ export default function InventoryDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Item Master Catalog</span>
-          <div className="text-3xl font-bold text-text mt-1 tabular-nums">{items.length}</div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-text mt-1 tabular-nums">{items.length}</div>
+          )}
           <span className="text-xs text-text-muted">Active SKUs registered</span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Available Units</span>
-          <div className="text-3xl font-bold text-info mt-1 tabular-nums">{totalStockCount}</div>
-          <span className="text-xs text-text-muted">Across {locations.length} store locations</span>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-20 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-info mt-1 tabular-nums">{totalStockCount}</div>
+          )}
+          <span className="text-xs text-text-muted">
+            {loading && locations.length === 0 ? 'Loading locations...' : `Across ${locations.length} store locations`}
+          </span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/30">
@@ -356,9 +370,13 @@ export default function InventoryDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Low Stock Alerts</span>
             <AlertTriangle className="w-4 h-4 text-warning" />
           </div>
-          <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
-            {alerts.lowStock.length}
-          </div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
+              {alerts.lowStock.length}
+            </div>
+          )}
           <span className="text-xs text-warning">Items below reorder point</span>
         </div>
 
@@ -367,9 +385,13 @@ export default function InventoryDashboard() {
             <span className="text-xs font-semibold text-critical-text uppercase">Near Expiry Batches</span>
             <AlertOctagon className="w-4 h-4 text-critical" />
           </div>
-          <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
-            {alerts.expiringBatches.length}
-          </div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
+              {alerts.expiringBatches.length}
+            </div>
+          )}
           <span className="text-xs text-critical">Expiring within 90 days</span>
         </div>
       </div>

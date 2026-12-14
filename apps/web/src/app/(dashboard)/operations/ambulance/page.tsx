@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { ambulanceApi, patientsApi, encountersApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function AmbulanceDashboard() {
   const [loading, setLoading] = useState(true);
@@ -188,23 +188,23 @@ export default function AmbulanceDashboard() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Total Fleet</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.totalVehicles ?? ambulances.length}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.totalVehicles ?? ambulances.length}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Available</p>
-          <p className="text-xl font-bold text-stable mt-1">{stats?.availableVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{stats?.availableVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Dispatched</p>
-          <p className="text-xl font-bold text-info mt-1">{stats?.dispatchedVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{stats?.dispatchedVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Maintenance</p>
-          <p className="text-xl font-bold text-warning mt-1">{stats?.maintenanceVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{stats?.maintenanceVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Active Trips</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.activeTrips ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.activeTrips ?? 0}</p>}
         </div>
       </div>
 

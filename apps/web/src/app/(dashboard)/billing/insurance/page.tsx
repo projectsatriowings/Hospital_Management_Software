@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Plus, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 import { insuranceApi, billingApi } from '@/lib/api';
-import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, Skeleton, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function InsuranceDashboard() {
   const [providers, setProviders] = useState<any[]>([]);
@@ -137,17 +137,29 @@ export default function InsuranceDashboard() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Recognized Payers & TPAs</span>
-          <p className="text-3xl font-bold text-text mt-2">{providers.length}</p>
+          {loading && providers.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{providers.length}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/20">
           <span className="text-xs font-semibold text-warning-text uppercase">Active / Pending Adjudication</span>
-          <p className="text-3xl font-bold text-warning-text mt-2">{activeCount}</p>
+          {loading && claims.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">{activeCount}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Claimed Value</span>
-          <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalClaimed.toFixed(2)}</p>
+          {loading && claims.length === 0 ? (
+            <Skeleton className="h-9 w-28 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalClaimed.toFixed(2)}</p>
+          )}
         </div>
       </div>
 
@@ -156,6 +168,9 @@ export default function InsuranceDashboard() {
           <h3 className="font-semibold text-text text-sm">Insurance Claims Ledger</h3>
         </div>
 
+        {loading && claims.length === 0 ? (
+          <TableSkeletonRows rows={4} cols={6} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
@@ -239,6 +254,7 @@ export default function InsuranceDashboard() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Submit Claim Modal */}

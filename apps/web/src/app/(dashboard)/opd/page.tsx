@@ -121,19 +121,35 @@ export default function OpdOverviewPage() {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Checked-In / Waiting</div>
-          <div className="text-2xl font-bold font-mono text-warning-text mt-1">{waitingQueue.length}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-warning-text mt-1">{waitingQueue.length}</div>
+          )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Total Encounters</div>
-          <div className="text-2xl font-bold font-mono text-text mt-1">{encounters.length}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-text mt-1">{encounters.length}</div>
+          )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Active / Pending</div>
-          <div className="text-2xl font-bold font-mono text-brand mt-1">{inProgress}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-brand mt-1">{inProgress}</div>
+          )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Completed Consultations</div>
-          <div className="text-2xl font-bold font-mono text-stable-text mt-1">{completed}</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-stable-text mt-1">{completed}</div>
+          )}
         </div>
       </div>
 

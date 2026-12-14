@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requireAnyPermission, requirePermission } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches, requireAnyPermission, requirePermission } from '../middleware/auth';
 import { authService } from '../services/authService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
@@ -439,6 +439,7 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
     if (!isActive) {
       await authService.revokeUserTokensPersistent(req.params.id);
     }
+    invalidateAuthCaches({ userId: req.params.id });
 
     await prisma.auditLog
       .create({
@@ -506,6 +507,7 @@ router.post('/:id/reset-password', requirePermission('staff.update'), async (req
       await tx.session.deleteMany({ where: { userId: existing.id } });
     });
     await authService.revokeUserTokensPersistent(existing.id);
+    invalidateAuthCaches({ userId: existing.id });
     authService.resetFailedAttempts(existing.email);
 
     await prisma.auditLog

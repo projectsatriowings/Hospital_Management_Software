@@ -6,7 +6,7 @@ import { billingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
-import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function InvoicesList() {
   const { can } = usePermissions();
@@ -412,6 +412,9 @@ export default function InvoicesList() {
         </div>
 
         {/* Invoices Table */}
+        {loading && bills.length === 0 ? (
+          <TableSkeletonRows rows={5} cols={7} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
@@ -537,6 +540,7 @@ export default function InvoicesList() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Collect Advance Deposit Modal */}

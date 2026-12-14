@@ -17,7 +17,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { crmApi, patientsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function PatientCrmDashboard() {
   const [activeTab, setActiveTab] = useState<'feed' | 'escalations' | 'analytics'>('feed');
@@ -171,9 +171,13 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Net Promoter Score</p>
-            <p className={`text-2xl font-bold mt-1 ${npsScore >= 50 ?'text-stable' : npsScore >= 0 ? 'text-info' : 'text-critical'}`}>
-              {npsScore > 0 ? `+${npsScore}` : npsScore}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-16 mt-1.5" />
+            ) : (
+              <p className={`text-2xl font-bold mt-1 ${npsScore >= 50 ?'text-stable' : npsScore >= 0 ? 'text-info' : 'text-critical'}`}>
+                {npsScore > 0 ? `+${npsScore}` : npsScore}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Based on patient promoter %</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -184,17 +188,21 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Average Patient Rating</p>
-            <div className="flex items-center gap-1.5 mt-1">
-              <span className="text-2xl font-bold text-text">{averageRating.toFixed(1)}</span>
-              <div className="flex text-warning">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <Star
-                    key={star}
-                    className={`w-4 h-4 ${star <= Math.round(averageRating) ?'fill-current' : 'text-text-muted'}`}
-                  />
-                ))}
+            {loading ? (
+              <Skeleton className="h-8 w-24 mt-1.5" />
+            ) : (
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="text-2xl font-bold text-text">{averageRating.toFixed(1)}</span>
+                <div className="flex text-warning">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <Star
+                      key={star}
+                      className={`w-4 h-4 ${star <= Math.round(averageRating) ?'fill-current' : 'text-text-muted'}`}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
             <p className="text-xs text-text-muted mt-1">Out of 5.0 stars</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -205,7 +213,7 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Open Inquiries / Grievances</p>
-            <p className="text-2xl font-bold text-text mt-1">{openComplaints}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{openComplaints}</p>}
             <p className="text-xs text-text-muted mt-1">Active resolution queue</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">
@@ -216,7 +224,7 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">48h SLA Escalations</p>
-            <p className="text-2xl font-bold text-critical mt-1">{slaBreaches}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-critical mt-1">{slaBreaches}</p>}
             <p className="text-xs text-critical mt-1">Unresolved &gt; 48 hours</p>
           </div>
           <div className="p-3 bg-critical-bg text-critical rounded-lg">

@@ -382,24 +382,39 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     // Load cached user if available
     let cachedUserId = 'default';
+    let cachedIsPlatform = false;
+    let hasCachedUserAndModules = false;
     try {
       const rawUser = localStorage.getItem('hms_user');
+      let parsedUser: any = null;
       if (rawUser) {
-        const u = JSON.parse(rawUser);
-        setCurrentUser(u);
-        if (u.id) cachedUserId = u.id;
-        if (u.permissions) setUserPermissions(u.permissions);
-        if (typeof u.isPlatformTenant === 'boolean') setIsPlatformTenant(u.isPlatformTenant);
+        parsedUser = JSON.parse(rawUser);
+        setCurrentUser(parsedUser);
+        if (parsedUser.id) cachedUserId = parsedUser.id;
+        if (parsedUser.permissions) setUserPermissions(parsedUser.permissions);
+        if (typeof parsedUser.isPlatformTenant === 'boolean') {
+          cachedIsPlatform = parsedUser.isPlatformTenant;
+          setIsPlatformTenant(parsedUser.isPlatformTenant);
+        }
       }
       const rawModules = localStorage.getItem('hms_enabled_modules');
       if (rawModules) {
         const parsedModules = JSON.parse(rawModules);
-        if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
-      } else if (rawUser) {
-        const uMod = JSON.parse(rawUser);
-        if (Array.isArray(uMod?.enabledModules)) setEnabledModules(uMod.enabledModules);
+        if (Array.isArray(parsedModules)) {
+          setEnabledModules(parsedModules);
+          if (parsedUser) hasCachedUserAndModules = true;
+        }
+      } else if (Array.isArray(parsedUser?.enabledModules)) {
+        setEnabledModules(parsedUser.enabledModules);
+        hasCachedUserAndModules = true;
       }
     } catch {}
+
+    // If cached user + module list are already available from login/previous load,
+    // render the workspace immediately (with page skeletons) while refreshing in background.
+    if (hasCachedUserAndModules && !cachedIsPlatform) {
+      setSessionReady(true);
+    }
 
     // Synchronously restore sidebar preferences for cached user to avoid reload race conditions
     try {
@@ -430,13 +445,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       setSelectedBranch({ id: savedBranchId, displayName: savedBranchName });
     }
 
-    // Fetch user details & capabilities & branches from server
+    // Fetch user details, capabilities, branches & license status in parallel
     async function initUserSession() {
       try {
-        const [meRes, capRes, branchesRes] = await Promise.all([
+        const [meRes, capRes, branchesRes, licRes] = await Promise.all([
           authApi.getMe().catch(() => null),
           authApi.getCapabilities().catch(() => null),
           branchesApi.getAllowedBranches().catch(() => null),
+          !cachedIsPlatform ? licensingApi.getStatus().catch(() => null) : Promise.resolve(null),
         ]);
 
         const userId = meRes?.data?.id || 'default';
@@ -447,6 +463,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           if (typeof meRes.data.isPlatformTenant === 'boolean') {
             setIsPlatformTenant(meRes.data.isPlatformTenant);
           }
+          try {
+            localStorage.setItem('hms_user', JSON.stringify(meRes.data));
+          } catch {}
         }
 
         if (Array.isArray(capRes?.data?.enabledModules)) {
@@ -462,11 +481,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         const isPlatUser =
           capRes?.data?.isPlatformTenant === true || meRes?.data?.isPlatformTenant === true;
-        if (!isPlatUser) {
-          const licRes = await licensingApi.getStatus().catch(() => null);
-          if (licRes?.data) {
-            setLicenseStatus(licRes.data);
-          }
+        if (!isPlatUser && licRes?.data) {
+          setLicenseStatus(licRes.data);
         }
 
         if (branchesRes?.data && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
