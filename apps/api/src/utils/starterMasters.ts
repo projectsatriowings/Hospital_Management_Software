@@ -121,7 +121,7 @@ export async function seedHospitalStarterMasters(
           branchId,
           name: 'Main Operating Theatre 1',
           code: `OT-1-${prefix}`,
-          otType: 'MAJOR',
+          type: 'MAJOR',
           status: 'AVAILABLE',
         },
       });

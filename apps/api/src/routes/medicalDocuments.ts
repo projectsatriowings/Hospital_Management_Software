@@ -84,13 +84,10 @@ async function ensureDefaultCategories(prismaTenant: any, tenantId: string) {
   });
   if (existing.length > 0) return existing;
 
-  for (const cat of DEFAULT_CATEGORIES) {
-    await prismaTenant.documentCategory.upsert({
-      where: { tenantId_code: { tenantId, code: cat.code } },
-      update: {},
-      create: { tenantId, ...cat },
-    });
-  }
+  await prismaTenant.documentCategory.createMany({
+    data: DEFAULT_CATEGORIES.map((cat) => ({ tenantId, ...cat })),
+    skipDuplicates: true,
+  });
 
   return prismaTenant.documentCategory.findMany({
     where: { tenantId },
