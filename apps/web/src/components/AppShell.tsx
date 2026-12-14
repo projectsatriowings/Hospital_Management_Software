@@ -69,7 +69,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi, licensingApi } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi, clearClientSessionState } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -729,12 +729,51 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [theme, setTheme]);
 
   // Sign out
-  const handleSignOut = async () => {
+  const performSignOut = useCallback(async (reason?: string) => {
     if (typeof window !== 'undefined') {
+      clearClientSessionState();
       await authApi.logout().catch(() => {});
-      window.location.href = '/login';
+      window.location.replace(reason ? `/login?reason=${encodeURIComponent(reason)}` : '/login');
     }
+  }, []);
+
+  const handleSignOut = () => {
+    void performSignOut();
   };
+
+  // Prevent browser Back button (bfcache) from showing patient data after sign-out,
+  // and end session automatically after 15 minutes of inactivity.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || !localStorage.getItem('hms_user')) {
+        if (!localStorage.getItem('hms_user')) {
+          window.location.replace('/login');
+        }
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+
+    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 15 * 60 * 1000;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        void performSignOut('inactivity');
+      }, idleMs);
+    };
+
+    const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'] as const;
+    activityEvents.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      activityEvents.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
+      if (idleTimer) clearTimeout(idleTimer);
+    };
+  }, [performSignOut]);
 
   // Keyboard navigation & Ctrl+K
   useEffect(() => {

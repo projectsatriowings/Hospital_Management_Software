@@ -13,6 +13,19 @@ const nextConfig: NextConfig = {
   devIndicators: {
     position: 'bottom-right',
   },
+  async headers() {
+    return [
+      {
+        source: '/((?!_next/static|_next/image|favicon.ico).*)',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'no-store, no-cache, must-revalidate, private',
+          },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     const apiOrigin = (
       process.env.API_INTERNAL_URL || `http://127.0.0.1:${process.env.PORT || 4000}`

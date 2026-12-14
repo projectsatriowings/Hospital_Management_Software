@@ -7,6 +7,15 @@ import { publicFeedbackRateLimiter } from '../middleware/rateLimit';
 
 const router = Router();
 
+async function isFeedbackConsentWithdrawn(tenantId: string, patientId: string): Promise<boolean> {
+  const latest = await prisma.patientConsent.findFirst({
+    where: { tenantId, patientId, purposeCode: 'PATIENT_FEEDBACK' },
+    orderBy: { createdAt: 'desc' },
+    select: { status: true, withdrawnAt: true },
+  });
+  return Boolean(latest && (latest.status === 'REVOKED' || latest.status === 'WITHDRAWN' || latest.withdrawnAt));
+}
+
 // ---------------------------------------------------------------------------
 // Public patient feedback (no login). Staff share /feedback/<patientId> via
 // WhatsApp after a visit; patientId is an unguessable UUID. Registered BEFORE
@@ -23,6 +32,16 @@ router.get('/feedback/public/:patientId', publicFeedbackRateLimiter, async (req,
       return res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invalid feedback link' },
+      });
+    }
+
+    if (await isFeedbackConsentWithdrawn(patient.tenantId, req.params.patientId)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FEEDBACK_CONSENT_WITHDRAWN',
+          message: 'Patient has withdrawn feedback consent and no longer receives feedback requests.',
+        },
       });
     }
 
@@ -68,6 +87,16 @@ router.post('/feedback/public', publicFeedbackRateLimiter, async (req, res, next
       return res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invalid feedback link' },
+      });
+    }
+
+    if (await isFeedbackConsentWithdrawn(patient.tenantId, patient.id)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FEEDBACK_CONSENT_WITHDRAWN',
+          message: 'Patient has withdrawn feedback consent and no longer receives feedback requests.',
+        },
       });
     }
 

@@ -1011,7 +1011,7 @@ router.post('/customers/onboard', async (req, res, next) => {
       });
 
       return { tenant, hospital, branches: createdBranches, adminUser };
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
     await recordPlatformAudit(
       req.tenantId!,

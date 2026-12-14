@@ -2536,6 +2536,15 @@ export const privacyApi = {
   getPrivacyAudit: async () => request('/privacy/audit'),
   getDpa: async () => request('/privacy/dpa'),
   getIncidents: async () => request('/privacy/incidents'),
+  createIncident: async (data: {
+    title: string;
+    description: string;
+    severity?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  }) =>
+    request('/privacy/incidents', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 };
 
 export const medicalDocumentsApi = {

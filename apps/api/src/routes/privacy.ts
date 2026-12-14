@@ -1379,4 +1379,52 @@ router.get(
   }
 );
 
+const CreateIncidentSchema = z.object({
+  title: z.string().trim().min(3, 'Title is required').max(200),
+  description: z.string().trim().min(5, 'Description is required').max(2000),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).default('MEDIUM'),
+});
+
+router.post(
+  '/incidents',
+  requireAnyPermission(['privacy.incidents.read', 'privacy.notice.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const body = CreateIncidentSchema.parse(req.body);
+      const incidentNumber = `INC-${Date.now().toString().slice(-6)}-${crypto.randomInt(10, 99)}`;
+
+      const incident = await prisma.securityIncident.create({
+        data: {
+          tenantId,
+          incidentNumber,
+          title: sanitizeText(body.title),
+          description: sanitizeText(body.description),
+          severity: body.severity,
+          status: 'OPEN',
+          detectedAt: new Date(),
+          dpbNotificationDueAt: new Date(Date.now() + 72 * 60 * 60 * 1000),
+          affectedDataCategories: [],
+        },
+        include: { notifications: true },
+      });
+
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'DPDP_INCIDENT_LOGGED',
+          entity: 'SecurityIncident',
+          entityId: incident.id,
+          after: { incidentNumber, severity: incident.severity, status: incident.status },
+        },
+      });
+
+      res.status(201).json({ success: true, data: incident });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 export default router;

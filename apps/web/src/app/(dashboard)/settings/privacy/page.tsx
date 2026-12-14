@@ -167,6 +167,29 @@ export default function HospitalPrivacyPage() {
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditRow[]>([]);
   const [dpa, setDpa] = useState<DpaRecord | null>(null);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
+  const [incidentForm, setIncidentForm] = useState({
+    title: '',
+    severity: 'MEDIUM' as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
+    description: '',
+  });
+  const [loggingIncident, setLoggingIncident] = useState(false);
+
+  const handleLogIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!incidentForm.title.trim() || !incidentForm.description.trim()) return;
+    setLoggingIncident(true);
+    setError(null);
+    try {
+      await privacyApi.createIncident(incidentForm);
+      setIncidentForm({ title: '', severity: 'MEDIUM', description: '' });
+      showToast('Security incident logged');
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to log incident');
+    } finally {
+      setLoggingIncident(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -823,14 +846,59 @@ export default function HospitalPrivacyPage() {
                 <AlertTriangle className="w-4 h-4 text-warning" />
                 Tenant Security Incidents
               </h2>
+              <form onSubmit={handleLogIncident} className="space-y-2.5 p-3 rounded-lg border border-border bg-surface-subtle">
+                <div className="text-xs font-semibold text-text">Log Security / Privacy Incident</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="sm:col-span-2">
+                    <Input
+                      placeholder="Incident title (e.g. Misdirected lab report)"
+                      value={incidentForm.title}
+                      onChange={(e) => setIncidentForm({ ...incidentForm, title: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <select
+                    aria-label="Incident severity"
+                    value={incidentForm.severity}
+                    onChange={(e) =>
+                      setIncidentForm({
+                        ...incidentForm,
+                        severity: e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
+                      })
+                    }
+                    className="rounded-lg border border-border bg-surface px-2.5 py-2 text-xs text-text"
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Describe what happened and any affected records..."
+                  value={incidentForm.description}
+                  onChange={(e) => setIncidentForm({ ...incidentForm, description: e.target.value })}
+                  required
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text"
+                />
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" variant="primary" isLoading={loggingIncident}>
+                    Log Incident
+                  </Button>
+                </div>
+              </form>
               {incidents.length === 0 ? (
                 <p className="text-text-muted">No security incidents reported for this hospital.</p>
               ) : (
                 incidents.map((inc) => (
                   <div key={inc.id} className="p-3 rounded border border-border space-y-1 text-xs">
-                    <div className="flex justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-text">{inc.incidentNumber}</span>
-                      <Badge variant="warning">{inc.severity}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="info">{inc.status || 'OPEN'}</Badge>
+                        <Badge variant="warning">{inc.severity}</Badge>
+                      </div>
                     </div>
                     <p className="font-medium text-text">{inc.title}</p>
                     <p className="text-text-muted">{inc.description}</p>
