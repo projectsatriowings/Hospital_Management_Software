@@ -67,6 +67,19 @@ const CreateJournalSchema = z.object({
     }, 'Unbalanced journal: total debits must equal total credits'),
 });
 
+async function ensureDefaultCoa(db: any, tenantId: string) {
+  await db.chartOfAccount.createMany({
+    data: DEFAULT_COA.map((item) => ({
+      tenantId,
+      accountCode: item.accountCode,
+      accountName: item.accountName,
+      accountType: item.accountType,
+      isActive: true,
+    })),
+    skipDuplicates: true,
+  });
+}
+
 // =========================================================================
 // 1. CHART OF ACCOUNTS (COA)
 // =========================================================================
@@ -82,17 +95,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
     });
 
     if (accounts.length === 0) {
-      for (const item of DEFAULT_COA) {
-        await req.prismaTenant.chartOfAccount.create({
-          data: {
-            tenantId,
-            accountCode: item.accountCode,
-            accountName: item.accountName,
-            accountType: item.accountType,
-            isActive: true,
-          },
-        });
-      }
+      await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },
         include: { children: true, parent: true, journalLines: { select: { debit: true, credit: true } } },
@@ -284,17 +287,7 @@ router.get('/trial-balance', requirePermission('finance.ledger.view'), async (re
     });
 
     if (accounts.length === 0) {
-      for (const item of DEFAULT_COA) {
-        await req.prismaTenant.chartOfAccount.create({
-          data: {
-            tenantId,
-            accountCode: item.accountCode,
-            accountName: item.accountName,
-            accountType: item.accountType,
-            isActive: true,
-          },
-        });
-      }
+      await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId, isActive: true },
         include: { journalLines: true },
