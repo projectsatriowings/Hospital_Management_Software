@@ -539,27 +539,38 @@ export default function PatientsDirectoryPage() {
         id: 'fullName',
         header: 'Patient Name',
         accessorFn: (row) => `${row.firstName} ${row.lastName}`,
-        cell: ({ row }) => (
-          <div>
-            <Link
-              href={`/patients/${row.original.id}`}
-              className="font-semibold text-text hover:text-info-text transition-colors"
-            >
-              {row.original.firstName} {row.original.lastName}
-            </Link>
-            <div className="text-xs text-text-muted">
-              {row.original.gender} &bull; DOB:{' '}
-              {new Date(row.original.dateOfBirth).toLocaleDateString()}
+        cell: ({ row }) => {
+          const age = row.original.dateOfBirth ? calculateAgeFromDob(row.original.dateOfBirth) : null;
+          return (
+            <div>
+              <Link
+                href={`/patients/${row.original.id}`}
+                className="font-semibold text-text hover:text-info-text transition-colors"
+              >
+                {row.original.firstName} {row.original.lastName}
+              </Link>
+              <div className="text-xs text-text-muted">
+                {row.original.gender} &bull;{' '}
+                {row.original.dateOfBirth
+                  ? (row.original as any).isApproximateDob && age !== null
+                    ? `Est. ~${age} yrs`
+                    : `DOB: ${new Date(row.original.dateOfBirth).toLocaleDateString()}`
+                  : 'DOB: Unknown'}
+              </div>
             </div>
-          </div>
-        ),
+          );
+        },
       },
       {
         accessorKey: 'mobile',
         header: 'Contact',
         cell: ({ row }) => (
           <div className="text-sm">
-            <div className="text-text font-medium">{row.original.mobile}</div>
+            <div className="text-text font-medium">
+              {row.original.mobile && row.original.mobile !== '0000000000'
+                ? row.original.mobile
+                : 'Not provided'}
+            </div>
             {row.original.email && (
               <div className="text-xs text-text-muted">{row.original.email}</div>
             )}
@@ -639,7 +650,7 @@ export default function PatientsDirectoryPage() {
             Search, register, and manage patient health records across hospital branches.
           </p>
         </div>
-        {can('patients.create') && (
+        {can('patients.create') ? (
           <div className="flex items-center gap-3">
             <Button
               variant="primary"
@@ -652,6 +663,10 @@ export default function PatientsDirectoryPage() {
               Register Patient
             </Button>
           </div>
+        ) : (
+          <span className="text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg">
+            New patient registration is enabled for Receptionist role
+          </span>
         )}
       </div>
 

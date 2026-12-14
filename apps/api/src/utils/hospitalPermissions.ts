@@ -97,6 +97,8 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   // Billing, Insurance, Finance & Assets
   'billing.bills.read',
   'billing.payments.read',
+  'billing.tariffs.read',
+  'billing.tariffs.manage',
   'insurance.providers.read',
   'insurance.policies.read',
   'insurance.claims.read',

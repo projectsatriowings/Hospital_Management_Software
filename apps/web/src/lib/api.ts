@@ -2231,6 +2231,8 @@ export const telemedicineApi = {
 export const settingsApi = {
   /** Hospital name, address and contact details; readable by every signed-in staff member. */
   getHospitalProfile: async () => request('/settings/hospital-profile'),
+  getSetupReadiness: async () => request('/settings/setup-readiness'),
+  seedStarterMasters: async () => request('/settings/seed-starter-masters', { method: 'POST', body: JSON.stringify({}) }),
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
     return request(`/settings?scope=${scope}`);
   },
@@ -2365,6 +2367,11 @@ export const platformAdminApi = {
     }),
   updateIncident: async (id: string, data: Record<string, unknown>) =>
     request(`/platform-admin/privacy/incidents/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  bulkUpdateIncidents: async (data: { ids: string[]; status: string; remediationNotes?: string }) =>
+    request('/platform-admin/privacy/incidents/bulk-status', {
       method: 'PUT',
       body: JSON.stringify(data),
     }),

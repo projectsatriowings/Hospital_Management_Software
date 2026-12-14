@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function IpdDashboard() {
   const [loading, setLoading] = useState(true);
@@ -135,33 +135,53 @@ export default function IpdDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Active Inpatient Census</p>
-          <p className="text-2xl font-bold text-text mt-2">
-            {loading ? '...' : bedBoard?.occupiedBeds ?? admissions.filter((a) => a.status === 'ADMITTED').length}
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-text mt-2 tabular-nums">
+              {bedBoard?.occupiedBeds ?? admissions.filter((a) => a.status === 'ADMITTED').length}
+            </p>
+          )}
+          <p className="text-xs text-text-muted mt-1">
+            {admissions.filter((a) => a.status === 'REQUESTED').length > 0
+              ? `${admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation`
+              : 'Currently assigned to beds'}
           </p>
-          <p className="text-xs text-text-muted mt-1">Currently assigned to beds</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Available Beds</p>
-          <p className="text-2xl font-bold text-stable mt-2">
-            {loading ? '...' : bedBoard?.availableBeds ?? 0}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-stable mt-2 tabular-nums">
+              {bedBoard?.availableBeds ?? 0}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Ready for immediate intake</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Occupancy Rate</p>
-          <p className="text-2xl font-bold text-info mt-2">
-            {loading ? '...' : `${bedBoard?.occupancyRate ?? 0}%`}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-info mt-2 tabular-nums">
+              {`${bedBoard?.occupancyRate ?? 0}%`}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Across all active wards</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Terminal Cleaning Queue</p>
-          <p className="text-2xl font-bold text-warning mt-2">
-            {loading ? '...' : bedBoard?.cleaningBeds ?? 0}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-warning mt-2 tabular-nums">
+              {bedBoard?.cleaningBeds ?? 0}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Housekeeping turnarounds pending</p>
         </div>
       </div>
@@ -190,6 +210,7 @@ export default function IpdDashboard() {
               className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
             >
               <option value="ALL">All Statuses</option>
+              <option value="REQUESTED">Requested</option>
               <option value="ADMITTED">Admitted</option>
               <option value="DISCHARGED">Discharged</option>
               <option value="CANCELLED">Cancelled</option>
@@ -292,7 +313,7 @@ export default function IpdDashboard() {
       {/* Quick Admit Modal */}
       {showAdmitModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-lg font-semibold text-text">Direct Inpatient Admission</h3>
               <button

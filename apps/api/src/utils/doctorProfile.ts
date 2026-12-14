@@ -40,7 +40,7 @@ export async function ensureDoctorProfile(
     throw AppError.badRequest('Select a branch for this doctor so patients can book appointments with them');
   }
 
-  return db.doctor.create({
+  const createdDoc = await db.doctor.create({
     data: {
       userId,
       branchId,
@@ -50,6 +50,43 @@ export async function ensureDoctorProfile(
       licenseNumber: input.licenseNumber || null,
     },
   });
+
+  // Seed standard Mon-Sat daytime schedule for a newly created doctor if none exists,
+  // so appointment booking is immediately available without an extra manual step.
+  try {
+    if (db.doctorSchedule && createdDoc?.id && branchId) {
+      const existingSched = await db.doctorSchedule.findFirst({
+        where: { doctorId: createdDoc.id },
+        select: { id: true },
+      });
+      if (!existingSched && createdDoc.departmentId !== undefined) {
+        const branch = await db.branch?.findFirst?.({
+          where: { id: branchId },
+          include: { hospital: { select: { tenantId: true } } },
+        });
+        const tenantId = branch?.hospital?.tenantId;
+        if (tenantId) {
+          await db.doctorSchedule.createMany({
+            data: [1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+              tenantId,
+              branchId,
+              doctorId: createdDoc.id,
+              dayOfWeek,
+              startTime: '09:00',
+              endTime: '17:00',
+              slotDuration: 15,
+              maxOverbooking: 0,
+              isActive: true,
+            })),
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: schedule can still be configured manually from Scheduling
+  }
+
+  return createdDoc;
 }
 
 /** Hides a doctor from booking when the Doctor role is removed (history is kept). */

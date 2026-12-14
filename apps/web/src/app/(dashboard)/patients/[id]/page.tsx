@@ -151,7 +151,6 @@ export default function PatientDetailPage({
           perms.includes('*') ||
           roles.includes('Super Admin') ||
           roles.includes('System Administrator') ||
-          roles.includes('Hospital Admin') ||
           perms.includes(p);
         const canReadOpd = modules.includes('opd') && has('opd.consultation.read');
         const canReadIpd = modules.includes('ipd') && has('ipd.admissions.read');
@@ -275,14 +274,14 @@ export default function PatientDetailPage({
     setEditForm({
       firstName: patient.firstName || '',
       lastName: patient.lastName || '',
-      gender: patient.gender || 'MALE',
+      gender: patient.gender || 'UNKNOWN',
       dateOfBirth: patient.dateOfBirth
         ? new Date(patient.dateOfBirth).toISOString().slice(0, 10)
         : '',
       bloodGroup: patient.bloodGroup || '',
       maritalStatus: patient.maritalStatus || '',
       preferredLanguage: patient.preferredLanguage || '',
-      mobile: patient.mobile || '',
+      mobile: patient.mobile && patient.mobile !== '0000000000' ? patient.mobile : '',
       alternatePhone: patient.alternatePhone || '',
       email: patient.email || '',
       address: patient.address || '',
@@ -860,6 +859,11 @@ export default function PatientDetailPage({
               </Button>
             </Link>
           )}
+          {access.loaded && !access.canConsult && !access.canBook && !access.canUpdatePatient && (
+            <span className="text-xs text-text-muted">
+              Supervisory view — Doctors start consultations; Receptionists register or update demographics.
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -969,14 +973,21 @@ export default function PatientDetailPage({
                 <div>
                   <dt className="text-text-muted">Date of Birth</dt>
                   <dd className="font-medium text-text mt-0.5">
-                    {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
-                    {patient.isApproximateDob ? ' (Approx.)' : ''}
+                    {!patient.dateOfBirth ? (
+                      <span className="text-warning-text">Unknown / Not recorded</span>
+                    ) : patient.isApproximateDob ? (
+                      <span>
+                        Estimated (~{calculateAgeFromDob(patient.dateOfBirth) ?? '?'} yrs)
+                      </span>
+                    ) : (
+                      new Date(patient.dateOfBirth).toLocaleDateString()
+                    )}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-text-muted">Gender / Blood Group</dt>
                   <dd className="font-medium text-text mt-0.5">
-                    {patient.gender} &bull; {patient.bloodGroup || 'Unknown'}
+                    {patient.gender === 'UNKNOWN' ? 'Unknown' : patient.gender} &bull; {patient.bloodGroup || 'Unknown'}
                   </dd>
                 </div>
                 <div>
@@ -1020,7 +1031,13 @@ export default function PatientDetailPage({
                 <dl className="grid grid-cols-2 gap-3 text-xs">
                   <div>
                     <dt className="text-text-muted">Primary Mobile</dt>
-                    <dd className="font-semibold text-text mt-0.5">{patient.mobile}</dd>
+                    <dd className="font-semibold text-text mt-0.5">
+                      {patient.mobile && patient.mobile !== '0000000000' ? (
+                        patient.mobile
+                      ) : (
+                        <span className="text-warning-text font-normal">Not provided (Unknown)</span>
+                      )}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-text-muted">Alternate Phone</dt>
@@ -2039,6 +2056,7 @@ export default function PatientDetailPage({
                 { value: 'MALE', label: 'Male' },
                 { value: 'FEMALE', label: 'Female' },
                 { value: 'OTHER', label: 'Other' },
+                { value: 'UNKNOWN', label: 'Unknown' },
               ]}
               value={editForm.gender}
               onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}

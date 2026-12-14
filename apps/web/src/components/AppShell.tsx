@@ -395,6 +395,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (rawModules) {
         const parsedModules = JSON.parse(rawModules);
         if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
+      } else if (rawUser) {
+        const uMod = JSON.parse(rawUser);
+        if (Array.isArray(uMod?.enabledModules)) setEnabledModules(uMod.enabledModules);
       }
     } catch {}
 
@@ -449,6 +452,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (Array.isArray(capRes?.data?.enabledModules)) {
           setEnabledModules(capRes.data.enabledModules);
           localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
+        } else if (!capRes) {
+          // Allow next navigation/focus to retry capabilities fetch if this transient call failed.
+          lastSessionSyncRef.current = 0;
         }
         if (typeof capRes?.data?.isPlatformTenant === 'boolean') {
           setIsPlatformTenant(capRes.data.isPlatformTenant);
@@ -747,7 +753,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       .filter((item): item is NavItemDef => Boolean(item));
   }, [pinnedRoutes, allVisibleItems]);
 
-  // Filtered navigation items based on search query (matches label, route, id, or section title)
+  // Filtered navigation items based on search query (matches label, route, id, moduleId, or section title)
   const searchFilteredItems = useMemo(() => {
     const raw = searchQuery.toLowerCase().trim();
     if (!raw) return null;
@@ -755,7 +761,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     const results: NavItemDef[] = [];
     for (const section of visibleNavSections) {
       for (const item of section.items) {
-        const haystack = `${item.label} ${item.route} ${item.id} ${section.title}`.toLowerCase();
+        const haystack = `${item.label} ${item.route} ${item.id} ${item.moduleId} ${section.title}`.toLowerCase();
         if (tokens.every((t) => haystack.includes(t))) {
           results.push(item);
         }
@@ -1146,13 +1152,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                       const IconComponent = ICON_MAP[item.icon] || FileText;
 
                       return (
-                        <div key={'pinned-' + item.id} className="relative group">
+                        <div key={'pinned-' + item.id} className="relative group flex items-center">
                           <Link
                             href={item.route}
                             role="link"
                             aria-current={isActive ? 'page' : undefined}
-                            className={`relative flex items-center ${
-                              isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2'
+                            className={`relative flex-1 min-w-0 flex items-center ${
+                              isCollapsed ? 'justify-center p-2.5' : 'justify-between pl-3 pr-8 py-2'
                             } rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                               isActive
                                 ? 'bg-brand/10 text-brand font-semibold shadow-xs'
@@ -1170,20 +1176,19 @@ export function AppShell({ children }: { children: ReactNode }) {
                               <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                               {!isCollapsed && <span className="truncate">{item.label}</span>}
                             </div>
-                            {!isCollapsed && (
-                              <div className="flex items-center gap-1">
-                                {renderBadge(item)}
-                                <button
-                                  type="button"
-                                  onClick={(e) => togglePin(item.route, e)}
-                                  aria-label={`Unpin ${item.label}`}
-                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-text-muted hover:text-warning transition-opacity"
-                                >
-                                  <PinOff className="w-3 h-3" aria-hidden="true" />
-                                </button>
-                              </div>
-                            )}
+                            {!isCollapsed && renderBadge(item)}
                           </Link>
+                          {!isCollapsed && (
+                            <button
+                              type="button"
+                              onClick={(e) => togglePin(item.route, e)}
+                              aria-label={`Unpin ${item.label}`}
+                              title={`Unpin ${item.label}`}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-text-muted hover:text-warning transition-opacity cursor-pointer"
+                            >
+                              <PinOff className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
 
                           {/* Accessible tooltip when collapsed */}
                           {isCollapsed && (
@@ -1291,12 +1296,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                                 const IconComponent = ICON_MAP[item.icon] || FileText;
 
                                 return (
-                                  <div key={item.id} className="relative group">
+                                  <div key={item.id} className="relative group flex items-center">
                                     <Link
                                       href={item.route}
                                       role="link"
                                       aria-current={isActive ? 'page' : undefined}
-                                      className={`relative flex items-center justify-between px-3 py-2 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
+                                      className={`relative flex-1 min-w-0 flex items-center justify-between pl-3 pr-8 py-2 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                                         isActive
                                           ? 'bg-brand/10 text-brand font-semibold shadow-xs'
                                           : 'text-text-muted hover:bg-surface-subtle hover:text-text'
@@ -1313,22 +1318,21 @@ export function AppShell({ children }: { children: ReactNode }) {
                                         <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                                         <span className="truncate">{item.label}</span>
                                       </div>
-                                      <div className="flex items-center gap-1.5">
-                                        {renderBadge(item)}
-                                        <button
-                                          type="button"
-                                          onClick={(e) => togglePin(item.route, e)}
-                                          aria-label={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
-                                          className={`p-0.5 rounded transition-opacity ${
-                                            isPinned
-                                              ? 'text-brand'
-                                              : 'opacity-0 group-hover:opacity-100 text-text-muted hover:text-brand'
-                                          }`}
-                                        >
-                                          <Pin className="w-3 h-3" aria-hidden="true" />
-                                        </button>
-                                      </div>
+                                      {renderBadge(item)}
                                     </Link>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => togglePin(item.route, e)}
+                                      aria-label={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                                      title={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                                      className={`absolute right-2 top-1/2 -translate-y-1/2 z-10 p-1 rounded transition-opacity cursor-pointer ${
+                                        isPinned
+                                          ? 'text-brand opacity-100'
+                                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-text-muted hover:text-brand'
+                                      }`}
+                                    >
+                                      <Pin className="w-3 h-3" aria-hidden="true" />
+                                    </button>
                                   </div>
                                 );
                               })}

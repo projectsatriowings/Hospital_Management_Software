@@ -96,8 +96,11 @@ export default function PlatformActivityPage() {
                       {l.action}
                     </Badge>
                   </td>
-                  <td className="px-4 py-3 font-mono text-text-muted">
-                    {l.entity} ({l.entityId?.slice(0, 8)}...)
+                  <td className="px-4 py-3 text-text-muted">
+                    <span className="font-medium text-text">{l.entity}</span>
+                    {l.after?.organizationName || l.after?.tenantCode || l.after?.email
+                      ? ` · ${l.after.organizationName || l.after.tenantCode || l.after.email}`
+                      : ''}
                   </td>
                   <td className="px-4 py-3 text-text">{l.user?.email || 'System'}</td>
                   <td className="px-4 py-3 font-mono text-[11px] text-text-muted max-w-xs truncate">

@@ -55,8 +55,23 @@ const STEPS = [
   { id: 6, title: 'Review & Create', icon: CheckCircle2 },
 ];
 
+const ONBOARDING_DRAFT_KEY = 'hms_platform_onboarding_draft_v1';
+
+const SUGGESTED_EXTRA_DEPTS = [
+  { name: 'Pediatrics', code: 'PED' },
+  { name: 'Orthopedics', code: 'ORTHO' },
+  { name: 'Cardiology', code: 'CARD' },
+  { name: 'Obstetrics & Gynecology', code: 'OBG' },
+  { name: 'Pathology & Lab', code: 'LAB' },
+  { name: 'Radiology', code: 'RAD' },
+  { name: 'ENT', code: 'ENT' },
+  { name: 'Dermatology', code: 'DERM' },
+];
+
 export default function OnboardingWizardPage() {
   const [step, setStep] = useState(1);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [draftHydrated, setDraftHydrated] = useState(false);
   const [catalog, setCatalog] = useState<ModuleDef[]>([]);
   const moduleName = (id: string) => catalog.find((m) => m.id === id)?.name || id;
   const [presets, setPresets] = useState<PresetDef[]>([]);
@@ -76,8 +91,8 @@ export default function OnboardingWizardPage() {
   const [contactEmail, setContactEmail] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [country, setCountry] = useState('INDIA');
-  const [state, setState] = useState('TAMIL NADU');
+  const [country, setCountry] = useState('India');
+  const [state, setState] = useState('Tamil Nadu');
   const [city, setCity] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [pinLookupStatus, setPinLookupStatus] = useState<string | null>(null);
@@ -88,11 +103,11 @@ export default function OnboardingWizardPage() {
   // Step 2: Hospital & Branches & Departments
   const [hospitalName, setHospitalName] = useState('');
   const [branches, setBranches] = useState<Array<{ name: string; code: string; city: string; address: string }>>([
-    { name: 'MAIN BRANCH', code: 'MAIN-01', city: '', address: '' },
+    { name: 'Main Branch', code: 'MAIN-01', city: '', address: '' },
   ]);
   const [departments, setDepartments] = useState<Array<{ name: string; code: string; type: 'CLINICAL' | 'DIAGNOSTIC' | 'EMERGENCY' | 'ADMINISTRATIVE' }>>([
-    { name: 'GENERAL MEDICINE', code: 'GEN', type: 'CLINICAL' },
-    { name: 'EMERGENCY DEPARTMENT', code: 'ER', type: 'EMERGENCY' },
+    { name: 'General Medicine', code: 'GEN', type: 'CLINICAL' },
+    { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' },
   ]);
 
   // Step 3: Modules
@@ -125,6 +140,46 @@ export default function OnboardingWizardPage() {
   const [activateImmediately, setActivateImmediately] = useState(true);
 
   useEffect(() => {
+    // Restore saved onboarding draft (excluding passwords)
+    try {
+      const rawDraft = sessionStorage.getItem(ONBOARDING_DRAFT_KEY);
+      if (rawDraft) {
+        const d = JSON.parse(rawDraft);
+        if (typeof d.step === 'number' && d.step >= 1 && d.step <= 6) setStep(d.step);
+        if (typeof d.organizationName === 'string') setOrganizationName(d.organizationName);
+        if (d.organizationType) setOrganizationType(d.organizationType);
+        if (typeof d.customerCode === 'string') {
+          setCustomerCode(d.customerCode);
+          setCustomerCodeEdited(Boolean(d.customerCode));
+        }
+        if (typeof d.contactPerson === 'string') setContactPerson(d.contactPerson);
+        if (typeof d.contactEmail === 'string') setContactEmail(d.contactEmail);
+        if (typeof d.contactPhone === 'string') setContactPhone(d.contactPhone);
+        if (typeof d.address === 'string') setAddress(d.address);
+        if (typeof d.country === 'string') setCountry(d.country);
+        if (typeof d.state === 'string') setState(d.state);
+        if (typeof d.city === 'string') setCity(d.city);
+        if (typeof d.postalCode === 'string') setPostalCode(d.postalCode);
+        if (typeof d.hospitalName === 'string') setHospitalName(d.hospitalName);
+        if (Array.isArray(d.branches) && d.branches.length > 0) setBranches(d.branches);
+        if (Array.isArray(d.departments) && d.departments.length > 0) setDepartments(d.departments);
+        if (typeof d.selectedPresetId === 'string') setSelectedPresetId(d.selectedPresetId);
+        if (Array.isArray(d.selectedModules) && d.selectedModules.length > 0) setSelectedModules(d.selectedModules);
+        if (typeof d.adminFirstName === 'string') setAdminFirstName(d.adminFirstName);
+        if (typeof d.adminLastName === 'string') setAdminLastName(d.adminLastName);
+        if (typeof d.adminEmail === 'string') setAdminEmail(d.adminEmail);
+        if (typeof d.licenseStartDate === 'string') setLicenseStartDate(d.licenseStartDate);
+        if (typeof d.licenseExpiryDate === 'string') setLicenseExpiryDate(d.licenseExpiryDate);
+        if (typeof d.gracePeriodDays === 'string') setGracePeriodDays(d.gracePeriodDays);
+        if (typeof d.maxUsers === 'string') setMaxUsers(d.maxUsers);
+        if (typeof d.maxBeds === 'string') setMaxBeds(d.maxBeds);
+        if (typeof d.maxHospitals === 'string') setMaxHospitals(d.maxHospitals);
+        if (typeof d.activateImmediately === 'boolean') setActivateImmediately(d.activateImmediately);
+        if (d.organizationName || d.contactEmail || d.hospitalName) setDraftRestored(true);
+      }
+    } catch {}
+    setDraftHydrated(true);
+
     platformAdminApi
       .getModules()
       .then((res: any) => {
@@ -139,6 +194,46 @@ export default function OnboardingWizardPage() {
       })
       .catch((err: any) => setError(err.message || 'Failed to load module catalog'))
       .finally(() => setLoadingCatalog(false));
+
+    // Restore saved onboarding draft (excluding passwords)
+    try {
+      const rawDraft = sessionStorage.getItem(ONBOARDING_DRAFT_KEY);
+      if (rawDraft) {
+        const d = JSON.parse(rawDraft);
+        if (typeof d.step === 'number' && d.step >= 1 && d.step <= 6) setStep(d.step);
+        if (typeof d.organizationName === 'string') setOrganizationName(d.organizationName);
+        if (d.organizationType) setOrganizationType(d.organizationType);
+        if (typeof d.customerCode === 'string') {
+          setCustomerCode(d.customerCode);
+          setCustomerCodeEdited(Boolean(d.customerCode));
+        }
+        if (typeof d.contactPerson === 'string') setContactPerson(d.contactPerson);
+        if (typeof d.contactEmail === 'string') setContactEmail(d.contactEmail);
+        if (typeof d.contactPhone === 'string') setContactPhone(d.contactPhone);
+        if (typeof d.address === 'string') setAddress(d.address);
+        if (typeof d.country === 'string') setCountry(d.country);
+        if (typeof d.state === 'string') setState(d.state);
+        if (typeof d.city === 'string') setCity(d.city);
+        if (typeof d.postalCode === 'string') setPostalCode(d.postalCode);
+        if (typeof d.hospitalName === 'string') setHospitalName(d.hospitalName);
+        if (Array.isArray(d.branches) && d.branches.length > 0) setBranches(d.branches);
+        if (Array.isArray(d.departments) && d.departments.length > 0) setDepartments(d.departments);
+        if (typeof d.selectedPresetId === 'string') setSelectedPresetId(d.selectedPresetId);
+        if (Array.isArray(d.selectedModules) && d.selectedModules.length > 0) setSelectedModules(d.selectedModules);
+        if (typeof d.adminFirstName === 'string') setAdminFirstName(d.adminFirstName);
+        if (typeof d.adminLastName === 'string') setAdminLastName(d.adminLastName);
+        if (typeof d.adminEmail === 'string') setAdminEmail(d.adminEmail);
+        if (typeof d.licenseStartDate === 'string') setLicenseStartDate(d.licenseStartDate);
+        if (typeof d.licenseExpiryDate === 'string') setLicenseExpiryDate(d.licenseExpiryDate);
+        if (typeof d.gracePeriodDays === 'string') setGracePeriodDays(d.gracePeriodDays);
+        if (typeof d.maxUsers === 'string') setMaxUsers(d.maxUsers);
+        if (typeof d.maxBeds === 'string') setMaxBeds(d.maxBeds);
+        if (typeof d.maxHospitals === 'string') setMaxHospitals(d.maxHospitals);
+        if (typeof d.activateImmediately === 'boolean') setActivateImmediately(d.activateImmediately);
+        if (d.organizationName || d.contactEmail || d.hospitalName) setDraftRestored(true);
+      }
+    } catch {}
+    setDraftHydrated(true);
 
     platformAdminApi
       .getCustomers({ limit: 100 })
@@ -194,12 +289,12 @@ export default function OnboardingWizardPage() {
         const entry = Array.isArray(json) ? json[0] : null;
         if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
           const po = entry.PostOffice[0];
-          const fetchedCity = String(po.District || po.Block || po.Name || '').trim().toUpperCase();
-          const fetchedState = String(po.State || '').trim().toUpperCase();
-          const fetchedCountry = String(po.Country || 'INDIA').trim().toUpperCase();
+          const fetchedCity = String(po.District || po.Block || po.Name || '').trim();
+          const fetchedState = String(po.State || '').trim();
+          const fetchedCountry = String(po.Country || 'India').trim();
           const areas = Array.from(
             new Set<string>(
-              entry.PostOffice.map((p: any) => String(p.Name || '').trim().toUpperCase()).filter(Boolean)
+              entry.PostOffice.map((p: any) => String(p.Name || '').trim()).filter(Boolean)
             )
           ).slice(0, 6);
 
@@ -211,8 +306,7 @@ export default function OnboardingWizardPage() {
             if (prev.trim().length > 0) return prev;
             const areaPart = [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
               .filter(Boolean)
-              .join(', ')
-              .toUpperCase();
+              .join(', ');
             return areaPart;
           });
           setPinLookupStatus(`Auto-filled from PIN ${pin}: ${fetchedCity}, ${fetchedState}`);
@@ -253,10 +347,10 @@ export default function OnboardingWizardPage() {
               setPostalCode(String(matched.Pincode));
             }
             if (matched?.State) {
-              setState(String(matched.State).trim().toUpperCase());
+              setState(String(matched.State).trim());
             }
             if (matched?.Country) {
-              setCountry(String(matched.Country).trim().toUpperCase());
+              setCountry(String(matched.Country).trim());
             }
           }
         })
@@ -423,6 +517,7 @@ export default function OnboardingWizardPage() {
         activateImmediately,
       });
       setResult(res.data);
+      try { sessionStorage.removeItem(ONBOARDING_DRAFT_KEY); } catch {}
     } catch (err: any) {
       const details = Array.isArray(err?.details)
         ? err.details.map((d: any) => `${d.field ? `${d.field}: ` : ''}${d.message}`).join(' · ')
@@ -431,6 +526,102 @@ export default function OnboardingWizardPage() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  // Auto-save wizard draft in sessionStorage (excluding password)
+  useEffect(() => {
+    if (!draftHydrated || result) return;
+    try {
+      sessionStorage.setItem(
+        ONBOARDING_DRAFT_KEY,
+        JSON.stringify({
+          step,
+          organizationName,
+          organizationType,
+          customerCode,
+          contactPerson,
+          contactEmail,
+          contactPhone,
+          address,
+          country,
+          state,
+          city,
+          postalCode,
+          hospitalName,
+          branches,
+          departments,
+          selectedPresetId,
+          selectedModules,
+          adminFirstName,
+          adminLastName,
+          adminEmail,
+          licenseStartDate,
+          licenseExpiryDate,
+          gracePeriodDays,
+          maxUsers,
+          maxBeds,
+          maxHospitals,
+          activateImmediately,
+        })
+      );
+    } catch {}
+  }, [
+    draftHydrated,
+    result,
+    step,
+    organizationName,
+    organizationType,
+    customerCode,
+    contactPerson,
+    contactEmail,
+    contactPhone,
+    address,
+    country,
+    state,
+    city,
+    postalCode,
+    hospitalName,
+    branches,
+    departments,
+    selectedPresetId,
+    selectedModules,
+    adminFirstName,
+    adminLastName,
+    adminEmail,
+    licenseStartDate,
+    licenseExpiryDate,
+    gracePeriodDays,
+    maxUsers,
+    maxBeds,
+    maxHospitals,
+    activateImmediately,
+  ]);
+
+  const handleClearDraft = () => {
+    try { sessionStorage.removeItem(ONBOARDING_DRAFT_KEY); } catch {}
+    setDraftRestored(false);
+    setStep(1);
+    setOrganizationName('');
+    setCustomerCode('');
+    setCustomerCodeEdited(false);
+    setContactPerson('');
+    setContactEmail('');
+    setContactPhone('');
+    setAddress('');
+    setCity('');
+    setPostalCode('');
+    setHospitalName('');
+    setBranches([{ name: 'Main Branch', code: 'MAIN-01', city: '', address: '' }]);
+    setDepartments([
+      { name: 'General Medicine', code: 'GEN', type: 'CLINICAL' },
+      { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' },
+    ]);
+    setAdminFirstName('');
+    setAdminLastName('');
+    setAdminEmail('');
+    setAdminPassword('');
+    setAdminConfirmPassword('');
+    setError(null);
   };
 
   if (result) {
@@ -483,11 +674,21 @@ export default function OnboardingWizardPage() {
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-text">Add New Hospital / Clinic</h1>
-        <p className="text-sm text-text-muted mt-0.5">
-          Complete 6-step onboarding wizard with module dependency resolution and signed Ed25519 license provisioning.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-text">Add New Hospital / Clinic</h1>
+          <p className="text-sm text-text-muted mt-0.5">
+            Complete 6-step onboarding wizard with module dependency resolution and signed Ed25519 license provisioning.
+          </p>
+        </div>
+        {draftRestored && (
+          <div className="flex items-center gap-2 text-xs text-info-text bg-info-bg border border-info-border px-3 py-1.5 rounded-lg">
+            <span>Draft restored from this session</span>
+            <button type="button" onClick={handleClearDraft} className="font-semibold underline hover:opacity-80">
+              Reset
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Stepper */}
@@ -538,13 +739,13 @@ export default function OnboardingWizardPage() {
                   label="Organization Name *"
                   value={organizationName}
                   onChange={(e) => {
-                    const nextName = restrictPersonName(e.target.value).toUpperCase();
+                    const nextName = e.target.value.slice(0, 120);
                     setOrganizationName(nextName);
                     if (!customerCodeEdited) {
                       setCustomerCode(generateCustomerCode(nextName, existingCodes));
                     }
                   }}
-                  placeholder="e.g. MEENAKSHI HEALTHCARE GROUP"
+                  placeholder="e.g. Meenakshi Healthcare Group"
                 />
               </div>
               <Select
@@ -581,8 +782,8 @@ export default function OnboardingWizardPage() {
               <Input
                 label="Contact Person *"
                 value={contactPerson}
-                onChange={(e) => setContactPerson(restrictPersonName(e.target.value).toUpperCase())}
-                placeholder="DR. RAMESH KUMAR"
+                onChange={(e) => setContactPerson(restrictPersonName(e.target.value))}
+                placeholder="Dr. Ramesh Kumar"
               />
               <Input
                 label="Contact Phone (10 digits) *"
@@ -605,8 +806,8 @@ export default function OnboardingWizardPage() {
                 <Input
                   label="Street Address (min 10 chars) *"
                   value={address}
-                  onChange={(e) => setAddress(e.target.value.toUpperCase())}
-                  placeholder="NO. 14, ANNA SALAI, TEYNAMPET"
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="No. 14, Anna Salai, Teynampet"
                 />
                 {pinAreas.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -633,18 +834,18 @@ export default function OnboardingWizardPage() {
               <Input
                 label="City *"
                 value={city}
-                onChange={(e) => setCity(e.target.value.toUpperCase())}
-                placeholder="CHENNAI"
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="Chennai"
               />
               <Input
                 label="State *"
                 value={state}
-                onChange={(e) => setState(e.target.value.toUpperCase())}
+                onChange={(e) => setState(e.target.value)}
               />
               <Input
                 label="Country *"
                 value={country}
-                onChange={(e) => setCountry(e.target.value.toUpperCase())}
+                onChange={(e) => setCountry(e.target.value)}
               />
               <div>
                 <Input
@@ -670,7 +871,7 @@ export default function OnboardingWizardPage() {
             <Input
               label="Primary Hospital / Clinic Name *"
               value={hospitalName}
-              onChange={(e) => setHospitalName(restrictPersonName(e.target.value).toUpperCase())}
+              onChange={(e) => setHospitalName(e.target.value.slice(0, 120))}
               placeholder="e.g. Meenakshi Multi-Specialty Hospital"
             />
 
@@ -687,7 +888,7 @@ export default function OnboardingWizardPage() {
                     setBranches((prev) => [
                       ...prev,
                       {
-                        name: `BRANCH ${prev.length + 1}`,
+                        name: `Branch ${prev.length + 1}`,
                         code: `BR-0${prev.length + 1}`,
                         city,
                         address,
@@ -705,7 +906,7 @@ export default function OnboardingWizardPage() {
                     value={b.name}
                     onChange={(e) => {
                       const next = [...branches];
-                      next[idx].name = e.target.value.toUpperCase();
+                      next[idx].name = e.target.value;
                       setBranches(next);
                     }}
                   />
@@ -723,7 +924,7 @@ export default function OnboardingWizardPage() {
                     value={b.city}
                     onChange={(e) => {
                       const next = [...branches];
-                      next[idx].city = e.target.value.toUpperCase();
+                      next[idx].city = e.target.value;
                       setBranches(next);
                     }}
                   />
@@ -753,10 +954,16 @@ export default function OnboardingWizardPage() {
                   variant="outline"
                   size="sm"
                   onClick={() =>
-                    setDepartments((prev) => [
-                      ...prev,
-                      { name: 'PEDIATRICS', code: `DEPT${prev.length + 1}`, type: 'CLINICAL' },
-                    ])
+                    setDepartments((prev) => {
+                      const existingCodesSet = new Set(prev.map((d) => d.code.toUpperCase()));
+                      const nextSuggestion = SUGGESTED_EXTRA_DEPTS.find((s) => !existingCodesSet.has(s.code));
+                      return [
+                        ...prev,
+                        nextSuggestion
+                          ? { name: nextSuggestion.name, code: nextSuggestion.code, type: 'CLINICAL' }
+                          : { name: `Department ${prev.length + 1}`, code: `DEPT${prev.length + 1}`, type: 'CLINICAL' },
+                      ];
+                    })
                   }
                 >
                   <Plus className="w-3.5 h-3.5 mr-1" /> Add Department
@@ -769,7 +976,7 @@ export default function OnboardingWizardPage() {
                     value={d.name}
                     onChange={(e) => {
                       const next = [...departments];
-                      next[idx].name = e.target.value.toUpperCase();
+                      next[idx].name = e.target.value;
                       setDepartments(next);
                     }}
                   />
@@ -917,12 +1124,12 @@ export default function OnboardingWizardPage() {
               <Input
                 label="Admin First Name *"
                 value={adminFirstName}
-                onChange={(e) => setAdminFirstName(restrictPersonName(e.target.value).toUpperCase())}
+                onChange={(e) => setAdminFirstName(restrictPersonName(e.target.value))}
               />
               <Input
                 label="Admin Last Name *"
                 value={adminLastName}
-                onChange={(e) => setAdminLastName(restrictPersonName(e.target.value).toUpperCase())}
+                onChange={(e) => setAdminLastName(restrictPersonName(e.target.value))}
               />
               <div className="sm:col-span-2">
                 <Input
@@ -1069,10 +1276,14 @@ export default function OnboardingWizardPage() {
               <div><span className="text-text-muted">License Validity:</span> <div className="font-semibold">{licenseStartDate} &rarr; {licenseExpiryDate} ({gracePeriodDays}d grace)</div></div>
               <div><span className="text-text-muted">Activation:</span> <div className="font-semibold">{activateImmediately ? 'ACTIVE immediately' : 'INACTIVE (staged)'}</div></div>
               <div className="sm:col-span-2">
-                <span className="text-text-muted">Resolved Modules ({resolvedModules.all.length}):</span>
+                <span className="text-text-muted">
+                  Resolved Modules ({resolvedModules.all.filter((m) => m !== 'foundation').length} selected + Core Foundation always included):
+                </span>
                 <div className="flex flex-wrap gap-1 mt-1">
                   {resolvedModules.all.map((m) => (
-                    <Badge key={m} variant="outline" size="sm">{m}</Badge>
+                    <Badge key={m} variant={m === 'foundation' ? 'neutral' : 'outline'} size="sm">
+                      {m === 'foundation' ? 'foundation (always on)' : m}
+                    </Badge>
                   ))}
                 </div>
               </div>

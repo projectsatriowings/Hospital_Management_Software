@@ -290,9 +290,9 @@ export default function PlatformOverviewPage() {
               data.recentActivity.map((log: any) => (
                 <div key={log.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
                   <div className="min-w-0">
-                    <div className="font-semibold text-text truncate">{log.action}</div>
+                    <div className="font-semibold text-text truncate">{log.action.replace(/_/g, ' ')}</div>
                     <div className="text-text-muted truncate">
-                      {log.entity} {log.entityId ? `(${log.entityId.slice(0, 8)}...)` : ''}
+                      {log.after?.organizationName || log.after?.email || log.after?.tenantCode || log.entity}
                     </div>
                   </div>
                   <div className="text-text-muted shrink-0 font-mono">

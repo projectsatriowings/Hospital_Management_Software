@@ -7,6 +7,8 @@ export const STANDARD_ROLE_NAMES = [
   'Receptionist',
   'Pharmacist',
   'Billing Clerk',
+  'Lab Technician',
+  'Radiographer',
 ] as const;
 
 export const ALL_PERMISSION_KEYS: string[] = [
@@ -275,6 +277,19 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'insurance.',
     'patients.read',
     'finance.ledger.view',
+    'dashboard.view',
+  ],
+  'Lab Technician': [
+    'laboratory.',
+    'patients.read',
+    'dashboard.view',
+  ],
+  Radiographer: [
+    'radiology.worklist.read',
+    'radiology.perform',
+    'radiology.report.create',
+    'radiology.report.verify',
+    'patients.read',
     'dashboard.view',
   ],
 };

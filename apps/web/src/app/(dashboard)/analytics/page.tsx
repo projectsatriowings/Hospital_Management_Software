@@ -108,68 +108,68 @@ export default function AnalyticsDashboardPage() {
         ...(departmentId ? { departmentId } : {}),
       };
 
-      const branchRes = await branchesApi.getAllowedBranches().catch(() => ({ data: [] }));
-      if (Array.isArray(branchRes?.data)) {
-        setBranches(branchRes.data);
+      const tasks: Promise<any>[] = [];
+      if (branches.length === 0) {
+        tasks.push(
+          branchesApi.getAllowedBranches().then((r) => {
+            if (Array.isArray(r?.data)) setBranches(r.data);
+          }).catch(() => {})
+        );
       }
 
-      const [
-        execRes,
-        finRes,
-        patRes,
-        opdRes,
-        ipdRes,
-        cqRes,
-        diagRes,
-        specRes,
-        invRes,
-        hrRes,
-        trendRes,
-        fcRes,
-        regRes,
-        savedRes,
-        schedRes,
-      ] = await Promise.all([
-        analyticsApi.getExecutive(filterParams),
-        analyticsApi.getFinancial({ ...filterParams, granularity }).catch(() => ({ data: null })),
-        analyticsApi.getPatients(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getOpd(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getIpd(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getClinicalQuality(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getDiagnosticsDetailed(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getSpecializedDepartments(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getInventoryProcurement(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getHrAssets(filterParams).catch(() => ({ data: null })),
-        analyticsApi.getTrends(14).catch(() => ({ data: [] })),
-        analyticsApi.getForecasts(14, 7).catch(() => ({ data: null })),
-        analyticsApi.getCustomReportRegistry().catch(() => ({ data: {} })),
-        analyticsApi.listCustomReports().catch(() => ({ data: [] })),
-        analyticsApi.listSchedules().catch(() => ({ data: [] })),
-      ]);
+      if (activeTab === 'executive') {
+        tasks.push(
+          analyticsApi.getExecutive(filterParams).then((r) => {
+            setExecutive(r.data);
+            const deptActivity = r.data?.hospitalOverview?.departmentActivity || [];
+            setDepartments(deptActivity.map((d: any) => ({ id: d.departmentId, name: d.departmentName })));
+          }),
+          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+        );
+      } else if (activeTab === 'financial') {
+        tasks.push(
+          analyticsApi.getFinancial({ ...filterParams, granularity }).then((r) => setFinancial(r.data))
+        );
+      } else if (activeTab === 'clinical') {
+        tasks.push(
+          analyticsApi.getPatients(filterParams).then((r) => setPatientData(r.data)).catch(() => {}),
+          analyticsApi.getOpd(filterParams).then((r) => setOpdData(r.data)).catch(() => {}),
+          analyticsApi.getIpd(filterParams).then((r) => setIpdData(r.data)).catch(() => {}),
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {})
+        );
+      } else if (activeTab === 'diagnostics') {
+        tasks.push(
+          analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data))
+        );
+      } else if (activeTab === 'operations') {
+        tasks.push(
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {}),
+          analyticsApi.getInventoryProcurement(filterParams).then((r) => setInvProc(r.data)).catch(() => {}),
+          analyticsApi.getHrAssets(filterParams).then((r) => setHrAssets(r.data)).catch(() => {})
+        );
+      } else if (activeTab === 'forecasts') {
+        tasks.push(
+          analyticsApi.getForecasts(14, 7).then((r) => setForecasts(r.data)),
+          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+        );
+      } else if (activeTab === 'builder') {
+        tasks.push(
+          analyticsApi.getCustomReportRegistry().then((r) => setRegistry(r.data || {})).catch(() => {}),
+          analyticsApi.listCustomReports().then((r) => setSavedReports(r.data || [])).catch(() => {})
+        );
+      } else if (activeTab === 'schedules') {
+        tasks.push(
+          analyticsApi.listSchedules().then((r) => setSchedules(r.data || []))
+        );
+      }
 
-      setExecutive(execRes.data);
-      setFinancial(finRes.data);
-      setPatientData(patRes.data);
-      setOpdData(opdRes.data);
-      setIpdData(ipdRes.data);
-      setClinicalQuality(cqRes.data);
-      setDiagnostics(diagRes.data);
-      setSpecialized(specRes.data);
-      setInvProc(invRes.data);
-      setHrAssets(hrRes.data);
-      setTrends(trendRes.data || []);
-      setForecasts(fcRes.data);
-      setRegistry(regRes.data || {});
-      setSavedReports(savedRes.data || []);
-      setSchedules(schedRes.data || []);
-      const deptActivity = execRes.data?.hospitalOverview?.departmentActivity || [];
-      setDepartments(deptActivity.map((d: any) => ({ id: d.departmentId, name: d.departmentName })));
+      await Promise.all(tasks);
     } catch (err: any) {
       setError(err.message || 'Failed to load hospital analytics');
     } finally {
       setLoading(false);
     }
-  }, [fromDate, toDate, branchId, departmentId, granularity]);
+  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity, branches.length]);
 
   useEffect(() => {
     loadData();

@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { Boxes, RefreshCw, Save, CheckCircle2 } from 'lucide-react';
-import { Button, Badge, Select, ErrorState } from '@enterprise-hms/ui';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Boxes, RefreshCw, Save, CheckCircle2, Search } from 'lucide-react';
+import { Button, Badge, Select, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
 export default function PlatformModulesPage() {
   const [customers, setCustomers] = useState<any[]>([]);
+  const [customerSearch, setCustomerSearch] = useState('');
   const [modules, setModules] = useState<any[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [enabledMods, setEnabledMods] = useState<string[]>([]);
@@ -20,13 +21,13 @@ export default function PlatformModulesPage() {
       setLoading(true);
       setError(null);
       const [custRes, modRes] = await Promise.all([
-        platformAdminApi.getCustomers({ limit: 100 }),
+        platformAdminApi.getCustomers({ search: customerSearch.trim() || undefined, limit: 100 }),
         platformAdminApi.getModules(),
       ]);
       const list = custRes.data || [];
       setCustomers(list);
       setModules(modRes.data?.modules || []);
-      if (list.length > 0 && !selectedTenantId) {
+      if (list.length > 0 && (!selectedTenantId || !list.some((c: any) => c.tenantId === selectedTenantId))) {
         setSelectedTenantId(list[0].tenantId);
         setEnabledMods(list[0].enabledModules || ['foundation']);
       }
@@ -35,10 +36,28 @@ export default function PlatformModulesPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedTenantId]);
+  }, [customerSearch, selectedTenantId]);
+
+  const resolvedPreview = useMemo(() => {
+    const byId = new Map(modules.map((m) => [m.id, m]));
+    const all = new Set<string>(['foundation']);
+    const autoAdded = new Set<string>();
+    const visit = (id: string, isAuto: boolean) => {
+      if (all.has(id)) return;
+      const mod = byId.get(id);
+      if (mod) {
+        for (const dep of mod.requires || []) visit(dep, true);
+      }
+      all.add(id);
+      if (isAuto && !enabledMods.includes(id)) autoAdded.add(id);
+    };
+    for (const id of enabledMods) visit(id, false);
+    return { all: Array.from(all), autoAdded: Array.from(autoAdded) };
+  }, [modules, enabledMods]);
 
   useEffect(() => {
-    loadAll();
+    const t = setTimeout(loadAll, 200);
+    return () => clearTimeout(t);
   }, [loadAll]);
 
   const handleSelectCustomer = (tid: string) => {
@@ -54,9 +73,9 @@ export default function PlatformModulesPage() {
       setSaving(true);
       setError(null);
       setSavedMsg(null);
-      const res = await platformAdminApi.updateCustomerModules(selectedTenantId, enabledMods);
-      setEnabledMods(res.data?.enabledModules || enabledMods);
-      setSavedMsg('Saved. Modules a ticked module needs were added. Staff see the change on their next page load.');
+      const res = await platformAdminApi.updateCustomerModules(selectedTenantId, resolvedPreview.all);
+      setEnabledMods(res.data?.enabledModules || resolvedPreview.all);
+      setSavedMsg('Saved. Dependencies were resolved automatically. Staff see the change on their next page load.');
       await loadAll();
     } catch (err: any) {
       setError(err.message || 'Failed to save module entitlements');
@@ -83,8 +102,15 @@ export default function PlatformModulesPage() {
       {error && <ErrorState title="Module Error" message={error} onRetry={loadAll} />}
 
       <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="w-full sm:w-80">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full lg:max-w-2xl">
+            <Input
+              label="Search Organization"
+              leftAdornment={<Search className="w-4 h-4" />}
+              placeholder="Name, code, or city..."
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
+            />
             <Select
               label="Select Customer Organization"
               value={selectedTenantId}
@@ -108,9 +134,21 @@ export default function PlatformModulesPage() {
           </div>
         </div>
 
+        {resolvedPreview.autoAdded.length > 0 && (
+          <div className="p-3 rounded-lg bg-info-bg border border-info-border text-xs text-info-text">
+            Required dependencies will be enabled automatically:{' '}
+            <strong>
+              {resolvedPreview.autoAdded
+                .map((id) => modules.find((m) => m.id === id)?.name || id)
+                .join(', ')}
+            </strong>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
           {modules.map((m) => {
-            const checked = enabledMods.includes(m.id);
+            const checked = resolvedPreview.all.includes(m.id);
+            const isAuto = resolvedPreview.autoAdded.includes(m.id);
             return (
               <label
                 key={m.id}
@@ -133,6 +171,7 @@ export default function PlatformModulesPage() {
                   <div className="font-semibold text-text flex items-center gap-1.5">
                     <Boxes className="w-3.5 h-3.5 text-brand shrink-0" />
                     <span>{m.name}</span>
+                    {isAuto && <Badge variant="neutral" size="sm">Needed</Badge>}
                   </div>
                   <p className="text-[11px] text-text-muted mt-0.5">{m.description}</p>
                   {(m.requires || []).filter((r: string) => r !== 'foundation').length > 0 && (

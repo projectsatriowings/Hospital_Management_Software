@@ -335,9 +335,11 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     }
 
     // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
-    const dobMatch =
-      new Date(patient.dateOfBirth).toISOString().slice(0, 10) ===
-      new Date(body.dateOfBirth).toISOString().slice(0, 10);
+    const dobMatch = Boolean(
+      patient.dateOfBirth &&
+        new Date(patient.dateOfBirth).toISOString().slice(0, 10) ===
+          new Date(body.dateOfBirth).toISOString().slice(0, 10)
+    );
     const cleanInputMob = body.mobile.replace(/\D/g, '').slice(-10);
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);
 

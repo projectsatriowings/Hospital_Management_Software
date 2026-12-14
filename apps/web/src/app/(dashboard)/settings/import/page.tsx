@@ -44,22 +44,25 @@ export default function CsvImportPage() {
   const [report, setReport] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [commitMessage, setCommitMessage] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleDomainChange = (newDomain: 'patients' | 'items' | 'tariffs' | 'staff') => {
     setDomain(newDomain);
     setCsvContent(SAMPLE_TEMPLATES[newDomain]);
     setReport(null);
     setCommitMessage(null);
+    setErrorMsg(null);
   };
 
   const handleValidate = async () => {
     try {
       setLoading(true);
       setCommitMessage(null);
+      setErrorMsg(null);
       const res = await platformApi.validateCsv(domain, csvContent);
       setReport(res.data);
     } catch (err: any) {
-      alert(`Validation failed: ${err.message}`);
+      setErrorMsg(err?.message || 'Validation failed');
     } finally {
       setLoading(false);
     }
@@ -68,11 +71,12 @@ export default function CsvImportPage() {
   const handleCommit = async () => {
     try {
       setLoading(true);
+      setErrorMsg(null);
       const res = await platformApi.commitCsv(domain, csvContent);
       setCommitMessage(res.message || 'CSV records successfully committed to hospital database');
       setReport(null);
     } catch (err: any) {
-      alert(`Commit failed: ${err.message}`);
+      setErrorMsg(err?.message || 'Commit failed');
     } finally {
       setLoading(false);
     }
@@ -110,6 +114,13 @@ export default function CsvImportPage() {
           </button>
         ))}
       </div>
+
+      {errorMsg && (
+        <div role="alert" className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-xl flex items-center gap-2">
+          <AlertTriangle className="w-5 h-5 text-critical shrink-0" />
+          <span className="font-medium">{errorMsg}</span>
+        </div>
+      )}
 
       {commitMessage && (
         <div className="p-4 bg-stable-bg border border-stable-border text-stable-text text-sm rounded-xl flex items-center gap-2">

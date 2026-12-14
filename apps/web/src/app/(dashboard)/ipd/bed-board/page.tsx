@@ -3,9 +3,14 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { Select, Button, Dialog, Input } from '@enterprise-hms/ui';
 
 export default function BedBoardPage() {
+  const { can } = usePermissions();
+  const canCreateWard = can('ipd.wards.create');
+  const canCreateBed = can('ipd.beds.create');
+  const canEditAdmission = can('ipd.admissions.edit');
   const [loading, setLoading] = useState(true);
   const [bedBoard, setBedBoard] = useState<any>(null);
   const [selectedWardId, setSelectedWardId] = useState<string>('ALL');
@@ -110,20 +115,24 @@ export default function BedBoardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => setIsWardOpen(true)}>
-            + Add Ward
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              if (!bedForm.wardId && wards[0]?.wardId) {
-                setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
-              }
-              setIsBedOpen(true);
-            }}
-          >
-            + Add Bed
-          </Button>
+          {canCreateWard && (
+            <Button variant="secondary" onClick={() => setIsWardOpen(true)}>
+              + Add Ward
+            </Button>
+          )}
+          {canCreateBed && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (!bedForm.wardId && wards[0]?.wardId) {
+                  setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
+                }
+                setIsBedOpen(true);
+              }}
+            >
+              + Add Bed
+            </Button>
+          )}
           <Link
             href="/ipd/admissions"
             className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
@@ -316,40 +325,42 @@ export default function BedBoardPage() {
                           </div>
 
                           {/* Quick Actions */}
-                          <div className="mt-3 pt-2 border-t border-border/60 flex items-center justify-between text-[11px]">
-                            {isAvailable && (
-                              <button
-                                onClick={() => handleRequestCleaning(bed.bedId, w.wardId)}
-                                className="text-text-muted hover:text-text font-medium"
-                              >
-                                Mark Clean
-                              </button>
-                            )}
-                            {isCleaning && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
-                                className="text-stable-text hover:text-stable-text font-semibold"
-                              >
-                                Certify Available
-                              </button>
-                            )}
-                            {!isOccupied && !isMaintenance && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'MAINTENANCE')}
-                                className="text-text-muted hover:text-text"
-                              >
-                                Maintenance
-                              </button>
-                            )}
-                            {isMaintenance && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
-                                className="text-stable-text hover:text-stable-text font-semibold"
-                              >
-                                Restore
-                              </button>
-                            )}
-                          </div>
+                          {canEditAdmission && (
+                            <div className="mt-3 pt-2 border-t border-border/60 flex items-center justify-between text-[11px]">
+                              {isAvailable && (
+                                <button
+                                  onClick={() => handleRequestCleaning(bed.bedId, w.wardId)}
+                                  className="text-text-muted hover:text-text font-medium"
+                                >
+                                  Mark Clean
+                                </button>
+                              )}
+                              {isCleaning && (
+                                <button
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
+                                  className="text-stable-text hover:text-stable-text font-semibold"
+                                >
+                                  Certify Available
+                                </button>
+                              )}
+                              {!isOccupied && !isMaintenance && (
+                                <button
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'MAINTENANCE')}
+                                  className="text-text-muted hover:text-text"
+                                >
+                                  Maintenance
+                                </button>
+                              )}
+                              {isMaintenance && (
+                                <button
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
+                                  className="text-stable-text hover:text-stable-text font-semibold"
+                                >
+                                  Restore
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

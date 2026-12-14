@@ -138,13 +138,17 @@ export default function AdmissionsPage() {
             Admission lifecycle, bed allocations, and clinical inpatient transfers.
           </p>
         </div>
-        {can('ipd.admissions.create') && (
+        {can('ipd.admissions.create') ? (
           <button
             onClick={openNewAdmission}
             className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
           >
             + New Admission
           </button>
+        ) : (
+          <span className="text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg">
+            New admissions are created by a Doctor role; Wards &amp; Beds are managed on Bed Board
+          </span>
         )}
       </div>
 
@@ -231,13 +235,15 @@ export default function AdmissionsPage() {
                           </div>
                         ) : adm.status === 'DISCHARGED' || adm.status === 'CANCELLED' ? (
                           <span className="text-xs text-text-muted">Released</span>
-                        ) : (
+                        ) : can('ipd.admissions.edit') ? (
                           <button
                             onClick={() => openAllocateModal(adm)}
                             className="text-xs font-semibold text-warning-text bg-warning-bg hover:bg-warning-bg border border-warning-border px-2.5 py-1 rounded-lg"
                           >
                             Allocate Bed Now
                           </button>
+                        ) : (
+                          <span className="text-xs text-text-muted">Bed pending (Nurse/Doctor)</span>
                         )}
                       </td>
                       <td className="px-6 py-4">
@@ -272,7 +278,7 @@ export default function AdmissionsPage() {
       {/* Allocate Bed Modal */}
       {allocatingAdm && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-base font-semibold text-text">
                 Allocate Bed for {allocatingAdm.patient?.firstName} {allocatingAdm.patient?.lastName}
@@ -309,7 +315,12 @@ export default function AdmissionsPage() {
                   ))}
                 </Select>
                 {!fetchingBeds && availableBeds.length === 0 && (
-                  <p className="text-xs text-critical mt-1">No beds currently available with status AVAILABLE.</p>
+                  <p className="text-xs text-critical mt-1">
+                    No beds currently available with status AVAILABLE.{' '}
+                    <Link href="/ipd/bed-board" className="underline font-semibold text-brand">
+                      Add Ward / Bed in Bed Board &rarr;
+                    </Link>
+                  </p>
                 )}
               </div>
 
@@ -337,7 +348,7 @@ export default function AdmissionsPage() {
       {/* New Admission Modal */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-base font-semibold text-text">New Inpatient Admission</h3>
               <button

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { FlaskConical, ScanLine, X } from 'lucide-react';
 import { Button, Select, Textarea, Input } from '@enterprise-hms/ui';
 import { authApi, laboratoryApi, radiologyApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 
 type Priority = 'ROUTINE' | 'URGENT' | 'STAT';
 
@@ -24,6 +25,9 @@ export default function OrderTestsPanel({
   doctorId?: string;
   disabled?: boolean;
 }) {
+  const { can } = usePermissions();
+  const canOrderLab = can('opd.orders.create') || can('laboratory.orders.create');
+  const canOrderScan = can('opd.orders.create') || can('radiology.orders.create');
   const [modules, setModules] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
   const [search, setSearch] = useState('');
@@ -52,9 +56,9 @@ export default function OrderTestsPanel({
 
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return [];
-    return catalog
-      .filter((s) => !selected.some((x) => x.id === s.id))
+    const unselected = catalog.filter((s) => !selected.some((x) => x.id === s.id));
+    if (!q) return unselected.slice(0, 8);
+    return unselected
       .filter((s) => `${s.name} ${s.code}`.toLowerCase().includes(q))
       .slice(0, 8);
   }, [search, catalog, selected]);
@@ -62,6 +66,17 @@ export default function OrderTestsPanel({
   const hasLab = modules.includes('laboratory');
   const hasScan = modules.includes('radiology');
   if (!hasLab && !hasScan) return null;
+
+  if (!canOrderLab && !canOrderScan) {
+    return (
+      <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-2">
+        <h3 className="text-sm font-semibold text-text">Order Tests &amp; Scans</h3>
+        <p className="text-xs text-text-muted">
+          Ordering laboratory investigations and radiology scans requires a clinician (Doctor role).
+        </p>
+      </div>
+    );
+  }
 
   const orderLab = async () => {
     if (!selected.length) return;

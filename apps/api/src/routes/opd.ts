@@ -388,8 +388,8 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
         branch: true,
         vitals: { orderBy: { recordedAt: 'desc' } },
         clinicalHistory: true,
-        examinations: true,
-        notes: true,
+        examinations: { orderBy: { createdAt: 'desc' } },
+        notes: { orderBy: { createdAt: 'desc' } },
         diagnoses: true,
         prescriptions: {
           include: { items: true },
@@ -412,10 +412,15 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
     // Build patient banner object
     const p = encounter.patient;
     const now = new Date();
-    const dob = new Date(p.dateOfBirth);
-    let age = now.getFullYear() - dob.getFullYear();
-    const m = now.getMonth() - dob.getMonth();
-    if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+    let age: number | null = null;
+    if (p.dateOfBirth) {
+      const dob = new Date(p.dateOfBirth);
+      if (!Number.isNaN(dob.getTime())) {
+        age = now.getFullYear() - dob.getFullYear();
+        const m = now.getMonth() - dob.getMonth();
+        if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+      }
+    }
 
     const patientBanner = {
       patientId: p.id,
@@ -1026,7 +1031,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       where: { id: encounter.id },
     });
 
-    // 2. Complete appointment & queue if linked
+    // 2. Complete appointment & queue if linked (or any active queue entry for this encounter's patient/doctor)
     if (encounter.appointmentId) {
       await req.prismaTenant.appointment.update({
         where: { id: encounter.appointmentId },
@@ -1037,15 +1042,27 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         where: { appointmentId: encounter.appointmentId },
         data: { status: 'COMPLETED', consultEndTime: now },
       });
+    } else {
+      await req.prismaTenant.queue.updateMany({
+        where: {
+          patientId: encounter.patientId,
+          ...(encounter.doctorId ? { doctorId: encounter.doctorId } : {}),
+          status: 'IN_CONSULTATION',
+        },
+        data: { status: 'COMPLETED', consultEndTime: now },
+      });
     }
 
     // 3. Invoke ChargeCapturePort (Degrades gracefully in standalone mode!)
+    const doctorLabel = encounter.doctor?.user
+      ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
+      : 'Attending Physician';
     const chargeResult = await chargeCapturePort.postCharge({
       patientId: encounter.patientId,
       encounterId: encounter.id,
       departmentId: encounter.departmentId,
       chargeCode: 'CONSULT-OPD',
-      description: `Outpatient Consultation - Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
+      description: `Outpatient Consultation - ${doctorLabel}`,
       quantity: 1,
       unitPrice: 150.0,
       sourceModule: 'opd',
@@ -1113,9 +1130,11 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           department: encounter.department.name,
         },
         doctor: {
-          name: `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
-          specialization: encounter.doctor.specialization,
-          licenseNumber: encounter.doctor.licenseNumber,
+          name: encounter.doctor?.user
+            ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
+            : 'Attending Physician',
+          specialization: encounter.doctor?.specialization || null,
+          licenseNumber: encounter.doctor?.licenseNumber || null,
         },
         patient: {
           mrn: encounter.patient.mrn,
@@ -1183,8 +1202,10 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         status: encounter.status,
         patientBanner,
         doctor: {
-          name: `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`,
-          specialization: encounter.doctor.specialization,
+          name: encounter.doctor?.user
+            ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
+            : 'Attending Physician',
+          specialization: encounter.doctor?.specialization || null,
         },
         department: encounter.department.name,
         vitals,

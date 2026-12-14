@@ -17,6 +17,7 @@ const FastRegisterSchema = z.object({
   lastName: z.string().optional().default(''),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).default('UNKNOWN'),
   estimatedAge: z.number().int().min(0).max(120).optional(),
+  mobile: z.string().trim().optional(),
   arrivalMode: z.enum(['AMBULANCE', 'WALK_IN', 'WHEELCHAIR']).default('AMBULANCE'),
   broughtBy: z.string().optional(),
   chiefComplaint: z.string().min(1, 'Chief complaint is required'),
@@ -94,20 +95,26 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
     const body = FastRegisterSchema.parse(req.body);
     const mrn = generateEmergencyMrn();
 
-    // 1. Create Patient
-    const birthYear = body.estimatedAge ? new Date().getFullYear() - body.estimatedAge : 1990;
-    const approxDob = new Date(birthYear, 0, 1);
+    // 1. Create Patient (never fabricate DOB, phone, or gender)
+    const hasEstimatedAge = body.estimatedAge !== undefined && Number.isFinite(body.estimatedAge);
+    const approxDob = hasEstimatedAge
+      ? new Date(Date.UTC(new Date().getFullYear() - body.estimatedAge!, 0, 1))
+      : null;
+    const cleanMobile = body.mobile && body.mobile.replace(/\D/g, '').length >= 10
+      ? body.mobile.replace(/\D/g, '').slice(-10)
+      : null;
 
     const patient = await req.prismaTenant.patient.create({
       data: {
         tenantId,
         hospitalId,
         mrn,
-        firstName: body.firstName,
+        firstName: body.firstName?.trim() || 'Unknown',
         lastName: body.lastName.trim(),
-        gender: body.gender,
+        gender: body.gender || 'UNKNOWN',
         dateOfBirth: approxDob,
-        mobile: '0000000000',
+        isApproximateDob: true,
+        mobile: cleanMobile,
         registrationSource: 'EMERGENCY_FAST_TRACK',
         status: 'ACTIVE',
       },
@@ -129,22 +136,16 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
       });
     }
 
-    // 3. Find Doctor
-    let doctor = await req.prismaTenant.doctor.findFirst({
-      where: { isActive: true },
-    });
-    if (!doctor) {
-      doctor = await req.prismaTenant.doctor.create({
-        data: {
-          userId,
-          branchId,
-          departmentId: erDept.id,
-          licenseNumber: 'ER-DOC-' + crypto.randomInt(1000, 10000),
-          specialization: 'Emergency Medicine',
+    // 3. Assign only a real clinical Doctor (never convert an Admin/Nurse into an ER doctor)
+    const doctor = await req.prismaTenant.doctor.findFirst({
+      where: {
+        isActive: true,
+        user: {
           isActive: true,
+          roles: { some: { role: { name: 'Doctor' } } },
         },
-      });
-    }
+      },
+    });
 
     // 4. Create Emergency Encounter
     const encounter = await req.prismaTenant.encounter.create({
@@ -153,7 +154,7 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
         hospitalId,
         branchId,
         departmentId: erDept.id,
-        doctorId: doctor.id,
+        doctorId: doctor ? doctor.id : null,
         patientId: patient.id,
         type: 'EMERGENCY',
         status: 'OPEN',
@@ -241,20 +242,15 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
           });
         }
 
-        let doctor = await req.prismaTenant.doctor.findFirst({
-          where: { isActive: true },
-        });
-        if (!doctor) {
-          doctor = await req.prismaTenant.doctor.create({
-            data: {
-              userId,
-              branchId,
-              departmentId: erDept.id,
-              licenseNumber: 'ER-DOC-' + crypto.randomInt(1000, 10000),
-              specialization: 'Emergency Medicine',
+        const doctor = await req.prismaTenant.doctor.findFirst({
+          where: {
+            isActive: true,
+            user: {
+              isActive: true,
+              roles: { some: { role: { name: 'Doctor' } } },
             },
-          });
-        }
+          },
+        });
 
         encounter = await req.prismaTenant.encounter.create({
           data: {
@@ -262,7 +258,7 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
             hospitalId,
             branchId,
             departmentId: erDept.id,
-            doctorId: doctor.id,
+            doctorId: doctor ? doctor.id : null,
             patientId: body.patientId,
             type: 'EMERGENCY',
             status: 'IN_PROGRESS',

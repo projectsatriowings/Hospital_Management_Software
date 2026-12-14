@@ -28,7 +28,8 @@ import {
   Trash2,
   MessageCircle,
 } from 'lucide-react';
-import { opdApi, authApi } from '@/lib/api';
+import { opdApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
 import OrderTestsPanel from '@/components/OrderTestsPanel';
@@ -109,39 +110,30 @@ export default function ConsultationWorkspacePage({
   const [savingPrescription, setSavingPrescription] = useState(false);
   const [closingEncounter, setClosingEncounter] = useState(false);
 
+  const { can } = usePermissions();
+  const canConsult = can('opd.consultation.create');
+  const canPrescribe = can('opd.prescriptions.create');
+  const canUpdateEncounter = can('opd.consultation.update');
+  const canCreateFollowUp = canConsult;
+
   // Follow-up state
   const [followUps, setFollowUps] = useState<any[]>([]);
   const [loadingFollowUps, setLoadingFollowUps] = useState(false);
   const [savingFollowUp, setSavingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [followUpSuccess, setFollowUpSuccess] = useState<string | null>(null);
-  const [canCreateFollowUp, setCanCreateFollowUp] = useState(true);
   const [followUpForm, setFollowUpForm] = useState({
     followUpDate: '',
     reason: '',
     instructions: '',
   });
 
-  const loadEncounter = useCallback(async () => {
+  const loadEncounter = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const res = await opdApi.getEncounter(encounterId);
       setEncounter(res.data);
-
-      authApi
-        .getMe()
-        .then((meRes: any) => {
-          const perms: string[] = meRes?.data?.permissions || [];
-          const roles: string[] = meRes?.data?.roles || [];
-          const allowed =
-            roles.includes('System Administrator') ||
-            roles.includes('Super Admin') ||
-            perms.includes('*') ||
-            perms.includes('opd.consultation.create');
-          setCanCreateFollowUp(allowed);
-        })
-        .catch(() => {});
 
       if (res.data?.patientId) {
         setLoadingFollowUps(true);
@@ -152,7 +144,7 @@ export default function ConsultationWorkspacePage({
           .finally(() => setLoadingFollowUps(false));
       }
 
-      if (res.data?.vitals?.[0]) {
+      if (res.data?.vitals?.[0] && !dirtyVitals) {
         const v = res.data.vitals[0];
         setVitals({
           temperature: v.temperature,
@@ -172,7 +164,7 @@ export default function ConsultationWorkspacePage({
       const latestPlan = (res.data?.notes || []).find(
         (n: any) => n.noteType === 'ASSESSMENT_PLAN'
       );
-      if (ch || latestExam || latestPlan) {
+      if ((ch || latestExam || latestPlan) && !dirtySoap) {
         setSoap({
           chiefComplaint: ch?.chiefComplaint || '',
           historyOfPresent: ch?.historyOfPresent || '',
@@ -186,9 +178,9 @@ export default function ConsultationWorkspacePage({
     } catch (err: any) {
       setError(err.message || 'Failed to load consultation encounter');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }, [encounterId]);
+  }, [encounterId, dirtyVitals, dirtySoap]);
 
   useEffect(() => {
     loadEncounter();
@@ -222,14 +214,21 @@ export default function ConsultationWorkspacePage({
     encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
 
   const handleSaveVitals = async () => {
-    if (savingVitals || isClosed) return;
+    if (savingVitals || isClosed || !canConsult) return;
     setFeedback(null);
+    if (vitals.temperature !== undefined && vitals.temperature > 45) {
+      setFeedback({
+        type: 'error',
+        message: 'Temperature looks above 45 °C — please enter temperature in °C (e.g. 37.0 to 40.5).',
+      });
+      return;
+    }
     try {
       setSavingVitals(true);
       await opdApi.recordVitals(encounterId, vitals);
       setDirtyVitals(false);
       setFeedback({ type: 'success', message: 'Vitals saved successfully.' });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to save vitals: ${err.message}` });
     } finally {
@@ -238,9 +237,15 @@ export default function ConsultationWorkspacePage({
   };
 
   const handleSaveSoap = async () => {
-    if (savingSoap || isClosed) return;
+    if (savingSoap || isClosed || !canConsult) return;
     setFeedback(null);
-    if (!soap.chiefComplaint.trim() && !soap.examinationFindings.trim() && !soap.assessmentPlan.trim()) {
+    if (
+      !soap.chiefComplaint.trim() &&
+      !soap.historyOfPresent.trim() &&
+      !soap.pastMedical.trim() &&
+      !soap.examinationFindings.trim() &&
+      !soap.assessmentPlan.trim()
+    ) {
       setFeedback({ type: 'error', message: 'Enter at least one SOAP clinical note before saving.' });
       return;
     }
@@ -249,7 +254,7 @@ export default function ConsultationWorkspacePage({
       await opdApi.recordSoap(encounterId, soap);
       setDirtySoap(false);
       setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to save SOAP notes: ${err.message}` });
     } finally {
@@ -258,7 +263,7 @@ export default function ConsultationWorkspacePage({
   };
 
   const handleAddDiagnosis = async () => {
-    if (savingDiagnosis || isClosed) return;
+    if (savingDiagnosis || isClosed || !canConsult) return;
     setFeedback(null);
     if (!diagnosis.description.trim()) {
       setFeedback({ type: 'error', message: 'Diagnosis description is required.' });
@@ -274,7 +279,7 @@ export default function ConsultationWorkspacePage({
       setDiagnosis({ diagnosisCode: '', description: '', type: 'PRIMARY' });
       setDirtyDiagnosis(false);
       setFeedback({ type: 'success', message: 'Diagnosis documented.' });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to add diagnosis: ${err.message}` });
     } finally {
@@ -371,7 +376,7 @@ export default function ConsultationWorkspacePage({
       setDuplicateWarning(null);
       setPrescriptionItems([]);
       setFeedback({ type: 'success', message: 'Prescription signed and sent to pharmacy queue.' });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       if (err?.code === 'DRUG_ALLERGY_CONFLICT') {
         setAllergyConflictWarning(err.message);
@@ -406,7 +411,7 @@ export default function ConsultationWorkspacePage({
       setAmendmentReason('');
       setAmendmentContent('');
       setFeedback({ type: 'success', message: 'Clinical amendment recorded with audit trail.' });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Amendment failed: ${err.message}` });
     } finally {
@@ -425,7 +430,7 @@ export default function ConsultationWorkspacePage({
         type: 'success',
         message: 'Encounter completed and locked. Consultation charges captured.',
       });
-      await loadEncounter();
+      await loadEncounter(true);
     } catch (err: any) {
       setIsCloseDialogOpen(false);
       setFeedback({ type: 'error', message: `Failed to close encounter: ${err.message}` });
@@ -500,17 +505,28 @@ export default function ConsultationWorkspacePage({
           >
             Consultation {encounter.status}
           </Badge>
-          <Button
-            variant="primary"
-            onClick={() => setIsCloseDialogOpen(true)}
-            isLoading={closingEncounter}
-            disabled={isClosed || closingEncounter}
-          >
-            <CheckCircle2 className="w-4 h-4 mr-1.5" />
-            {isClosed ? `Encounter ${encounter.status}` : 'Complete & Close Encounter'}
-          </Button>
+          {canUpdateEncounter && (
+            <Button
+              variant="primary"
+              onClick={() => setIsCloseDialogOpen(true)}
+              isLoading={closingEncounter}
+              disabled={isClosed || closingEncounter}
+            >
+              <CheckCircle2 className="w-4 h-4 mr-1.5" />
+              {isClosed ? `Encounter ${encounter.status}` : 'Complete & Close Encounter'}
+            </Button>
+          )}
         </div>
       </div>
+
+      {!canConsult && (
+        <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-info-border bg-info-bg/50 text-xs text-info-text">
+          <Stethoscope className="w-4 h-4 shrink-0" />
+          <span>
+            Supervisory read-only view — recording vitals, SOAP notes, diagnoses, prescriptions, and closing consultations require a <strong>Doctor</strong> role.
+          </span>
+        </div>
+      )}
 
       {isClosed && (
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-border bg-surface-subtle text-xs text-text-muted">
@@ -573,15 +589,17 @@ export default function ConsultationWorkspacePage({
                   <Badge variant="stable">Saved</Badge>
                 ) : null}
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleSaveVitals}
-                isLoading={savingVitals}
-                disabled={isClosed || savingVitals}
-              >
-                Save Vitals
-              </Button>
+              {canConsult && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSaveVitals}
+                  isLoading={savingVitals}
+                  disabled={isClosed || savingVitals}
+                >
+                  Save Vitals
+                </Button>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -615,17 +633,27 @@ export default function ConsultationWorkspacePage({
                   setVitals({ ...vitals, pulse: e.target.value ? Number(e.target.value) : undefined });
                 }}
               />
-              <Input
-                label="Temperature (°F)"
-                type="number"
-                step="0.1"
-                disabled={isClosed}
-                value={vitals.temperature ?? ''}
-                onChange={(e) => {
-                  setDirtyVitals(true);
-                  setVitals({ ...vitals, temperature: e.target.value ? Number(e.target.value) : undefined });
-                }}
-              />
+              <div>
+                <Input
+                  label="Temperature (°C)"
+                  type="number"
+                  step="0.1"
+                  placeholder="37.0"
+                  disabled={isClosed || !canConsult}
+                  value={vitals.temperature ?? ''}
+                  onChange={(e) => {
+                    setDirtyVitals(true);
+                    setVitals({ ...vitals, temperature: e.target.value ? Number(e.target.value) : undefined });
+                  }}
+                />
+                {vitals.temperature !== undefined && (
+                  <p className="text-[11px] text-text-muted mt-1 tabular-nums">
+                    {vitals.temperature > 45
+                      ? 'Warning: value > 45 — use °C (e.g. 38.5 °C)'
+                      : `≈ ${((vitals.temperature * 9) / 5 + 32).toFixed(1)} °F`}
+                  </p>
+                )}
+              </div>
               <Input
                 label="SpO2 (%)"
                 type="number"
@@ -686,15 +714,17 @@ export default function ConsultationWorkspacePage({
                   <Badge variant="stable">Saved</Badge>
                 ) : null}
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleSaveSoap}
-                isLoading={savingSoap}
-                disabled={isClosed || savingSoap}
-              >
-                Save Notes
-              </Button>
+              {canConsult && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSaveSoap}
+                  isLoading={savingSoap}
+                  disabled={isClosed || savingSoap}
+                >
+                  Save Notes
+                </Button>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -805,16 +835,18 @@ export default function ConsultationWorkspacePage({
                   setDiagnosis({ ...diagnosis, description: e.target.value });
                 }}
               />
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={handleAddDiagnosis}
-                isLoading={savingDiagnosis}
-                disabled={isClosed || savingDiagnosis}
-              >
-                + Add Diagnosis
-              </Button>
+              {canConsult && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  onClick={handleAddDiagnosis}
+                  isLoading={savingDiagnosis}
+                  disabled={isClosed || savingDiagnosis}
+                >
+                  + Add Diagnosis
+                </Button>
+              )}
             </div>
           </div>
 
@@ -825,30 +857,32 @@ export default function ConsultationWorkspacePage({
                 <Pill className="w-4 h-4 text-info" />
                 E-Prescription &amp; Pharmacy Hook
               </h3>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isClosed}
-                onClick={() =>
-                  setPrescriptionItems((prev) => [
-                    ...prev,
-                    {
-                      medicationName: '',
-                      strength: '',
-                      dosage: '',
-                      route: '',
-                      frequency: '',
-                      duration: '',
-                      timing: '',
-                      instructions: '',
-                    },
-                  ])
-                }
-              >
-                <Plus className="w-3.5 h-3.5 mr-1" />
-                Add Medicine
-              </Button>
+              {canPrescribe && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isClosed}
+                  onClick={() =>
+                    setPrescriptionItems((prev) => [
+                      ...prev,
+                      {
+                        medicationName: '',
+                        strength: '',
+                        dosage: '',
+                        route: '',
+                        frequency: '',
+                        duration: '',
+                        timing: '',
+                        instructions: '',
+                      },
+                    ])
+                  }
+                >
+                  <Plus className="w-3.5 h-3.5 mr-1" />
+                  Add Medicine
+                </Button>
+              )}
             </div>
 
             {/* Allergy Conflict Alert Box */}
@@ -1081,24 +1115,30 @@ export default function ConsultationWorkspacePage({
                 })
               )}
 
-              <Button
-                variant="primary"
-                size="sm"
-                className="w-full"
-                onClick={handleSavePrescription}
-                isLoading={savingPrescription}
-                disabled={
-                  isClosed ||
-                  savingPrescription ||
-                  prescriptionItems.length === 0 ||
-                  hasIncompleteRx ||
-                  ((Boolean(allergyConflictWarning) || Boolean(duplicateWarning)) &&
-                    (overrideAllergyAlerts || overrideDuplicateAlerts) &&
-                    overrideRationale.trim().length < 5)
-                }
-              >
-                Sign &amp; Transmit E-Prescription
-              </Button>
+              {canPrescribe ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="w-full"
+                  onClick={handleSavePrescription}
+                  isLoading={savingPrescription}
+                  disabled={
+                    isClosed ||
+                    savingPrescription ||
+                    prescriptionItems.length === 0 ||
+                    hasIncompleteRx ||
+                    ((Boolean(allergyConflictWarning) || Boolean(duplicateWarning)) &&
+                      (overrideAllergyAlerts || overrideDuplicateAlerts) &&
+                      overrideRationale.trim().length < 5)
+                  }
+                >
+                  Sign &amp; Transmit E-Prescription
+                </Button>
+              ) : (
+                <p className="text-xs text-text-muted">
+                  Signing e-prescriptions requires the Doctor role.
+                </p>
+              )}
 
               {whatsAppLink(
                 encounter.patient?.mobile,

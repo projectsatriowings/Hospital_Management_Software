@@ -525,7 +525,7 @@ export default function RadiologyWorklist() {
       {/* Drafting Report Modal */}
       {reportingStudy && (
         <div className="fixed inset-0 bg-surface/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-2xl w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <div>
                 <h3 className="font-semibold text-lg text-text">Radiology Diagnostic Report</h3>

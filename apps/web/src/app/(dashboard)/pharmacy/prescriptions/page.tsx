@@ -24,8 +24,11 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 
 export default function PrescriptionQueuePage() {
+  const { can, ready: permsReady } = usePermissions();
+  const canDispense = can('pharmacy.dispense');
   const [queue, setQueue] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,9 +38,10 @@ export default function PrescriptionQueuePage() {
   const [isDispenseOpen, setIsDispenseOpen] = useState(false);
   const [selectedRx, setSelectedRx] = useState<any | null>(null);
   const [locations, setLocations] = useState<any[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string }>>({});
+  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
@@ -52,13 +56,15 @@ export default function PrescriptionQueuePage() {
     try {
       setLoading(true);
       setError(null);
-      const [queueRes, locsRes] = await Promise.all([
+      const [queueRes, locsRes, itemsRes] = await Promise.all([
         pharmacyApi.getQueue(),
         inventoryApi.listLocations().catch(() => ({ data: [] })),
+        inventoryApi.listItems().catch(() => ({ data: [] })),
       ]);
       setQueue(queueRes.data || []);
       const locList = locsRes.data || [];
       setLocations(locList);
+      setProducts(itemsRes.data || []);
       if (locList.length > 0 && !selectedLocationId) {
         setSelectedLocationId(locList[0].id);
       }
@@ -82,6 +88,7 @@ export default function PrescriptionQueuePage() {
         initial[item.id] = {
           quantity: item.quantity || 1,
           batchId: item.recommendedBatch?.id || (item.fefoBatches?.[0]?.id || ''),
+          productId: item.productId || '',
         };
       });
       setDispenseFormItems(initial);
@@ -101,11 +108,12 @@ export default function PrescriptionQueuePage() {
       for (const item of selectedRx.items) {
         const formItem = dispenseFormItems[item.id];
         const qty = parseInt(String(formItem.quantity), 10);
+        const resolvedProductId = formItem.productId || item.productId;
         
         if (qty > 0) {
            const medLabel = item.medicationName || item.drugName || 'Medication';
-           if (!item.productId) {
-              throw new Error(`Product mapping missing for "${medLabel}". Please configure this medication in inventory.`);
+           if (!resolvedProductId) {
+              throw new Error(`Select an inventory product for "${medLabel}" before dispensing.`);
            }
            const batch = item.fefoBatches?.find((b: any) => b.id === formItem.batchId);
            if (batch && qty > batch.availableQty) {
@@ -113,7 +121,7 @@ export default function PrescriptionQueuePage() {
            }
            
            itemsToDispense.push({
-             productId: item.productId,
+             productId: resolvedProductId,
              batchId: formItem.batchId || undefined,
              quantity: qty,
              instructions: item.instructions,
@@ -254,10 +262,14 @@ export default function PrescriptionQueuePage() {
                   </td>
 
                   <td className="px-5 py-3 text-right">
-                    <Button variant="primary" size="sm" onClick={() => handleOpenDispense(rx)}>
-                      <Pill className="w-3.5 h-3.5 mr-1" />
-                      Dispense
-                    </Button>
+                    {canDispense ? (
+                      <Button variant="primary" size="sm" onClick={() => handleOpenDispense(rx)}>
+                        <Pill className="w-3.5 h-3.5 mr-1" />
+                        Dispense
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-text-muted">Pharmacist role required</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -288,8 +300,20 @@ export default function PrescriptionQueuePage() {
               label="Dispensing Pharmacy Location"
               value={selectedLocationId}
               onChange={(e) => setSelectedLocationId(e.target.value)}
-              options={locations.map((loc) => ({ value: loc.id, label: loc.name }))}
+              options={
+                locations.length > 0
+                  ? locations.map((loc) => ({ value: loc.id, label: loc.name }))
+                  : [{ value: '', label: 'No storage location configured' }]
+              }
             />
+            {locations.length === 0 && (
+              <div className="p-2.5 text-xs bg-warning-bg text-warning-text border border-warning-border rounded-lg flex items-center justify-between">
+                <span>No pharmacy storage locations exist yet.</span>
+                <Link href="/inventory" className="font-semibold underline ml-2">
+                  Configure in Inventory &rarr;
+                </Link>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-text uppercase mb-2">
@@ -297,7 +321,8 @@ export default function PrescriptionQueuePage() {
               </label>
               <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-2">
                 {selectedRx.items?.map((item: any) => {
-                  const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '' };
+                  const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '', productId: '' };
+                  const activeProductId = formItem.productId || item.productId || '';
                   const hasStock = item.fefoBatches && item.fefoBatches.length > 0;
                   
                   return (
@@ -305,8 +330,8 @@ export default function PrescriptionQueuePage() {
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 mb-3">
                         <div>
                           <span className="font-bold text-text">{item.medicationName || item.drugName}</span>
-                          {!item.productId && (
-                            <Badge variant="critical" className="ml-2">Product Not Linked</Badge>
+                          {!activeProductId && (
+                            <Badge variant="warning" className="ml-2">Needs Product Link</Badge>
                           )}
                           <div className="text-xs text-text-muted mt-1">
                             {item.dosage} &bull; {item.frequency} &bull; {item.duration}
@@ -325,12 +350,34 @@ export default function PrescriptionQueuePage() {
                               ...prev,
                               [item.id]: { ...prev[item.id], quantity: e.target.value }
                             }))}
-                            disabled={!item.productId}
+                            disabled={!activeProductId}
                           />
                         </div>
                       </div>
 
-                      {hasStock && item.productId ? (
+                      {!item.productId && (
+                        <div className="mb-2">
+                          <Select
+                            label="Link Inventory Product"
+                            value={activeProductId}
+                            onChange={(e) =>
+                              setDispenseFormItems((prev) => ({
+                                ...prev,
+                                [item.id]: { ...prev[item.id], productId: e.target.value },
+                              }))
+                            }
+                            options={[
+                              { value: '', label: '-- Select Inventory Product --' },
+                              ...products.map((p: any) => ({
+                                value: p.id,
+                                label: `${p.name} (${p.code}) — Stock: ${p.totalStock}`,
+                              })),
+                            ]}
+                          />
+                        </div>
+                      )}
+
+                      {hasStock && activeProductId ? (
                         <div className="bg-surface-subtle p-2 rounded border border-border">
                           <Select
                             label="Select Batch (Default is FEFO)"
@@ -349,9 +396,18 @@ export default function PrescriptionQueuePage() {
                           />
                         </div>
                       ) : (
-                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center">
-                          <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
-                          {!item.productId ? 'Map product in inventory first.' : `Out of stock. Current store check: ${item.availableStock}`}
+                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center justify-between gap-2">
+                          <span className="flex items-center">
+                            <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
+                            {!activeProductId
+                              ? 'Select an inventory product above or add this medicine in Inventory.'
+                              : item.productId
+                              ? `Out of stock in FEFO batches (Current stock: ${item.availableStock}).`
+                              : 'Selected product will auto-pick FEFO batch on dispense.'}
+                          </span>
+                          <Link href="/inventory" className="font-semibold underline shrink-0">
+                            Inventory &rarr;
+                          </Link>
                         </div>
                       )}
                     </div>

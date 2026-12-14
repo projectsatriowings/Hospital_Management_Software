@@ -53,9 +53,9 @@ export default function TelemedicinePage() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (background = false) => {
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
@@ -64,15 +64,15 @@ export default function TelemedicinePage() {
       setSessions(sRes.data || []);
       setAppointments(aRes.data || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load telemedicine sessions');
+      if (!background) setError(err.message || 'Failed to load telemedicine sessions');
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(() => document.visibilityState === 'visible' && loadData(), 20000);
+    loadData(false);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadData(true), 20000);
     return () => clearInterval(interval);
   }, [loadData]);
 
@@ -131,7 +131,7 @@ export default function TelemedicinePage() {
   }
 
   if (error) {
-    return <ErrorState title="Could not load telemedicine" message={error} onRetry={loadData} />;
+    return <ErrorState title="Could not load telemedicine" message={error} onRetry={() => loadData(false)} />;
   }
 
   return (
@@ -157,7 +157,7 @@ export default function TelemedicinePage() {
             <span className="text-stable font-medium">Prescribe &amp; end</span>
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={loadData}>
+        <Button variant="outline" size="sm" onClick={() => loadData(false)}>
           <RotateCcw className="w-3.5 h-3.5 mr-1" />
           Refresh
         </Button>

@@ -26,8 +26,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 
 export default function PharmacyDashboard() {
+  const { can, ready: permsReady } = usePermissions();
+  const canDispense = can('pharmacy.dispense');
+  const canPos = can('pharmacy.pos');
   const [dispensings, setDispensings] = useState<any[]>([]);
   const [queueCount, setQueueCount] = useState<number>(0);
   const [inventoryAlerts, setInventoryAlerts] = useState<{ lowStock: any[]; expiringBatches: any[] }>({
@@ -202,10 +206,12 @@ export default function PharmacyDashboard() {
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button variant="secondary" onClick={() => { setPosSuccess(null); setIsPosOpen(true); }}>
-            <ShoppingCart className="w-4 h-4 mr-1.5" />
-            Walk-in POS Sale
-          </Button>
+          {canPos && (
+            <Button variant="secondary" onClick={() => { setPosSuccess(null); setIsPosOpen(true); }}>
+              <ShoppingCart className="w-4 h-4 mr-1.5" />
+              Walk-in POS Sale
+            </Button>
+          )}
           <Link href="/pharmacy/prescriptions">
             <Button variant="primary">
               <FileText className="w-4 h-4 mr-1.5" />
@@ -214,6 +220,17 @@ export default function PharmacyDashboard() {
           </Link>
         </div>
       </div>
+
+      {permsReady && !canDispense && !canPos && (
+        <div className="p-3 bg-info-bg/50 border border-info-border rounded-xl text-xs text-info-text flex items-center justify-between gap-2">
+          <span>
+            Supervisory read-only view: Dispensing prescriptions and OTC POS sales require a <strong>Pharmacist</strong> role.
+          </span>
+          <Link href="/users" className="font-semibold underline shrink-0">
+            Manage Roles &rarr;
+          </Link>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -295,7 +312,7 @@ export default function PharmacyDashboard() {
                 </div>
 
                 <div className="text-right flex items-center gap-3">
-                  {disp.status === 'COMPLETED' && disp.items?.length > 0 && (
+                  {canDispense && disp.status === 'COMPLETED' && disp.items?.length > 0 && (
                     <Button size="sm" variant="secondary" onClick={() => setReturnTarget(disp)}>
                       Return
                     </Button>

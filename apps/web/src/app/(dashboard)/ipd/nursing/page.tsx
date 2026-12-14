@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
-import { Select, Button, Dialog, Textarea, Input } from '@enterprise-hms/ui';
+import { Select, Button, Dialog, Textarea, Input, Skeleton } from '@enterprise-hms/ui';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
@@ -157,22 +157,22 @@ export default function NursingStationPage() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active Inpatients</p>
-          <p className="text-2xl font-bold text-text mt-2">{filtered.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2 tabular-nums">{filtered.length}</p>}
           <p className="text-xs text-text-muted mt-1">Currently in selected ward(s)</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Meds Due / Overdue</p>
-          <p className="text-2xl font-bold text-critical mt-2">{totalMedsDue}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalMedsDue}</p>}
           <p className="text-xs text-text-muted mt-1">From MAR schedule</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-          <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Pending Orders</p>
-          <p className="text-2xl font-bold text-warning mt-2">{totalPendingOrders}</p>
-          <p className="text-xs text-text-muted mt-1">Lab, Rad, Dietary</p>
+          <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Pending Ward Orders</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-warning mt-2 tabular-nums">{totalPendingOrders}</p>}
+          <p className="text-xs text-text-muted mt-1">IPD Lab, Rad &amp; Dietary</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Critical Alerts</p>
-          <p className="text-2xl font-bold text-critical mt-2">{totalAlerts}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalAlerts}</p>}
           <p className="text-xs text-text-muted mt-1">Active patient flags</p>
         </div>
       </div>

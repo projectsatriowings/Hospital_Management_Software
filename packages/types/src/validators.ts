@@ -5,7 +5,7 @@ import { z } from 'zod';
 // ==========================================
 
 export const PERSON_NAME_REGEX = /^[A-Za-z .'-]{2,80}$/;
-export const ORG_NAME_REGEX = /^[A-Za-z .'-]{2,80}$/;
+export const ORG_NAME_REGEX = /^[A-Za-z0-9 .,'&()/-]{2,120}$/;
 export const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const PIN_CODE_REGEX = /^\d{6}$/;
@@ -99,9 +99,8 @@ export function validatePersonName(value: string, label = 'Name'): string | null
 export function validateOrgName(value: string, label = 'Organization name'): string | null {
   const v = sanitizeText(value);
   if (!v) return `${label} is required`;
-  if (/\d/.test(v)) return `${label} cannot contain numbers`;
   if (!ORG_NAME_REGEX.test(v)) {
-    return `${label} must be 2-80 letters (spaces, dots, apostrophes, hyphens only)`;
+    return `${label} must be 2-120 characters (letters, numbers, spaces, ., -, &, /, parentheses)`;
   }
   return null;
 }
@@ -282,9 +281,8 @@ export const orgNameSchema = (label = 'Organization name') =>
     .string({ required_error: `${label} is required` })
     .transform((v) => sanitizeText(v))
     .refine((v) => v.length > 0, { message: `${label} is required` })
-    .refine((v) => !/\d/.test(v), { message: `${label} cannot contain numbers` })
     .refine((v) => ORG_NAME_REGEX.test(v), {
-      message: `${label} must be 2-80 letters (spaces, dots, apostrophes, hyphens only)`,
+      message: `${label} must be 2-120 characters (letters, numbers, spaces, ., -, &, /, parentheses)`,
     });
 
 export const indianMobileSchema = (label = 'Phone number') =>

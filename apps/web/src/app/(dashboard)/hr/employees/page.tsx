@@ -19,7 +19,7 @@ import {
   FileCheck,
   ShieldAlert,
 } from 'lucide-react';
-import { hrApi } from '@/lib/api';
+import { hrApi, departmentsApi } from '@/lib/api';
 import { validatePersonName, validateEmail } from '@/lib/validation';
 import { Select } from '@enterprise-hms/ui';
 
@@ -27,9 +27,13 @@ export default function HumanResourcesDashboard() {
   const [activeTab, setActiveTab] = useState<'employees' | 'credentials' | 'attendance' | 'leave' | 'payroll'>('employees');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isSubmittingModal, setIsSubmittingModal] = useState(false);
 
   // Data states
   const [employees, setEmployees] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [credentials, setCredentials] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<any[]>([]);
@@ -53,7 +57,7 @@ export default function HumanResourcesDashboard() {
     lastName: '',
     email: '',
     employeeCode: '',
-    department: 'Cardiology',
+    departmentId: '',
     designation: 'Staff Physician',
     dateOfJoining: new Date().toISOString().split('T')[0],
   });
@@ -93,12 +97,13 @@ export default function HumanResourcesDashboard() {
       setLoading(true);
       setError(null);
 
-      const [empRes, credRes, attRes, leaveRes, payPerRes] = await Promise.all([
+      const [empRes, credRes, attRes, leaveRes, payPerRes, deptRes] = await Promise.all([
         hrApi.getEmployees(),
         hrApi.getCredentials(),
         hrApi.getAttendance(),
         hrApi.getLeaveRequests(),
         hrApi.getPayrollPeriods(),
+        departmentsApi.getDepartments().catch(() => ({ data: [] })),
       ]);
 
       setEmployees(empRes.data || []);
@@ -106,6 +111,7 @@ export default function HumanResourcesDashboard() {
       setAttendance(attRes.data || []);
       setLeaveRequests(leaveRes.data || []);
       setPayrollPeriods(payPerRes.data || []);
+      setDepartments(deptRes.data || []);
 
       if (payPerRes.data && payPerRes.data.length > 0) {
         const slipRes = await hrApi.getPayslips({ periodId: payPerRes.data[0].id });
@@ -126,17 +132,26 @@ export default function HumanResourcesDashboard() {
   // Handle Add Employee
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
+    setNotice(null);
     const err =
       validatePersonName(employeeForm.firstName, 'First name') ||
       validatePersonName(employeeForm.lastName, 'Last name') ||
       (employeeForm.email ? validateEmail(employeeForm.email, false, 'Email') : null);
     if (err) {
-      alert(err);
+      setModalError(err);
       return;
     }
     try {
-      await hrApi.createEmployee({
-        ...employeeForm,
+      setIsSubmittingModal(true);
+      const res = await hrApi.createEmployee({
+        firstName: employeeForm.firstName.trim(),
+        lastName: employeeForm.lastName.trim(),
+        email: employeeForm.email.trim(),
+        employeeCode: employeeForm.employeeCode.trim() || undefined,
+        departmentId: employeeForm.departmentId || undefined,
+        designation: employeeForm.designation.trim(),
         joiningDate: employeeForm.dateOfJoining,
       });
       setIsAddEmployeeOpen(false);
@@ -145,24 +160,34 @@ export default function HumanResourcesDashboard() {
         lastName: '',
         email: '',
         employeeCode: '',
-        department: 'Cardiology',
+        departmentId: '',
         designation: 'Staff Physician',
         dateOfJoining: new Date().toISOString().split('T')[0],
       });
-      loadData();
+      await loadData();
+      setNotice({
+        type: 'success',
+        text: res?.message || 'Employee profile created and added to directory.',
+      });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error creating employee profile');
+      const msg = err?.message || err?.response?.data?.error?.message || 'Error creating employee profile';
+      setModalError(msg);
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Add Credential
   const handleAddCredential = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!credentialForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       await hrApi.addCredential(credentialForm.employeeId, {
         credentialType: credentialForm.credentialType,
         registrationNumber: credentialForm.credentialNumber,
@@ -171,20 +196,26 @@ export default function HumanResourcesDashboard() {
         expiryDate: credentialForm.validTo,
       });
       setIsAddCredentialOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Credential recorded successfully.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error recording credential');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error recording credential');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Log Attendance
   const handleLogAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!attendanceForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       const checkInDateTime = `${attendanceForm.date}T${attendanceForm.checkInTime}:00Z`;
       const checkOutDateTime = attendanceForm.checkOutTime ? `${attendanceForm.date}T${attendanceForm.checkOutTime}:00Z` : undefined;
       await hrApi.logAttendance({
@@ -195,47 +226,64 @@ export default function HumanResourcesDashboard() {
         status: attendanceForm.status,
       });
       setIsLogAttendanceOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Attendance log saved.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error logging biometric attendance');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error logging biometric attendance');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Submit Leave
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!leaveForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       await hrApi.submitLeave(leaveForm);
       setIsRequestLeaveOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Leave request submitted.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error submitting leave request');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error submitting leave request');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Review Leave
   const handleReviewLeave = async (id: string, status: 'APPROVED' | 'REJECTED') => {
     try {
+      setNotice(null);
       await hrApi.reviewLeave(id, { status, reviewNotes: `Reviewed and ${status.toLowerCase()} by HR Desk` });
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: `Leave request ${status.toLowerCase()}.` });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error updating leave status');
+      setNotice({ type: 'error', text: err?.message || err?.response?.data?.error?.message || 'Error updating leave status' });
     }
   };
 
   // Handle Run Payroll
   const handleRunPayroll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     try {
+      setIsSubmittingModal(true);
       await hrApi.runPayroll(payrollForm);
       setIsRunPayrollOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: `Payroll processed for ${payrollForm.month}/${payrollForm.year}.` });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error processing payroll cycle');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error processing payroll cycle');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
@@ -280,7 +328,10 @@ export default function HumanResourcesDashboard() {
             Refresh
           </button>
           <button
-            onClick={() => setIsAddEmployeeOpen(true)}
+            onClick={() => {
+              setModalError(null);
+              setIsAddEmployeeOpen(true);
+            }}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-brand rounded-lg hover:bg-brand-hover shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -288,6 +339,22 @@ export default function HumanResourcesDashboard() {
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div
+          role="status"
+          className={`p-3 rounded-xl border text-sm flex items-center justify-between gap-3 ${
+            notice.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-xs font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -893,9 +960,14 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 1: ADD EMPLOYEE */}
       {isAddEmployeeOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Register Staff Member</h2>
             <form onSubmit={handleCreateEmployee} className="space-y-3">
+              {modalError && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">First Name</label>
@@ -933,17 +1005,24 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Department</label>
-                  <input
-                    type="text"
-                    value={employeeForm.department}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, department: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
-                  />
+                  <select
+                    value={employeeForm.departmentId}
+                    onChange={(e) => setEmployeeForm({ ...employeeForm, departmentId: e.target.value })}
+                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand bg-surface text-text"
+                  >
+                    <option value="">General / Unassigned</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">Designation</label>
                   <input
                     type="text"
+                    required
                     value={employeeForm.designation}
                     onChange={(e) => setEmployeeForm({ ...employeeForm, designation: e.target.value })}
                     className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
@@ -954,6 +1033,7 @@ export default function HumanResourcesDashboard() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSubmittingModal}
                   onClick={() => setIsAddEmployeeOpen(false)}
                   className="px-4 py-2 text-sm text-text-muted hover:bg-surface-subtle rounded-lg"
                 >
@@ -961,9 +1041,10 @@ export default function HumanResourcesDashboard() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow"
+                  disabled={isSubmittingModal}
+                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow disabled:opacity-50"
                 >
-                  Save Profile
+                  {isSubmittingModal ? 'Saving...' : 'Save Profile'}
                 </button>
               </div>
             </form>
@@ -974,7 +1055,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 2: ADD CREDENTIAL */}
       {isAddCredentialOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Record Professional Credential</h2>
             <form onSubmit={handleAddCredential} className="space-y-3">
               <div>
@@ -1078,7 +1159,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 3: LOG ATTENDANCE */}
       {isLogAttendanceOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Biometric Clock-in Manual Entry</h2>
             <form onSubmit={handleLogAttendance} className="space-y-3">
               <div>
@@ -1168,7 +1249,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 4: REQUEST LEAVE */}
       {isRequestLeaveOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Submit Leave Application</h2>
             <form onSubmit={handleSubmitLeave} className="space-y-3">
               <div>

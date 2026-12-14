@@ -670,7 +670,7 @@ export default function PlatformHospitalsPage() {
       {/* EDIT BRANCH MODAL */}
       {editBranchModal && detailCustomer && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">Edit Branch — {editBranchModal.name}</h2>
               <Button variant="ghost" size="sm" onClick={() => setEditBranchModal(null)}>
@@ -778,7 +778,7 @@ export default function PlatformHospitalsPage() {
       {/* EDIT MODAL */}
       {editCustomer && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-lg bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">Edit {editCustomer.organizationName}</h2>
               <Button variant="ghost" size="sm" onClick={() => setEditCustomer(null)}>
@@ -866,7 +866,7 @@ export default function PlatformHospitalsPage() {
       {/* LICENSE MODAL */}
       {licenseModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">License: {licenseModal.organizationName}</h2>
               <Button variant="ghost" size="sm" onClick={() => setLicenseModal(null)}>
@@ -920,7 +920,7 @@ export default function PlatformHospitalsPage() {
       {/* SUSPEND / DEACTIVATE CONFIRMATION MODAL */}
       {lifecycleModal && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-text">
                 {lifecycleModal.action === 'suspend' ? 'Suspend Organization' : 'Deactivate Organization'}:{' '}

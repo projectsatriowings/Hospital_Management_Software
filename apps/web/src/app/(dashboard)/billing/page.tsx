@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { CreditCard, FileText, ArrowUpRight, IndianRupee, Clock, CheckCircle2, AlertCircle, Plus } from 'lucide-react';
 import { billingApi, patientsApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
-import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BillingDashboard() {
   const { can } = useUserPermissions();
@@ -31,7 +31,7 @@ export default function BillingDashboard() {
     setError(null);
     try {
       const [billsRes, paymentsRes, patientsRes] = await Promise.all([
-        billingApi.getBills({ limit: 10 }),
+        billingApi.getBills({ limit: 50 }),
         billingApi.getPayments(),
         patientsApi.list({ limit: 50 }),
       ]);
@@ -117,7 +117,11 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Total Collections</span>
             <IndianRupee className="w-4 h-4 text-stable" />
           </div>
-          <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalRevenue.toFixed(2)}</p>
+          {loading && payments.length === 0 ? (
+            <Skeleton className="h-9 w-32 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalRevenue.toFixed(2)}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/30">
@@ -125,7 +129,11 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Outstanding Receivables</span>
             <Clock className="w-4 h-4 text-warning" />
           </div>
-          <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{totalOutstanding.toFixed(2)}</p>
+          {loading && bills.length === 0 ? (
+            <Skeleton className="h-9 w-32 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{totalOutstanding.toFixed(2)}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
@@ -133,7 +141,11 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Recent Invoices</span>
             <FileText className="w-4 h-4 text-text-muted" />
           </div>
-          <p className="text-3xl font-bold text-text mt-2 tabular-nums">{bills.length}</p>
+          {loading && bills.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{bills.length}</p>
+          )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
@@ -141,7 +153,11 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Draft / Unfinalized</span>
             <AlertCircle className="w-4 h-4 text-info" />
           </div>
-          <p className="text-3xl font-bold text-text mt-2 tabular-nums">{draftBills}</p>
+          {loading && bills.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{draftBills}</p>
+          )}
         </div>
       </div>
 

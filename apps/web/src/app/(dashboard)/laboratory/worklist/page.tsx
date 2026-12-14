@@ -17,8 +17,10 @@ export default function LaboratoryWorklist() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [meta, setMeta] = useState<any>({ total: 0, totalPages: 1 });
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string; nextTab?: string } | null>(null);
   
   const tabs = [
+    { id: 'ALL', label: 'All Orders' },
     { id: 'TO_COLLECT', label: 'To Collect' },
     { id: 'IN_PROCESS', label: 'In Process' },
     { id: 'TO_VALIDATE', label: 'To Validate' },
@@ -47,7 +49,7 @@ export default function LaboratoryWorklist() {
     setLoading(true);
     try {
       const res = await laboratoryApi.getWorklist({
-        status: activeTab,
+        status: activeTab === 'ALL' ? undefined : activeTab,
         page,
         limit,
         search,
@@ -58,7 +60,7 @@ export default function LaboratoryWorklist() {
         setMeta(res.meta || { total: 0, totalPages: 1 });
       }
     } catch (err: any) {
-      console.error(err);
+      setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
     } finally {
       setLoading(false);
     }
@@ -84,18 +86,27 @@ export default function LaboratoryWorklist() {
 
   const handleCollect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem) return;
+    if (!selectedItem || isCollecting) return;
 
     setIsCollecting(true);
+    setFeedback(null);
     try {
-      await laboratoryApi.collectSample({
+      const res = await laboratoryApi.collectSample({
         orderItemId: selectedItem.id,
         specimenTypeName: specimenType,
       });
+      const barcode = res?.data?.barcode || res?.data?.sampleNumber || res?.data?.sampleId;
       setIsCollectOpen(false);
-      loadWorklist();
+      await loadWorklist();
+      setFeedback({
+        type: 'success',
+        text: barcode
+          ? `Sample collected & accessioned! Assigned Barcode: ${barcode} (moved to In Process).`
+          : 'Sample collected successfully (moved to In Process).',
+        nextTab: activeTab === 'TO_COLLECT' ? 'IN_PROCESS' : undefined,
+      });
     } catch (err: any) {
-      alert(err.message || 'Sample collection failed');
+      setFeedback({ type: 'error', text: err?.message || 'Sample collection failed' });
     } finally {
       setIsCollecting(false);
     }
@@ -113,9 +124,10 @@ export default function LaboratoryWorklist() {
 
   const handleEnterResult = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem?.sample) return;
+    if (!selectedItem?.sample || isSubmittingResult) return;
 
     setIsSubmittingResult(true);
+    setFeedback(null);
     try {
       await laboratoryApi.enterResults(selectedItem.sample.id, [
         {
@@ -127,20 +139,31 @@ export default function LaboratoryWorklist() {
         },
       ]);
       setIsResultOpen(false);
-      loadWorklist();
+      await loadWorklist();
+      setFeedback({
+        type: 'success',
+        text: `Result saved for ${selectedItem.testName} (${selectedItem.sample.sampleId}). Ready for validation.`,
+        nextTab: activeTab === 'IN_PROCESS' ? 'TO_VALIDATE' : undefined,
+      });
     } catch (err: any) {
-      alert(err.message || 'Result entry failed');
+      setFeedback({ type: 'error', text: err?.message || 'Result entry failed' });
     } finally {
       setIsSubmittingResult(false);
     }
   };
 
   const handleValidate = async (sampleId: string) => {
+    setFeedback(null);
     try {
       await laboratoryApi.validateSample(sampleId);
-      loadWorklist();
+      await loadWorklist();
+      setFeedback({
+        type: 'success',
+        text: 'Laboratory report validated & authorized.',
+        nextTab: activeTab === 'TO_VALIDATE' ? 'COMPLETED' : undefined,
+      });
     } catch (err: any) {
-      alert(err.message || 'Validation failed');
+      setFeedback({ type: 'error', text: err?.message || 'Validation failed' });
     }
   };
 
@@ -159,6 +182,40 @@ export default function LaboratoryWorklist() {
           Refresh
         </Button>
       </div>
+
+      {feedback && (
+        <div
+          role="status"
+          className={`p-3 rounded-xl border text-sm flex items-center justify-between gap-3 ${
+            feedback.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <div className="flex items-center gap-3 shrink-0">
+            {feedback.nextTab && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab(feedback.nextTab!);
+                  setPage(1);
+                }}
+                className="text-xs font-semibold underline cursor-pointer"
+              >
+                View Tab &rarr;
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs font-semibold underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex space-x-1 border-b border-border">
         {tabs.map((tab) => (

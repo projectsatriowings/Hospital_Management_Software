@@ -1147,7 +1147,7 @@ export default function PatientPortalPage() {
                           {vitals && (
                             <div className="text-text-muted font-mono bg-surface-subtle rounded-md px-2.5 py-1.5">
                               Vitals: BP {vitals.bpSystolic || '-'}/{vitals.bpDiastolic || '-'} · Pulse{' '}
-                              {vitals.pulse || '-'} · Temp {vitals.temperature || '-'} · SpO2 {vitals.spo2 || '-'}%
+                              {vitals.pulse || '-'} · Temp {vitals.temperature ? `${vitals.temperature} °C` : '-'} · SpO2 {vitals.spo2 || '-'}%
                             </div>
                           )}
                         </div>

@@ -19,7 +19,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
-import { analyticsApi, authApi, branchesApi, departmentsApi } from '@/lib/api';
+import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
 import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
@@ -143,6 +143,8 @@ function HospitalOverviewDashboard({
 
   // Live DB-backed payload
   const [data, setData] = useState<any>(null);
+  const [readiness, setReadiness] = useState<{ items: any[]; completed: number; total: number; allReady: boolean } | null>(null);
+  const [seedingMasters, setSeedingMasters] = useState(false);
   const requestSeqRef = useRef(0);
   // Profile, modules and branch list are loaded once; the timer only refreshes live numbers.
   const metaLoadedRef = useRef(false);
@@ -170,7 +172,7 @@ function HospitalOverviewDashboard({
         const { from, to } = bounds;
         const needMeta = isManual || !metaLoadedRef.current;
         const effectiveBranchParam = !isAdminProp && branchId === 'all' ? undefined : branchId || undefined;
-        const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
+        const [dashRes, capRes, meRes, branchesRes, deptsRes, readyRes] = await Promise.all([
           analyticsApi.getDashboard({ from, to, branchId: effectiveBranchParam, departmentId }),
           needMeta ? authApi.getCapabilities().catch(() => null) : Promise.resolve(null),
           needMeta ? authApi.getMe().catch(() => null) : Promise.resolve(null),
@@ -178,6 +180,7 @@ function HospitalOverviewDashboard({
           departmentsApi
             .getDepartments({ branchId: effectiveBranchParam && effectiveBranchParam !== 'all' ? effectiveBranchParam : undefined })
             .catch(() => ({ data: [] })),
+          isAdminProp && needMeta ? settingsApi.getSetupReadiness().catch(() => null) : Promise.resolve(null),
         ]);
 
         if (seq !== requestSeqRef.current) return;
@@ -216,6 +219,9 @@ function HospitalOverviewDashboard({
             localStorage.setItem('hms_enabled_modules', JSON.stringify(dashRes.data.enabledModules));
           }
           setLastUpdated(dashRes.data.lastUpdated || new Date().toISOString());
+        }
+        if (readyRes?.data) {
+          setReadiness(readyRes.data);
         }
       } catch (err: any) {
         setError(err?.message || 'Failed to load hospital dashboard metrics');
@@ -400,6 +406,56 @@ function HospitalOverviewDashboard({
       )}
 
       <QuickActions />
+
+      {isAdminUser && readiness && !readiness.allReady && (
+        <div className="bg-surface border border-warning-border rounded-xl p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-text">
+                Hospital Setup Checklist ({readiness.completed}/{readiness.total} ready)
+              </h2>
+              <p className="text-xs text-text-muted">
+                Complete these setup items so Pharmacy, IPD Bed Board, Laboratory, Billing, and Appointments work smoothly.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={seedingMasters}
+              onClick={async () => {
+                try {
+                  setSeedingMasters(true);
+                  await settingsApi.seedStarterMasters();
+                  const fresh = await settingsApi.getSetupReadiness();
+                  if (fresh?.data) setReadiness(fresh.data);
+                } catch {
+                  // non-fatal
+                } finally {
+                  setSeedingMasters(false);
+                }
+              }}
+            >
+              {seedingMasters ? 'Initializing...' : 'Initialize Starter Masters'}
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {readiness.items.map((item) => (
+              <Link
+                key={item.key}
+                href={item.href}
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                  item.ready
+                    ? 'bg-stable-bg/40 border-stable-border text-stable-text'
+                    : 'bg-warning-bg/40 border-warning-border text-warning-text hover:bg-warning-bg/70'
+                }`}
+              >
+                <span className="font-medium truncate">{item.label}</span>
+                <span className="font-semibold shrink-0">{item.ready ? 'Ready' : item.actionLabel}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* A. Hospital Overview (Administrators only) */}
       {isAdminUser && (

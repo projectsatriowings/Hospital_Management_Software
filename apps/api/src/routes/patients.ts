@@ -367,14 +367,22 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
     };
 
     if (q) {
-      where.OR = [
-        { mrn: { contains: q, mode: 'insensitive' } },
-        { firstName: { contains: q, mode: 'insensitive' } },
-        { lastName: { contains: q, mode: 'insensitive' } },
-        { mobile: { contains: q } },
-        { email: { contains: q, mode: 'insensitive' } },
-        { abhaNumber: { contains: q } },
-      ];
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const tokenMatches = (term: string) => ({
+        OR: [
+          { mrn: { contains: term, mode: 'insensitive' as const } },
+          { firstName: { contains: term, mode: 'insensitive' as const } },
+          { lastName: { contains: term, mode: 'insensitive' as const } },
+          { mobile: { contains: term } },
+          { email: { contains: term, mode: 'insensitive' as const } },
+          { abhaNumber: { contains: term } },
+        ],
+      });
+      if (tokens.length > 1) {
+        where.AND = tokens.map(tokenMatches);
+      } else {
+        where.OR = tokenMatches(q).OR;
+      }
     }
 
     if (gender) {

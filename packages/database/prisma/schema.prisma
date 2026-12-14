@@ -426,13 +426,13 @@ model Patient {
   firstName     String
   middleName    String?
   lastName      String
-  dateOfBirth   DateTime
+  dateOfBirth   DateTime?
   gender        String
   bloodGroup    String?
   maritalStatus String?
   allergyStatus AllergyStatus @default(NOT_ASSESSED)
 
-  mobile         String
+  mobile         String?
   alternatePhone String?
   email          String?
   address        String?
@@ -619,7 +619,7 @@ model Encounter {
   hospitalId    String
   branchId      String
   departmentId  String
-  doctorId      String
+  doctorId      String?
   patientId     String
   appointmentId String? @unique
 
@@ -632,7 +632,7 @@ model Encounter {
   updatedAt DateTime @updatedAt
 
   patient     Patient      @relation(fields: [patientId], references: [id])
-  doctor      Doctor       @relation(fields: [doctorId], references: [id])
+  doctor      Doctor?      @relation(fields: [doctorId], references: [id])
   department  Department   @relation(fields: [departmentId], references: [id])
   branch      Branch       @relation(fields: [branchId], references: [id])
   appointment Appointment? @relation(fields: [appointmentId], references: [id])
@@ -815,7 +815,7 @@ model InvestigationOrder {
   tenantId     String
   patientId    String
   encounterId  String
-  doctorId     String
+  doctorId     String?
   departmentId String
   priority     String   @default("ROUTINE") // ROUTINE, URGENT, STAT
   status       String   @default("ORDERED") // ORDERED, SAMPLE_COLLECTED, RESULT_AVAILABLE
@@ -825,7 +825,7 @@ model InvestigationOrder {
 
   patient   Patient                  @relation(fields: [patientId], references: [id])
   encounter Encounter                @relation(fields: [encounterId], references: [id])
-  doctor    Doctor                   @relation(fields: [doctorId], references: [id])
+  doctor    Doctor?                  @relation(fields: [doctorId], references: [id])
   items     InvestigationOrderItem[]
 
   @@map("investigation_orders")

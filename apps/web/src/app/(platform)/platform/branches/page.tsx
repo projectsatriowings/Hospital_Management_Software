@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Building2, GitBranch, Plus, RefreshCw, X } from 'lucide-react';
+import { Building2, GitBranch, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 import {
@@ -23,6 +23,7 @@ const DEFAULT_BRANCH_DEPARTMENTS = [
 export default function PlatformBranchesPage() {
   const [branches, setBranches] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
+  const [customerSearch, setCustomerSearch] = useState('');
   const [filterTenantId, setFilterTenantId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +77,7 @@ export default function PlatformBranchesPage() {
       setError(null);
       const [brRes, custRes] = await Promise.all([
         platformAdminApi.getBranches(filterTenantId || undefined),
-        platformAdminApi.getCustomers({ limit: 100 }),
+        platformAdminApi.getCustomers({ search: customerSearch.trim() || undefined, limit: 100 }),
       ]);
       setBranches(brRes.data || []);
       const custs = custRes.data || [];
@@ -89,10 +90,11 @@ export default function PlatformBranchesPage() {
     } finally {
       setLoading(false);
     }
-  }, [filterTenantId, targetTenantId]);
+  }, [filterTenantId, customerSearch, targetTenantId]);
 
   useEffect(() => {
-    load();
+    const t = setTimeout(load, 200);
+    return () => clearTimeout(t);
   }, [load]);
 
   // Auto-fetch City and State when 6-digit PIN code is entered
@@ -232,14 +234,21 @@ export default function PlatformBranchesPage() {
 
       {error && <ErrorState title="Branches Error" message={error} onRetry={load} />}
 
-      <div className="w-full sm:w-80">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
+        <Input
+          label="Search Customer Organization"
+          leftAdornment={<Search className="w-4 h-4" />}
+          placeholder="Name, code, or city..."
+          value={customerSearch}
+          onChange={(e) => setCustomerSearch(e.target.value)}
+        />
         <Select
           label="Filter by Customer"
           value={filterTenantId}
           onChange={(e) => setFilterTenantId(e.target.value)}
           options={[
             { value: '', label: 'All Customer Organizations' },
-            ...customers.map((c) => ({ value: c.tenantId, label: c.organizationName })),
+            ...customers.map((c) => ({ value: c.tenantId, label: `${c.organizationName} (${c.tenantCode})` })),
           ]}
         />
       </div>

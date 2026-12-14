@@ -131,16 +131,52 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
     const itemsWithBatches = await Promise.all(
       rx.items.map(async (item: any) => {
         const medName = String(item.medicationName || item.drugName || '').trim();
-        const product = medName
-          ? await req.prismaTenant.product.findFirst({
-              where: {
-                tenantId,
-                isActive: true,
-                OR: [
-                  { name: { contains: medName, mode: 'insensitive' } },
-                  { code: medName },
-                ],
+        const baseMedName = medName
+          .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2)));
+        let product = null;
+
+        for (const term of searchTerms) {
+          product = await req.prismaTenant.product.findFirst({
+            where: {
+              tenantId,
+              isActive: true,
+              OR: [
+                { name: { contains: term, mode: 'insensitive' } },
+                { code: { equals: term, mode: 'insensitive' } },
+                { generic: { name: { contains: term, mode: 'insensitive' } } },
+              ],
+            },
+            include: {
+              batches: {
+                where: {
+                  availableQty: { gt: 0 },
+                  expiryDate: { gt: now },
+                  status: 'ACTIVE',
+                },
+                orderBy: { expiryDate: 'asc' }, // FEFO
               },
+            },
+          });
+          if (product) break;
+        }
+
+        // Reverse match: e.g. prescribed "Paracetamol 500mg", inventory item named "Paracetamol"
+        if (!product && baseMedName.length >= 3) {
+          const candidates = await req.prismaTenant.product.findMany({
+            where: { tenantId, isActive: true },
+            select: { id: true, name: true },
+            take: 250,
+          });
+          const lowerMed = medName.toLowerCase();
+          const matched = candidates.find(
+            (c: any) => c.name && c.name.trim().length >= 3 && lowerMed.includes(c.name.trim().toLowerCase())
+          );
+          if (matched) {
+            product = await req.prismaTenant.product.findFirst({
+              where: { id: matched.id, tenantId },
               include: {
                 batches: {
                   where: {
@@ -148,17 +184,19 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
                     expiryDate: { gt: now },
                     status: 'ACTIVE',
                   },
-                  orderBy: { expiryDate: 'asc' }, // FEFO
+                  orderBy: { expiryDate: 'asc' },
                 },
               },
-            })
-          : null;
+            });
+          }
+        }
 
         return {
           ...item,
           drugName: medName,
           medicationName: medName,
           productId: product?.id || null,
+          productName: product?.name || null,
           availableStock: product?.batches.reduce((sum: number, b: any) => sum + b.availableQty, 0) || 0,
           fefoBatches: product?.batches || [],
           recommendedBatch: product?.batches[0] || null,

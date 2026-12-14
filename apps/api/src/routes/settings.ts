@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { getHospitalProfile } from '../utils/hospitalProfile';
+import { seedHospitalStarterMasters } from '../utils/starterMasters';
+import { entitlementService } from '../services/entitlementService';
+import { prisma } from '@enterprise-hms/database';
 import {
   validatePercentage,
   validateMoney,
@@ -125,6 +128,149 @@ function toValuesMap(rows: any[]) {
 router.get('/hospital-profile', async (req, res, next) => {
   try {
     res.json({ success: true, data: await getHospitalProfile(req) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/settings/setup-readiness - Guided clinical readiness status for Hospital Admin
+router.get('/setup-readiness', requireAnyPermission(['settings.update', 'settings.read', 'dashboard.view']), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const enabledList = await entitlementService.getTenantModules(tenantId);
+    const enabled = new Set(enabledList);
+    const db = req.prismaTenant;
+
+    const [storageLocations, wards, beds, labServices, radServices, tariffs, doctors, schedules, clinicalStaff] =
+      await Promise.all([
+        db.inventoryLocation.count({ where: { isActive: true } }),
+        db.ward.count({ where: { status: 'ACTIVE' } }),
+        db.bed.count(),
+        db.diagnosticService.count({ where: { status: 'ACTIVE', category: { type: 'LABORATORY' } } }),
+        db.diagnosticService.count({ where: { status: 'ACTIVE', category: { type: 'RADIOLOGY' } } }),
+        db.tariff.count({ where: { isActive: true } }),
+        db.doctor.count({ where: { isActive: true } }),
+        db.doctorSchedule.count({ where: { isActive: true } }),
+        db.user.count({
+          where: {
+            isActive: true,
+            roles: { some: { role: { name: { in: ['Doctor', 'Nurse', 'Receptionist', 'Pharmacist', 'Billing Clerk'] } } } },
+          },
+        }),
+      ]);
+
+    const items = [
+      ...(enabled.has('inventory') || enabled.has('pharmacy')
+        ? [{
+            key: 'storage_locations',
+            label: 'Storage Locations (Pharmacy / Main Store)',
+            ready: storageLocations > 0,
+            count: storageLocations,
+            href: '/inventory',
+            actionLabel: storageLocations > 0 ? 'Manage Stores' : 'Add Storage Location',
+          }]
+        : []),
+      ...(enabled.has('ipd') || enabled.has('icu')
+        ? [{
+            key: 'wards_beds',
+            label: 'Wards & Beds',
+            ready: wards > 0 && beds > 0,
+            count: beds,
+            href: '/ipd/bed-board',
+            actionLabel: beds > 0 ? `${wards} ward(s), ${beds} bed(s)` : 'Add Ward & Beds',
+          }]
+        : []),
+      ...(enabled.has('laboratory')
+        ? [{
+            key: 'lab_catalog',
+            label: 'Laboratory Test Catalog',
+            ready: labServices > 0,
+            count: labServices,
+            href: '/laboratory/catalog',
+            actionLabel: labServices > 0 ? `${labServices} active test(s)` : 'Configure Tests',
+          }]
+        : []),
+      ...(enabled.has('radiology')
+        ? [{
+            key: 'rad_catalog',
+            label: 'Radiology Scan Catalog',
+            ready: radServices > 0,
+            count: radServices,
+            href: '/radiology',
+            actionLabel: radServices > 0 ? `${radServices} scan type(s)` : 'View Radiology',
+          }]
+        : []),
+      ...(enabled.has('billing')
+        ? [{
+            key: 'tariffs',
+            label: 'Billing Tariffs & Charge Master',
+            ready: tariffs > 0,
+            count: tariffs,
+            href: '/billing/invoices',
+            actionLabel: tariffs > 0 ? `${tariffs} tariff(s)` : 'Configure Billing',
+          }]
+        : []),
+      {
+        key: 'clinical_roles',
+        label: 'Clinical & Front-Desk Staff Roles',
+        ready: clinicalStaff > 0,
+        count: clinicalStaff,
+        href: '/users',
+        actionLabel: clinicalStaff > 0 ? `${clinicalStaff} staff assigned` : 'Create Role Users',
+      },
+      ...(enabled.has('scheduling') || enabled.has('opd')
+        ? [{
+            key: 'doctor_schedules',
+            label: 'Doctor Profiles & OPD Schedules',
+            ready: doctors > 0 && schedules > 0,
+            count: schedules,
+            href: '/appointments',
+            actionLabel: doctors > 0 && schedules > 0 ? `${doctors} doctor(s) scheduled` : 'Set Doctor Schedule',
+          }]
+        : []),
+    ];
+
+    const completed = items.filter((i) => i.ready).length;
+    res.json({
+      success: true,
+      data: {
+        items,
+        completed,
+        total: items.length,
+        allReady: completed === items.length,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/settings/seed-starter-masters - Safely initializes missing starter wards/stores/tariffs/catalogs
+router.post('/seed-starter-masters', requirePermission('settings.update'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId;
+    const branchId = req.branchId;
+    const hospital = hospitalId
+      ? await req.prismaTenant.hospital.findFirst({ where: { id: hospitalId } })
+      : await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+    if (!hospital) throw AppError.badRequest('Hospital record not found');
+    const branch = branchId
+      ? await req.prismaTenant.branch.findFirst({ where: { id: branchId } })
+      : await req.prismaTenant.branch.findFirst({ where: { hospitalId: hospital.id } });
+    if (!branch) throw AppError.badRequest('Branch record not found');
+
+    const enabledList = await entitlementService.getTenantModules(tenantId);
+    await prisma.$transaction(async (tx) => {
+      await seedHospitalStarterMasters(tx, {
+        tenantId,
+        hospitalId: hospital.id,
+        branchId: branch.id,
+        enabledModules: new Set(enabledList),
+      });
+    });
+
+    res.json({ success: true, message: 'Starter hospital masters initialized for missing items.' });
   } catch (error) {
     next(error);
   }

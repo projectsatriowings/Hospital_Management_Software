@@ -208,30 +208,21 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
     }
 
     const { order, studies, charge } = await req.prismaTenant.$transaction(async (tx: any) => {
-      let doctorId = body.doctorId;
+      let doctorId: string | null = body.doctorId || null;
       if (!doctorId) {
-        let doctor = await tx.doctor.findFirst({ where: { isActive: true } });
-        if (!doctor) {
-          let dept = await tx.department.findFirst({ where: { branchId } });
-          if (!dept) {
-            dept = await tx.department.create({
-              data: { branchId: branchId!, name: 'Radiology & Imaging', code: 'RAD-DEPT' },
-            });
-          }
-          doctor = await tx.doctor.create({
-            data: {
-              userId,
-              branchId: branchId!,
-              departmentId: dept.id,
-              specialization: 'Radiologist',
-              licenseNumber: `RAD-LIC-${Date.now().toString().slice(-6)}`,
+        const doctor = await tx.doctor.findFirst({
+          where: {
+            isActive: true,
+            user: {
+              isActive: true,
+              roles: { some: { role: { name: 'Doctor' } } },
             },
-          });
-        }
-        doctorId = doctor.id;
+          },
+        });
+        doctorId = doctor?.id || null;
       }
 
-      const docRecord = await tx.doctor.findFirst({ where: { id: doctorId } });
+      const docRecord = doctorId ? await tx.doctor.findFirst({ where: { id: doctorId } }) : null;
       let departmentId = docRecord?.departmentId;
       if (!departmentId) {
         const dept = await tx.department.findFirst({ where: { branchId } });
@@ -257,7 +248,7 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
               hospitalId: hospitalId!,
               branchId: branchId!,
               departmentId: departmentId!,
-              doctorId: doctorId!,
+              doctorId: doctorId || null,
               patientId: body.patientId,
               type: 'OPD',
               status: 'IN_PROGRESS',
@@ -273,7 +264,7 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
           tenantId,
           patientId: body.patientId,
           encounterId,
-          doctorId: doctorId!,
+          doctorId: doctorId || null,
           departmentId,
           priority: body.priority,
           status: 'ORDERED',

@@ -41,7 +41,7 @@ export function PatientBanner({ patient, className, actions, onConfirmNKDA }: Pa
                 MRN: {patient.mrn}
               </span>
               <span className="text-xs font-medium text-muted capitalize">
-                {patient.gender} • <span className="tabular-nums">{ageDisplay}</span>
+                {(patient.gender || 'UNKNOWN').toLowerCase()} &bull; <span className="tabular-nums">{ageDisplay}</span>
               </span>
               {patient.bloodGroup && (
                 <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-critical-bg text-critical-text tabular-nums">
@@ -65,12 +65,12 @@ export function PatientBanner({ patient, className, actions, onConfirmNKDA }: Pa
                   <span>Dr. {patient.primaryDoctor}</span>
                 </span>
               )}
-              {patient.mobile && (
-                <span className="flex items-center gap-1">
-                  <Phone className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
-                  <span className="tabular-nums">{patient.mobile}</span>
+              <span className="flex items-center gap-1">
+                <Phone className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {patient.mobile && patient.mobile !== '0000000000' ? patient.mobile : 'Phone unknown'}
                 </span>
-              )}
+              </span>
             </div>
           </div>
         </div>

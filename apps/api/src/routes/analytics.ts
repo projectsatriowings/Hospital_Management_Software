@@ -104,15 +104,25 @@ router.get('/my-day', async (req, res, next) => {
     const sections: Array<{ id: string; title: string; href: string; items: Array<{ label: string; value: number; href?: string; tone?: string }> }> = [];
     let upcoming: any[] = [];
 
+    const next7DaysEnd = new Date(dayStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const upcomingRange = { gte: dayStart, lt: next7DaysEnd };
+
     if (has('scheduling') && can('scheduling.appointments.read')) {
       const base = { ...mine, startTime: todayRange };
-      const [total, waiting, done, cancelled, next] = await Promise.all([
+      const [total, waiting, done, cancelled, upcoming7d, next] = await Promise.all([
         db.appointment.count({ where: { ...base, status: { notIn: ['CANCELLED'] } } }),
         db.appointment.count({ where: { ...base, status: { in: ['SCHEDULED', 'CONFIRMED', 'ARRIVED'] } } }),
         db.appointment.count({ where: { ...base, status: 'COMPLETED' } }),
         db.appointment.count({ where: { ...base, status: { in: ['CANCELLED', 'NO_SHOW'] } } }),
+        db.appointment.count({
+          where: {
+            ...mine,
+            startTime: { gte: dayEnd, lt: next7DaysEnd },
+            status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
+          },
+        }),
         db.appointment.findMany({
-          where: { ...base, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
+          where: { ...mine, startTime: upcomingRange, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
           orderBy: { startTime: 'asc' },
           take: 8,
           select: {
@@ -127,13 +137,34 @@ router.get('/my-day', async (req, res, next) => {
       upcoming = next;
       sections.push({
         id: 'appointments',
-        title: doctorId ? 'My appointments today' : "Today's appointments",
+        title: doctorId ? 'My appointments' : 'Appointments',
         href: '/appointments',
         items: [
-          { label: 'Booked', value: total },
-          { label: 'Yet to be seen', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
-          { label: 'Completed', value: done, tone: 'stable' },
+          { label: 'Booked today', value: total },
+          { label: 'Yet to be seen today', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
+          { label: 'Upcoming (next 7 days)', value: upcoming7d, tone: upcoming7d > 0 ? 'stable' : undefined },
+          { label: 'Completed today', value: done, tone: 'stable' },
           { label: 'Cancelled / no-show', value: cancelled },
+        ],
+      });
+    }
+
+    if (has('emergency') && can('emergency.board.view')) {
+      const [erWaiting, erTotal] = await Promise.all([
+        db.encounter.count({
+          where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] }, triageAssessment: { is: null } },
+        }),
+        db.encounter.count({
+          where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] } },
+        }),
+      ]);
+      sections.push({
+        id: 'emergency',
+        title: 'Emergency (ER)',
+        href: '/operations/emergency',
+        items: [
+          { label: 'Active in ER', value: erTotal, tone: erTotal > 0 ? 'warning' : undefined },
+          { label: 'Awaiting triage', value: erWaiting, tone: erWaiting > 0 ? 'critical' : undefined },
         ],
       });
     }

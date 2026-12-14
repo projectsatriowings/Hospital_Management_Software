@@ -734,7 +734,7 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <form
             onSubmit={handleResetPassword}
-            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-text">Reset Password</h2>
@@ -837,7 +837,7 @@ export default function UsersPage() {
           <form
             onSubmit={handleCreateUser}
             autoComplete="off"
-            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-text">Create Hospital User</h2>

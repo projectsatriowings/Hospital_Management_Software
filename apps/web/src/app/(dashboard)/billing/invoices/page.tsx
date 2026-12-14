@@ -25,6 +25,7 @@ export default function InvoicesList() {
   const [payMethod, setPayMethod] = useState<'CASH' | 'CARD' | 'UPI' | 'BANK_TRANSFER' | 'ONLINE'>('CASH');
   const [transRef, setTransRef] = useState('');
   const [isSubmittingPay, setIsSubmittingPay] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   // Advance Deposit Modal
   const [isAdvOpen, setIsAdvOpen] = useState(false);
@@ -52,6 +53,25 @@ export default function InvoicesList() {
   const [isAcctOpen, setIsAcctOpen] = useState(false);
   const [acctData, setAcctData] = useState<any | null>(null);
   const [acctLoading, setAcctLoading] = useState(false);
+
+  // Invoice Line Items & Tax/Discount Breakdown Modal
+  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [detailBill, setDetailBill] = useState<any | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  const handleOpenBillDetail = async (bill: any) => {
+    setDetailBill(bill);
+    setIsDetailOpen(true);
+    setDetailLoading(true);
+    try {
+      const res = await billingApi.getBill(bill.id);
+      if (res?.data) setDetailBill(res.data);
+    } catch {
+      // Keep summary bill row already loaded
+    } finally {
+      setDetailLoading(false);
+    }
+  };
 
   const handleOpenCreditNote = (bill: any) => {
     setSelectedBill(bill);
@@ -150,6 +170,7 @@ export default function InvoicesList() {
     setSelectedBill(bill);
     setPayAmount(String(bill.outstandingAmount || bill.grossTotal));
     setTransRef('');
+    setPayError(null);
     setIsPayOpen(true);
   };
 
@@ -223,11 +244,12 @@ export default function InvoicesList() {
 
   const handleProcessPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBill) return;
+    if (!selectedBill || isSubmittingPay) return;
+    setPayError(null);
 
     const moneyErr = validateMoney(payAmount, true, 'Payment amount');
     if (moneyErr || Number(payAmount) <= 0) {
-      alert(moneyErr || 'Payment amount must be greater than 0');
+      setPayError(moneyErr || 'Payment amount must be greater than 0');
       return;
     }
 
@@ -237,15 +259,32 @@ export default function InvoicesList() {
         await handleOnlinePayment();
         return;
       }
-      await billingApi.processPayment(selectedBill.id, {
+      const res = await billingApi.processPayment(selectedBill.id, {
         amount: parseFloat(payAmount),
         paymentMethod: payMethod,
         transactionRef: transRef || undefined,
       });
+      const updatedBill = res?.data?.bill;
+      const receiptNum = res?.data?.payment?.receiptNumber;
+      if (updatedBill) {
+        setBills((prev) =>
+          prev.map((b) =>
+            b.id === updatedBill.id
+              ? { ...b, ...updatedBill, outstandingAmount: updatedBill.balanceAmount ?? updatedBill.outstandingAmount ?? 0 }
+              : b
+          )
+        );
+      }
       setIsPayOpen(false);
-      loadBills();
+      setActionMsg({
+        type: 'success',
+        text: receiptNum
+          ? `Payment of ₹${parseFloat(payAmount).toFixed(2)} (${payMethod}) recorded. Receipt ${receiptNum}.`
+          : `Payment of ₹${parseFloat(payAmount).toFixed(2)} recorded.`,
+      });
+      await loadBills();
     } catch (err: any) {
-      alert(err.message || 'Payment failed');
+      setPayError(err?.message || 'Payment failed');
     } finally {
       setIsSubmittingPay(false);
     }
@@ -459,6 +498,9 @@ export default function InvoicesList() {
                         )}
                       </>
                     )}
+                    <Button size="sm" variant="outline" onClick={() => handleOpenBillDetail(b)}>
+                      Details
+                    </Button>
                     <Button size="sm" variant="ghost" onClick={() => handleOpenPatientAccount(b.patientId)}>
                       Account
                     </Button>
@@ -543,6 +585,11 @@ export default function InvoicesList() {
       {/* Collect Payment Modal */}
       <Dialog isOpen={isPayOpen} onClose={() => setIsPayOpen(false)} title={`Collect Payment for ${selectedBill?.billNumber}`}>
         <form onSubmit={handleProcessPayment} className="space-y-4">
+          {payError && (
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+              {payError}
+            </div>
+          )}
           <div className="p-3 bg-surface-subtle rounded-lg text-xs space-y-1">
             <div className="flex justify-between">
               <span className="text-text-muted">Patient:</span>
@@ -699,12 +746,36 @@ export default function InvoicesList() {
             <div className="font-semibold text-text">
               {acctData.patient?.firstName} {acctData.patient?.lastName} ({acctData.patient?.mrn})
             </div>
-            <div className="grid grid-cols-2 gap-3 bg-surface-subtle p-3 rounded-lg border border-border">
-              <div>Billed: <span className="font-bold">₹{(acctData.summary?.totalBilled || 0).toFixed(2)}</span></div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-subtle p-3 rounded-lg border border-border">
+              <div>Billed (Gross): <span className="font-bold">₹{(acctData.summary?.totalBilled || 0).toFixed(2)}</span></div>
+              <div>Discounts: <span className="font-bold text-stable">−₹{(acctData.summary?.totalDiscounts || 0).toFixed(2)}</span></div>
+              <div>Tax / GST: <span className="font-bold">₹{(acctData.summary?.totalTax || 0).toFixed(2)}</span></div>
               <div>Paid: <span className="font-bold text-stable">₹{(acctData.summary?.totalPaidOnBills || 0).toFixed(2)}</span></div>
               <div>Outstanding: <span className="font-bold text-critical">₹{(acctData.summary?.outstandingAmount || 0).toFixed(2)}</span></div>
               <div>Deposit Balance: <span className="font-bold">₹{(acctData.summary?.availableDepositBalance || 0).toFixed(2)}</span></div>
             </div>
+            {(acctData.bills || []).length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-text-muted uppercase">Invoice Breakdown</p>
+                <div className="max-h-40 overflow-y-auto border border-border rounded-lg divide-y divide-border">
+                  {(acctData.bills || []).map((ab: any) => (
+                    <div key={ab.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-mono font-semibold text-text">{ab.billNumber}</span>
+                        <span className="text-text-muted ml-2">({ab.status})</span>
+                      </div>
+                      <div className="text-right tabular-nums text-text-muted">
+                        Gross ₹{Number(ab.grossTotal || 0).toFixed(2)}
+                        {Number(ab.discountAmount || 0) > 0 && ` · Disc −₹${Number(ab.discountAmount).toFixed(2)}`}
+                        {Number(ab.taxAmount || 0) > 0 && ` · GST ₹${Number(ab.taxAmount).toFixed(2)}`}
+                        {' · '}
+                        <strong className="text-text">Net ₹{Number(ab.netPayable ?? ab.grossTotal ?? 0).toFixed(2)}</strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="max-h-56 overflow-y-auto border border-border rounded-lg divide-y divide-border">
               {(acctData.transactions || []).slice(0, 15).map((tx: any) => (
                 <div key={tx.id} className="px-3 py-2 flex justify-between items-center text-xs">
@@ -716,6 +787,107 @@ export default function InvoicesList() {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+
+      {/* Invoice Line Items & Tax/Discount Breakdown Modal */}
+      <Dialog
+        isOpen={isDetailOpen}
+        onClose={() => setIsDetailOpen(false)}
+        title={`Invoice Details — ${detailBill?.billNumber || ''}`}
+        maxWidth="2xl"
+      >
+        {detailLoading && !detailBill?.items ? (
+          <div className="py-8 text-center text-sm text-text-muted">Loading invoice line items...</div>
+        ) : detailBill ? (
+          <div className="space-y-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-surface-subtle p-3 rounded-lg border border-border text-xs">
+              <div>
+                <div className="font-semibold text-text">
+                  {detailBill.patient?.firstName} {detailBill.patient?.lastName} ({detailBill.patient?.mrn || 'N/A'})
+                </div>
+                <div className="text-text-muted">
+                  Type: {detailBill.billType || 'OPD'} · Created {detailBill.createdAt ? new Date(detailBill.createdAt).toLocaleString() : '-'}
+                </div>
+              </div>
+              <Badge variant={detailBill.status === 'PAID' ? 'stable' : detailBill.status === 'CANCELLED' ? 'critical' : 'warning'}>
+                {detailBill.status}
+              </Badge>
+            </div>
+
+            <div className="border border-border rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase font-semibold">
+                    <tr>
+                      <th className="px-3 py-2">Charge / Service</th>
+                      <th className="px-3 py-2 text-right">Qty</th>
+                      <th className="px-3 py-2 text-right">Unit Price</th>
+                      <th className="px-3 py-2 text-right">Tax / GST</th>
+                      <th className="px-3 py-2 text-right">Discount</th>
+                      <th className="px-3 py-2 text-right">Line Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {(detailBill.items || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-3 py-4 text-center text-text-muted">
+                          No line items recorded on this bill.
+                        </td>
+                      </tr>
+                    ) : (
+                      (detailBill.items || []).map((it: any) => (
+                        <tr key={it.id}>
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-text">{it.description}</div>
+                            {it.category && <div className="text-[11px] text-text-muted">{it.category}</div>}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{it.quantity ?? 1}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.unitPrice || 0).toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.taxAmount || 0).toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.discountAmount || 0).toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                            ₹{Number(it.netAmount ?? it.totalAmount ?? it.amount ?? 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="bg-surface-subtle border border-border rounded-lg p-3 space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-text-muted">Gross Subtotal</span>
+                <span className="font-mono font-medium">₹{Number(detailBill.grossTotal || 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-text-muted">
+                  Discount {detailBill.discountReason ? `(${detailBill.discountReason})` : ''}
+                </span>
+                <span className="font-mono text-stable">−₹{Number(detailBill.discountAmount || 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-text-muted">Tax / GST</span>
+                <span className="font-mono">₹{Number(detailBill.taxAmount || 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between pt-1.5 border-t border-border font-semibold text-sm">
+                <span>Net Payable</span>
+                <span className="font-mono">₹{Number(detailBill.netPayable ?? detailBill.grossTotal ?? 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-text-muted">Amount Paid</span>
+                <span className="font-mono text-stable">₹{Number(detailBill.paidAmount || 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between font-bold">
+                <span>Outstanding Balance</span>
+                <span className={`font-mono ${Number(detailBill.outstandingAmount || 0) > 0 ? 'text-critical' : 'text-stable'}`}>
+                  ₹{Number(detailBill.outstandingAmount || 0).toFixed(2)}
+                </span>
+              </div>
             </div>
           </div>
         ) : null}

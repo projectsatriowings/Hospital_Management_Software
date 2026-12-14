@@ -30,6 +30,7 @@ import { requirePlatformTenant, PLATFORM_TENANT_CODE } from '../utils/platformTe
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
+import { seedHospitalStarterMasters } from '../utils/starterMasters';
 
 const router = Router();
 const resolver = new ModuleResolver();
@@ -195,17 +196,44 @@ router.get('/overview', async (req, res, next) => {
       tenantWhere.status = statusFilter;
     }
 
-    const [tenants, branchesCount, totalUsers, activeUsers, licenseSettings, recentLogs] = await Promise.all([
+    const [
+      totalCustomers,
+      byOrgType,
+      byStatus,
+      recentTenants,
+      branchesCount,
+      totalUsers,
+      activeUsers,
+      entitlementGroups,
+      licenseSettings,
+      recentLogs,
+    ] = await Promise.all([
+      prisma.tenant.count({ where: tenantWhere }),
+      prisma.tenant.groupBy({
+        by: ['organizationType'],
+        where: tenantWhere,
+        _count: { _all: true },
+      }),
+      prisma.tenant.groupBy({
+        by: ['status', 'isActive'],
+        where: tenantWhere,
+        _count: { _all: true },
+      }),
       prisma.tenant.findMany({
         where: tenantWhere,
-        include: {
-          hospitals: {
-            select: { id: true, name: true, city: true, state: true, verificationStatus: true },
-          },
-          entitlements: { where: { enabled: true }, select: { moduleId: true } },
-          _count: { select: { users: true } },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          organizationType: true,
+          status: true,
+          isActive: true,
+          createdAt: true,
+          hospitals: { take: 1, select: { name: true, city: true } },
+          _count: { select: { entitlements: true } },
         },
         orderBy: { createdAt: 'desc' },
+        take: 5,
       }),
       prisma.branch.count({
         where: { hospital: { tenant: { code: { not: PLATFORM_TENANT_CODE } } } },
@@ -216,11 +244,17 @@ router.get('/overview', async (req, res, next) => {
       prisma.user.count({
         where: { isActive: true, tenant: { code: { not: PLATFORM_TENANT_CODE } } },
       }),
+      prisma.tenantEntitlement.groupBy({
+        by: ['moduleId'],
+        where: { enabled: true, tenant: tenantWhere },
+        _count: { _all: true },
+      }),
       prisma.systemSetting.findMany({
         where: {
           key: 'license_signed_json',
-          tenant: { code: { not: PLATFORM_TENANT_CODE } },
+          tenant: tenantWhere,
         },
+        select: { tenantId: true, value: true },
       }),
       prisma.auditLog.findMany({
         where: { tenantId: platformTenantId },
@@ -234,64 +268,64 @@ router.get('/overview', async (req, res, next) => {
     let totalHospitals = 0;
     let totalClinics = 0;
     let totalDiagnosticCentres = 0;
+    for (const row of byOrgType as any[]) {
+      const ot = row.organizationType || 'HOSPITAL';
+      if (ot === 'CLINIC') totalClinics += row._count._all;
+      else if (ot === 'DIAGNOSTIC_CENTRE') totalDiagnosticCentres += row._count._all;
+      else totalHospitals += row._count._all;
+    }
+
     let activeCustomers = 0;
     let suspendedCustomers = 0;
     let inactiveCustomers = 0;
-    let enabledModulesAcrossCustomers = 0;
+    for (const row of byStatus as any[]) {
+      const st = row.status || (row.isActive ? 'ACTIVE' : 'INACTIVE');
+      if (st === 'SUSPENDED') suspendedCustomers += row._count._all;
+      else if (st === 'INACTIVE' || !row.isActive) inactiveCustomers += row._count._all;
+      else activeCustomers += row._count._all;
+    }
+
     let licensesExpiringSoon = 0;
-    const moduleCounts = new Map<string, number>();
-
-    const recentlyOnboarded = tenants.slice(0, 5).map((t) => {
-      const lic = evaluateTenantLicense(licenseMap.get(t.id));
-      return {
-        tenantId: t.id,
-        name: t.name,
-        code: t.code,
-        organizationType: (t as any).organizationType || 'HOSPITAL',
-        status: (t as any).status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
-        hospitalName: t.hospitals[0]?.name || t.name,
-        city: t.hospitals[0]?.city || null,
-        enabledModulesCount: t.entitlements.length,
-        licenseStatus: lic.status,
-        createdAt: t.createdAt,
-      };
-    });
-
-    for (const t of tenants) {
-      const orgType = (t as any).organizationType || 'HOSPITAL';
-      if (orgType === 'CLINIC') totalClinics++;
-      else if (orgType === 'DIAGNOSTIC_CENTRE') totalDiagnosticCentres++;
-      else totalHospitals++;
-
-      const st = (t as any).status || (t.isActive ? 'ACTIVE' : 'INACTIVE');
-      if (st === 'SUSPENDED') suspendedCustomers++;
-      else if (st === 'INACTIVE' || !t.isActive) inactiveCustomers++;
-      else activeCustomers++;
-
-      enabledModulesAcrossCustomers += t.entitlements.length;
-      for (const e of t.entitlements) {
-        moduleCounts.set(e.moduleId, (moduleCounts.get(e.moduleId) || 0) + 1);
-      }
-
-      const lic = evaluateTenantLicense(licenseMap.get(t.id));
+    for (const s of licenseSettings) {
+      const lic = evaluateTenantLicense(s.value);
       if (lic.status === 'EXPIRING_SOON' || lic.status === 'GRACE_PERIOD') {
         licensesExpiringSoon++;
       }
     }
 
-    const moduleAdoption = Array.from(moduleCounts.entries())
-      .map(([moduleId, count]) => ({
-        moduleId,
-        name: MODULE_CATALOG[moduleId]?.name || moduleId,
-        enabledCount: count,
-      }))
+    let enabledModulesAcrossCustomers = 0;
+    const moduleAdoption = (entitlementGroups as any[])
+      .map((g) => {
+        enabledModulesAcrossCustomers += g._count._all;
+        return {
+          moduleId: g.moduleId,
+          name: MODULE_CATALOG[g.moduleId]?.name || g.moduleId,
+          enabledCount: g._count._all,
+        };
+      })
       .sort((a, b) => b.enabledCount - a.enabledCount);
+
+    const recentlyOnboarded = recentTenants.map((t: any) => {
+      const lic = evaluateTenantLicense(licenseMap.get(t.id));
+      return {
+        tenantId: t.id,
+        name: t.name,
+        code: t.code,
+        organizationType: t.organizationType || 'HOSPITAL',
+        status: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
+        hospitalName: t.hospitals?.[0]?.name || t.name,
+        city: t.hospitals?.[0]?.city || null,
+        enabledModulesCount: t._count?.entitlements || 0,
+        licenseStatus: lic.status,
+        createdAt: t.createdAt,
+      };
+    });
 
     res.json({
       success: true,
       data: {
         lastUpdated: new Date().toISOString(),
-        totalCustomers: tenants.length,
+        totalCustomers,
         totalHospitals,
         totalClinics,
         totalDiagnosticCentres,
@@ -423,38 +457,56 @@ router.get('/modules', async (_req, res) => {
 
 router.get('/customers', async (req, res, next) => {
   try {
-    const search = ((req.query.search as string) || '').trim().toLowerCase();
+    const search = ((req.query.search as string) || '').trim();
+    const searchLower = search.toLowerCase();
     const orgTypeFilter = (req.query.organizationType as string) || '';
     const statusFilter = (req.query.status as string) || '';
     const licenseFilter = (req.query.licenseStatus as string) || '';
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
+    const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
 
-    const tenants = await prisma.tenant.findMany({
-      where: { code: { not: PLATFORM_TENANT_CODE } },
-      include: {
-        hospitals: {
-          include: {
-            branches: { select: { id: true, name: true, code: true, isActive: true } },
-          },
-        },
-        entitlements: { where: { enabled: true }, select: { moduleId: true } },
-        roles: {
-          where: { name: 'Hospital Admin' },
-          include: {
-            users: {
-              include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+    const whereClause: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (orgTypeFilter) whereClause.organizationType = orgTypeFilter;
+    if (statusFilter) whereClause.status = statusFilter;
+    if (search) {
+      whereClause.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { code: { contains: search, mode: 'insensitive' } },
+        { contactEmail: { contains: search, mode: 'insensitive' } },
+        { hospitals: { some: { name: { contains: search, mode: 'insensitive' } } } },
+        { hospitals: { some: { city: { contains: search, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [totalCount, tenants] = await Promise.all([
+      licenseFilter ? Promise.resolve(0) : prisma.tenant.count({ where: whereClause }),
+      prisma.tenant.findMany({
+        where: whereClause,
+        include: {
+          hospitals: {
+            include: {
+              branches: { select: { id: true, name: true, code: true, isActive: true } },
             },
           },
+          entitlements: { where: { enabled: true }, select: { moduleId: true } },
+          roles: {
+            where: { name: 'Hospital Admin' },
+            include: {
+              users: {
+                include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+              },
+            },
+          },
+          systemSettings: {
+            where: { key: 'license_signed_json' },
+            select: { value: true },
+          },
+          _count: { select: { users: true } },
         },
-        systemSettings: {
-          where: { key: 'license_signed_json' },
-          select: { value: true },
-        },
-        _count: { select: { users: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+        ...(licenseFilter ? {} : { take: limit, skip: (page - 1) * limit }),
+      }),
+    ]);
 
     let mapped = tenants.map((t: any) => {
       const hospital = t.hospitals[0] || null;
@@ -495,33 +547,22 @@ router.get('/customers', async (req, res, next) => {
       };
     });
 
-    if (search) {
-      mapped = mapped.filter(
-        (c) =>
-          c.organizationName.toLowerCase().includes(search) ||
-          c.hospitalName.toLowerCase().includes(search) ||
-          c.tenantCode.toLowerCase().includes(search) ||
-          (c.contactEmail && c.contactEmail.toLowerCase().includes(search)) ||
-          (c.city && c.city.toLowerCase().includes(search))
-      );
-    }
-    if (orgTypeFilter) {
-      mapped = mapped.filter((c) => c.organizationType === orgTypeFilter);
-    }
-    if (statusFilter) {
-      mapped = mapped.filter((c) => c.status === statusFilter);
-    }
     if (licenseFilter) {
       mapped = mapped.filter((c) => c.license.status === licenseFilter);
+      const total = mapped.length;
+      const paged = mapped.slice((page - 1) * limit, page * limit);
+      return res.json({
+        success: true,
+        data: paged,
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      });
     }
-
-    const total = mapped.length;
-    const paged = mapped.slice((page - 1) * limit, page * limit);
+    void searchLower;
 
     res.json({
       success: true,
-      data: paged,
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      data: mapped,
+      meta: { page, limit, total: totalCount, totalPages: Math.ceil(totalCount / limit) },
     });
   } catch (err) {
     next(err);
@@ -947,6 +988,25 @@ router.post('/customers/onboard', async (req, res, next) => {
           { tenantId: tenant.id, key: 'license_public_key', value: keys.publicKey },
           { tenantId: tenant.id, key: 'license_private_key', value: keys.privateKey },
         ],
+      });
+
+      await seedHospitalStarterMasters(tx, {
+        tenantId: tenant.id,
+        hospitalId: hospital.id,
+        branchId: primaryBranch.id,
+        enabledModules: enabledSet,
+        maxBeds: input.maxBeds,
+      });
+
+      await tx.dataProcessingAgreement.create({
+        data: {
+          tenantId: tenant.id,
+          dpaVersion: '1.0',
+          status: 'DRAFT',
+          permittedPurposes:
+            'Hospital HMS hosting, clinical workflow processing, backups, and security monitoring strictly on Hospital Data Fiduciary instructions.',
+          subprocessorsApproved: true,
+        },
       });
 
       return { tenant, hospital, branches: createdBranches, adminUser };
@@ -1709,15 +1769,28 @@ router.get('/activity', async (req, res, next) => {
 
 router.get('/privacy/overview', async (_req, res, next) => {
   try {
-    const [consentCount, withdrawnCount, openRequestsCount, openIncidentsCount, activeDpaCount, subprocessorsCount] =
-      await Promise.all([
-        prisma.patientConsent.count({ where: { status: 'GRANTED' } }),
-        prisma.patientConsent.count({ where: { status: 'REVOKED' } }),
-        prisma.dataPrincipalRequest.count({ where: { status: { in: ['SUBMITTED', 'IN_REVIEW', 'ESCALATED'] } } }),
-        prisma.securityIncident.count({ where: { status: { notIn: ['REMEDIATED', 'CLOSED'] } } }),
-        prisma.dataProcessingAgreement.count({ where: { status: 'ACTIVE' } }),
-        prisma.subprocessor.count({ where: { isActive: true } }),
-      ]);
+    const now = new Date();
+    const [
+      consentCount,
+      withdrawnCount,
+      openRequestsCount,
+      openIncidentsCount,
+      overdueIncidentsCount,
+      activeDpaCount,
+      totalCustomersCount,
+      subprocessorsCount,
+    ] = await Promise.all([
+      prisma.patientConsent.count({ where: { status: 'GRANTED' } }),
+      prisma.patientConsent.count({ where: { status: 'REVOKED' } }),
+      prisma.dataPrincipalRequest.count({ where: { status: { in: ['SUBMITTED', 'IN_REVIEW', 'ESCALATED'] } } }),
+      prisma.securityIncident.count({ where: { status: { notIn: ['REMEDIATED', 'CLOSED'] } } }),
+      prisma.securityIncident.count({
+        where: { status: { notIn: ['REMEDIATED', 'CLOSED'] }, dpbNotificationDueAt: { lt: now } },
+      }),
+      prisma.dataProcessingAgreement.count({ where: { status: { in: ['ACTIVE', 'EXECUTED'] } } }),
+      prisma.tenant.count({ where: { code: { not: PLATFORM_TENANT_CODE } } }),
+      prisma.subprocessor.count({ where: { isActive: true } }),
+    ]);
 
     res.json({
       success: true,
@@ -1726,8 +1799,15 @@ router.get('/privacy/overview', async (_req, res, next) => {
         withdrawnCount,
         openRequestsCount,
         openIncidentsCount,
+        overdueIncidentsCount,
         activeDpaCount,
+        pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
+        deliveryChannels: {
+          webhookConfigured: Boolean(process.env.DPDP_INCIDENT_WEBHOOK_URL?.trim()),
+          emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
+          smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
+        },
       },
     });
   } catch (err) {
@@ -1825,6 +1905,43 @@ const UpdateIncidentSchema = z.object({
   investigationNotes: z.string().optional(),
   containmentActions: z.string().optional(),
   remediationNotes: z.string().optional(),
+});
+
+const BulkUpdateIncidentsSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  status: z.enum(['INVESTIGATING', 'CONTAINED', 'NOTIFIED', 'REMEDIATED', 'CLOSED']),
+  remediationNotes: z.string().optional(),
+});
+
+router.put('/privacy/incidents/bulk-status', async (req, res, next) => {
+  try {
+    const input = BulkUpdateIncidentsSchema.parse(req.body);
+    const result = await prisma.securityIncident.updateMany({
+      where: { id: { in: input.ids } },
+      data: {
+        status: input.status,
+        ...(input.remediationNotes !== undefined
+          ? { remediationNotes: sanitizeText(input.remediationNotes) }
+          : {}),
+      },
+    });
+
+    await recordPlatformAudit(
+      req.tenantId!,
+      req.user?.userId,
+      'DPDP_SECURITY_INCIDENT_BULK_UPDATED',
+      'SecurityIncident',
+      input.ids.join(',').slice(0, 120),
+      { count: result.count, status: input.status },
+      undefined,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    res.json({ success: true, data: { updatedCount: result.count, status: input.status } });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.put('/privacy/incidents/:id', async (req, res, next) => {

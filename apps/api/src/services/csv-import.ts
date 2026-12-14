@@ -67,6 +67,48 @@ export const StaffImportRowSchema = z.object({
 /**
  * Robust zero-dependency RFC 4180 CSV Parser
  */
+const CSV_HEADER_ALIASES: Record<string, string> = {
+  mrn: 'mrn',
+  firstname: 'firstName',
+  first_name: 'firstName',
+  lastname: 'lastName',
+  last_name: 'lastName',
+  gender: 'gender',
+  dateofbirth: 'dateOfBirth',
+  date_of_birth: 'dateOfBirth',
+  dob: 'dateOfBirth',
+  mobile: 'mobile',
+  phone: 'mobile',
+  email: 'email',
+  bloodgroup: 'bloodGroup',
+  blood_group: 'bloodGroup',
+  itemcode: 'itemCode',
+  item_code: 'itemCode',
+  name: 'name',
+  category: 'category',
+  unit: 'unit',
+  unitprice: 'unitPrice',
+  unit_price: 'unitPrice',
+  reorderlevel: 'reorderLevel',
+  reorder_level: 'reorderLevel',
+  code: 'code',
+  department: 'department',
+  standardrate: 'standardRate',
+  standard_rate: 'standardRate',
+  taxpercent: 'taxPercent',
+  tax_percent: 'taxPercent',
+  employeecode: 'employeeCode',
+  employee_code: 'employeeCode',
+  role: 'role',
+  designation: 'designation',
+};
+
+function canonicalCsvHeader(raw: string): string {
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  const compact = cleaned.toLowerCase().replace(/\s+/g, '_');
+  return CSV_HEADER_ALIASES[compact] || cleaned;
+}
+
 export function parseCsv(text: string): { headers: string[]; rows: Record<string, string>[] } {
   const lines: string[] = [];
   let current = '';
@@ -122,14 +164,18 @@ export function parseCsv(text: string): { headers: string[]; rows: Record<string
     return fields;
   };
 
-  const headers = parseLine(lines[0]).map((h) => h.replace(/^["']|["']$/g, '').trim());
+  const headers = parseLine(lines[0]).map(canonicalCsvHeader);
   const rows: Record<string, string>[] = [];
 
   for (let i = 1; i < lines.length; i++) {
     const values = parseLine(lines[i]).map((v) => v.replace(/^["']|["']$/g, '').trim());
     const rowObj: Record<string, string> = {};
     headers.forEach((hdr, idx) => {
-      rowObj[hdr] = values[idx] ?? '';
+      let val = values[idx] ?? '';
+      if ((hdr === 'gender' || hdr === 'bloodGroup') && val) {
+        val = val.toUpperCase();
+      }
+      rowObj[hdr] = val;
     });
     rows.push(rowObj);
   }

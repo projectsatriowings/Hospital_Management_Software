@@ -41,6 +41,14 @@ export default function InventoryDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'products' | 'batches' | 'ledger'>('products');
 
+  // New Storage Location Modal State
+  const [isLocationOpen, setIsLocationOpen] = useState(false);
+  const [isSubmittingLocation, setIsSubmittingLocation] = useState(false);
+  const [locationForm, setLocationForm] = useState({
+    name: '',
+    type: 'PHARMACY' as 'PHARMACY' | 'MAIN_STORE' | 'WARD_STORE',
+  });
+
   // New Product Modal State
   const [isProductOpen, setIsProductOpen] = useState(false);
   const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
@@ -199,6 +207,30 @@ export default function InventoryDashboard() {
     }
   };
 
+  const handleCreateLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!locationForm.name.trim()) return;
+    try {
+      setNotice(null);
+      setIsSubmittingLocation(true);
+      const res = await inventoryApi.createLocation({
+        name: locationForm.name.trim(),
+        type: locationForm.type,
+      });
+      setIsLocationOpen(false);
+      setLocationForm({ name: '', type: 'PHARMACY' });
+      if (res?.data?.id) {
+        setBatchForm((prev) => ({ ...prev, locationId: res.data.id }));
+      }
+      setNotice({ type: 'success', text: `Storage location "${res?.data?.name || locationForm.name}" created` });
+      await loadData();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to create storage location' });
+    } finally {
+      setIsSubmittingLocation(false);
+    }
+  };
+
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -269,6 +301,10 @@ export default function InventoryDashboard() {
           <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
             Refresh
+          </Button>
+          <Button variant="secondary" onClick={() => setIsLocationOpen(true)}>
+            <Plus className="w-4 h-4 mr-1.5" />
+            Add Storage Location
           </Button>
           <Button variant="secondary" onClick={() => setIsProductOpen(true)}>
             <Plus className="w-4 h-4 mr-1.5" />
@@ -562,6 +598,35 @@ export default function InventoryDashboard() {
         </div>
       )}
 
+      {/* New Storage Location Modal */}
+      <Dialog isOpen={isLocationOpen} onClose={() => setIsLocationOpen(false)} title="Create Storage Location">
+        <form onSubmit={handleCreateLocation} className="space-y-4">
+          <Input
+            label="Location Name *"
+            placeholder="e.g. Main Pharmacy Store"
+            value={locationForm.name}
+            onChange={(e) => setLocationForm({ ...locationForm, name: e.target.value })}
+            required
+          />
+          <Select
+            label="Store Type *"
+            value={locationForm.type}
+            onChange={(e) => setLocationForm({ ...locationForm, type: e.target.value as any })}
+            options={[
+              { value: 'PHARMACY', label: 'Pharmacy Store' },
+              { value: 'MAIN_STORE', label: 'Central / Main Store' },
+              { value: 'WARD_STORE', label: 'Ward Sub-Store' },
+            ]}
+          />
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsLocationOpen(false)}>Cancel</Button>
+            <Button variant="primary" type="submit" disabled={isSubmittingLocation || !locationForm.name.trim()}>
+              {isSubmittingLocation ? 'Creating...' : 'Create Location'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
       {/* New Product Modal */}
       <Dialog isOpen={isProductOpen} onClose={() => setIsProductOpen(false)} title="Register New Inventory Item">
         <form onSubmit={handleCreateProduct} className="space-y-4">
@@ -643,12 +708,33 @@ export default function InventoryDashboard() {
             options={items.map((i) => ({ value: i.id, label: `${i.name} (${i.code})` }))}
           />
 
-          <Select
-            label="Storage Location"
-            value={batchForm.locationId}
-            onChange={(e) => setBatchForm({ ...batchForm, locationId: e.target.value })}
-            options={locations.map((loc) => ({ value: loc.id, label: loc.name }))}
-          />
+          <div className="space-y-1.5">
+            <Select
+              label="Storage Location"
+              value={batchForm.locationId}
+              onChange={(e) => setBatchForm({ ...batchForm, locationId: e.target.value })}
+              options={
+                locations.length > 0
+                  ? locations.map((loc) => ({ value: loc.id, label: `${loc.name} (${loc.type})` }))
+                  : [{ value: '', label: 'No storage locations configured' }]
+              }
+            />
+            {locations.length === 0 && (
+              <div className="flex items-center justify-between text-xs bg-warning-bg text-warning-text border border-warning-border px-2.5 py-1.5 rounded-md">
+                <span>Create a Pharmacy or Main Store location before receiving stock.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReceiveOpen(false);
+                    setIsLocationOpen(true);
+                  }}
+                  className="font-semibold underline ml-2 shrink-0"
+                >
+                  + Create Location
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <Input
