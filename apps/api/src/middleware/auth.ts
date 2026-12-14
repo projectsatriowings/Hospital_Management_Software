@@ -4,6 +4,7 @@ import { AuthTokenPayload } from '@enterprise-hms/types';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
+import { resolveUserRolesAndPermissions, RoleWithPermissionsLike } from '../utils/standardRoles';
 import { AppError } from '../utils/errors';
 import {
   getTenantLicenseBlock,
@@ -14,7 +15,7 @@ import {
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
 const AUTH_CACHE_TTL_MS = 15_000;
-const permissionCache = new Map<string, { permissions: string[]; expiresAt: number }>();
+const permissionCache = new Map<string, { roles: RoleWithPermissionsLike[]; expiresAt: number }>();
 const tenantAuthCache = new Map<
   string,
   { tenant: { id: string; code: string; isActive: boolean; status: string } | null; expiresAt: number }
@@ -53,10 +54,12 @@ export function invalidateAuthCaches(opts?: { tenantId?: string; userId?: string
   if (opts.branchId) branchAuthCache.delete(opts.branchId);
 }
 
-async function loadUserPermissions(userId: string): Promise<string[]> {
-  const cached = permissionCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.permissions;
+async function fetchUserRoles(userId: string, useCache: boolean): Promise<RoleWithPermissionsLike[]> {
+  if (useCache) {
+    const cached = permissionCache.get(userId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.roles;
+    }
   }
 
   const userRoles = await prisma.userRole.findMany({
@@ -70,19 +73,10 @@ async function loadUserPermissions(userId: string): Promise<string[]> {
     },
   });
 
-  const perms = new Set<string>();
-  for (const ur of userRoles) {
-    if (ur.role.name === 'System Administrator' || ur.role.name === 'Super Admin') {
-      perms.add('*');
-    }
-    for (const rp of ur.role.permissions) {
-      perms.add(`${rp.permission.category}.${rp.permission.action}`);
-    }
+  if (useCache) {
+    permissionCache.set(userId, { roles: userRoles, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
   }
-
-  const result = perms.has('*') ? ['*'] : Array.from(perms);
-  permissionCache.set(userId, { permissions: result, expiresAt: Date.now() + 60_000 });
-  return result;
+  return userRoles;
 }
 
 declare global {
@@ -134,9 +128,6 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
   try {
     const payload = authService.verifyAccessToken(token);
-    if (!payload.permissions || payload.permissions.length === 0) {
-      payload.permissions = await loadUserPermissions(payload.userId);
-    }
 
     if (authService.isTokenRevoked(payload.userId, (payload as any).issuedAtMs)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
@@ -144,6 +135,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
     const isTestEnv = process.env.NODE_ENV === 'test';
     const now = Date.now();
+    const needPermissionsLookup = !payload.permissions || payload.permissions.length === 0;
     const needLicenseCheck =
       !req.originalUrl.startsWith('/api/v1/auth') && !req.originalUrl.startsWith('/api/v1/licensing');
     const requestedBranchId = (req.headers['x-branch-id'] as string)?.trim();
@@ -159,7 +151,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     const userValid = Boolean(cachedUserEntry && cachedUserEntry.expiresAt > now);
     const branchValid = Boolean(cachedBranchEntry && cachedBranchEntry.expiresAt > now);
 
-    const [fetchedTenant, fetchedUser, fetchedLicSetting, fetchedBranch] = await Promise.all([
+    const [fetchedTenant, fetchedUser, fetchedLicSetting, fetchedBranch, fetchedUserRoles] = await Promise.all([
       tenantValid
         ? Promise.resolve(cachedTenantEntry!.tenant)
         : prisma.tenant.findUnique({
@@ -202,6 +194,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
             select: { id: true, name: true, hospitalId: true, hospital: { select: { tenantId: true } } },
           })
         : Promise.resolve(undefined),
+      needPermissionsLookup ? fetchUserRoles(payload.userId, !isTestEnv) : Promise.resolve(undefined),
     ]);
 
     const tenant: any = fetchedTenant;
@@ -272,6 +265,13 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
         setCachedLicenseBlock(tenant.id, rawVal);
         if (block) return next(AppError.forbidden(block.message, block.code));
       }
+    }
+
+    if (needPermissionsLookup && fetchedUserRoles) {
+      payload.permissions = resolveUserRolesAndPermissions(
+        fetchedUserRoles,
+        isPlatformTenantCode(tenant.code)
+      ).permissions;
     }
 
     req.user = payload;

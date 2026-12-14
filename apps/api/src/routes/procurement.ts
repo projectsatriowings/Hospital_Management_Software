@@ -759,7 +759,7 @@ router.post('/goods-receipts', requirePermission('procurement.receive_grn'), asy
       }
 
       return { receipt, locationId, createdBatches };
-    });
+    }, { timeout: 20000 });
 
     res.status(201).json({
       success: true,
