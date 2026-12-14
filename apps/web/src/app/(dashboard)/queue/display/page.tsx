@@ -9,7 +9,18 @@ import { useHospitalProfile } from '@/lib/hospitalProfile';
 // Auto-refreshes every 10 seconds. Big tokens, readable from a distance.
 export default function QueueTvDisplayPage() {
   const [board, setBoard] = useState<any>(null);
-  const hospitalName = useHospitalProfile()?.name || 'Hospital';
+  const profileName = useHospitalProfile()?.name;
+  const [fallbackHospitalName, setFallbackHospitalName] = useState<string>('Hospital');
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (u?.tenantName) setFallbackHospitalName(u.tenantName);
+      }
+    } catch {}
+  }, []);
+  const hospitalName = profileName || fallbackHospitalName;
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
@@ -39,7 +50,7 @@ export default function QueueTvDisplayPage() {
   const nextTokens: any[] = board?.nextTokens || [];
 
   return (
-    <div className="fixed inset-0 bg-background text-text flex flex-col p-8 overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-background text-text flex flex-col p-6 sm:p-8 overflow-y-auto">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border pb-5">
         <div>

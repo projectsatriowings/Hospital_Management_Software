@@ -871,16 +871,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     return items;
   }, [visibleNavSections, allVisibleItems, userPermissions, currentUser]);
 
-  // Breadcrumbs
+  // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
   const breadcrumbs = useMemo(() => {
     const parts = pathname.split('/').filter(Boolean);
     if (parts.length === 0) return [{ label: 'Dashboard', href: '/dashboard', isCurrent: true }];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return parts.map((part, index) => {
       const href = '/' + parts.slice(0, index + 1).join('/');
-      const label = part
-        .split('-')
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
+      const prev = parts[index - 1] || '';
+      const label = uuidRegex.test(part)
+        ? prev === 'consultation'
+          ? 'Consultation Details'
+          : prev === 'patients'
+          ? 'Patient Profile'
+          : 'Record Details'
+        : part
+            .split('-')
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
       return {
         label,
         href,

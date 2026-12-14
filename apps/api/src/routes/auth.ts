@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import crypto from 'crypto';
+import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import {
   LoginInputSchema,
@@ -669,6 +671,143 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
         },
         enabledModules,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ForgotPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+});
+
+const ResetPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  code: z.string().trim().min(6, 'Reset code must be 6 digits').max(12),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
+// POST /api/v1/auth/forgot-password (Self-service password reset request)
+router.post('/forgot-password', authRateLimiter, async (req, res, next) => {
+  try {
+    const { email } = ForgotPasswordSchema.parse(req.body);
+    const normalizedEmail = email.toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: { email: normalizedEmail, isActive: true },
+      select: { id: true, tenantId: true, email: true, firstName: true },
+    });
+
+    if (user) {
+      const code = String(crypto.randomInt(100000, 1000000));
+      const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const key = `pwd_reset_${user.id}`;
+      const payload = JSON.stringify({ codeHash, expiresAt });
+
+      const existing = await prisma.systemSetting.findFirst({
+        where: { tenantId: user.tenantId, key },
+      });
+      if (existing) {
+        await prisma.systemSetting.update({ where: { id: existing.id }, data: { value: payload } });
+      } else {
+        await prisma.systemSetting.create({ data: { tenantId: user.tenantId, key, value: payload } });
+      }
+
+      if (process.env.EMAIL_WEBHOOK_URL) {
+        fetch(process.env.EMAIL_WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'PASSWORD_RESET',
+            to: user.email,
+            firstName: user.firstName,
+            code,
+            expiresAt,
+          }),
+        }).catch(() => {});
+      }
+
+      await authService.logSecurityEvent(
+        user.tenantId,
+        'auth.password_reset.requested',
+        user.id,
+        req.ip,
+        req.headers['user-agent'] as string
+      );
+    }
+
+    res.json({
+      success: true,
+      message: 'If an active account exists for that email, a 6-digit password reset code has been sent (valid for 15 minutes).',
+      data: {
+        emailSent: Boolean(process.env.EMAIL_WEBHOOK_URL),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/reset-password (Verify reset code and update password)
+router.post('/reset-password', authRateLimiter, async (req, res, next) => {
+  try {
+    const { email, code, newPassword } = ResetPasswordSchema.parse(req.body);
+    const normalizedEmail = email.toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: { email: normalizedEmail, isActive: true },
+      select: { id: true, tenantId: true, email: true },
+    });
+
+    if (!user) {
+      throw AppError.badRequest('Invalid or expired password reset code');
+    }
+
+    const key = `pwd_reset_${user.id}`;
+    const setting = await prisma.systemSetting.findFirst({
+      where: { tenantId: user.tenantId, key },
+    });
+    if (!setting?.value) {
+      throw AppError.badRequest('No active password reset request found. Please request a new code.');
+    }
+
+    let parsed: { codeHash?: string; expiresAt?: string } = {};
+    try {
+      parsed = JSON.parse(setting.value);
+    } catch {
+      throw AppError.badRequest('Invalid password reset token state');
+    }
+
+    if (!parsed.expiresAt || new Date(parsed.expiresAt).getTime() < Date.now()) {
+      await prisma.systemSetting.delete({ where: { id: setting.id } });
+      throw AppError.badRequest('Password reset code has expired. Please request a new one.');
+    }
+
+    const submittedHash = crypto.createHash('sha256').update(code.trim()).digest('hex');
+    if (submittedHash !== parsed.codeHash) {
+      throw AppError.badRequest('Invalid password reset code');
+    }
+
+    const passwordHash = await authService.hashPassword(newPassword);
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      }),
+      prisma.systemSetting.delete({ where: { id: setting.id } }),
+    ]);
+
+    authService.resetFailedAttempts(user.email);
+    await authService.logSecurityEvent(
+      user.tenantId,
+      'auth.password_reset.completed',
+      user.id,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    res.json({
+      success: true,
+      message: 'Your password has been reset successfully. You can now sign in with your new password.',
     });
   } catch (err) {
     next(err);

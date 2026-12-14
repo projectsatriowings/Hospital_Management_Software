@@ -27,9 +27,10 @@ export default function PlatformModulesPage() {
       const list = custRes.data || [];
       setCustomers(list);
       setModules(modRes.data?.modules || []);
-      if (list.length > 0 && (!selectedTenantId || !list.some((c: any) => c.tenantId === selectedTenantId))) {
-        setSelectedTenantId(list[0].tenantId);
-        setEnabledMods(list[0].enabledModules || ['foundation']);
+      if (selectedTenantId && !list.some((c: any) => c.tenantId === selectedTenantId)) {
+        setSelectedTenantId('');
+        setEnabledMods([]);
+        setSavedMsg(null);
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load modules');
@@ -60,15 +61,24 @@ export default function PlatformModulesPage() {
     return () => clearTimeout(t);
   }, [loadAll]);
 
+  const selectedCustomer = useMemo(
+    () => customers.find((c) => c.tenantId === selectedTenantId) || null,
+    [customers, selectedTenantId]
+  );
+
   const handleSelectCustomer = (tid: string) => {
     setSelectedTenantId(tid);
     setSavedMsg(null);
+    if (!tid) {
+      setEnabledMods([]);
+      return;
+    }
     const found = customers.find((c) => c.tenantId === tid);
     setEnabledMods(found?.enabledModules || ['foundation']);
   };
 
   const handleSave = async () => {
-    if (!selectedTenantId) return;
+    if (!selectedTenantId || !selectedCustomer) return;
     try {
       setSaving(true);
       setError(null);
@@ -112,13 +122,22 @@ export default function PlatformModulesPage() {
               onChange={(e) => setCustomerSearch(e.target.value)}
             />
             <Select
-              label="Select Customer Organization"
+              label="Select Customer Organization *"
               value={selectedTenantId}
               onChange={(e) => handleSelectCustomer(e.target.value)}
-              options={customers.map((c) => ({
-                value: c.tenantId,
-                label: `${c.organizationName} (${c.tenantCode})`,
-              }))}
+              options={[
+                {
+                  value: '',
+                  label:
+                    customers.length === 0
+                      ? '-- No matching organizations --'
+                      : '-- Select Customer Organization --',
+                },
+                ...customers.map((c) => ({
+                  value: c.tenantId,
+                  label: `${c.organizationName} (${c.tenantCode})`,
+                })),
+              ]}
             />
           </div>
           <div className="flex items-center gap-3">
@@ -127,12 +146,30 @@ export default function PlatformModulesPage() {
                 <CheckCircle2 className="w-4 h-4" /> {savedMsg}
               </span>
             )}
-            <Button variant="primary" size="sm" isLoading={saving} disabled={!selectedTenantId} onClick={handleSave}>
+            <Button
+              variant="primary"
+              size="sm"
+              isLoading={saving}
+              disabled={!selectedTenantId || !selectedCustomer}
+              onClick={handleSave}
+            >
               <Save className="w-4 h-4 mr-1.5" />
               Save Customer Modules
             </Button>
           </div>
         </div>
+
+        {!selectedCustomer ? (
+          <div className="p-4 rounded-lg bg-surface-subtle border border-border text-xs text-text-muted">
+            Select a customer organization above to view or edit its module entitlements. Save is disabled until an organization is explicitly selected.
+          </div>
+        ) : (
+          <div className="p-3 rounded-lg bg-brand/5 border border-brand/20 text-xs text-text flex items-center justify-between">
+            <span>
+              Editing modules for: <strong>{selectedCustomer.organizationName}</strong> ({selectedCustomer.tenantCode})
+            </span>
+          </div>
+        )}
 
         {resolvedPreview.autoAdded.length > 0 && (
           <div className="p-3 rounded-lg bg-info-bg border border-info-border text-xs text-info-text">
@@ -158,8 +195,8 @@ export default function PlatformModulesPage() {
               >
                 <input
                   type="checkbox"
-                  disabled={m.id === 'foundation'}
-                  checked={checked}
+                  disabled={!selectedCustomer || m.id === 'foundation'}
+                  checked={selectedCustomer ? checked : false}
                   onChange={() =>
                     setEnabledMods((prev) =>
                       prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id]

@@ -19,6 +19,7 @@ const FastRegisterSchema = z.object({
   estimatedAge: z.number().int().min(0).max(120).optional(),
   mobile: z.string().trim().optional(),
   arrivalMode: z.enum(['AMBULANCE', 'WALK_IN', 'WHEELCHAIR']).default('AMBULANCE'),
+  priority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).optional(),
   broughtBy: z.string().optional(),
   chiefComplaint: z.string().min(1, 'Chief complaint is required'),
   isMlc: z.boolean().default(false),
@@ -157,9 +158,22 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
         doctorId: doctor ? doctor.id : null,
         patientId: patient.id,
         type: 'EMERGENCY',
-        status: 'OPEN',
+        status: body.priority ? 'IN_PROGRESS' : 'OPEN',
       },
     });
+
+    if (body.priority) {
+      await req.prismaTenant.triageAssessment.create({
+        data: {
+          encounterId: encounter.id,
+          arrivalMode: body.arrivalMode,
+          priority: body.priority,
+          chiefComplaint: body.chiefComplaint,
+          consciousness: 'ALERT',
+          triageNurseId: userId,
+        },
+      });
+    }
 
     // If MLC, create clinical alert
     if (body.isMlc) {
@@ -284,7 +298,7 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
       throw AppError.notFound('Encounter not found');
     }
 
-    // Upsert Triage Assessment
+    // Upsert Triage Assessment & mark encounter IN_PROGRESS
     const triage = await req.prismaTenant.triageAssessment.upsert({
       where: { encounterId },
       update: {
@@ -305,6 +319,13 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
         triageNurseId: userId,
       },
     });
+
+    if (currentEncounter.status === 'OPEN') {
+      await req.prismaTenant.encounter.update({
+        where: { id: encounterId },
+        data: { status: 'IN_PROGRESS' },
+      });
+    }
 
     // Record Vitals if provided
     let vitalsRecord: any = null;

@@ -41,6 +41,7 @@ export default function PrescriptionQueuePage() {
   const [products, setProducts] = useState<any[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -80,11 +81,16 @@ export default function PrescriptionQueuePage() {
   }, [fetchQueue]);
 
   const handleOpenDispense = async (rx: any) => {
+    setModalError(null);
     try {
       const detail = await pharmacyApi.getPrescription(rx.id);
-      setSelectedRx(detail.data);
+      const rxData = detail?.data;
+      if (!rxData) {
+        throw new Error('Could not load prescription details.');
+      }
+      setSelectedRx(rxData);
       const initial: any = {};
-      detail.data.items.forEach((item: any) => {
+      (rxData.items || []).forEach((item: any) => {
         initial[item.id] = {
           quantity: item.quantity || 1,
           batchId: item.recommendedBatch?.id || (item.fefoBatches?.[0]?.id || ''),
@@ -94,19 +100,28 @@ export default function PrescriptionQueuePage() {
       setDispenseFormItems(initial);
       setIsDispenseOpen(true);
     } catch (err: any) {
-      addToast({ title: 'Error', description: err?.message || 'Failed to load prescription details', variant: 'error' });
+      const msg = err?.message || 'Failed to load prescription details';
+      setError(msg);
+      addToast({ title: 'Error', description: msg, variant: 'error' });
     }
   };
 
   const handleConfirmDispense = async () => {
-    if (!selectedRx || !selectedLocationId) return;
+    if (!selectedRx) return;
+    if (!selectedLocationId) {
+      const msg = 'No pharmacy storage location is selected. Configure a location in Inventory first.';
+      setModalError(msg);
+      addToast({ title: 'Location Required', description: msg, variant: 'error' });
+      return;
+    }
 
     try {
       setIsSubmitting(true);
+      setModalError(null);
       const itemsToDispense = [];
       
-      for (const item of selectedRx.items) {
-        const formItem = dispenseFormItems[item.id];
+      for (const item of selectedRx.items || []) {
+        const formItem = dispenseFormItems[item.id] || { quantity: item.quantity || 1, batchId: '', productId: item.productId || '' };
         const qty = parseInt(String(formItem.quantity), 10);
         const resolvedProductId = formItem.productId || item.productId;
         
@@ -144,7 +159,9 @@ export default function PrescriptionQueuePage() {
       addToast({ title: 'Success', description: 'Prescription dispensed successfully', variant: 'success' });
       await fetchQueue();
     } catch (err: any) {
-      addToast({ title: 'Dispense Failed', description: err?.message || 'Dispensing failed', variant: 'error' });
+      const msg = err?.message || 'Dispensing failed';
+      setModalError(msg);
+      addToast({ title: 'Dispense Failed', description: msg, variant: 'error' });
     } finally {
       setIsSubmitting(false);
     }
@@ -416,6 +433,12 @@ export default function PrescriptionQueuePage() {
               </div>
             </div>
 
+            {modalError && (
+              <div className="p-2.5 text-xs bg-critical-bg text-critical-text border border-critical-border rounded-lg">
+                {modalError}
+              </div>
+            )}
+
             <div className="flex justify-end space-x-3 pt-3 border-t border-border">
               <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
                 Cancel
@@ -427,6 +450,8 @@ export default function PrescriptionQueuePage() {
           </div>
         )}
       </Dialog>
+
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts(prev => prev.filter(t => t.id !== id))} />
     </div>
   );
 }

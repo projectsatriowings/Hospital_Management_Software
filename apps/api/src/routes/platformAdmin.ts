@@ -115,14 +115,26 @@ function evaluateTenantLicense(licenseJson?: string | null) {
     } else if (v.daysRemaining <= 30) {
       status = 'EXPIRING_SOON';
     }
+    const expMs = parsed.payload?.expiresAt ? new Date(parsed.payload.expiresAt).getTime() : NaN;
+    const computedDaysRemaining =
+      Number.isFinite(expMs) && expMs > Date.now()
+        ? Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)))
+        : 0;
+    const resolvedDaysRemaining =
+      typeof v.daysRemaining === 'number' && v.daysRemaining > 0
+        ? v.daysRemaining
+        : v.isExpired
+        ? 0
+        : computedDaysRemaining;
+
     return {
       status,
       isValid: v.isValid,
       isExpired: v.isExpired,
       inGracePeriod: v.inGracePeriod,
       isReadOnly: v.isReadOnly,
-      daysRemaining: v.daysRemaining,
-      graceDaysRemaining: v.graceDaysRemaining ?? null,
+      daysRemaining: resolvedDaysRemaining,
+      graceDaysRemaining: (v as any).graceDaysRemaining ?? null,
       expiresAt: parsed.payload?.expiresAt || null,
       issuedAt: parsed.payload?.issuedAt || null,
       gracePeriodDays: parsed.payload?.gracePeriodDays ?? 14,
@@ -1011,7 +1023,7 @@ router.post('/customers/onboard', async (req, res, next) => {
       });
 
       return { tenant, hospital, branches: createdBranches, adminUser };
-    }, { maxWait: 10000, timeout: 30000 });
+    }, { maxWait: 15000, timeout: 60000 });
 
     await recordPlatformAudit(
       req.tenantId!,
@@ -1062,8 +1074,62 @@ router.post('/customers/onboard', async (req, res, next) => {
         },
       },
     });
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    if (err instanceof AppError || err instanceof z.ZodError) {
+      return next(err);
+    }
+    const failureRefId = `PROV-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`;
+    console.error(`[ONBOARD_FAILURE] ref=${failureRefId}`, {
+      code: err?.code,
+      message: err?.message,
+      meta: err?.meta,
+      customerCode: req.body?.customerCode,
+      adminEmail: req.body?.adminEmail,
+    });
+
+    if (req.tenantId) {
+      recordPlatformAudit(
+        req.tenantId,
+        req.user?.userId,
+        'PLATFORM_ONBOARD_FAILED',
+        'CustomerTenant',
+        failureRefId,
+        {
+          failureRefId,
+          customerCode: req.body?.customerCode,
+          organizationName: req.body?.organizationName,
+          adminEmail: req.body?.adminEmail,
+          errorCode: err?.code || 'INTERNAL_ERROR',
+          errorMessage: err?.message || 'Provisioning transaction failed',
+        },
+        undefined,
+        req.ip,
+        req.headers['user-agent'] as string
+      ).catch(() => {});
+    }
+
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err?.meta?.target) ? err.meta.target.join(', ') : String(err?.meta?.target || 'record');
+      return next(
+        AppError.conflict(
+          `Duplicate record conflict on ${target} (Ref: ${failureRefId}). Check Hospitals & Clinics to see if the customer was already created.`
+        )
+      );
+    }
+
+    return next(
+      new AppError(
+        500,
+        `Provisioning failed (Ref: ${failureRefId}). Your data was rolled back safely — check Hospitals & Clinics before retrying.`,
+        'PROVISIONING_FAILED',
+        [
+          {
+            field: 'referenceId',
+            message: `Reference ID: ${failureRefId} (Retry-safe: check Hospitals & Clinics before retrying)`,
+          },
+        ]
+      )
+    );
   }
 });
 

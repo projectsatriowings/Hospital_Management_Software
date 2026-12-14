@@ -516,16 +516,27 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         const p = await tx.patient.findFirst({ where: { tenantId, id: patientId } });
         if (!p) throw AppError.notFound('Patient not found');
       } else {
+        const rawCustName = (body.customerName || 'Walk-in Customer').trim();
+        const nameParts = rawCustName.split(/\s+/);
+        const walkInFirstName =
+          rawCustName.toLowerCase() === 'walk-in customer'
+            ? 'Walk-in'
+            : nameParts[0] || 'Walk-in';
+        const walkInLastName =
+          rawCustName.toLowerCase() === 'walk-in customer'
+            ? 'Customer'
+            : nameParts.slice(1).join(' ') || 'Customer';
         const walkInPatient = await tx.patient.create({
           data: {
             tenantId,
             hospitalId,
             mrn: `POS-${Date.now()}-${crypto.randomInt(100, 1000)}`,
-            firstName: body.customerName || 'Walk-in',
-            lastName: 'Customer',
+            firstName: walkInFirstName,
+            lastName: walkInLastName,
             gender: 'UNKNOWN',
             dateOfBirth: new Date('1990-01-01'),
             mobile: body.customerPhone || '0000000000',
+            registrationSource: 'PHARMACY_WALK_IN',
             status: 'ACTIVE',
           },
         });
@@ -621,35 +632,64 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         });
       }
 
-      const charge = await chargeCaptureService.postCharge(
-        {
-          tenantId,
-          hospitalId,
-          branchId,
-          patientId,
-          chargeCode: 'PHARM-OTC-SALE',
-          description: `OTC Pharmacy Sale #${dispensing.id.slice(0, 8).toUpperCase()}`,
-          quantity: 1,
-          unitPrice: totalAmount,
-          sourceModule: 'PHARMACY',
-          sourceReferenceId: dispensing.id,
-          createdById: userId,
-        },
-        tx
-      );
+      // Resolve configured GST % from hospital/system settings
+      const gstSetting =
+        (await tx.hospitalSetting.findFirst({
+          where: { hospitalId, key: 'billing.gstPercent' },
+          select: { value: true },
+        })) ||
+        (await tx.systemSetting.findFirst({
+          where: { tenantId, key: 'billing.gstPercent' },
+          select: { value: true },
+        }));
+      const gstPercent = Math.max(0, Math.min(100, Number(gstSetting?.value || 0) || 0));
+
+      let billId: string | undefined;
+      let charge: any = null;
+      let totalTaxAmount = 0;
+      for (const it of itemsProcessed) {
+        const lineTax = gstPercent > 0 ? roundMoney((it.totalPrice * gstPercent) / 100) : 0;
+        totalTaxAmount = roundMoney(totalTaxAmount + lineTax);
+        charge = await chargeCaptureService.postCharge(
+          {
+            tenantId,
+            hospitalId,
+            branchId,
+            patientId,
+            chargeCode: 'PHARM-OTC-SALE',
+            description: it.productName,
+            quantity: it.quantity,
+            unitPrice: it.unitPrice,
+            taxAmount: lineTax,
+            sourceModule: 'PHARMACY',
+            sourceReferenceId: `${dispensing.id}:${it.productId}:${it.batchId}`,
+            createdById: userId,
+          },
+          tx
+        );
+        if (charge.billId) billId = charge.billId;
+      }
+
+      const grandTotal = roundMoney(totalAmount + totalTaxAmount);
+      if (totalTaxAmount > 0) {
+        await tx.pharmacyDispensing.update({
+          where: { id: dispensing.id },
+          data: { totalAmount: grandTotal },
+        });
+      }
 
       let paymentRecord: any = null;
-      if (charge.billId && totalAmount > 0) {
+      if (billId && grandTotal > 0) {
         const rand = crypto.randomInt(1000, 10000);
         const receiptNumber = `RCPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${rand}`;
         paymentRecord = await tx.payment.create({
           data: {
             tenantId,
-            billId: charge.billId,
+            billId,
             patientId,
             receiptNumber,
             paymentMethod: body.paymentMethod,
-            amount: totalAmount,
+            amount: grandTotal,
             transactionRef: `POS-${dispensing.id.slice(0, 8).toUpperCase()}`,
             status: 'SUCCESS',
             paymentType: 'BILL_PAYMENT',
@@ -658,10 +698,10 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         });
 
         await tx.bill.update({
-          where: { id: charge.billId },
+          where: { id: billId },
           data: {
             status: 'PAID',
-            paidAmount: totalAmount,
+            paidAmount: grandTotal,
             outstandingAmount: 0,
             patientPayable: 0,
           },
@@ -673,7 +713,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
           eventType: 'PAYMENT_RECEIVED',
           sourceModule: 'PHARMACY',
           sourceRefId: paymentRecord.id,
-          amount: totalAmount,
+          amount: grandTotal,
           description: `Pharmacy POS Sale (${receiptNumber})`,
         });
       }

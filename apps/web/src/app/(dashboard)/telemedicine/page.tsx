@@ -224,7 +224,7 @@ export default function TelemedicinePage() {
               </option>
             ))}
           </select>
-          <Button variant="primary" onClick={handleCreate}>
+          <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment}>
             <Video className="w-4 h-4 mr-2" />
             Create Session
           </Button>

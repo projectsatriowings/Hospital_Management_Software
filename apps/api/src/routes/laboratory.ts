@@ -266,7 +266,11 @@ router.post('/catalog/categories', requirePermission('laboratory.catalog.manage'
 router.get('/catalog/services', requirePermission('laboratory.catalog.read'), async (req, res, next) => {
   try {
     const services = await req.prismaTenant.diagnosticService.findMany({
-      where: { tenantId: req.tenantId!, status: 'ACTIVE' },
+      where: {
+        tenantId: req.tenantId!,
+        status: 'ACTIVE',
+        category: { type: 'LABORATORY' },
+      },
       include: CATALOG_SERVICE_INCLUDE,
       orderBy: { name: 'asc' },
     });
@@ -634,9 +638,9 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
       const createdOrder = await tx.investigationOrder.create({
         data: {
           tenantId,
-          patient: { connect: { id: body.patientId } },
-          encounter: { connect: { id: encounterId! } },
-          ...(doctorId ? { doctor: { connect: { id: doctorId } } } : {}),
+          patientId: body.patientId,
+          encounterId: encounterId!,
+          doctorId: doctorId || null,
           departmentId: departmentId!,
           priority: body.priority,
           status: 'ORDERED',
@@ -996,7 +1000,7 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
 });
 
 // GET /api/v1/laboratory/critical-results (Tenant-isolated, DB-persisted)
-router.get('/critical-results', requirePermission('laboratory.results.enter'), async (req, res, next) => {
+router.get('/critical-results', requireAnyPermission(['laboratory.results.enter', 'laboratory.results.read']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const rows = await req.prismaTenant.criticalResult.findMany({

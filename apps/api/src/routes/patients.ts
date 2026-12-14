@@ -576,6 +576,46 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       }
     }
 
+    // Auto-link PatientInsurance policy when registered with insurance details
+    if (patient.insuranceProvider && patient.insurancePolicyNumber) {
+      try {
+        let provider = await req.prismaTenant.insuranceProvider.findFirst({
+          where: {
+            tenantId: req.tenantId!,
+            name: { contains: patient.insuranceProvider, mode: 'insensitive' },
+          },
+        });
+        if (!provider) {
+          const codeSlug = patient.insuranceProvider
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 8) || 'INS';
+          provider = await req.prismaTenant.insuranceProvider.create({
+            data: {
+              tenantId: req.tenantId!,
+              name: patient.insuranceProvider,
+              code: `${req.tenantId!.slice(0, 6)}:${codeSlug}-${crypto.randomInt(100, 999)}`,
+              isActive: true,
+            },
+          });
+        }
+        const validFrom = new Date();
+        const validTo = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+        await req.prismaTenant.patientInsurance.create({
+          data: {
+            patientId: patient.id,
+            providerId: provider.id,
+            policyNumber: patient.insurancePolicyNumber,
+            validFrom,
+            validTo,
+            isActive: true,
+          },
+        });
+      } catch {
+        // Non-blocking: patient record already created
+      }
+    }
+
     // Record the DPDP consents captured at registration against the current privacy notice.
     if (dpdpConsent) {
       const notice = await req.prismaTenant.privacyNotice

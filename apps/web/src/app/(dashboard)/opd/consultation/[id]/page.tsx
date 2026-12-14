@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, use } from 'react';
+import React, { useState, useEffect, useCallback, useRef, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -86,6 +86,14 @@ export default function ConsultationWorkspacePage({
   const [dirtyVitals, setDirtyVitals] = useState(false);
   const [dirtySoap, setDirtySoap] = useState(false);
   const [dirtyDiagnosis, setDirtyDiagnosis] = useState(false);
+  const dirtyVitalsRef = useRef(false);
+  const dirtySoapRef = useRef(false);
+  useEffect(() => {
+    dirtyVitalsRef.current = dirtyVitals;
+  }, [dirtyVitals]);
+  useEffect(() => {
+    dirtySoapRef.current = dirtySoap;
+  }, [dirtySoap]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
 
@@ -112,6 +120,7 @@ export default function ConsultationWorkspacePage({
 
   const { can } = usePermissions();
   const canConsult = can('opd.consultation.create');
+  const canRecordVitals = canConsult || can('opd.vitals.create');
   const canPrescribe = can('opd.prescriptions.create');
   const canUpdateEncounter = can('opd.consultation.update');
   const canCreateFollowUp = canConsult;
@@ -144,7 +153,7 @@ export default function ConsultationWorkspacePage({
           .finally(() => setLoadingFollowUps(false));
       }
 
-      if (res.data?.vitals?.[0] && !dirtyVitals) {
+      if (res.data?.vitals?.[0] && !dirtyVitalsRef.current) {
         const v = res.data.vitals[0];
         setVitals({
           temperature: v.temperature,
@@ -156,6 +165,7 @@ export default function ConsultationWorkspacePage({
           height: v.height,
           weight: v.weight,
         });
+        dirtyVitalsRef.current = false;
         setDirtyVitals(false);
       }
 
@@ -164,7 +174,7 @@ export default function ConsultationWorkspacePage({
       const latestPlan = (res.data?.notes || []).find(
         (n: any) => n.noteType === 'ASSESSMENT_PLAN'
       );
-      if ((ch || latestExam || latestPlan) && !dirtySoap) {
+      if ((ch || latestExam || latestPlan) && !dirtySoapRef.current) {
         setSoap({
           chiefComplaint: ch?.chiefComplaint || '',
           historyOfPresent: ch?.historyOfPresent || '',
@@ -173,6 +183,7 @@ export default function ConsultationWorkspacePage({
           examinationFindings: latestExam?.findings || '',
           assessmentPlan: latestPlan?.content || '',
         });
+        dirtySoapRef.current = false;
         setDirtySoap(false);
       }
     } catch (err: any) {
@@ -180,7 +191,7 @@ export default function ConsultationWorkspacePage({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [encounterId, dirtyVitals, dirtySoap]);
+  }, [encounterId]);
 
   useEffect(() => {
     loadEncounter();
@@ -226,6 +237,7 @@ export default function ConsultationWorkspacePage({
     try {
       setSavingVitals(true);
       await opdApi.recordVitals(encounterId, vitals);
+      dirtyVitalsRef.current = false;
       setDirtyVitals(false);
       setFeedback({ type: 'success', message: 'Vitals saved successfully.' });
       await loadEncounter(true);
@@ -252,6 +264,7 @@ export default function ConsultationWorkspacePage({
     try {
       setSavingSoap(true);
       await opdApi.recordSoap(encounterId, soap);
+      dirtySoapRef.current = false;
       setDirtySoap(false);
       setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
       await loadEncounter(true);
@@ -470,7 +483,12 @@ export default function ConsultationWorkspacePage({
         name: resolvedPatientName,
         gender: pb.gender,
         ageYears: pb.age,
-        bloodGroup: pb.bloodGroup,
+        mobile: pb.mobile || encounter.patient?.mobile || undefined,
+        bloodGroup:
+          pb.bloodGroup && pb.bloodGroup !== 'Unknown'
+            ? pb.bloodGroup
+            : encounter.patient?.bloodGroup || 'Unknown',
+        allergyStatus: pb.allergyStatus || encounter.patient?.allergyStatus || 'NOT_ASSESSED',
         allergies: (pb.allergies || []).map((sub: string) => ({
           substance: sub,
           severity: 'moderate' as const,
@@ -589,7 +607,7 @@ export default function ConsultationWorkspacePage({
                   <Badge variant="stable">Saved</Badge>
                 ) : null}
               </div>
-              {canConsult && (
+              {canRecordVitals && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -850,6 +868,8 @@ export default function ConsultationWorkspacePage({
             </div>
           </div>
 
+          {/* Right Column (1 Col) */}
+          <div className="lg:col-span-1 space-y-6">
           {/* E-Prescribing & Allergy Check Card */}
           <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
@@ -1192,6 +1212,41 @@ export default function ConsultationWorkspacePage({
                     Send Feedback Link on WhatsApp
                   </a>
                 )}
+
+              {(encounter.prescriptions || []).length > 0 && (
+                <div className="pt-3 border-t border-border space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-text uppercase tracking-wide">
+                      Signed Prescriptions ({encounter.prescriptions.length})
+                    </span>
+                  </div>
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {encounter.prescriptions.map((rx: any) => (
+                      <div key={rx.id} className="p-2.5 rounded-lg bg-surface-subtle border border-border text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-text">
+                            {rx.prescriptionNumber || rx.id.slice(0, 8)}
+                          </span>
+                          <Badge variant={rx.status === 'DISPENSED' ? 'stable' : 'warning'} size="sm">
+                            {rx.status}
+                          </Badge>
+                        </div>
+                        <ul className="space-y-0.5 text-text-muted">
+                          {(rx.items || []).map((it: any) => (
+                            <li key={it.id}>
+                              <span className="font-medium text-text">{it.medicationName}</span>
+                              {it.dosage ? ` · ${it.dosage}` : ''}
+                              {it.frequency ? ` · ${it.frequency}` : ''}
+                              {it.duration ? ` · ${it.duration}` : ''}
+                              {it.quantity ? ` (Qty ${it.quantity})` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Follow-up Scheduling & History */}
@@ -1353,6 +1408,7 @@ export default function ConsultationWorkspacePage({
               </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
 

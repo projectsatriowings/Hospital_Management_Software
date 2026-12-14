@@ -30,7 +30,7 @@ export default function CSSDDashboard() {
       setLoading(true);
       const [cycRes, statRes] = await Promise.all([
         cssdApi.getCycles(),
-        cssdApi.getStats(),
+        cssdApi.getStats().catch(() => ({ data: null })),
       ]);
       setCycles(cycRes.data || []);
       setStats(statRes.data || null);

@@ -16,40 +16,27 @@ import {
 } from 'lucide-react';
 import { platformApi } from '@/lib/api';
 
-const SAMPLE_TEMPLATES: Record<string, string> = {
-  patients: `mrn,firstName,lastName,gender,dateOfBirth,mobile,email,bloodGroup
-MRN-2026-001,John,Smith,MALE,1988-04-12,+15552345678,john.smith@example.com,O_POSITIVE
-MRN-2026-002,Sarah,Johnson,FEMALE,1992-09-21,+15559876543,sarah.j@example.com,A_POSITIVE
-MRN-2026-003,Robert,Davis,MALE,1975-11-30,+15558765432,,B_NEGATIVE`,
-
-  items: `itemCode,name,category,unit,unitPrice,reorderLevel
-MED-AMOX-500,Amoxicillin 500mg,Antibiotics,Capsule,0.45,100
-MED-PARA-650,Paracetamol 650mg,Analgesics,Tablet,0.15,250
-SURG-GLV-7,Surgical Gloves 7.5,Consumables,Pair,1.20,50`,
-
-  tariffs: `code,name,department,standardRate,taxPercent
-OPD-CONS-SPEC,Specialist Doctor Consultation,Outpatient,120.00,0
-LAB-CBC-FULL,Complete Blood Count with Platelets,Pathology,35.00,0
-RAD-XRAY-CHEST,Chest X-Ray Digital PA View,Radiology,65.00,0`,
-
-  staff: `employeeCode,firstName,lastName,email,role,department,designation
-EMP-1001,Alice,Morgan,alice.morgan@hospital.com,Doctor,Emergency Medicine,Senior Attending
-EMP-1002,David,Kim,david.kim@hospital.com,Nurse,Critical Care,Charge Nurse
-EMP-1003,Elena,Rostova,elena.rostova@hospital.com,Radiologist,Radiology,Lead Consultant`,
+const HEADER_TEMPLATES: Record<string, string> = {
+  patients: `mrn,firstName,lastName,gender,dateOfBirth,mobile,email,bloodGroup`,
+  items: `itemCode,name,category,unit,unitPrice,reorderLevel`,
+  tariffs: `code,name,department,standardRate,taxPercent`,
+  staff: `employeeCode,firstName,lastName,email,role,department,designation`,
 };
 
 export default function CsvImportPage() {
   const [domain, setDomain] = useState<'patients' | 'items' | 'tariffs' | 'staff'>('patients');
-  const [csvContent, setCsvContent] = useState(SAMPLE_TEMPLATES.patients);
+  const [csvContent, setCsvContent] = useState('');
   const [report, setReport] = useState<any>(null);
+  const [confirmCommit, setConfirmCommit] = useState(false);
   const [loading, setLoading] = useState(false);
   const [commitMessage, setCommitMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleDomainChange = (newDomain: 'patients' | 'items' | 'tariffs' | 'staff') => {
     setDomain(newDomain);
-    setCsvContent(SAMPLE_TEMPLATES[newDomain]);
+    setCsvContent('');
     setReport(null);
+    setConfirmCommit(false);
     setCommitMessage(null);
     setErrorMsg(null);
   };
@@ -68,13 +55,22 @@ export default function CsvImportPage() {
     }
   };
 
+  const canCommit =
+    Boolean(report) &&
+    Number(report?.validRows || 0) > 0 &&
+    Number(report?.invalidRows || 0) === 0 &&
+    confirmCommit;
+
   const handleCommit = async () => {
+    if (!canCommit) return;
     try {
       setLoading(true);
       setErrorMsg(null);
       const res = await platformApi.commitCsv(domain, csvContent);
       setCommitMessage(res.message || 'CSV records successfully committed to hospital database');
       setReport(null);
+      setConfirmCommit(false);
+      setCsvContent('');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Commit failed');
     } finally {
@@ -138,11 +134,15 @@ export default function CsvImportPage() {
           </label>
           <button
             type="button"
-            onClick={() => setCsvContent(SAMPLE_TEMPLATES[domain])}
+            onClick={() => {
+              setCsvContent(HEADER_TEMPLATES[domain] + '\n');
+              setReport(null);
+              setConfirmCommit(false);
+            }}
             className="text-xs text-brand hover:text-brand font-medium flex items-center gap-1"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Reset to Sample Template
+            Insert Header Template
           </button>
         </div>
 
@@ -153,18 +153,42 @@ export default function CsvImportPage() {
           className="w-full font-mono text-xs p-3 border border-border rounded-lg bg-surface-subtle/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
         />
 
-        <div className="flex items-center justify-between pt-2">
-          <p className="text-xs text-text-muted">
-            Click Dry-Run Validate to inspect row errors before committing records to the hospital database.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+          <div className="space-y-2">
+            <p className="text-xs text-text-muted">
+              Upload or paste CSV data, then click Dry-Run Validate. Commit stays disabled until 0 errors are found and confirmed.
+            </p>
+            {report && Number(report?.validRows || 0) > 0 && Number(report?.invalidRows || 0) === 0 && (
+              <label className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmCommit}
+                  onChange={(e) => setConfirmCommit(e.target.checked)}
+                />
+                <span>I confirm importing {report.validRows} validated {domain} row(s) into this hospital database.</span>
+              </label>
+            )}
+          </div>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={handleValidate} disabled={loading}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setCsvContent(HEADER_TEMPLATES[domain] + '\n');
+                setReport(null);
+                setConfirmCommit(false);
+              }}
+              disabled={loading}
+            >
+              Insert Headers
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleValidate} disabled={loading || !csvContent.trim()}>
               Dry-Run Validate
             </Button>
             <Button
               size="sm"
               onClick={handleCommit}
-              disabled={loading || !csvContent.trim()}
+              disabled={loading || !canCommit}
               className="bg-brand hover:bg-brand-hover text-brand-foreground"
             >
               <Upload className="w-4 h-4 mr-1.5" />

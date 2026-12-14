@@ -12,27 +12,32 @@ export default function PlatformActivityPage() {
   const [actionFilter, setActionFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = React.useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
       const res = await platformAdminApi.getActivity({
         page,
         limit: 30,
-        action: actionFilter || undefined,
+        action: actionFilter.trim() || undefined,
       });
+      if (seq !== reqSeqRef.current) return;
       setLogs(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load platform activity');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [page, actionFilter]);
 
   useEffect(() => {
-    load();
+    const timer = setTimeout(load, 250);
+    return () => clearTimeout(timer);
   }, [load]);
 
   return (

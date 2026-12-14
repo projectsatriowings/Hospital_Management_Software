@@ -80,12 +80,21 @@ export default function PatientCrmDashboard() {
     loadData();
   }, [loadData]);
 
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
   // Handle submit feedback
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedbackError(null);
+    if (!feedbackForm.patientId) {
+      setFeedbackError('Please select a patient before submitting feedback.');
+      return;
+    }
     try {
+      setSubmittingFeedback(true);
       await crmApi.submitFeedback({
-        patientId: feedbackForm.patientId || undefined,
+        patientId: feedbackForm.patientId,
         rating: Number(feedbackForm.rating),
         category: feedbackForm.category,
         comments: feedbackForm.comments,
@@ -97,9 +106,11 @@ export default function PatientCrmDashboard() {
         category: 'NURSING_CARE',
         comments: '',
       });
-      loadData();
+      await loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error recording patient feedback');
+      setFeedbackError(err?.message || 'Error recording patient feedback');
+    } finally {
+      setSubmittingFeedback(false);
     }
   };
 
@@ -535,15 +546,21 @@ export default function PatientCrmDashboard() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
           <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
             <h2 className="text-lg font-bold text-text">Log Patient Experience / Feedback</h2>
+            {feedbackError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {feedbackError}
+              </div>
+            )}
             <form onSubmit={handleSubmitFeedback} className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-text">Patient (Optional for anonymous)</label>
+                <label className="text-xs font-semibold text-text">Patient *</label>
                 <Select
                   value={feedbackForm.patientId}
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, patientId: e.target.value })}
+                  required
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="">Anonymous Patient</option>
+                  <option value="">-- Select Patient --</option>
                   {patients.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.firstName} {p.lastName} ({p.mrn})

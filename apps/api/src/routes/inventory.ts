@@ -188,7 +188,7 @@ router.get('/items', requirePermission('inventory.view'), async (req, res, next)
         name: p.name,
         code: p.code,
         category: p.category.name,
-        unit: p.unit.name,
+        unit: String(p.unit?.name || '').replace(/-[0-9a-f]{6}(-\d+)?$/i, ''),
         genericName: p.generic?.name || null,
         dosageForm: p.dosageForm,
         strength: p.strength,

@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { parseDictatedPrescription } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
-import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/modules';
+import { chargeCaptureService } from '../services/chargeCaptureService';
+import { defaultEventBus } from '@enterprise-hms/modules';
 
 const router = Router();
-const chargeCapturePort = new StandaloneChargeCapturePort();
 
 async function assertOpenEncounter(req: any, encounterId: string) {
   const enc = await req.prismaTenant.encounter.findFirst({ where: { id: encounterId } });
@@ -428,7 +428,9 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       name: `${p.firstName} ${p.lastName}`,
       age,
       gender: p.gender,
+      mobile: p.mobile || null,
       bloodGroup: p.bloodGroup || 'Unknown',
+      allergyStatus: p.allergyStatus || 'NOT_ASSESSED',
       allergies: p.allergies.filter((a: any) => a.status === 'ACTIVE').map((a: any) => a.allergen),
       alerts: p.alerts.filter((al: any) => al.isActive).map((al: any) => al.description),
     };
@@ -445,8 +447,8 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
   }
 });
 
-// POST /api/v1/opd/encounters/:id/vitals (Record Vitals)
-router.post('/encounters/:id/vitals', requirePermission('opd.consultation.create'), async (req, res, next) => {
+// POST /api/v1/opd/encounters/:id/vitals (Record Vitals — Doctor or Nurse)
+router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.create', 'opd.vitals.create']), async (req, res, next) => {
   try {
     const data = RecordVitalsSchema.parse(req.body);
     await assertOpenEncounter(req, req.params.id);
@@ -1053,20 +1055,23 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       });
     }
 
-    // 3. Invoke ChargeCapturePort (Degrades gracefully in standalone mode!)
+    // 3. Capture OPD consultation charge into Billing (creates/updates patient Bill + BillItem)
     const doctorLabel = encounter.doctor?.user
       ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
       : 'Attending Physician';
-    const chargeResult = await chargeCapturePort.postCharge({
+    const chargeResult = await chargeCaptureService.postCharge({
+      tenantId: req.tenantId!,
+      hospitalId: encounter.hospitalId,
+      branchId: encounter.branchId,
       patientId: encounter.patientId,
       encounterId: encounter.id,
-      departmentId: encounter.departmentId,
       chargeCode: 'CONSULT-OPD',
       description: `Outpatient Consultation - ${doctorLabel}`,
       quantity: 1,
       unitPrice: 150.0,
-      sourceModule: 'opd',
+      sourceModule: 'OPD',
       sourceReferenceId: encounter.id,
+      createdById: req.user!.userId,
     });
 
     // 4. Emit encounter.closed event

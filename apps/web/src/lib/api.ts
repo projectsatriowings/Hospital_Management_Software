@@ -172,6 +172,10 @@ async function request<T = any>(
 
     const json = await res.json().catch(() => ({}));
 
+    if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
+      invalidateClientGetCache();
+    }
+
     if (!res.ok) {
       // Attempt silent session refresh via HttpOnly refresh cookie on 401
       const isRetried = (options as any)._retried;
@@ -233,6 +237,18 @@ export const authApi = {
     return request('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
+    });
+  },
+  forgotPassword: async (email: string) => {
+    return request('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  resetPassword: async (data: { email: string; code: string; newPassword: string }) => {
+    return request('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(data),
     });
   },
   verifyMfa: async (data: { email: string; token: string }) => {
