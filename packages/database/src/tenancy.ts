@@ -673,7 +673,7 @@ async function getScopeWhere(
       },
       select: { id: true },
     });
-    return { employeeId: { in: employees.map((e) => e.id) } };
+    return { employeeId: { in: employees.map((e: { id: string }) => e.id) } };
   } else {
     const builder = PARENT_OWNERSHIP_PATH[model];
     tenantScope = builder ? builder(tenantId) : { tenantId };
