@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   Building2,
@@ -97,6 +97,7 @@ export default function OnboardingWizardPage() {
   const [postalCode, setPostalCode] = useState('');
   const [pinLookupStatus, setPinLookupStatus] = useState<string | null>(null);
   const [pinAreas, setPinAreas] = useState<string[]>([]);
+  const lastGeoEditRef = useRef<'pin' | 'city' | null>(null);
   const timezone = 'Asia/Kolkata';
   const currency = 'INR';
 
@@ -274,6 +275,7 @@ export default function OnboardingWizardPage() {
 
   // Auto-fetch City, State, Country, and area suggestions from 6-digit Indian PIN code
   useEffect(() => {
+    if (lastGeoEditRef.current !== 'pin') return;
     const pin = postalCode.trim();
     if (!/^[1-9][0-9]{5}$/.test(pin)) {
       setPinAreas([]);
@@ -324,10 +326,11 @@ export default function OnboardingWizardPage() {
     return () => controller.abort();
   }, [postalCode]);
 
-  // Auto-fetch PIN code and State when City is typed and PIN Code is empty
+  // Auto-fetch PIN code and State when City is typed by the user
   useEffect(() => {
+    if (lastGeoEditRef.current !== 'city') return;
     const cleanCity = city.trim();
-    if (postalCode.trim().length > 0 || cleanCity.length < 3) return;
+    if (cleanCity.length < 3) return;
 
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -339,17 +342,25 @@ export default function OnboardingWizardPage() {
           const entry = Array.isArray(json) ? json[0] : null;
           if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
             const cleanState = state.trim().toUpperCase();
+            const cityUpper = cleanCity.toUpperCase();
+            const candidates = cleanState
+              ? entry.PostOffice.filter(
+                  (p: any) => String(p.State || '').trim().toUpperCase() === cleanState
+                )
+              : entry.PostOffice;
+            const pool = candidates.length > 0 ? candidates : entry.PostOffice;
             const matched =
-              entry.PostOffice.find(
-                (p: any) => !cleanState || String(p.State || '').trim().toUpperCase() === cleanState
-              ) || entry.PostOffice[0];
+              pool.find((p: any) => String(p.Name || '').trim().toUpperCase() === cityUpper) ||
+              pool.find((p: any) => String(p.District || '').trim().toUpperCase() === cityUpper) ||
+              pool.find((p: any) => String(p.Block || '').trim().toUpperCase() === cityUpper) ||
+              pool[0];
             if (matched?.Pincode) {
               setPostalCode(String(matched.Pincode));
             }
-            if (matched?.State) {
+            if (matched?.State && !state.trim()) {
               setState(String(matched.State).trim());
             }
-            if (matched?.Country) {
+            if (matched?.Country && !country.trim()) {
               setCountry(String(matched.Country).trim());
             }
           }
@@ -361,7 +372,7 @@ export default function OnboardingWizardPage() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [city, state, postalCode]);
+  }, [city, state, country]);
 
   // Client-side dependency preview matching backend ModuleResolver
   const resolvedModules = useMemo(() => {
@@ -834,7 +845,11 @@ export default function OnboardingWizardPage() {
               <Input
                 label="City *"
                 value={city}
-                onChange={(e) => setCity(e.target.value)}
+                onChange={(e) => {
+                  lastGeoEditRef.current = 'city';
+                  setPinLookupStatus(null);
+                  setCity(e.target.value);
+                }}
                 placeholder="Chennai"
               />
               <Input
@@ -853,7 +868,10 @@ export default function OnboardingWizardPage() {
                   inputMode="numeric"
                   maxLength={6}
                   value={postalCode}
-                  onChange={(e) => setPostalCode(restrictDigits(e.target.value, 6))}
+                  onChange={(e) => {
+                    lastGeoEditRef.current = 'pin';
+                    setPostalCode(restrictDigits(e.target.value, 6));
+                  }}
                   placeholder="600018"
                 />
                 {pinLookupStatus && (
