@@ -852,34 +852,38 @@ export default function OnboardingWizardPage() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div>
-                <Input
-                  label="City *"
-                  value={city}
-                  onChange={(e) => {
-                    lastGeoEditRef.current = 'city';
-                    setPinLookupStatus(null);
-                    setCity(e.target.value);
-                  }}
-                  placeholder="Chennai"
-                />
-                {pinAreas.length > 1 && (
-                  <select
-                    aria-label="Choose place for PIN code"
-                    value={pinAreas.includes(city) ? city : ''}
+                {pinAreas.length > 1 ? (
+                  <div>
+                    <label className="block text-xs font-medium text-text mb-1">City *</label>
+                    <select
+                      aria-label="City"
+                      value={pinAreas.includes(city) ? city : ''}
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        lastGeoEditRef.current = 'city';
+                        setCity(e.target.value);
+                      }}
+                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
+                    >
+                      <option value="">Select place ({pinAreas.length} areas)...</option>
+                      {pinAreas.map((area) => (
+                        <option key={area} value={area}>
+                          {area}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <Input
+                    label="City *"
+                    value={city}
                     onChange={(e) => {
-                      if (!e.target.value) return;
                       lastGeoEditRef.current = 'city';
+                      setPinLookupStatus(null);
                       setCity(e.target.value);
                     }}
-                    className="mt-1.5 w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
-                  >
-                    <option value="">Select place ({pinAreas.length} areas)...</option>
-                    {pinAreas.map((area) => (
-                      <option key={area} value={area}>
-                        {area}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Chennai"
+                  />
                 )}
               </div>
               <Input
