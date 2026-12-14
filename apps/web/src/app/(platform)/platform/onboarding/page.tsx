@@ -291,7 +291,10 @@ export default function OnboardingWizardPage() {
         const entry = Array.isArray(json) ? json[0] : null;
         if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
           const po = entry.PostOffice[0];
-          const fetchedCity = String(po.District || po.Block || po.Name || '').trim();
+          const block = String(po.Block || '').trim();
+          const name = String(po.Name || '').trim();
+          const district = String(po.District || '').trim();
+          const fetchedCity = (block && block !== 'NA' ? block : '') || name || district;
           const fetchedState = String(po.State || '').trim();
           const fetchedCountry = String(po.Country || 'India').trim();
           const areas = Array.from(
