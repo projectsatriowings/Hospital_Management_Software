@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Button, Badge } from '@enterprise-hms/ui';
 import {
   Mic,
@@ -11,19 +11,12 @@ import {
   Loader2,
   Wand2,
   ShieldCheck,
-  Timer,
-  RefreshCw,
-  CheckCircle2,
-  AlertCircle,
-  Eye,
 } from 'lucide-react';
 import { parsePrescriptionText, ParsedRxItem, getMissingRxFields } from '@/lib/rxParser';
 import { opdApi, ApiClientError } from '@/lib/api';
 
 interface AiPrescriptionPanelProps {
   onItemsParsed: (items: ParsedRxItem[]) => void;
-  /** Optional callback for allergy conflicts / STT alerts so the parent can color-code rows. */
-  onAllergyConflicts?: (conflicts: AllergyConflict[], alerts: SttAlert[]) => void;
   /** When set, dictation is converted by the server-side AI (with allergy check). */
   encounterId?: string;
 }
@@ -35,66 +28,18 @@ interface AllergyConflict {
   warning: string;
 }
 
-interface SttCorrection {
-  original: string;
-  corrected: string;
-  confidence?: number;
-}
-
-interface SttAlert {
-  type: string;
-  message: string;
-  severity?: 'low' | 'medium' | 'high';
-}
-
-interface TimingMs {
-  stt: number;
-  parse: number;
-  total: number;
-}
-
 // English (India) only. Tamil dictation is out of scope for now.
 const DICTATION_LANG = 'en-IN';
 
 type Mode = 'voice' | 'photo';
 type VoiceStage = 'idle' | 'listening' | 'review';
 
-const MAX_AUDIO_MB = 15;
-const AUDIO_MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'] as const;
-
-function chooseMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return '';
-  for (const mime of AUDIO_MIME_TYPES) {
-    if (MediaRecorder.isTypeSupported(mime)) return mime;
-  }
-  return '';
-}
-
-function msToReadable(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return m > 0 ? `${m}:${rem.toString().padStart(2, '0')}` : `${rem}s`;
-}
-
-function rowStatus(item: ParsedRxItem, conflicts: AllergyConflict[], sttAlerts: SttAlert[]): 'green' | 'amber' | 'red' {
-  const missing = getMissingRxFields(item);
-  const hasConflict = conflicts.some((c) => c.medicationName.toLowerCase() === item.medicationName.toLowerCase());
-  const hasAlert = sttAlerts.some((a) => a.severity === 'high');
-  if (hasConflict || hasAlert) return 'red';
-  if (missing.length > 0) return 'amber';
-  return 'green';
-}
-
-export { rowStatus, type AllergyConflict, type SttAlert };
-
-export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts, encounterId }: AiPrescriptionPanelProps) {
+export default function AiPrescriptionPanel({ onItemsParsed, encounterId }: AiPrescriptionPanelProps) {
   const [mode, setMode] = useState<Mode>('voice');
   const [stage, setStage] = useState<VoiceStage>('idle');
   const [text, setText] = useState('');
   const [interimText, setInterimText] = useState('');
   const [listening, setListening] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [speechSupported, setSpeechSupported] = useState(true);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotes, setAiNotes] = useState<string | null>(null);
@@ -103,53 +48,33 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [sttCorrections, setSttCorrections] = useState<SttCorrection[]>([]);
-  const [sttAlerts, setSttAlerts] = useState<SttAlert[]>([]);
-  const [timingMs, setTimingMs] = useState<TimingMs | null>(null);
-  const [aiFallback, setAiFallback] = useState(false);
 
-  const recognitionRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const recognitionRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef('');
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pendingAutoConvertRef = useRef(false);
   const processedFinalIndicesRef = useRef<Set<number>>(new Set());
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      try {
-        pendingAutoConvertRef.current = false;
-        if (timerRef.current) clearInterval(timerRef.current);
-        recognitionRef.current?.stop?.();
-      } catch {
-        // ignore
-      }
-    };
-  }, []);
 
   useEffect(() => {
     textRef.current = text;
   }, [text]);
 
-  // Check MediaRecorder support
   useEffect(() => {
-    setSpeechSupported(typeof MediaRecorder !== 'undefined' && chooseMimeType() !== '');
+    const SR =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    setSpeechSupported(!!SR);
+    return () => {
+      try {
+        pendingAutoConvertRef.current = false;
+        recognitionRef.current?.abort?.();
+        recognitionRef.current?.stop?.();
+      } catch {
+        // ignore cleanup errors
+      }
+    };
   }, []);
-
-  const startRecordingTimer = () => {
-    setRecordingSeconds(0);
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = setInterval(() => setRecordingSeconds((s) => s + 1), 1000);
-  };
-
-  const stopRecordingTimer = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
 
   const toParsedItem = (raw: any): ParsedRxItem => {
     const item: ParsedRxItem = {
@@ -167,72 +92,18 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
     return item;
   };
 
-  const clearVoiceState = useCallback(() => {
-    setAllergyConflicts([]);
-    setSttCorrections([]);
-    setSttAlerts([]);
-    setTimingMs(null);
-    setAiFallback(false);
-    setAiNotes(null);
-    setError(null);
-    setMessage(null);
-  }, []);
-
-  const applyParsedItems = async (sourceText: string, fromAutoStop: boolean, sttData?: any) => {
+  const applyParsedItems = async (sourceText: string, fromAutoStop: boolean) => {
     setAiNotes(null);
     setAllergyConflicts([]);
-    setSttCorrections([]);
-    setSttAlerts([]);
-    setTimingMs(null);
-    setAiFallback(false);
 
-    // Build audio blob from the recorded chunks if we have them.
-    const audioBlob = audioChunksRef.current.length > 0
-      ? new Blob(audioChunksRef.current, { type: chooseMimeType() || 'audio/webm' })
-      : null;
-
-    // Preferred path: server-side single-hop voice-to-rx (STT + NVIDIA NIM + allergy check).
-    // FIX: audio alone (no typed text) is a valid voice dictation — don't skip the server.
-    if (encounterId && (sourceText.trim() || audioBlob)) {
+    // Preferred path: server-side AI with the patient's allergy check.
+    if (encounterId && sourceText.trim()) {
       setAiBusy(true);
       try {
-        let serverData: any = null;
-        if (audioBlob) {
-          serverData = await opdApi.voiceToRx(encounterId, audioBlob);
-        } else {
-          // No audio captured (e.g. manual text): fall back to voice-parse endpoint
-          serverData = await opdApi.voiceParsePrescription(encounterId, sourceText);
-        }
-
-        const data = serverData.data || serverData;
-        const aiItems = (data.items || []).map(toParsedItem);
-        setAllergyConflicts(data.allergy_conflicts || []);
-        setSttCorrections(data.corrections || []);
-        setSttAlerts(data.stt_alerts || []);
-        setTimingMs(data.timing_ms || null);
-        setAiFallback(data.ai_fallback || false);
-        setAiNotes(data.notes?.trim() ? data.notes.trim() : null);
-
-        // Propagate conflicts/alerts to parent for row color-coding
-        if (onAllergyConflicts) {
-          onAllergyConflicts(data.allergy_conflicts || [], data.stt_alerts || []);
-        }
-
-        // Populate transcript with verified_text (or raw text from voice-parse)
-        const verifiedText = data.verified_text || data.raw_text || sourceText;
-        setText(verifiedText);
-        textRef.current = verifiedText;
-
-        // STT service unreachable/failed -> empty transcript. Be explicit, don't
-        // pretend the AI found no medicines when nothing was transcribed at all.
-        if (!verifiedText.trim()) {
-          setError(
-            'No transcript came back from the local speech-to-text service. Check that it is running at LOCAL_STT_URL, or type the prescription in the text box below and use Re-parse.'
-          );
-          setStage('review');
-          return;
-        }
-
+        const res = await opdApi.voiceParsePrescription(encounterId, sourceText);
+        const aiItems = (res.data?.items || []).map(toParsedItem);
+        setAllergyConflicts(res.data?.allergyConflicts || []);
+        setAiNotes(res.data?.notes?.trim() ? res.data.notes.trim() : null);
         if (aiItems.length === 0) {
           setError('The AI found no medicines in this dictation. Edit the transcript below or add medicines manually.');
           setStage('review');
@@ -246,19 +117,18 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
         return;
       } catch (err) {
         const code = err instanceof ApiClientError ? err.code : '';
+        // Clinical/validation errors are shown as-is; service problems fall back to the basic parser.
         if (code === 'ENCOUNTER_CLOSED' || code === 'VALIDATION_ERROR' || code === 'FORBIDDEN') {
           setError((err as Error).message);
           setStage('review');
           return;
         }
-        // Service problem: fall through to client-side parser
         setMessage(null);
       } finally {
         setAiBusy(false);
       }
     }
 
-    // Fallback: client-side rule-based parser (rxParser.ts)
     const items = parsePrescriptionText(sourceText);
     if (items.length === 0) {
       setError(
@@ -274,15 +144,14 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
     setMessage(
       `${items.length} medicine${items.length > 1 ? 's' : ''} populated below using the basic parser (AI unavailable). Review and complete any missing fields before signing.`
     );
-    setAiFallback(true);
-    if (onAllergyConflicts) {
-      onAllergyConflicts([], []);
-    }
   };
 
-  const startListening = async () => {
-    if (!speechSupported) {
-      setError('Voice dictation is not supported in this browser. Please use Chrome, Firefox, Safari, or Edge.');
+  const startListening = () => {
+    const SR =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      setSpeechSupported(false);
+      setError('Voice dictation is not supported in this browser. Please type or use Chrome/Edge.');
       return;
     }
     if (!micConsent) {
@@ -290,74 +159,82 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
       return;
     }
 
-    clearVoiceState();
-    const mimeType = chooseMimeType();
-    if (!mimeType) {
-      setError('No supported audio codec found for MediaRecorder.');
-      return;
-    }
-
     setError(null);
     setMessage(null);
     setInterimText('');
-    audioChunksRef.current = [];
+    processedFinalIndicesRef.current = new Set();
     pendingAutoConvertRef.current = true;
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, { mimeType });
-      recognitionRef.current = mediaRecorder;
+    const recognition = new SR();
+    recognition.lang = DICTATION_LANG;
+    recognition.continuous = true;
+    recognition.interimResults = true;
 
-      mediaRecorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
+    recognition.onresult = (event: any) => {
+      let newFinalChunk = '';
+      let liveInterim = '';
 
-      mediaRecorder.onstart = () => {
-        setListening(true);
-        setStage('listening');
-        startRecordingTimer();
-      };
-
-      mediaRecorder.onstop = () => {
-        setListening(false);
-        stopRecordingTimer();
-        // Stop all tracks to release the mic
-        stream.getTracks().forEach((t) => t.stop());
-        if (recognitionRef.current === mediaRecorder) {
-          recognitionRef.current = null;
-        }
-
-        // FIX: the recorded audio MUST be sent for transcription + parsing here.
-        // Previously onstop only cleaned up, so audio was captured but never used.
-        if (pendingAutoConvertRef.current) {
-          pendingAutoConvertRef.current = false;
-          const hasAudio = audioChunksRef.current.length > 0;
-          if (hasAudio) {
-            void applyParsedItems(textRef.current, true);
-          } else if (textRef.current.trim()) {
-            void applyParsedItems(textRef.current, true);
-          } else {
-            setError('No audio was captured. Please speak while recording, then try again.');
-            setStage('idle');
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const transcript = result?.[0]?.transcript || '';
+        if (result.isFinal) {
+          if (!processedFinalIndicesRef.current.has(i)) {
+            processedFinalIndicesRef.current.add(i);
+            newFinalChunk += (newFinalChunk ? ' ' : '') + transcript.trim();
           }
+        } else {
+          liveInterim += transcript;
         }
-      };
+      }
 
-      mediaRecorder.onerror = () => {
-        setListening(false);
-        stopRecordingTimer();
-        stream.getTracks().forEach((t) => t.stop());
-        setError('Voice input error. Please check your microphone and try again.');
-        recognitionRef.current = null;
-      };
+      setInterimText(liveInterim.trim());
 
-      mediaRecorder.start();
-    } catch (err: any) {
+      if (newFinalChunk.trim()) {
+        setText((prev) => {
+          const next = (prev ? prev.replace(/\s+$/, '') + '\n' : '') + newFinalChunk.trim();
+          textRef.current = next;
+          return next;
+        });
+      }
+    };
+
+    recognition.onerror = (event: any) => {
+      pendingAutoConvertRef.current = false;
+      setInterimText('');
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        setError('Microphone permission denied. Please allow microphone access in your browser.');
+      } else if (event.error === 'no-speech') {
+        setError('No speech detected. Please speak closer to the microphone.');
+      } else if (event.error === 'audio-capture') {
+        setError('No microphone device found. Check your audio input settings.');
+      } else if (event.error !== 'aborted') {
+        setError(`Voice input error: ${event.error}`);
+      }
       setListening(false);
-      setError(err?.message || 'Unable to start microphone. Please allow microphone access.');
-      recognitionRef.current = null;
+      setStage(textRef.current.trim() ? 'review' : 'idle');
+    };
+
+    recognition.onend = () => {
+      setListening(false);
+      setInterimText('');
+      if (pendingAutoConvertRef.current && textRef.current.trim()) {
+        pendingAutoConvertRef.current = false;
+        applyParsedItems(textRef.current, true);
+      } else {
+        pendingAutoConvertRef.current = false;
+        setStage(textRef.current.trim() ? 'review' : 'idle');
+      }
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+      setStage('listening');
+    } catch (err: any) {
+      pendingAutoConvertRef.current = false;
+      setError(err?.message || 'Unable to start microphone.');
+      setListening(false);
     }
   };
 
@@ -393,7 +270,6 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
       } else {
         setText(ocrText);
         textRef.current = ocrText;
-        clearVoiceState();
         applyParsedItems(ocrText, false);
       }
     } catch (err: any) {
@@ -406,14 +282,6 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
   const handleManualConvert = () => {
     setError(null);
     setMessage(null);
-    clearVoiceState();
-    applyParsedItems(text, false);
-  };
-
-  const handleReParse = () => {
-    setError(null);
-    setMessage(null);
-    clearVoiceState();
     applyParsedItems(text, false);
   };
 
@@ -458,31 +326,27 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-text-muted">English (India)</span>
               {listening ? (
-                <>
-                  <Button variant="destructive" size="sm" onClick={stopListening} disabled={aiBusy}>
-                    <MicOff className="w-3.5 h-3.5 mr-1" />
-                    Stop &amp; Populate
-                  </Button>
-                  <span className="inline-flex items-center gap-1.5 text-critical font-semibold">
-                    <Timer className="w-3 h-3 mr-1" />
-                    {msToReadable(recordingSeconds * 1000)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-critical font-semibold">
-                    <span className="w-2 h-2 rounded-full bg-critical animate-pulse" />
-                    Listening…
-                  </span>
-                </>
+                <Button variant="destructive" size="sm" onClick={stopListening}>
+                  <MicOff className="w-3.5 h-3.5 mr-1" />
+                  Stop &amp; Populate
+                </Button>
               ) : (
-                <Button variant="primary" size="sm" onClick={startListening} disabled={aiBusy}>
+                <Button variant="primary" size="sm" onClick={startListening}>
                   <Mic className="w-3.5 h-3.5 mr-1" />
                   Start Dictation
                 </Button>
               )}
+              {listening && (
+                <span className="inline-flex items-center gap-1.5 text-critical font-semibold">
+                  <span className="w-2 h-2 rounded-full bg-critical animate-pulse" />
+                  Listening…
+                </span>
+              )}
             </div>
           ) : (
             <p className="text-text-muted">
-              Voice input is not supported in this browser. Please use Chrome/Edge/Firefox/Safari,
-              or type the prescription text below.
+              Voice input is not supported in this browser. Please use Chrome/Edge, or type
+              the prescription text below.
             </p>
           )}
 
@@ -528,7 +392,7 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
           <Button
             variant="primary"
             size="sm"
-            disabled={ocrProgress !== null || aiBusy}
+            disabled={ocrProgress !== null}
             onClick={() => fileInputRef.current?.click()}
           >
             {ocrProgress !== null ? (
@@ -549,47 +413,6 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
         </div>
       )}
 
-      {/* STT Corrections pill bar */}
-      {sttCorrections.length > 0 && (
-        <div className="p-2 rounded-lg bg-info-bg/40 border border-info-border space-y-1">
-          <p className="font-semibold flex items-center gap-1 text-info-text text-[11px]">
-            <RefreshCw className="w-3 h-3" />
-            STT Corrections
-          </p>
-          <div className="flex flex-wrap gap-1">
-            {sttCorrections.map((c, i) => (
-              <span
-                key={i}
-                className="px-2 py-1 rounded bg-surface border border-border text-xs text-text-muted"
-              >
-                <span className="text-[10px] text-text-muted line-through">{c.original}</span>
-                <span className="ml-1 text-info-text">{c.corrected}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Critical Clinical Alerts banner */}
-      {(sttAlerts.length > 0 || allergyConflicts.length > 0) && (
-        <div role="alert" className="p-2 rounded-lg bg-critical-bg text-critical-text border border-critical-border space-y-1">
-          <p className="font-semibold flex items-center gap-1">
-            <AlertCircle className="w-3.5 h-3.5" />
-            Critical Clinical Alerts
-          </p>
-          {sttAlerts.map((a, i) => (
-            <p key={`stt-${i}`} className="text-xs">
-              {a.severity === 'high' ? '🔴 ' : '🟠 '}{a.message}
-            </p>
-          ))}
-          {allergyConflicts.map((c, i) => (
-            <p key={`rx-${i}`} className="text-xs">
-              {c.warning}
-            </p>
-          ))}
-        </div>
-      )}
-
       <textarea
         aria-label="Prescription transcript"
         className="w-full px-3 py-2 rounded-lg border border-border bg-surface text-text text-xs min-h-[88px]"
@@ -603,39 +426,25 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
         }}
       />
 
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="flex-1"
-          disabled={!text.trim() || listening || aiBusy}
-          onClick={handleReParse}
-        >
-          {aiBusy ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-              AI is drafting…
-            </>
-          ) : (
-            <>
-              <Wand2 className="w-3.5 h-3.5 mr-1" />
-              Re-parse Transcript
-            </>
-          )}
-        </Button>
-        {timingMs && (
-          <span className="text-[10px] text-text-muted bg-surface p-1 rounded border border-border">
-            ⏱ {timingMs.total}ms total ({timingMs.stt}ms STT + {timingMs.parse}ms AI)
-          </span>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-full"
+        disabled={!text.trim() || listening || aiBusy}
+        onClick={handleManualConvert}
+      >
+        {aiBusy ? (
+          <>
+            <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+            AI is drafting the prescription…
+          </>
+        ) : (
+          <>
+            <Wand2 className="w-3.5 h-3.5 mr-1" />
+            Apply Edited Transcript to Medicines
+          </>
         )}
-      </div>
-
-      {aiFallback && (
-        <p className="p-2 rounded-lg bg-stable-bg text-stable-text border border-stable-border text-[11px]">
-          <Eye className="w-3 h-3 mr-1" />
-          AI unavailable — using basic rule-based parser. Review all fields carefully.
-        </p>
-      )}
+      </Button>
 
       {allergyConflicts.length > 0 && (
         <div role="alert" className="p-2 rounded-lg bg-critical-bg text-critical-text border border-critical-border space-y-1">
@@ -644,28 +453,29 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
             Allergy alert
           </p>
           {allergyConflicts.map((c, i) => (
-            <p key={i} className="text-xs">{c.warning}</p>
+            <p key={i}>{c.warning}</p>
           ))}
         </div>
       )}
       {aiNotes && (
-        <p className="p-2 rounded-lg bg-info-bg/40 text-info-text border border-info-border text-[11px]">
+        <p className="p-2 rounded-lg bg-info-bg/40 text-info-text border border-info-border">
           <span className="font-semibold">Advice heard (not added as medicine):</span> {aiNotes}
         </p>
       )}
+
       {message && (
-        <p className="p-2 rounded-lg bg-stable-bg text-stable-text border border-stable-border text-[11px]">
+        <p className="p-2 rounded-lg bg-stable-bg text-stable-text border border-stable-border">
           {message}
         </p>
       )}
       {error && (
-        <p role="alert" className="p-2 rounded-lg bg-critical-bg text-critical-text border border-critical-border text-[11px]">
+        <p role="alert" className="p-2 rounded-lg bg-critical-bg text-critical-text border border-critical-border">
           {error}
         </p>
       )}
 
-      <p className="flex items-start gap-1.5 text-text-muted text-[11px]">
-        <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+      <p className="flex items-start gap-1.5 text-text-muted">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         Draft only — stopping dictation populates the list below, never signs or transmits.
         Verify every medicine, dose, route, frequency, and duration before signing.
       </p>
