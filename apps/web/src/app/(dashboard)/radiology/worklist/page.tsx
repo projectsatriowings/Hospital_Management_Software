@@ -168,7 +168,10 @@ export default function RadiologyWorklist() {
     try {
       setError(null);
       await radiologyApi.performStudy(studyId);
-      await loadWorklist();
+      setStudies((prev) =>
+        prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
+      );
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to update study status.');
     }
@@ -177,7 +180,11 @@ export default function RadiologyWorklist() {
   const handleOpenReportModal = (study: any) => {
     setReportingStudy(study);
     setReportForm({
-      indication: study.report?.clinicalIndication || study.report?.indication || 'Clinical evaluation',
+      indication:
+        study.report?.clinicalIndication ||
+        study.report?.indication ||
+        study.orderItem?.order?.notes ||
+        '',
       technique: study.report?.technique || `${study.modality} standard multi-planar imaging`,
       findings: study.report?.findings || '',
       impression: study.report?.impression || '',
@@ -234,11 +241,19 @@ export default function RadiologyWorklist() {
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reportingStudy) return;
+    const studyId = reportingStudy.id;
     try {
       setError(null);
-      await radiologyApi.reportStudy(reportingStudy.id, reportForm);
+      const res: any = await radiologyApi.reportStudy(studyId, reportForm);
+      setStudies((prev) =>
+        prev.map((s) =>
+          s.id === studyId
+            ? { ...s, status: 'REPORTED', report: res?.data?.report || { ...s.report, ...reportForm, status: 'DRAFT' } }
+            : s
+        )
+      );
       setReportingStudy(null);
-      await loadWorklist();
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to save diagnostic report.');
     }
@@ -297,7 +312,14 @@ export default function RadiologyWorklist() {
     try {
       setError(null);
       await radiologyApi.verifyStudy(studyId);
-      await loadWorklist();
+      setStudies((prev) =>
+        prev.map((s) =>
+          s.id === studyId
+            ? { ...s, status: 'VERIFIED', report: s.report ? { ...s.report, status: 'VERIFIED' } : s.report }
+            : s
+        )
+      );
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to verify radiology report.');
     }
@@ -622,10 +644,19 @@ export default function RadiologyWorklist() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-2 p-3 bg-surface-subtle rounded-lg text-xs">
-                  <div><span className="font-semibold text-text-muted">Patient:</span> {viewingStudy.orderItem?.order?.patient?.firstName} {viewingStudy.orderItem?.order?.patient?.lastName}</div>
-                  <div><span className="font-semibold text-text-muted">MRN:</span> {viewingStudy.orderItem?.order?.patient?.mrn}</div>
+                  <div><span className="font-semibold text-text-muted">Patient:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.firstName} {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.lastName}</div>
+                  <div><span className="font-semibold text-text-muted">MRN:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.mrn}</div>
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
-                  <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName}</div>
+                  <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
+                  {viewingStudy.report?.reportedAt && (
+                    <div><span className="font-semibold text-text-muted">Reported:</span> {new Date(viewingStudy.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+                  )}
+                  {viewingStudy.report?.verifiedAt && (
+                    <div><span className="font-semibold text-text-muted">Verified:</span> {new Date(viewingStudy.report.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+                  )}
+                  {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
+                    <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>
+                  )}
                 </div>
                 <div>
                   <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
@@ -682,9 +713,14 @@ export default function RadiologyWorklist() {
                   Open in PACS DICOM Viewer
                 </a>
               ) : <div />}
-              <Button variant="outline" onClick={() => setViewingStudy(null)}>
-                Close
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => window.print()}>
+                  Print Report
+                </Button>
+                <Button variant="outline" onClick={() => setViewingStudy(null)}>
+                  Close
+                </Button>
+              </div>
             </div>
           </div>
         </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   Activity,
   ShieldCheck,
@@ -34,6 +35,13 @@ export default function LoginPage() {
   // MFA state
   const [isMfaRequired, setIsMfaRequired] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
+
+  // Forgot / Reset password state
+  const [resetMode, setResetMode] = useState<'none' | 'request' | 'verify'>('none');
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
 
   // Status & error handling
   const [isLoading, setIsLoading] = useState(false);
@@ -199,6 +207,166 @@ export default function LoginPage() {
             </div>
           )}
 
+          {resetMode !== 'none' ? (
+            <div className="space-y-4">
+              {resetMode === 'request' ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resetEmail.trim())) {
+                      setErrorMessage('Please enter a valid work email address.');
+                      return;
+                    }
+                    setIsLoading(true);
+                    try {
+                      const res = await authApi.forgotPassword(resetEmail.trim());
+                      setSuccessMessage(
+                        res?.message ||
+                          'If an active account exists for that email, a 6-digit reset code has been sent.'
+                      );
+                      setResetMode('verify');
+                    } catch (err: any) {
+                      setErrorMessage(err?.message || 'Unable to process password reset request.');
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label htmlFor="reset-email" className="block text-xs font-semibold text-text mb-1">
+                      Work Email <span className="text-critical">*</span>
+                    </label>
+                    <div className="relative flex items-center">
+                      <Mail className="w-4 h-4 absolute left-3 text-text-muted pointer-events-none" aria-hidden="true" />
+                      <input
+                        id="reset-email"
+                        type="email"
+                        required
+                        value={resetEmail}
+                        onChange={(e) => setResetEmail(e.target.value)}
+                        placeholder="Enter your registered email"
+                        className="w-full text-xs rounded-md border border-border bg-surface pl-9 pr-3 py-2 text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand"
+                      />
+                    </div>
+                  </div>
+                  <Button type="submit" variant="primary" size="md" className="w-full" isLoading={isLoading}>
+                    Send Reset Code
+                  </Button>
+                </form>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                    if (!resetCode.trim() || resetCode.trim().length < 6) {
+                      setErrorMessage('Enter the 6-digit reset code.');
+                      return;
+                    }
+                    if (resetNewPassword.length < 8) {
+                      setErrorMessage('New password must be at least 8 characters.');
+                      return;
+                    }
+                    if (resetNewPassword !== resetConfirmPassword) {
+                      setErrorMessage('Passwords do not match.');
+                      return;
+                    }
+                    setIsLoading(true);
+                    try {
+                      const res = await authApi.resetPassword({
+                        email: resetEmail.trim(),
+                        code: resetCode.trim(),
+                        newPassword: resetNewPassword,
+                      });
+                      setSuccessMessage(res?.message || 'Password reset successfully. Please sign in.');
+                      setEmail(resetEmail.trim());
+                      setPassword('');
+                      setResetMode('none');
+                    } catch (err: any) {
+                      setErrorMessage(err?.message || 'Unable to reset password.');
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <div>
+                    <label htmlFor="reset-code" className="block text-xs font-semibold text-text mb-1">
+                      6-Digit Reset Code <span className="text-critical">*</span>
+                    </label>
+                    <input
+                      id="reset-code"
+                      type="text"
+                      required
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.trim())}
+                      placeholder="Enter 6-digit code"
+                      className="w-full text-xs rounded-md border border-border bg-surface px-3 py-2 text-text font-mono focus:outline-none focus:ring-2 focus:ring-brand"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reset-new-password" className="block text-xs font-semibold text-text mb-1">
+                      New Password (min 8 chars) <span className="text-critical">*</span>
+                    </label>
+                    <input
+                      id="reset-new-password"
+                      type="password"
+                      required
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="Enter new password"
+                      className="w-full text-xs rounded-md border border-border bg-surface px-3 py-2 text-text focus:outline-none focus:ring-2 focus:ring-brand"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reset-confirm-password" className="block text-xs font-semibold text-text mb-1">
+                      Confirm New Password <span className="text-critical">*</span>
+                    </label>
+                    <input
+                      id="reset-confirm-password"
+                      type="password"
+                      required
+                      value={resetConfirmPassword}
+                      onChange={(e) => setResetConfirmPassword(e.target.value)}
+                      placeholder="Re-enter new password"
+                      className="w-full text-xs rounded-md border border-border bg-surface px-3 py-2 text-text focus:outline-none focus:ring-2 focus:ring-brand"
+                    />
+                  </div>
+                  <Button type="submit" variant="primary" size="md" className="w-full" isLoading={isLoading}>
+                    Reset Password
+                  </Button>
+                </form>
+              )}
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMessage(null);
+                    setSuccessMessage(null);
+                    setResetMode('none');
+                  }}
+                  className="text-xs font-medium text-brand hover:underline cursor-pointer"
+                >
+                  &larr; Back to Sign In
+                </button>
+                {resetMode === 'verify' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMessage(null);
+                      setResetMode('request');
+                    }}
+                    className="text-xs text-text-muted hover:text-text cursor-pointer"
+                  >
+                    Request new code
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
             {!isMfaRequired ? (
               <>
@@ -227,18 +395,21 @@ export default function LoginPage() {
                     <label htmlFor="password" className="block text-xs font-semibold text-text">
                       Password <span className="text-critical">*</span>
                     </label>
-                    <a
-                      href="#forgot-password"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        setErrorMessage(
-                          'Please contact your hospital IT administrator or Atriowings support to reset credentials.'
-                        );
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMessage(null);
+                        setSuccessMessage(null);
+                        setResetEmail(email);
+                        setResetCode('');
+                        setResetNewPassword('');
+                        setResetConfirmPassword('');
+                        setResetMode('request');
                       }}
-                      className="text-xs text-brand hover:underline"
+                      className="text-xs text-brand hover:underline cursor-pointer"
                     >
                       Forgot password?
-                    </a>
+                    </button>
                   </div>
                   <div className="relative flex items-center">
                     <Lock className="w-4 h-4 absolute left-3 text-text-muted pointer-events-none" aria-hidden="true" />
@@ -333,6 +504,7 @@ export default function LoginPage() {
               {isMfaRequired ? 'Verify & Continue' : 'Sign in'}
             </Button>
           </form>
+          )}
 
           {/* Two Distinct Demo Experiences (environment-gated, no hardcoded credentials) */}
           {demoEnabled && demoOptions.length > 0 && (
@@ -389,7 +561,13 @@ export default function LoginPage() {
               </div>
             </div>
           )}
-          <div className="mt-6 pt-5 border-t border-border text-center">
+          <div className="mt-6 pt-5 border-t border-border text-center space-y-3">
+            <div className="text-xs text-text-muted">
+              Are you a patient?{' '}
+              <Link href="/portal" className="font-semibold text-brand hover:underline">
+                Open Patient Portal &rarr;
+              </Link>
+            </div>
             <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-text-muted">
               <ShieldCheck className="w-3.5 h-3.5 text-stable" aria-hidden="true" />
               <span>Protected Health Information (PHI) Secure System</span>

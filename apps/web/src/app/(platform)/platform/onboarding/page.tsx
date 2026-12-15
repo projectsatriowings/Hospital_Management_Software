@@ -18,6 +18,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
+import { PinLocalitySelector } from '@/components/PinCodeLookup';
 import { platformAdminApi } from '@/lib/api';
 import {
   validateOrgName,
@@ -188,9 +189,30 @@ export default function OnboardingWizardPage() {
         const prs: PresetDef[] = res?.data?.presets || [];
         setCatalog(mods);
         setPresets(prs);
-        const std = prs.find((p) => p.id === 'hospital-standard');
-        if (std) {
-          setSelectedModules(['foundation', ...std.modules]);
+        // Only apply default Standard preset when no draft restored a preset/module selection
+        let hasRestoredModules = false;
+        let restoredPresetId = 'hospital-standard';
+        try {
+          const rawDraft = sessionStorage.getItem(ONBOARDING_DRAFT_KEY);
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft);
+            if (typeof parsed?.selectedPresetId === 'string') {
+              restoredPresetId = parsed.selectedPresetId;
+            }
+            hasRestoredModules =
+              parsed?.selectedPresetId === 'custom' &&
+              Array.isArray(parsed?.selectedModules) &&
+              parsed.selectedModules.length > 0;
+          }
+        } catch {}
+        if (!hasRestoredModules) {
+          const matchedPreset =
+            prs.find((p) => p.id === restoredPresetId) ||
+            prs.find((p) => p.id === 'hospital-standard');
+          if (matchedPreset) {
+            setSelectedPresetId(matchedPreset.id);
+            setSelectedModules(Array.from(new Set(['foundation', ...matchedPreset.modules])));
+          }
         }
       })
       .catch((err: any) => setError(err.message || 'Failed to load module catalog'))
@@ -540,9 +562,15 @@ export default function OnboardingWizardPage() {
       try { sessionStorage.removeItem(ONBOARDING_DRAFT_KEY); } catch {}
     } catch (err: any) {
       const details = Array.isArray(err?.details)
-        ? err.details.map((d: any) => `${d.field ? `${d.field}: ` : ''}${d.message}`).join(' · ')
+        ? err.details
+            .map((d: any) =>
+              d?.referenceId
+                ? `Reference ID: ${d.referenceId}${d.retrySafe ? ' (Retry-safe: check Hospitals & Clinics first)' : ''}`
+                : `${d.field ? `${d.field}: ` : ''}${d.message}`
+            )
+            .join(' · ')
         : null;
-      setError(details || err.message || 'Onboarding failed');
+      setError(details ? `${err?.message || 'Onboarding failed'} — ${details}` : err?.message || 'Onboarding failed');
     } finally {
       setSubmitting(false);
     }
@@ -792,11 +820,9 @@ export default function OnboardingWizardPage() {
               <Input
                 label="Unique Customer Code (Auto-generated)"
                 value={customerCode}
-                onChange={(e) => {
-                  const nextCode = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 30);
-                  setCustomerCode(nextCode);
-                  setCustomerCodeEdited(nextCode.length > 0);
-                }}
+                readOnly
+                disabled
+                helperText="Auto-generated from organization name to prevent duplicate code errors"
                 placeholder="Auto-fills from organization name"
               />
               <Input
@@ -908,9 +934,27 @@ export default function OnboardingWizardPage() {
                   }}
                   placeholder="600018"
                 />
-                {pinLookupStatus && (
-                  <p className="text-[11px] text-text-muted mt-1">{pinLookupStatus}</p>
-                )}
+              </div>
+              <div className="sm:col-span-3">
+                <PinLocalitySelector
+                  pinCode={postalCode}
+                  locality={pinAreas[0] || ''}
+                  label="Area / Village / Locality (Select from PIN directory or enter manually)"
+                  onLocalityChange={(val) => {
+                    setPinAreas(val ? [val] : []);
+                  }}
+                  onSelectLocality={(opt) => {
+                    setPinAreas([opt.name]);
+                    if (opt.district) setCity(opt.district);
+                    if (opt.state) setState(opt.state);
+                    if (opt.country) setCountry(opt.country);
+                    setAddress((prev) =>
+                      prev.trim().length > 0
+                        ? prev
+                        : [opt.name, opt.block && opt.block !== opt.district ? opt.block : ''].filter(Boolean).join(', ')
+                    );
+                  }}
+                />
               </div>
             </div>
           </div>
@@ -1087,7 +1131,7 @@ export default function OnboardingWizardPage() {
                 </p>
               </div>
               <Badge variant="info" size="sm">
-                {resolvedModules.all.filter((id) => id !== 'foundation').length} modules selected
+                {resolvedModules.all.length} modules total ({resolvedModules.all.filter((id) => id !== 'foundation').length} selected + Core Foundation)
               </Badge>
             </div>
 
@@ -1323,9 +1367,30 @@ export default function OnboardingWizardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-surface-subtle p-4 rounded-lg border border-border">
               <div><span className="text-text-muted">Organization:</span> <div className="font-semibold">{organizationName} ({customerCode})</div></div>
               <div><span className="text-text-muted">Type:</span> <div className="font-semibold">{organizationType}</div></div>
-              <div><span className="text-text-muted">Hospital &amp; Branches:</span> <div className="font-semibold">{hospitalName} &middot; {branches.map((b) => b.name).join(', ')}</div></div>
-              <div><span className="text-text-muted">Hospital Admin:</span> <div className="font-semibold">{adminFirstName} {adminLastName} ({adminEmail})</div></div>
-              <div><span className="text-text-muted">License Validity:</span> <div className="font-semibold">{licenseStartDate} &rarr; {licenseExpiryDate} ({gracePeriodDays}d grace)</div></div>
+              <div>
+                <span className="text-text-muted">Primary Contact:</span>
+                <div className="font-semibold">{contactPerson} &middot; {contactPhone} &middot; {contactEmail}</div>
+              </div>
+              <div>
+                <span className="text-text-muted">Registered Address:</span>
+                <div className="font-semibold">{[address, city, state, postalCode, country].filter(Boolean).join(', ')}</div>
+              </div>
+              <div>
+                <span className="text-text-muted">Hospital &amp; Branches:</span>
+                <div className="font-semibold">
+                  {hospitalName} &middot; {branches.map((b) => `${b.name} (${b.code}${b.city ? `, ${b.city}` : ''})`).join('; ')}
+                </div>
+              </div>
+              <div>
+                <span className="text-text-muted">Hospital Admin:</span>
+                <div className="font-semibold">{adminFirstName} {adminLastName} ({adminEmail})</div>
+              </div>
+              <div>
+                <span className="text-text-muted">License Validity &amp; Limits:</span>
+                <div className="font-semibold">
+                  {licenseStartDate} &rarr; {licenseExpiryDate} ({gracePeriodDays}d grace) &middot; {maxUsers} users, {maxBeds} beds, {maxHospitals} hospital(s)
+                </div>
+              </div>
               <div><span className="text-text-muted">Activation:</span> <div className="font-semibold">{activateImmediately ? 'ACTIVE immediately' : 'INACTIVE (staged)'}</div></div>
               <div className="sm:col-span-2">
                 <span className="text-text-muted">

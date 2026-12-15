@@ -97,9 +97,13 @@ async function authenticatePatient(req: any, _res: any, next: any) {
 async function resolvePortalTenant(req: any, requestedCode?: string) {
   const code = (requestedCode || '').trim();
   if (code.length >= 2) {
-    return prisma.tenant.findFirst({
+    const t = await prisma.tenant.findFirst({
       where: { code: { equals: code, mode: 'insensitive' } },
     });
+    if (t && isPlatformTenantCode(t.code)) {
+      return null;
+    }
+    return t;
   }
 
   const accessCookie = getCookieValue(req.headers.cookie, 'hms_access_token');
@@ -117,20 +121,7 @@ async function resolvePortalTenant(req: any, requestedCode?: string) {
     }
   }
 
-  const defaultCode = process.env.DEFAULT_HOSPITAL_CODE || process.env.DEFAULT_TENANT_CODE || 'DEMO-HOSP';
-  const defaultTenant = await prisma.tenant.findFirst({
-    where: { code: { equals: defaultCode, mode: 'insensitive' }, isActive: true, status: 'ACTIVE' },
-  });
-  if (defaultTenant) return defaultTenant;
-
-  return prisma.tenant.findFirst({
-    where: {
-      isActive: true,
-      status: 'ACTIVE',
-      hospitals: { some: { isActive: true } },
-    },
-    orderBy: { createdAt: 'asc' },
-  });
+  return null;
 }
 
 // GET /api/v1/patient-portal/public/hospital-info?tenantCode=...
@@ -139,7 +130,10 @@ router.get('/public/hospital-info', async (req, res, next) => {
     const requestedCode = String(req.query.tenantCode || '').trim();
     const tenant = await resolvePortalTenant(req, requestedCode);
 
-    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+    if (!tenant) {
+      throw AppError.badRequest('Hospital code is required to load hospital details');
+    }
+    if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
     }
 
@@ -318,7 +312,9 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     const lockKey = `portal:${body.tenantCode.toLowerCase()}:${body.mrn.toLowerCase()}`;
     authService.checkAccountLockout(lockKey);
 
-    const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
+    const tenant = await prisma.tenant.findFirst({
+      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
+    });
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
@@ -335,10 +331,14 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     }
 
     // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
+    const rawDob = body.dateOfBirth.trim();
+    const ddmmyyyy = rawDob.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+    const normalizedInputDob = ddmmyyyy
+      ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`
+      : new Date(rawDob).toISOString().slice(0, 10);
     const dobMatch = Boolean(
       patient.dateOfBirth &&
-        new Date(patient.dateOfBirth).toISOString().slice(0, 10) ===
-          new Date(body.dateOfBirth).toISOString().slice(0, 10)
+        new Date(patient.dateOfBirth).toISOString().slice(0, 10) === normalizedInputDob
     );
     const cleanInputMob = body.mobile.replace(/\D/g, '').slice(-10);
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);

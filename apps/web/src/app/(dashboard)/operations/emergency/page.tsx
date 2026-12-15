@@ -82,6 +82,7 @@ export default function EmergencyDashboard() {
     gender: 'UNKNOWN',
     estimatedAge: '',
     arrivalMode: 'AMBULANCE',
+    priority: '',
     chiefComplaint: '',
     isMlc: false,
     policeStation: '',
@@ -131,6 +132,7 @@ export default function EmergencyDashboard() {
       setIsSubmittingFastReg(true);
       await emergencyApi.fastRegister({
         ...fastRegForm,
+        priority: fastRegForm.priority || undefined,
         estimatedAge: fastRegForm.estimatedAge ? parseInt(fastRegForm.estimatedAge, 10) : undefined,
       });
       setIsFastRegOpen(false);
@@ -140,6 +142,7 @@ export default function EmergencyDashboard() {
         gender: 'UNKNOWN',
         estimatedAge: '',
         arrivalMode: 'AMBULANCE',
+        priority: '',
         chiefComplaint: '',
         isMlc: false,
         policeStation: '',
@@ -559,6 +562,20 @@ export default function EmergencyDashboard() {
               ]}
             />
           </div>
+
+          <Select
+            label="ESI Triage Priority (Optional — leave untriaged to place in Waiting)"
+            value={fastRegForm.priority}
+            onChange={(e) => setFastRegForm({ ...fastRegForm, priority: e.target.value })}
+            options={[
+              { value: '', label: 'Not Triaged Yet (Waiting)' },
+              { value: 'RED', label: 'Level 1 — RED (Resuscitation)' },
+              { value: 'ORANGE', label: 'Level 2 — ORANGE (Emergent)' },
+              { value: 'YELLOW', label: 'Level 3 — YELLOW (Urgent)' },
+              { value: 'GREEN', label: 'Level 4 — GREEN (Less Urgent)' },
+              { value: 'BLUE', label: 'Level 5 — BLUE (Non-Urgent)' },
+            ]}
+          />
 
           <Textarea
             label="Chief Complaint / Triage Assessment"

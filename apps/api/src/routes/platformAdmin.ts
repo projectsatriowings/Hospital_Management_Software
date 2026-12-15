@@ -115,14 +115,26 @@ function evaluateTenantLicense(licenseJson?: string | null) {
     } else if (v.daysRemaining <= 30) {
       status = 'EXPIRING_SOON';
     }
+    const expMs = parsed.payload?.expiresAt ? new Date(parsed.payload.expiresAt).getTime() : NaN;
+    const computedDaysRemaining =
+      Number.isFinite(expMs) && expMs > Date.now()
+        ? Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)))
+        : 0;
+    const resolvedDaysRemaining =
+      typeof v.daysRemaining === 'number' && v.daysRemaining > 0
+        ? v.daysRemaining
+        : v.isExpired
+        ? 0
+        : computedDaysRemaining;
+
     return {
       status,
       isValid: v.isValid,
       isExpired: v.isExpired,
       inGracePeriod: v.inGracePeriod,
       isReadOnly: v.isReadOnly,
-      daysRemaining: v.daysRemaining,
-      graceDaysRemaining: v.graceDaysRemaining ?? null,
+      daysRemaining: resolvedDaysRemaining,
+      graceDaysRemaining: (v as any).graceDaysRemaining ?? null,
       expiresAt: parsed.payload?.expiresAt || null,
       issuedAt: parsed.payload?.issuedAt || null,
       gracePeriodDays: parsed.payload?.gracePeriodDays ?? 14,
@@ -231,7 +243,7 @@ router.get('/overview', async (req, res, next) => {
           isActive: true,
           createdAt: true,
           hospitals: { take: 1, select: { name: true, city: true } },
-          _count: { select: { entitlements: true } },
+          _count: { select: { entitlements: { where: { enabled: true } } } },
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -1011,7 +1023,7 @@ router.post('/customers/onboard', async (req, res, next) => {
       });
 
       return { tenant, hospital, branches: createdBranches, adminUser };
-    }, { maxWait: 10000, timeout: 30000 });
+    }, { maxWait: 15000, timeout: 60000 });
 
     await recordPlatformAudit(
       req.tenantId!,
@@ -1062,8 +1074,62 @@ router.post('/customers/onboard', async (req, res, next) => {
         },
       },
     });
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    if (err instanceof AppError || err instanceof z.ZodError) {
+      return next(err);
+    }
+    const failureRefId = `PROV-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`;
+    console.error(`[ONBOARD_FAILURE] ref=${failureRefId}`, {
+      code: err?.code,
+      message: err?.message,
+      meta: err?.meta,
+      customerCode: req.body?.customerCode,
+      adminEmail: req.body?.adminEmail,
+    });
+
+    if (req.tenantId) {
+      recordPlatformAudit(
+        req.tenantId,
+        req.user?.userId,
+        'PLATFORM_ONBOARD_FAILED',
+        'CustomerTenant',
+        failureRefId,
+        {
+          failureRefId,
+          customerCode: req.body?.customerCode,
+          organizationName: req.body?.organizationName,
+          adminEmail: req.body?.adminEmail,
+          errorCode: err?.code || 'INTERNAL_ERROR',
+          errorMessage: err?.message || 'Provisioning transaction failed',
+        },
+        undefined,
+        req.ip,
+        req.headers['user-agent'] as string
+      ).catch(() => {});
+    }
+
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err?.meta?.target) ? err.meta.target.join(', ') : String(err?.meta?.target || 'record');
+      return next(
+        AppError.conflict(
+          `Duplicate record conflict on ${target} (Ref: ${failureRefId}). Check Hospitals & Clinics to see if the customer was already created.`
+        )
+      );
+    }
+
+    return next(
+      new AppError(
+        500,
+        `Provisioning failed (Ref: ${failureRefId}). Your data was rolled back safely — check Hospitals & Clinics before retrying.`,
+        'PROVISIONING_FAILED',
+        [
+          {
+            field: 'referenceId',
+            message: `Reference ID: ${failureRefId} (Retry-safe: check Hospitals & Clinics before retrying)`,
+          },
+        ]
+      )
+    );
   }
 });
 
@@ -1246,6 +1312,63 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
       req.headers['user-agent'] as string
     );
     res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.params;
+    const { password } = z
+      .object({
+        password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+      })
+      .parse(req.body);
+
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, code: true },
+    });
+    if (!tenant || tenant.code === PLATFORM_TENANT_CODE) {
+      throw AppError.notFound('Customer tenant not found');
+    }
+
+    const existing = await prisma.user.findFirst({
+      where: { id: userId, tenantId },
+      select: { id: true, email: true, firstName: true, lastName: true },
+    });
+    if (!existing) {
+      throw AppError.notFound('User not found in this hospital organization');
+    }
+
+    const passwordHash = await authService.hashPassword(password);
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: existing.id },
+        data: { passwordHash },
+      });
+      await tx.session.deleteMany({ where: { userId: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user?.userId || null,
+          action: 'PLATFORM_RESET_USER_PASSWORD',
+          entity: 'User',
+          entityId: existing.id,
+          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
+          ipAddress: req.ip || null,
+          userAgent: (req.headers['user-agent'] as string) || null,
+        },
+      });
+    });
+
+    await authService.revokeUserTokensPersistent(existing.id);
+
+    res.json({
+      success: true,
+      message: `Password reset for ${existing.email}. Active sessions were signed out.`,
+    });
   } catch (err) {
     next(err);
   }
@@ -1809,7 +1932,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
         pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
         deliveryChannels: {
-          webhookConfigured: Boolean(process.env.DPDP_INCIDENT_WEBHOOK_URL?.trim()),
+          webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
           emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
           smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
         },

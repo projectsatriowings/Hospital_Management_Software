@@ -180,7 +180,7 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showQueue
         ? Promise.all([
-            db.queue.count({ where: { ...queueBase, status: { in: ['WAITING', 'CALLED'] } } }),
+            db.queue.count({ where: { ...queueBase, status: 'WAITING' } }),
             db.queue.count({ where: { ...queueBase, status: 'IN_CONSULTATION' } }),
             db.queue.count({ where: { ...queueBase, status: 'COMPLETED' } }),
           ])
@@ -192,7 +192,7 @@ router.get('/my-day', async (req, res, next) => {
             db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
           ])
         : Promise.resolve(null),
-      showPatients ? db.patient.count({ where: { createdAt: todayRange } }) : Promise.resolve(null),
+      showPatients ? db.patient.count({ where: { createdAt: todayRange, mergedIntoPatientId: null, registrationSource: { not: 'PHARMACY_WALK_IN' } } }) : Promise.resolve(null),
       showIpd
         ? Promise.all([
             db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
@@ -899,7 +899,11 @@ router.get(
               hasMod('hr') && hasPerm('hr.employees.manage')
                 ? safeQuery(
                     'hr.employees',
-                    prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }),
+                    prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }).then(async (cnt: number) =>
+                      cnt > 0
+                        ? cnt
+                        : prisma.user.count({ where: { tenantId, isActive: true } })
+                    ),
                     0
                   )
                 : Promise.resolve(0),
@@ -1065,7 +1069,7 @@ router.get(
               'departments.queue',
               prisma.queue.groupBy({
                 by: ['departmentId'],
-                where: { tenantId, departmentId: { in: deptIds }, status: { in: ['WAITING', 'CALLED'] } },
+                where: { tenantId, departmentId: { in: deptIds }, status: 'WAITING' },
                 _count: { _all: true },
               }),
               []

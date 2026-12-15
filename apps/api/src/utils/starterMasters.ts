@@ -1,4 +1,9 @@
 import crypto from 'crypto';
+import {
+  STANDARD_ROLE_NAMES,
+  standardRolePermissionIds,
+  ensurePermissionCatalog,
+} from './standardRoles';
 
 export interface SeedStarterMastersInput {
   tenantId: string;
@@ -20,6 +25,23 @@ export async function seedHospitalStarterMasters(
 ): Promise<void> {
   const { tenantId, hospitalId, branchId, enabledModules } = input;
   const prefix = tenantId.replace(/-/g, '').slice(0, 8).toUpperCase();
+
+  // 0. Default Clinical Departments
+  if (tx.department) {
+    const existingDept = await tx.department.findFirst({
+      where: { branchId },
+      select: { id: true },
+    });
+    if (!existingDept) {
+      await tx.department.createMany({
+        data: [
+          { branchId, name: 'General Medicine', code: 'GEN', type: 'CLINICAL', isActive: true },
+          { branchId, name: 'Emergency Department', code: 'ER', type: 'EMERGENCY', isActive: true },
+        ],
+        skipDuplicates: true,
+      });
+    }
+  }
 
   // 1. Default Storage Locations (Inventory / Pharmacy)
   if (enabledModules.has('inventory') || enabledModules.has('pharmacy')) {
@@ -121,7 +143,7 @@ export async function seedHospitalStarterMasters(
           branchId,
           name: 'Main Operating Theatre 1',
           code: `OT-1-${prefix}`,
-          otType: 'MAJOR',
+          type: 'MAJOR',
           status: 'AVAILABLE',
         },
       });
@@ -204,30 +226,120 @@ export async function seedHospitalStarterMasters(
           status: 'ACTIVE',
         },
       });
-      await tx.diagnosticService.createMany({
-        data: [
-          {
+
+      const starterLabTests: Array<{
+        categoryId: string;
+        name: string;
+        code: string;
+        price: number;
+        turnaroundTime: number;
+        resultType: string;
+        parameters: Array<{
+          code: string;
+          name: string;
+          unit: string;
+          minRange: number;
+          maxRange: number;
+          criticalLow?: number;
+          criticalHigh?: number;
+        }>;
+      }> = [
+        {
+          categoryId: hemeCat.id,
+          name: 'Complete Blood Count (CBC)',
+          code: `LAB-CBC-${prefix}`,
+          price: 350,
+          turnaroundTime: 60,
+          resultType: 'PANEL',
+          parameters: [
+            { code: `HB-${prefix}`, name: 'Hemoglobin', unit: 'g/dL', minRange: 12.0, maxRange: 17.5, criticalLow: 7.0, criticalHigh: 20.0 },
+            { code: `WBC-${prefix}`, name: 'WBC Count', unit: 'x10^3/uL', minRange: 4.0, maxRange: 11.0, criticalLow: 2.0, criticalHigh: 30.0 },
+            { code: `PLT-${prefix}`, name: 'Platelet Count', unit: 'x10^3/uL', minRange: 150, maxRange: 450, criticalLow: 50, criticalHigh: 1000 },
+          ],
+        },
+        {
+          categoryId: biochemCat.id,
+          name: 'Fasting Blood Glucose',
+          code: `LAB-FBS-${prefix}`,
+          price: 150,
+          turnaroundTime: 45,
+          resultType: 'NUMERIC',
+          parameters: [
+            { code: `FBS-${prefix}`, name: 'Fasting Plasma Glucose', unit: 'mg/dL', minRange: 70, maxRange: 99, criticalLow: 45, criticalHigh: 400 },
+          ],
+        },
+        {
+          categoryId: biochemCat.id,
+          name: 'Renal Function Test (RFT)',
+          code: `LAB-RFT-${prefix}`,
+          price: 450,
+          turnaroundTime: 90,
+          resultType: 'PANEL',
+          parameters: [
+            { code: `CREAT-${prefix}`, name: 'Serum Creatinine', unit: 'mg/dL', minRange: 0.6, maxRange: 1.3, criticalHigh: 5.0 },
+            { code: `UREA-${prefix}`, name: 'Blood Urea', unit: 'mg/dL', minRange: 15, maxRange: 40, criticalHigh: 100 },
+            { code: `NA-${prefix}`, name: 'Serum Sodium', unit: 'mEq/L', minRange: 135, maxRange: 145, criticalLow: 120, criticalHigh: 160 },
+            { code: `K-${prefix}`, name: 'Serum Potassium', unit: 'mEq/L', minRange: 3.5, maxRange: 5.1, criticalLow: 2.5, criticalHigh: 6.5 },
+          ],
+        },
+        {
+          categoryId: biochemCat.id,
+          name: 'Liver Function Test (LFT)',
+          code: `LAB-LFT-${prefix}`,
+          price: 550,
+          turnaroundTime: 90,
+          resultType: 'PANEL',
+          parameters: [
+            { code: `TBIL-${prefix}`, name: 'Total Bilirubin', unit: 'mg/dL', minRange: 0.2, maxRange: 1.2, criticalHigh: 15.0 },
+            { code: `SGOT-${prefix}`, name: 'AST (SGOT)', unit: 'U/L', minRange: 10, maxRange: 40, criticalHigh: 500 },
+            { code: `SGPT-${prefix}`, name: 'ALT (SGPT)', unit: 'U/L', minRange: 7, maxRange: 56, criticalHigh: 500 },
+          ],
+        },
+      ];
+
+      for (const t of starterLabTests) {
+        const svc = await tx.diagnosticService.create({
+          data: {
             tenantId,
-            categoryId: hemeCat.id,
-            name: 'Complete Blood Count (CBC)',
-            code: `LAB-CBC-${prefix}`,
-            price: 350,
-            turnaroundTime: 60,
-            resultType: 'PANEL',
+            categoryId: t.categoryId,
+            name: t.name,
+            code: t.code,
+            price: t.price,
+            turnaroundTime: t.turnaroundTime,
+            resultType: t.resultType,
             status: 'ACTIVE',
           },
-          {
-            tenantId,
-            categoryId: biochemCat.id,
-            name: 'Fasting Blood Glucose',
-            code: `LAB-FBS-${prefix}`,
-            price: 150,
-            turnaroundTime: 45,
-            resultType: 'NUMERIC',
-            status: 'ACTIVE',
-          },
-        ],
-      });
+        });
+        let order = 0;
+        for (const p of t.parameters) {
+          const param = await tx.diagnosticParameter.create({
+            data: {
+              tenantId,
+              name: p.name,
+              code: p.code,
+              unit: p.unit,
+              resultType: 'NUMERIC',
+            },
+          });
+          await tx.diagnosticParameterRange.create({
+            data: {
+              parameterId: param.id,
+              gender: 'ALL',
+              minRange: p.minRange,
+              maxRange: p.maxRange,
+              criticalLow: p.criticalLow ?? null,
+              criticalHigh: p.criticalHigh ?? null,
+            },
+          });
+          await tx.diagnosticPanel.create({
+            data: {
+              serviceId: svc.id,
+              parameterId: param.id,
+              displayOrder: order++,
+            },
+          });
+        }
+      }
     }
   }
 
@@ -279,6 +391,81 @@ export async function seedHospitalStarterMasters(
           { tenantId, accountCode: '5000', accountName: 'Operating & Staff Expenses', accountType: 'EXPENSE', isActive: true },
         ],
         skipDuplicates: true,
+      });
+    }
+  }
+
+  // 8. Ensure Standard Assignable Roles (including Radiologist & Radiographer)
+  if (tx.role && tx.permission) {
+    const existingRoles = await tx.role.findMany({
+      where: { tenantId },
+      select: { name: true },
+    });
+    const existingNames = new Set(existingRoles.map((r: any) => r.name));
+    for (const roleName of STANDARD_ROLE_NAMES) {
+      if (existingNames.has(roleName)) continue;
+      const permIds = await standardRolePermissionIds(tx, roleName);
+      await tx.role.create({
+        data: {
+          tenantId,
+          name: roleName,
+          description: `Standard ${roleName} role`,
+          isSystem: true,
+          permissions: {
+            create: permIds.map((permissionId: string) => ({ permissionId })),
+          },
+        },
+      });
+    }
+  }
+
+  // 7. Standard Insurance Payers so Insurance Claims have payer options out of the box
+  if (enabledModules.has('insurance') || enabledModules.has('billing')) {
+    const existingPayer = await tx.insuranceProvider.findFirst({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!existingPayer) {
+      await tx.insuranceProvider.createMany({
+        data: [
+          { tenantId, name: 'Star Health & Allied Insurance', code: `${prefix}:STAR`, isActive: true },
+          { tenantId, name: 'HDFC ERGO Health Insurance', code: `${prefix}:HDFC`, isActive: true },
+          { tenantId, name: 'ICICI Lombard General Insurance', code: `${prefix}:ICICI`, isActive: true },
+          { tenantId, name: 'New India Assurance', code: `${prefix}:NIA`, isActive: true },
+          { tenantId, name: 'PM-JAY / AB-NHPM', code: `${prefix}:PMJAY`, isActive: true },
+        ],
+        skipDuplicates: true,
+      });
+    }
+  }
+
+  // 8. Default Clinical Departments are seeded in step 1 above on `branchId` (Department has no tenantId column).
+
+  // 9. Ensure all Standard Assignable Roles exist (including Radiologist & Radiographer)
+  if (tx.role && tx.permission) {
+    await ensurePermissionCatalog(tx);
+    const existingRoles = await tx.role.findMany({
+      where: { tenantId },
+      select: { name: true },
+    });
+    const existingRoleNames = new Set(existingRoles.map((r: any) => r.name));
+    for (const roleName of STANDARD_ROLE_NAMES) {
+      if (existingRoleNames.has(roleName)) continue;
+      const permIds = await standardRolePermissionIds(tx, roleName);
+      await tx.role.create({
+        data: {
+          tenantId,
+          name: roleName,
+          description: `Standard ${roleName} role`,
+          isSystem: true,
+          ...(permIds.length > 0
+            ? {
+                permissions: {
+                  create: permIds.map((permissionId: string) => ({ permissionId })),
+                },
+              }
+            : {}),
+        },
       });
     }
   }

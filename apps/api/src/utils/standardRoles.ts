@@ -8,6 +8,7 @@ export const STANDARD_ROLE_NAMES = [
   'Pharmacist',
   'Billing Clerk',
   'Lab Technician',
+  'Radiologist',
   'Radiographer',
 ] as const;
 
@@ -108,6 +109,7 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'opd.consultation.update',
   'opd.orders.create',
   'opd.prescriptions.create',
+  'opd.vitals.create',
   'ot.implants.create',
   'ot.notes.create',
   'ot.requests.create',
@@ -185,6 +187,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'scheduling.queue.',
     'scheduling.schedules.read',
     'laboratory.orders.create',
+    'laboratory.samples.read',
     'laboratory.results.read',
     'laboratory.worklist.read',
     'laboratory.catalog.read',
@@ -218,6 +221,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'departments.read',
     'doctors.read',
     'opd.consultation.read',
+    'opd.vitals.create',
     'ipd.nursing.',
     'ipd.medication.read',
     'ipd.admissions.read',
@@ -281,15 +285,26 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   'Lab Technician': [
     'laboratory.',
-    'patients.read',
-    'dashboard.view',
-  ],
-  Radiographer: [
     'radiology.worklist.read',
     'radiology.perform',
     'radiology.report.create',
     'radiology.report.verify',
     'patients.read',
+    'dashboard.view',
+  ],
+  Radiologist: [
+    'patients.read',
+    'radiology.worklist.read',
+    'radiology.report.create',
+    'radiology.report.verify',
+    'dashboard.view',
+  ],
+  Radiographer: [
+    'patients.read',
+    'radiology.worklist.read',
+    'radiology.perform',
+    'radiology.report.create',
+    'radiology.orders.create',
     'dashboard.view',
   ],
 };

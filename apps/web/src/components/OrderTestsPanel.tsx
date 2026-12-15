@@ -30,6 +30,7 @@ export default function OrderTestsPanel({
   const canOrderScan = can('opd.orders.create') || can('radiology.orders.create');
   const [modules, setModules] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<any[]>([]);
   const [priority, setPriority] = useState<Priority>('ROUTINE');
@@ -38,6 +39,14 @@ export default function OrderTestsPanel({
   const [busy, setBusy] = useState<'lab' | 'scan' | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const loadCatalog = React.useCallback(() => {
+    setCatalogError(null);
+    laboratoryApi
+      .getCatalogServices()
+      .then((r: any) => setCatalog(Array.isArray(r?.data) ? r.data : []))
+      .catch((err: any) => setCatalogError(err?.message || 'Could not load lab test catalog.'));
+  }, []);
+
   useEffect(() => {
     authApi
       .getCapabilities()
@@ -45,14 +54,11 @@ export default function OrderTestsPanel({
         const m: string[] = res?.data?.enabledModules || [];
         setModules(m);
         if (m.includes('laboratory')) {
-          laboratoryApi
-            .getCatalogServices()
-            .then((r: any) => setCatalog(Array.isArray(r?.data) ? r.data : []))
-            .catch(() => setCatalog([]));
+          loadCatalog();
         }
       })
       .catch(() => null);
-  }, []);
+  }, [loadCatalog]);
 
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -162,7 +168,14 @@ export default function OrderTestsPanel({
           <p className="flex items-center gap-1.5 text-xs font-semibold text-text">
             <FlaskConical className="w-4 h-4 text-info" /> Lab tests
           </p>
-          {catalog.length === 0 ? (
+          {catalogError ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-critical-text">
+              <span>{catalogError}</span>
+              <button type="button" onClick={loadCatalog} className="underline font-medium">
+                Retry
+              </button>
+            </div>
+          ) : catalog.length === 0 ? (
             <p className="text-xs text-text-muted">
               No lab tests are set up yet. Ask the lab or admin to add tests in Laboratory &gt; Test Catalog.
             </p>

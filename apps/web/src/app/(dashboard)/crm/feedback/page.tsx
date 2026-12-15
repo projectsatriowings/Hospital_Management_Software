@@ -43,7 +43,7 @@ export default function PatientCrmDashboard() {
   const [feedbackForm, setFeedbackForm] = useState({
     patientId: '',
     rating: 5,
-    category: 'NURSING_CARE',
+    category: 'NURSING',
     comments: '',
   });
 
@@ -80,12 +80,21 @@ export default function PatientCrmDashboard() {
     loadData();
   }, [loadData]);
 
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
   // Handle submit feedback
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedbackError(null);
+    if (!feedbackForm.patientId) {
+      setFeedbackError('Please select a patient before submitting feedback.');
+      return;
+    }
     try {
+      setSubmittingFeedback(true);
       await crmApi.submitFeedback({
-        patientId: feedbackForm.patientId || undefined,
+        patientId: feedbackForm.patientId,
         rating: Number(feedbackForm.rating),
         category: feedbackForm.category,
         comments: feedbackForm.comments,
@@ -94,12 +103,14 @@ export default function PatientCrmDashboard() {
       setFeedbackForm({
         patientId: '',
         rating: 5,
-        category: 'NURSING_CARE',
+        category: 'NURSING',
         comments: '',
       });
-      loadData();
+      await loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error recording patient feedback');
+      setFeedbackError(err?.message || 'Error recording patient feedback');
+    } finally {
+      setSubmittingFeedback(false);
     }
   };
 
@@ -125,10 +136,11 @@ export default function PatientCrmDashboard() {
 
   const filteredFeed = feedbackList.filter((f) => {
     const q = searchQuery.toLowerCase();
+    const fullName = `${f.patient?.firstName || ''} ${f.patient?.lastName || ''}`.trim().toLowerCase();
     const matchesQuery =
       f.comments?.toLowerCase().includes(q) ||
       f.category?.toLowerCase().includes(q) ||
-      f.patient?.fullName?.toLowerCase().includes(q) ||
+      fullName.includes(q) ||
       f.patient?.mrn?.toLowerCase().includes(q);
 
     if (categoryFilter === 'ALL') return matchesQuery;
@@ -535,15 +547,21 @@ export default function PatientCrmDashboard() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
           <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
             <h2 className="text-lg font-bold text-text">Log Patient Experience / Feedback</h2>
+            {feedbackError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {feedbackError}
+              </div>
+            )}
             <form onSubmit={handleSubmitFeedback} className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-text">Patient (Optional for anonymous)</label>
+                <label className="text-xs font-semibold text-text">Patient *</label>
                 <Select
                   value={feedbackForm.patientId}
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, patientId: e.target.value })}
+                  required
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="">Anonymous Patient</option>
+                  <option value="">-- Select Patient --</option>
                   {patients.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.firstName} {p.lastName} ({p.mrn})
@@ -578,12 +596,12 @@ export default function PatientCrmDashboard() {
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, category: e.target.value })}
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="NURSING_CARE">Nursing Care</option>
-                  <option value="DOCTOR_CONSULTATION">Doctor Consultation</option>
-                  <option value="BILLING_TRANSPARENCY">Billing Transparency</option>
-                  <option value="DIETARY_FOOD">Dietary & Food Quality</option>
-                  <option value="CLEANLINESS_FACILITIES">Cleanliness & Facilities</option>
-                  <option value="WAIT_TIMES">Wait Times & Flow</option>
+                  <option value="NURSING">Nursing Care</option>
+                  <option value="CLINICAL">Doctor Consultation</option>
+                  <option value="BILLING">Billing Transparency</option>
+                  <option value="FOOD">Dietary & Food Quality</option>
+                  <option value="CLEANLINESS">Cleanliness & Facilities</option>
+                  <option value="FACILITY">Wait Times & Facilities</option>
                 </Select>
               </div>
 
@@ -637,8 +655,8 @@ export default function PatientCrmDashboard() {
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
                   <option value="RESOLVED">RESOLVED</option>
-                  <option value="CLOSED">CLOSED</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="REVIEWED">REVIEWED</option>
+                  <option value="NEW">NEW</option>
                 </Select>
               </div>
 

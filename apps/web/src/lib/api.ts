@@ -165,12 +165,17 @@ async function request<T = any>(
 
   try {
     const res = await fetch(url, {
+      cache: 'no-store',
       ...options,
       credentials: 'include',
       headers,
     });
 
     const json = await res.json().catch(() => ({}));
+
+    if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
+      invalidateClientGetCache();
+    }
 
     if (!res.ok) {
       // Attempt silent session refresh via HttpOnly refresh cookie on 401
@@ -233,6 +238,18 @@ export const authApi = {
     return request('/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
+    });
+  },
+  forgotPassword: async (email: string) => {
+    return request('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  resetPassword: async (data: { email: string; code: string; newPassword: string }) => {
+    return request('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(data),
     });
   },
   verifyMfa: async (data: { email: string; token: string }) => {
@@ -2332,6 +2349,13 @@ export const settingsApi = {
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
     return request(`/settings?scope=${scope}`);
   },
+  getAuditLogs: async (params?: { action?: string; entity?: string; search?: string; limit?: number }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/platform/audit-logs' + (qs ? '?' + qs : ''));
+  },
+  getIntegrations: async () => {
+    return request('/platform/integrations');
+  },
   updateSetting: async (
     key: string,
     value: string,
@@ -2449,6 +2473,11 @@ export const platformAdminApi = {
     request(`/platform-admin/customers/${tenantId}/branches/${branchId}`, {
       method: 'PUT',
       body: JSON.stringify(data),
+    }),
+  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string) =>
+    request(`/platform-admin/customers/${tenantId}/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
     }),
   getActivity: async (params?: { page?: number; limit?: number; action?: string }) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();

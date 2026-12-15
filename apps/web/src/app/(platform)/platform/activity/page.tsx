@@ -5,6 +5,20 @@ import { Activity, RefreshCw } from 'lucide-react';
 import { Button, Badge, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
+function formatActivityDetails(log: any): string {
+  const after = log?.after;
+  if (!after || typeof after !== 'object') return '—';
+  const hiddenKeys = new Set(['tenantId', 'hospitalId', 'branchId', 'userId', 'adminUserId', 'roleId', 'subscriptionId', 'id']);
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(after)) {
+    if (hiddenKeys.has(k) || v === null || v === undefined || v === '') continue;
+    if (typeof v === 'object') continue;
+    const label = k.replace(/([A-Z])/g, ' $1').replace(/^./, (s) => s.toUpperCase());
+    parts.push(`${label}: ${String(v)}`);
+  }
+  return parts.length > 0 ? parts.join(' • ') : 'Action recorded';
+}
+
 export default function PlatformActivityPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [meta, setMeta] = useState({ page: 1, totalPages: 1, total: 0 });
@@ -12,27 +26,32 @@ export default function PlatformActivityPage() {
   const [actionFilter, setActionFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = React.useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
       const res = await platformAdminApi.getActivity({
         page,
         limit: 30,
-        action: actionFilter || undefined,
+        action: actionFilter.trim() || undefined,
       });
+      if (seq !== reqSeqRef.current) return;
       setLogs(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load platform activity');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [page, actionFilter]);
 
   useEffect(() => {
-    load();
+    const timer = setTimeout(load, 250);
+    return () => clearTimeout(timer);
   }, [load]);
 
   return (
@@ -78,7 +97,13 @@ export default function PlatformActivityPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {logs.length === 0 ? (
+            {loading && logs.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="p-8 text-center text-text-muted">
+                  Loading platform activity logs…
+                </td>
+              </tr>
+            ) : logs.length === 0 ? (
               <tr>
                 <td colSpan={5} className="p-8 text-center text-text-muted">
                   No platform activity logs found.
@@ -103,8 +128,8 @@ export default function PlatformActivityPage() {
                       : ''}
                   </td>
                   <td className="px-4 py-3 text-text">{l.user?.email || 'System'}</td>
-                  <td className="px-4 py-3 font-mono text-[11px] text-text-muted max-w-xs truncate">
-                    {l.after ? JSON.stringify(l.after) : '—'}
+                  <td className="px-4 py-3 text-xs text-text-muted max-w-md truncate" title={formatActivityDetails(l)}>
+                    {formatActivityDetails(l)}
                   </td>
                 </tr>
               ))
@@ -113,16 +138,16 @@ export default function PlatformActivityPage() {
         </table>
         </div>
 
-        {meta.totalPages > 1 && (
+        {logs.length > 0 && (
           <div className="p-3 border-t border-border flex items-center justify-between text-xs text-text-muted">
             <span>
-              Page {meta.page} of {meta.totalPages} ({meta.total} entries)
+              Page {meta.page} of {Math.max(1, meta.totalPages)} ({meta.total} entries)
             </span>
             <div className="flex gap-2">
               <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
                 Previous
               </Button>
-              <Button variant="outline" size="sm" disabled={page >= meta.totalPages} onClick={() => setPage((p) => p + 1)}>
+              <Button variant="outline" size="sm" disabled={page >= Math.max(1, meta.totalPages)} onClick={() => setPage((p) => p + 1)}>
                 Next
               </Button>
             </div>

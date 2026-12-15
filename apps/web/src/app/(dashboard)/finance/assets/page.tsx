@@ -69,7 +69,7 @@ export default function BiomedicalAssetsDashboard() {
 
       const [assetsRes, tasksRes] = await Promise.all([
         assetsApi.getAssets(),
-        assetsApi.getMaintenanceTasks(),
+        assetsApi.getMaintenanceTasks().catch(() => ({ data: [] })),
       ]);
 
       setAssets(assetsRes.data || []);
@@ -109,7 +109,7 @@ export default function BiomedicalAssetsDashboard() {
         purchaseDate: new Date().toISOString().split('T')[0],
         purchaseCost: '15000',
       });
-      loadData();
+      await loadData();
     } catch (err: any) {
       alert(err?.message || err?.response?.data?.error?.message || 'Error registering biomedical asset');
     }

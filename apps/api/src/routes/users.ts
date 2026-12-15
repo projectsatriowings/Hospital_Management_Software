@@ -123,6 +123,9 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
     }
     let isDoctor = false;
     if (body.roleIds?.length) {
+      if (new Set(body.roleIds).size > 1) {
+        throw AppError.badRequest('A user can only be assigned a single role');
+      }
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
         select: { id: true, name: true },
@@ -275,6 +278,9 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     const wasDoctor = targetUser.roles?.some((ur: any) => ur.role?.name === DOCTOR_ROLE_NAME);
     let nextIsDoctor = wasDoctor;
     if (body.roleIds) {
+      if (new Set(body.roleIds).size > 1) {
+        throw AppError.badRequest('A user can only be assigned a single role');
+      }
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
         select: { id: true, name: true },

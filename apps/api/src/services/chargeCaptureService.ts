@@ -14,6 +14,7 @@ export interface PostChargeInput {
   description: string;
   quantity: number;
   unitPrice: number;
+  taxAmount?: number;
   sourceModule: 'PHARMACY' | 'EMERGENCY' | 'OPD' | 'LAB' | 'RADIOLOGY' | 'IPD';
   sourceReferenceId?: string;
   createdById: string;
@@ -61,10 +62,10 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
 
   const isMockClient =
     typeof client?.$queryRaw !== 'function' && typeof client?.$executeRaw !== 'function';
-  const lookupClient = isMockClient ? client : prisma;
+  const lookupClient = isMockClient || client !== prisma ? client : prisma;
 
   for (let attempt = 0; attempt < MAX_BILL_CREATE_ATTEMPTS; attempt++) {
-    // billNumber is globally @unique across all tenants, so sequence lookup must check global max
+    // Use the active transaction client when inside $transaction to avoid Neon/pgbouncer pool starvation
     const latest = await lookupClient.bill.findFirst({
       where: { billNumber: { startsWith: prefix } },
       orderBy: { billNumber: 'desc' },
@@ -82,7 +83,7 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
 
     const baseNumber = `${prefix}${String(nextSeq).padStart(4, '0')}`;
     const billNumber =
-      attempt >= 3
+      attempt >= 1 || client !== prisma
         ? `${baseNumber}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
         : baseNumber;
 
@@ -129,13 +130,8 @@ async function resolveTenantChargeMaster(
 
   if (chargeMaster) return chargeMaster;
 
-  // ChargeMaster.code is globally @unique; check global ownership before insert to avoid aborting PostgreSQL $transaction on P2002
-  const globalMatch = await prisma.chargeMaster.findFirst({
-    where: { code: chargeCode },
-    select: { id: true, tenantId: true },
-  });
-  const targetCode =
-    globalMatch && globalMatch.tenantId !== tenantId ? scopedCode : chargeCode;
+  // Always use tenant-scoped code when creating inside a transaction to avoid global P2002 or cross-connection locks
+  const targetCode = scopedCode;
 
   try {
     return await client.chargeMaster.create({
@@ -203,7 +199,9 @@ export class ChargeCaptureService {
     const isBillingEnabled = await entitlementService.isModuleEnabled(input.tenantId, 'billing');
     const safeQty = Math.max(1, Math.trunc(input.quantity));
     const safeUnitPrice = Math.max(0, roundMoney(input.unitPrice));
-    const totalAmount = roundMoney(safeQty * safeUnitPrice);
+    const baseAmount = roundMoney(safeQty * safeUnitPrice);
+    const safeTax = Math.max(0, roundMoney(input.taxAmount || 0));
+    const totalAmount = roundMoney(baseAmount + safeTax);
 
     if (!isBillingEnabled) {
       await this.fallbackPort.postCharge({
@@ -290,13 +288,15 @@ export class ChargeCaptureService {
         serviceName: input.description,
         quantity: safeQty,
         unitPrice: safeUnitPrice,
+        taxAmount: safeTax,
         lineTotal: totalAmount,
         sourceModule: input.sourceModule,
         sourceRefId: input.sourceReferenceId || null,
       },
     });
 
-    const newSubTotal = roundMoney((bill.subTotal || 0) + totalAmount);
+    const newSubTotal = roundMoney((bill.subTotal || 0) + baseAmount);
+    const newTotalTax = roundMoney((bill.totalTax || 0) + safeTax);
     const newGrossTotal = roundMoney((bill.grossTotal || 0) + totalAmount);
     const newOutstanding = Math.max(0, roundMoney(newGrossTotal - (bill.paidAmount || 0)));
     const newPatientPayable = Math.max(
@@ -308,6 +308,7 @@ export class ChargeCaptureService {
       where: { id: bill.id },
       data: {
         subTotal: newSubTotal,
+        totalTax: newTotalTax,
         grossTotal: newGrossTotal,
         patientPayable: newPatientPayable,
         outstandingAmount: newOutstanding,

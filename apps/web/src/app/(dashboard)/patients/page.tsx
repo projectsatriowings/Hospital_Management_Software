@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
+import { PinLocalitySelector } from '@/components/PinCodeLookup';
 import { usePermissions } from '@/lib/permissions';
 import {
   BLOOD_GROUPS,
@@ -139,12 +140,12 @@ export default function PatientsDirectoryPage() {
     allergyDetails: '',
     confirmDuplicate: false,
     consentTreatment: false,
-    consentBilling: true,
+    consentBilling: false,
     consentFeedback: false,
   });
 
   const [duplicates, setDuplicates] = useState<any[]>([]);
-  const [pinStatus, setPinStatus] = useState<string | null>(null);
+  const [locality, setLocality] = useState('');
 
   const loadPatients = useCallback(async () => {
     try {
@@ -201,43 +202,6 @@ export default function PatientsDirectoryPage() {
     }, 400);
     return () => clearTimeout(timer);
   }, [formData.firstName, formData.lastName, formData.mobile, formData.dateOfBirth]);
-
-  // Auto-fill City when a valid 6-digit Indian PIN code is entered
-  useEffect(() => {
-    const pin = formData.postalCode.trim();
-    if (!/^[1-9][0-9]{5}$/.test(pin)) {
-      setPinStatus(null);
-      return;
-    }
-    const controller = new AbortController();
-    setPinStatus('Looking up PIN code...');
-    fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
-      .then((r) => r.json())
-      .then((json) => {
-        const entry = Array.isArray(json) ? json[0] : null;
-        if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
-          const po = entry.PostOffice[0];
-          const fetchedCity = String(po.District || po.Block || po.Name || '').trim();
-          if (fetchedCity) {
-            setFormData((prev) => ({
-              ...prev,
-              city: fetchedCity,
-              address:
-                prev.address.trim().length > 0
-                  ? prev.address
-                  : [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
-                      .filter(Boolean)
-                      .join(', '),
-            }));
-          }
-          setPinStatus(fetchedCity ? `Auto-filled city: ${fetchedCity}` : null);
-        } else {
-          setPinStatus('PIN code not found.');
-        }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [formData.postalCode]);
 
   const fieldErrors = useMemo(() => {
     const errs: Record<string, string | null> = {};
@@ -417,9 +381,10 @@ export default function PatientsDirectoryPage() {
       allergyDetails: '',
       confirmDuplicate: false,
       consentTreatment: false,
-      consentBilling: true,
+      consentBilling: false,
       consentFeedback: false,
     });
+    setLocality('');
     setDuplicates([]);
     setTouched({});
     setFormError(null);
@@ -470,7 +435,9 @@ export default function PatientsDirectoryPage() {
         abhaAddress: formData.abhaAddress.trim() || undefined,
         insuranceProvider: formData.insuranceProvider.trim() || undefined,
         insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
-        address: formData.address.trim(),
+        address: [formData.address.trim(), locality.trim()]
+          .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase())))
+          .join(', '),
         city: formData.city.trim(),
         state: formData.state.trim() || undefined,
         postalCode: formData.postalCode.trim(),
@@ -1189,7 +1156,28 @@ export default function PatientsDirectoryPage() {
                   onBlur={() => markTouched('postalCode')}
                 />
                 <FieldError msg={showErr('postalCode')} />
-                {pinStatus && <p className="text-[11px] text-text-muted mt-1">{pinStatus}</p>}
+              </div>
+              <div className="sm:col-span-2">
+                <PinLocalitySelector
+                  pinCode={formData.postalCode}
+                  locality={locality}
+                  label="Area / Village / Locality (Select or enter manually)"
+                  onLocalityChange={(val) => setLocality(val)}
+                  onSelectLocality={(opt) => {
+                    setLocality(opt.name);
+                    setFormData((prev) => ({
+                      ...prev,
+                      city: opt.district || prev.city,
+                      state: opt.state || prev.state,
+                      address:
+                        prev.address.trim().length > 0
+                          ? prev.address
+                          : [opt.name, opt.block && opt.block !== opt.district ? opt.block : '']
+                              .filter(Boolean)
+                              .join(', '),
+                    }));
+                  }}
+                />
               </div>
               <div>
                 <Input

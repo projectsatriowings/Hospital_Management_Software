@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { parseDictatedPrescription } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
-import { StandaloneChargeCapturePort, defaultEventBus } from '@enterprise-hms/modules';
+import { chargeCaptureService } from '../services/chargeCaptureService';
+import { defaultEventBus } from '@enterprise-hms/modules';
 
 const router = Router();
-const chargeCapturePort = new StandaloneChargeCapturePort();
 
 async function assertOpenEncounter(req: any, encounterId: string) {
   const enc = await req.prismaTenant.encounter.findFirst({ where: { id: encounterId } });
@@ -230,7 +230,7 @@ router.get('/encounters', requirePermission('opd.consultation.read'), async (req
 });
 
 // POST /api/v1/opd/encounters (Start Consultation Encounter)
-router.post('/encounters', requirePermission('opd.consultation.create'), async (req, res, next) => {
+router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd.vitals.create']), async (req, res, next) => {
   try {
     const validatedData = StartEncounterSchema.parse(req.body);
 
@@ -409,6 +409,15 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
+
     // Build patient banner object
     const p = encounter.patient;
     const now = new Date();
@@ -428,7 +437,9 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       name: `${p.firstName} ${p.lastName}`,
       age,
       gender: p.gender,
+      mobile: p.mobile || null,
       bloodGroup: p.bloodGroup || 'Unknown',
+      allergyStatus: p.allergyStatus || 'NOT_ASSESSED',
       allergies: p.allergies.filter((a: any) => a.status === 'ACTIVE').map((a: any) => a.allergen),
       alerts: p.alerts.filter((al: any) => al.isActive).map((al: any) => al.description),
     };
@@ -437,6 +448,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       success: true,
       data: {
         ...encounter,
+        clinicalHistory: resolvedClinicalHistory,
         patientBanner,
       },
     });
@@ -445,8 +457,8 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
   }
 });
 
-// POST /api/v1/opd/encounters/:id/vitals (Record Vitals)
-router.post('/encounters/:id/vitals', requirePermission('opd.consultation.create'), async (req, res, next) => {
+// POST /api/v1/opd/encounters/:id/vitals (Record Vitals — Doctor or Nurse)
+router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.create', 'opd.vitals.create']), async (req, res, next) => {
   try {
     const data = RecordVitalsSchema.parse(req.body);
     await assertOpenEncounter(req, req.params.id);
@@ -488,48 +500,60 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
     const data = RecordSoapSchema.parse(req.body);
     await assertOpenEncounter(req, req.params.id);
 
-    // Upsert ClinicalHistory
-    const clinicalHistory = await req.prismaTenant.clinicalHistory.upsert({
-      where: { encounterId: req.params.id },
-      update: {
-        chiefComplaint: data.chiefComplaint,
-        historyOfPresent: data.historyOfPresent,
-        pastMedical: data.pastMedical,
-        pastSurgical: data.pastSurgical,
-      },
-      create: {
-        encounterId: req.params.id,
-        chiefComplaint: data.chiefComplaint,
-        historyOfPresent: data.historyOfPresent,
-        pastMedical: data.pastMedical,
-        pastSurgical: data.pastSurgical,
-      },
+    const { clinicalHistory, examination, planNote } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const existingHistory = await tx.clinicalHistory.findFirst({
+        where: { encounterId: req.params.id },
+      });
+
+      const historyData = {
+        ...(data.chiefComplaint !== undefined ? { chiefComplaint: data.chiefComplaint } : {}),
+        ...(data.historyOfPresent !== undefined ? { historyOfPresent: data.historyOfPresent } : {}),
+        ...(data.pastMedical !== undefined ? { pastMedical: data.pastMedical } : {}),
+        ...(data.pastSurgical !== undefined ? { pastSurgical: data.pastSurgical } : {}),
+      };
+
+      const savedHistory = existingHistory
+        ? await tx.clinicalHistory.update({
+            where: { id: existingHistory.id },
+            data: historyData,
+          })
+        : await tx.clinicalHistory.create({
+            data: {
+              encounterId: req.params.id,
+              chiefComplaint: data.chiefComplaint ?? null,
+              historyOfPresent: data.historyOfPresent ?? null,
+              pastMedical: data.pastMedical ?? null,
+              pastSurgical: data.pastSurgical ?? null,
+            },
+          });
+
+      // Record Examination if provided
+      let savedExam = null;
+      if (data.examinationFindings) {
+        savedExam = await tx.clinicalExamination.create({
+          data: {
+            encounterId: req.params.id,
+            system: data.examinationSystem || 'GENERAL',
+            findings: data.examinationFindings,
+          },
+        });
+      }
+
+      // Record Assessment & Plan as EncounterNote if provided
+      let savedPlanNote = null;
+      if (data.assessmentPlan) {
+        savedPlanNote = await tx.encounterNote.create({
+          data: {
+            encounterId: req.params.id,
+            noteType: 'ASSESSMENT_PLAN',
+            content: data.assessmentPlan,
+            authorId: req.user!.userId,
+          },
+        });
+      }
+
+      return { clinicalHistory: savedHistory, examination: savedExam, planNote: savedPlanNote };
     });
-
-    // Record Examination if provided
-    let examination = null;
-    if (data.examinationFindings) {
-      examination = await req.prismaTenant.clinicalExamination.create({
-        data: {
-          encounterId: req.params.id,
-          system: data.examinationSystem || 'GENERAL',
-          findings: data.examinationFindings,
-        },
-      });
-    }
-
-    // Record Assessment & Plan as EncounterNote if provided
-    let planNote = null;
-    if (data.assessmentPlan) {
-      planNote = await req.prismaTenant.encounterNote.create({
-        data: {
-          encounterId: req.params.id,
-          noteType: 'ASSESSMENT_PLAN',
-          content: data.assessmentPlan,
-          authorId: req.user!.userId,
-        },
-      });
-    }
 
     res.json({
       success: true,
@@ -645,6 +669,15 @@ router.post(
         include: { patient: { include: { allergies: { where: { status: 'ACTIVE' } } } } },
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
       if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
         throw AppError.badRequest(
           `Encounter is already ${encounter.status} and cannot be modified`,
@@ -705,6 +738,15 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be modified`,
@@ -1000,6 +1042,15 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be closed again`,
@@ -1053,20 +1104,23 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       });
     }
 
-    // 3. Invoke ChargeCapturePort (Degrades gracefully in standalone mode!)
+    // 3. Capture OPD consultation charge into Billing (creates/updates patient Bill + BillItem)
     const doctorLabel = encounter.doctor?.user
       ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
       : 'Attending Physician';
-    const chargeResult = await chargeCapturePort.postCharge({
+    const chargeResult = await chargeCaptureService.postCharge({
+      tenantId: req.tenantId!,
+      hospitalId: encounter.hospitalId,
+      branchId: encounter.branchId,
       patientId: encounter.patientId,
       encounterId: encounter.id,
-      departmentId: encounter.departmentId,
       chargeCode: 'CONSULT-OPD',
       description: `Outpatient Consultation - ${doctorLabel}`,
       quantity: 1,
       unitPrice: 150.0,
-      sourceModule: 'opd',
+      sourceModule: 'OPD',
       sourceReferenceId: encounter.id,
+      createdById: req.user!.userId,
     });
 
     // 4. Emit encounter.closed event
@@ -1120,6 +1174,15 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
 
     res.json({
       success: true,
@@ -1182,6 +1245,15 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
+
     const patientBanner = {
       id: encounter.patient.id,
       mrn: encounter.patient.mrn,
@@ -1235,6 +1307,15 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'CANCELLED') {
       throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
     }
@@ -1298,6 +1379,15 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
+    const resolvedClinicalHistory =
+      rawHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status !== 'COMPLETED') {
       throw AppError.badRequest(
         'Clinical amendments are only for COMPLETED encounters; edit the open encounter directly instead.',

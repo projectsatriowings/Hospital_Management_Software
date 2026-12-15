@@ -207,6 +207,8 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'analytics', label: 'Reports & Analytics', route: '/analytics', icon: 'BarChart3', moduleId: 'analytics', permissions: ['analytics.view'] },
       { id: 'import', label: 'Import Data (CSV)', route: '/settings/import', icon: 'FileSpreadsheet', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospital-settings', label: 'Hospital Settings', route: '/settings/hospital', icon: 'Settings', moduleId: 'foundation', permissions: ['settings.update'] },
+      { id: 'integrations', label: 'Integrations', route: '/settings/integrations', icon: 'Activity', moduleId: 'foundation', permissions: ['settings.update', 'audit.read'] },
+      { id: 'audit-logs', label: 'Audit Logs', route: '/settings/audit', icon: 'ClipboardList', moduleId: 'foundation', permissions: ['audit.read', 'settings.update'] },
       { id: 'privacy-dpdp', label: 'Privacy & DPDP Rights', route: '/settings/privacy', icon: 'ShieldCheck', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospitals', label: 'Hospital Master', route: '/hospitals', icon: 'Building', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'users', label: 'Users & Roles', route: '/users', icon: 'Users', moduleId: 'foundation', permissions: ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'] },
@@ -260,7 +262,7 @@ export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string
     if (item.route === pathname) {
       return item.route;
     }
-    if (item.route !== '/dashboard' && pathname.startsWith(item.route + '/')) {
+    if (item.route !== '/dashboard' && item.route !== '/platform' && pathname.startsWith(item.route + '/')) {
       if (item.route.length > maxMatchLength) {
         maxMatchLength = item.route.length;
         bestMatch = item.route;
@@ -557,8 +559,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 3. Filter Nav Sections by Enabled Modules & Permissions
+  // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
+    if (!sessionReady) return [];
     return NAV_SECTIONS.map((section) => {
       const filteredItems = section.items.filter((item) => {
         if (item.platformOnly && !isPlatformTenant) {
@@ -872,16 +875,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     return items;
   }, [visibleNavSections, allVisibleItems, userPermissions, currentUser]);
 
-  // Breadcrumbs
+  // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
   const breadcrumbs = useMemo(() => {
     const parts = pathname.split('/').filter(Boolean);
     if (parts.length === 0) return [{ label: 'Dashboard', href: '/dashboard', isCurrent: true }];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return parts.map((part, index) => {
       const href = '/' + parts.slice(0, index + 1).join('/');
-      const label = part
-        .split('-')
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
+      const prev = parts[index - 1] || '';
+      const label = uuidRegex.test(part)
+        ? prev === 'consultation'
+          ? 'Consultation Details'
+          : prev === 'patients'
+          ? 'Patient Profile'
+          : 'Record Details'
+        : part
+            .split('-')
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
       return {
         label,
         href,
@@ -892,6 +903,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const displayName = currentUser?.firstName
     ? `${currentUser.firstName} ${currentUser.lastName || ''}`.trim()
+    : !sessionReady
+    ? 'Loading...'
     : 'Staff User';
   const displayEmail = currentUser?.email || '';
   const displayRole = currentUser?.roles?.[0] || 'Staff';
@@ -1261,8 +1274,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                 )}
 
-                {/* 3. Collapsible Navigation Groups */}
-                {visibleNavSections.map((section) => {
+                {/* 3. Collapsible Navigation Groups (wait for sessionReady so CORE-only never flickers) */}
+                {!sessionReady ? (
+                  <div className="space-y-2 px-2 py-2" aria-busy="true">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <div key={i} className="h-7 rounded bg-surface-subtle animate-pulse" />
+                    ))}
+                  </div>
+                ) : visibleNavSections.map((section) => {
                   const isOpen = isCollapsed ? false : Boolean(openGroups[section.title]);
                   const hasActiveItem = section.items.some((item) => item.route === activeRoute);
 
@@ -1422,9 +1441,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
               {!isCollapsed && (
                 <div className="overflow-hidden">
-                  <div className="text-xs font-semibold text-text truncate">{displayName}</div>
+                  <div className="text-xs font-semibold text-text truncate">
+                    {sessionReady ? displayName : 'Loading...'}
+                  </div>
                   <div className="text-[10px] text-text-muted truncate">
-                    {displayRole} • {selectedBranch.displayName || 'All Branches'}
+                    {sessionReady
+                      ? `${displayRole} • ${selectedBranch.displayName || 'All Branches'}`
+                      : 'Restoring session...'}
                   </div>
                 </div>
               )}
@@ -1595,34 +1618,79 @@ export function AppShell({ children }: { children: ReactNode }) {
                 )}
               </button>
 
-              {isNotificationsOpen && (
+              {isNotificationsOpen && (() => {
+                const totalNotifs =
+                  badges.criticalAlerts +
+                  badges.emergency +
+                  badges.lab +
+                  badges.queue;
+                return (
                 <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
-                      <span>Clinical Alerts</span>
+                      <span>Notifications &amp; Alerts</span>
                     </span>
-                    <Badge variant="critical" size="sm">
-                      {badges.criticalAlerts} New
+                    <Badge variant={badges.criticalAlerts > 0 ? 'critical' : 'info'} size="sm">
+                      {totalNotifs} Active
                     </Badge>
                   </div>
-                  <div className="space-y-2 text-xs">
-                    {badges.criticalAlerts === 0 ? (
+                  <div className="space-y-1.5 text-xs">
+                    {totalNotifs === 0 ? (
                       <div className="p-3 text-center text-text-muted text-xs">
-                        No active clinical alerts at this time.
+                        All queues and clinical alerts are clear.
                       </div>
                     ) : (
-                      <div className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text">
-                        <div className="font-semibold flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3 text-critical" />
-                          <span>{badges.criticalAlerts} Unacknowledged Critical Notifications</span>
-                        </div>
-                        <div className="text-[11px] opacity-90">Review urgent notifications in clinical record.</div>
-                      </div>
+                      <>
+                        {badges.criticalAlerts > 0 && (
+                          <Link
+                            href="/laboratory"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-critical-bg border border-critical-border text-critical-text hover:opacity-90"
+                          >
+                            <div className="font-semibold flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 text-critical" />
+                              <span>{badges.criticalAlerts} Critical Lab Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
+                            </div>
+                            <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
+                          </Link>
+                        )}
+                        {badges.emergency > 0 && (
+                          <Link
+                            href="/operations/emergency"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-warning-bg border border-warning-border text-warning-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.emergency} Active Emergency Case{badges.emergency === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Emergency / Triage Board</div>
+                          </Link>
+                        )}
+                        {badges.lab > 0 && (
+                          <Link
+                            href="/laboratory/worklist"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-info-bg border border-info-border text-info-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.lab} Pending Lab Order{badges.lab === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Laboratory Worklist</div>
+                          </Link>
+                        )}
+                        {badges.queue > 0 && (
+                          <Link
+                            href="/queue"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-surface-subtle border border-border text-text hover:bg-surface"
+                          >
+                            <div className="font-semibold">{badges.queue} Patient{badges.queue === 1 ? '' : 's'} Waiting in OPD Queue</div>
+                            <div className="text-[11px] text-text-muted">Open Live Queue Board</div>
+                          </Link>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Theme Toggle in Topbar: Icon + Text label, Keyboard accessible */}

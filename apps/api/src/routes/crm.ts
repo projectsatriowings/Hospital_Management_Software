@@ -165,17 +165,36 @@ router.use(requireModule('crm'));
 // VALIDATION SCHEMAS
 // =========================================================================
 
+const FEEDBACK_CATEGORY_ALIAS: Record<string, 'CLINICAL' | 'NURSING' | 'FOOD' | 'CLEANLINESS' | 'BILLING' | 'FACILITY'> = {
+  CLINICAL: 'CLINICAL',
+  DOCTOR_CONSULTATION: 'CLINICAL',
+  NURSING: 'NURSING',
+  NURSING_CARE: 'NURSING',
+  FOOD: 'FOOD',
+  DIETARY_FOOD: 'FOOD',
+  CLEANLINESS: 'CLEANLINESS',
+  CLEANLINESS_FACILITIES: 'CLEANLINESS',
+  BILLING: 'BILLING',
+  BILLING_TRANSPARENCY: 'BILLING',
+  FACILITY: 'FACILITY',
+  WAIT_TIMES: 'FACILITY',
+};
+
 const CreateFeedbackSchema = z.object({
   patientId: z.string().min(1, 'Patient ID is required'),
-  encounterId: z.string().optional(),
-  rating: z.number().int().min(1).max(5),
-  category: z.enum(['CLINICAL', 'NURSING', 'FOOD', 'CLEANLINESS', 'BILLING', 'FACILITY']).default('CLINICAL'),
-  comments: z.string().optional(),
+  encounterId: z.string().nullish(),
+  rating: z.coerce.number().int().min(1).max(5),
+  category: z
+    .string()
+    .default('CLINICAL')
+    .transform((v) => FEEDBACK_CATEGORY_ALIAS[v.toUpperCase()] || v.toUpperCase())
+    .pipe(z.enum(['CLINICAL', 'NURSING', 'FOOD', 'CLEANLINESS', 'BILLING', 'FACILITY'])),
+  comments: z.string().nullish(),
 });
 
 const UpdateFeedbackStatusSchema = z.object({
   status: z.enum(['NEW', 'REVIEWED', 'RESOLVED']),
-  resolutionNote: z.string().optional(),
+  resolutionNote: z.string().nullish(),
 });
 
 // =========================================================================

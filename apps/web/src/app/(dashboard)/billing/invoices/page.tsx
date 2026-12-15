@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
-import { billingApi } from '@/lib/api';
+import { billingApi, patientsApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
@@ -29,6 +29,7 @@ export default function InvoicesList() {
 
   // Advance Deposit Modal
   const [isAdvOpen, setIsAdvOpen] = useState(false);
+  const [advPatients, setAdvPatients] = useState<any[]>([]);
   const [advPatientId, setAdvPatientId] = useState('');
   const [advAmount, setAdvAmount] = useState('');
   const [advMethod, setAdvMethod] = useState<'CASH' | 'CARD' | 'UPI' | 'BANK_TRANSFER'>('CASH');
@@ -145,16 +146,18 @@ export default function InvoicesList() {
   const loadBills = async () => {
     setLoading(true);
     try {
-      const [res, advRes] = await Promise.all([
+      const [res, advRes, patRes] = await Promise.all([
         billingApi.getBills({
           status: filterStatus || undefined,
           billType: filterType || undefined,
           limit: 100,
         }),
         billingApi.getAdvances().catch(() => ({ meta: { patientBalances: {} } })),
+        patientsApi.list({ limit: 100 }).catch(() => ({ data: [] })),
       ]);
       if (res.data) setBills(res.data);
       if (advRes?.meta?.patientBalances) setPatientBalances(advRes.meta.patientBalances);
+      if (patRes?.data) setAdvPatients(patRes.data);
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message || 'Failed to load invoices' });
     } finally {
@@ -294,8 +297,11 @@ export default function InvoicesList() {
     try {
       setActionMsg(null);
       await billingApi.finalizeBill(billId);
+      setBills((prev) =>
+        prev.map((b) => (b.id === billId ? { ...b, status: 'INVOICED' } : b))
+      );
       setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
-      loadBills();
+      void loadBills();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message || 'Finalization failed' });
     }
@@ -555,7 +561,11 @@ export default function InvoicesList() {
               required
             >
               <option value="">-- Choose Patient --</option>
-              {Array.from(new Map(bills.filter((b) => b.patient).map((b) => [b.patientId, b.patient])).values()).map((p: any) => (
+              {Array.from(
+                new Map(
+                  [...advPatients, ...bills.filter((b) => b.patient).map((b) => b.patient)].map((p: any) => [p.id, p])
+                ).values()
+              ).map((p: any) => (
                 <option key={p.id} value={p.id}>
                   {p.firstName} {p.lastName} ({p.mrn})
                 </option>
@@ -845,15 +855,17 @@ export default function InvoicesList() {
                       (detailBill.items || []).map((it: any) => (
                         <tr key={it.id}>
                           <td className="px-3 py-2">
-                            <div className="font-medium text-text">{it.description}</div>
-                            {it.category && <div className="text-[11px] text-text-muted">{it.category}</div>}
+                            <div className="font-medium text-text">{it.serviceName || it.description || it.chargeMaster?.name || 'Service Charge'}</div>
+                            {(it.sourceModule || it.category) && (
+                              <div className="text-[11px] text-text-muted">{it.sourceModule || it.category}</div>
+                            )}
                           </td>
                           <td className="px-3 py-2 text-right tabular-nums">{it.quantity ?? 1}</td>
                           <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.unitPrice || 0).toFixed(2)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.taxAmount || 0).toFixed(2)}</td>
                           <td className="px-3 py-2 text-right tabular-nums">₹{Number(it.discountAmount || 0).toFixed(2)}</td>
                           <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                            ₹{Number(it.netAmount ?? it.totalAmount ?? it.amount ?? 0).toFixed(2)}
+                            ₹{Number(it.lineTotal ?? it.netAmount ?? it.totalAmount ?? it.amount ?? 0).toFixed(2)}
                           </td>
                         </tr>
                       ))
@@ -866,17 +878,17 @@ export default function InvoicesList() {
             <div className="bg-surface-subtle border border-border rounded-lg p-3 space-y-1.5 text-xs">
               <div className="flex justify-between">
                 <span className="text-text-muted">Gross Subtotal</span>
-                <span className="font-mono font-medium">₹{Number(detailBill.grossTotal || 0).toFixed(2)}</span>
+                <span className="font-mono font-medium">₹{Number(detailBill.subTotal ?? detailBill.grossTotal ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-text-muted">
                   Discount {detailBill.discountReason ? `(${detailBill.discountReason})` : ''}
                 </span>
-                <span className="font-mono text-stable">−₹{Number(detailBill.discountAmount || 0).toFixed(2)}</span>
+                <span className="font-mono text-stable">−₹{Number(detailBill.totalDiscount ?? detailBill.discountAmount ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-text-muted">Tax / GST</span>
-                <span className="font-mono">₹{Number(detailBill.taxAmount || 0).toFixed(2)}</span>
+                <span className="font-mono">₹{Number(detailBill.totalTax ?? detailBill.taxAmount ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between pt-1.5 border-t border-border font-semibold text-sm">
                 <span>Net Payable</span>
