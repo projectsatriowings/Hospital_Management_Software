@@ -175,8 +175,7 @@ export default function ConsultationWorkspacePage({
         setDirtyVitals(false);
       }
 
-      const rawCh = res.data?.clinicalHistory;
-      const ch = Array.isArray(rawCh) ? rawCh[0] || null : rawCh;
+      const ch = res.data?.clinicalHistory;
       const latestExam = res.data?.examinations?.[0];
       const latestPlan = (res.data?.notes || []).find(
         (n: any) => n.noteType === 'ASSESSMENT_PLAN'
@@ -232,7 +231,7 @@ export default function ConsultationWorkspacePage({
     encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
 
   const handleSaveVitals = async () => {
-    if (savingVitals || isClosed || !canRecordVitals) return;
+    if (savingVitals || isClosed || !canConsult) return;
     setFeedback(null);
     if (vitals.temperature !== undefined && vitals.temperature > 45) {
       setFeedback({
@@ -695,7 +694,7 @@ export default function ConsultationWorkspacePage({
                   type="number"
                   step="0.1"
                   placeholder="37.0"
-                  disabled={isClosed || !canRecordVitals}
+                  disabled={isClosed || !canConsult}
                   value={vitals.temperature ?? ''}
                   onChange={(e) => {
                     setDirtyVitals(true);
