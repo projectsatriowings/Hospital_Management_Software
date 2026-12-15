@@ -588,6 +588,26 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     if (branchId && branchId !== 'undefined') where.branchId = branchId;
     if (status && status !== 'undefined') where.status = status;
 
+    const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase());
+    const isDoctorOnly =
+      userRoles.includes('DOCTOR') &&
+      !userRoles.includes('HOSPITAL_ADMIN') &&
+      !userRoles.includes('SUPER_ADMIN') &&
+      !userRoles.includes('RECEPTIONIST');
+    if (isDoctorOnly && req.user?.userId) {
+      const ownDoctor = await req.prismaTenant.doctor.findFirst({
+        where: { userId: req.user.userId, isActive: true },
+        select: { id: true },
+      });
+      if (!ownDoctor) {
+        return res.json({ success: true, data: [] });
+      }
+      where.doctorId = ownDoctor.id;
+      if (!where.status) {
+        where.status = { notIn: ['REQUESTED', 'REJECTED'] };
+      }
+    }
+
     if (date && date !== 'undefined') {
       const targetDate = new Date(date);
       const startOfDay = new Date(targetDate);
@@ -924,6 +944,87 @@ router.put('/appointments/:id/cancel', requirePermission('scheduling.appointment
 router.post('/appointments/:id/cancel', requirePermission('scheduling.appointments.update'), handleCancel);
 
 // POST /api/v1/scheduling/appointments/:id/check-in (Check-in patient to OPD Queue)
+// GET /api/v1/scheduling/appointments/:id/availability
+router.get('/appointments/:id/availability', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
+  try {
+    const appointment = await req.prismaTenant.appointment.findFirst({
+      where: { id: req.params.id },
+      include: { doctor: { include: { user: true } } },
+    });
+    if (!appointment) throw AppError.notFound('Appointment not found');
+
+    const dateStr = new Date(appointment.appointmentDate).toISOString().slice(0, 10);
+    const dayOfWeek = new Date(`${dateStr}T00:00:00.000Z`).getUTCDay();
+    const sessions = await req.prismaTenant.doctorSchedule.findMany({
+      where: { doctorId: appointment.doctorId, branchId: appointment.branchId, dayOfWeek, isActive: true },
+      orderBy: { startTime: 'asc' },
+    });
+
+    const emp = appointment.doctor?.userId
+      ? await prisma.employee.findFirst({
+          where: { tenantId: req.tenantId!, userId: appointment.doctor.userId },
+          select: { id: true },
+        })
+      : null;
+
+    let availabilityStatus: 'AVAILABLE' | 'ON_APPROVED_LEAVE' | 'OUTSIDE_WORKING_HOURS' | 'SLOT_ALREADY_BOOKED' = 'AVAILABLE';
+    let reason = 'Doctor and slot are available';
+
+    if (emp) {
+      const approvedLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          employeeId: emp.id,
+          status: 'APPROVED',
+          startDate: { lte: appointment.endTime },
+          endDate: { gte: appointment.startTime },
+        },
+      });
+      if (approvedLeave) {
+        availabilityStatus = 'ON_APPROVED_LEAVE';
+        reason = `Doctor is on approved ${approvedLeave.leaveType} leave`;
+      }
+    }
+
+    if (availabilityStatus === 'AVAILABLE' && sessions.length === 0) {
+      availabilityStatus = 'OUTSIDE_WORKING_HOURS';
+      reason = 'Doctor has no working schedule on this day';
+    }
+
+    if (availabilityStatus === 'AVAILABLE') {
+      const conflict = await req.prismaTenant.appointment.findFirst({
+        where: {
+          id: { not: appointment.id },
+          doctorId: appointment.doctorId,
+          status: { in: ['CONFIRMED', 'RESCHEDULED', 'ARRIVED', 'CHECKED_IN', 'WAITING', 'IN_CONSULTATION'] },
+          startTime: { lt: appointment.endTime },
+          endTime: { gt: appointment.startTime },
+        },
+      });
+      if (conflict) {
+        availabilityStatus = 'SLOT_ALREADY_BOOKED';
+        reason = 'Another confirmed appointment already occupies this time slot';
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        appointmentId: appointment.id,
+        doctorId: appointment.doctorId,
+        doctorName: appointment.doctor?.user
+          ? `Dr. ${appointment.doctor.user.firstName} ${appointment.doctor.user.lastName}`
+          : 'Doctor',
+        date: dateStr,
+        availabilityStatus,
+        reason,
+        sessions,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // POST /api/v1/scheduling/appointments/:id/confirm
 router.post('/appointments/:id/confirm', requirePermission('scheduling.appointments.update'), async (req, res, next) => {
   try {

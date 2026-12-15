@@ -214,11 +214,15 @@ router.put('/me/schedule', async (req, res, next) => {
 router.get('/me/leaves', async (req, res, next) => {
   try {
     const doctor = await resolveLoggedInDoctor(req);
-    if (!doctor.employeeId) {
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (!emp) {
       return res.json({ success: true, data: [] });
     }
     const { from, to } = req.query as Record<string, string>;
-    const where: any = { employeeId: doctor.employeeId };
+    const where: any = { employeeId: emp.id };
     if (from || to) {
       where.startDate = {};
       if (from) where.startDate.gte = new Date(`${from}T00:00:00.000Z`);
@@ -238,35 +242,26 @@ router.get('/me/leaves', async (req, res, next) => {
 router.post('/me/leaves', async (req, res, next) => {
   try {
     const doctor = await resolveLoggedInDoctor(req);
-    let employeeId = doctor.employeeId;
-    if (!employeeId) {
-      const existingEmp = await prisma.employee.findFirst({
-        where: { tenantId: req.tenantId!, userId: doctor.userId },
+    let emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (!emp) {
+      emp = await prisma.employee.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: doctor.userId,
+          employeeCode: `DOC-${doctor.id.slice(0, 8).toUpperCase()}`,
+          departmentId: doctor.departmentId || null,
+          designation: 'Doctor',
+          employmentType: 'FULL_TIME',
+          status: 'ACTIVE',
+          joiningDate: new Date(),
+        },
         select: { id: true },
       });
-      if (existingEmp) {
-        employeeId = existingEmp.id;
-      } else {
-        const createdEmp = await prisma.employee.create({
-          data: {
-            tenantId: req.tenantId!,
-            userId: doctor.userId,
-            employeeCode: `DOC-${doctor.id.slice(0, 8).toUpperCase()}`,
-            departmentId: doctor.departmentId || null,
-            designation: 'Doctor',
-            employmentType: 'FULL_TIME',
-            status: 'ACTIVE',
-            joiningDate: new Date(),
-          },
-          select: { id: true },
-        });
-        employeeId = createdEmp.id;
-      }
-      await prisma.doctor.update({
-        where: { id: doctor.id },
-        data: { employeeId },
-      });
     }
+    const employeeId = emp.id;
     const fromDate = String(req.body?.fromDate || req.body?.date || '').trim();
     const toDate = String(req.body?.toDate || fromDate).trim();
     const leaveType = String(req.body?.leaveType || 'FULL_DAY').toUpperCase();

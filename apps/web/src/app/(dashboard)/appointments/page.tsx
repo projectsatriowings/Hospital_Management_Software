@@ -440,6 +440,21 @@ function AppointmentsContent() {
     [checkingInId, loadAppointments]
   );
 
+  const handleCheckAvailability = useCallback(async (apt: AppointmentRecord) => {
+    setFeedback(null);
+    try {
+      const res = await schedulingApi.checkAppointmentAvailability(apt.id);
+      const d = res?.data;
+      const isAvail = d?.availabilityStatus === 'AVAILABLE';
+      setFeedback({
+        type: isAvail ? 'success' : 'error',
+        message: `${d?.doctorName || 'Doctor'} (${d?.date || ''}): ${d?.availabilityStatus} — ${d?.reason}`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Availability check failed: ${err.message}` });
+    }
+  }, []);
+
   const handleConfirm = useCallback(
     async (apt: AppointmentRecord) => {
       if (confirmingId) return;
@@ -686,6 +701,13 @@ function AppointmentsContent() {
               </Button>
               {canUpdate && apt.status === 'REQUESTED' && (
                 <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
                   <Button
                     variant="primary"
                     size="sm"
@@ -1019,6 +1041,13 @@ function AppointmentsContent() {
                       </Button>
                       {canUpdate && apt.status === 'REQUESTED' && (
                 <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
                   <Button
                     variant="primary"
                     size="sm"

@@ -754,6 +754,108 @@ router.get('/me/booking-options', authenticatePatient, async (req: any, res, nex
   }
 });
 
+// GET /api/v1/patient-portal/me/slots?doctorId=...&date=YYYY-MM-DD
+router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const { doctorId, date } = req.query as Record<string, string>;
+    if (!doctorId || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw AppError.badRequest('doctorId and date (YYYY-MM-DD) are required');
+    }
+
+    const doctor = await prisma.doctor.findFirst({
+      where: { id: doctorId, branch: { hospitalId: session.hospitalId }, isActive: true },
+      select: { id: true, branchId: true, userId: true },
+    });
+    if (!doctor) throw AppError.notFound('Doctor not found');
+
+    const dayOfWeek = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    const sessions = await prisma.doctorSchedule.findMany({
+      where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
+      orderBy: { startTime: 'asc' },
+    });
+
+    if (sessions.length === 0) {
+      return res.json({ success: true, data: [], message: 'Doctor is not working on this day' });
+    }
+
+    const dayStart = new Date(`${date}T00:00:00.000Z`);
+    const dayEnd = new Date(`${date}T23:59:59.999Z`);
+
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: session.tenantId, userId: doctor.userId },
+      select: { id: true },
+    });
+
+    let blockedLeaveType: string | null = null;
+    if (emp) {
+      const approvedLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          employeeId: emp.id,
+          status: 'APPROVED',
+          startDate: { lte: dayEnd },
+          endDate: { gte: dayStart },
+        },
+        select: { leaveType: true },
+      });
+      if (approvedLeave) {
+        if (
+          approvedLeave.leaveType !== 'HALF_DAY_MORNING' &&
+          approvedLeave.leaveType !== 'HALF_DAY_AFTERNOON'
+        ) {
+          return res.json({ success: true, data: [], message: 'Doctor is on approved leave' });
+        }
+        blockedLeaveType = approvedLeave.leaveType;
+      }
+    }
+
+    const existing = await prisma.appointment.findMany({
+      where: {
+        doctorId,
+        startTime: { gte: dayStart, lte: dayEnd },
+        status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
+      },
+      select: { startTime: true, endTime: true },
+    });
+
+    const slots: Array<{ startTime: string; endTime: string; session: 'MORNING' | 'AFTERNOON' }> = [];
+    for (const s of sessions) {
+      const durMs = (s.slotDuration || 15) * 60 * 1000;
+      const [sh, sm] = s.startTime.split(':').map(Number);
+      const [eh, em] = s.endTime.split(':').map(Number);
+      let cur = new Date(`${date}T00:00:00.000Z`).getTime() + (sh * 60 + sm) * 60 * 1000;
+      const endMs = new Date(`${date}T00:00:00.000Z`).getTime() + (eh * 60 + em) * 60 * 1000;
+      const cutoff = new Date(`${date}T13:00:00.000Z`).getTime();
+
+      while (cur + durMs <= endMs) {
+        const slotEnd = cur + durMs;
+        if (
+          (blockedLeaveType === 'HALF_DAY_MORNING' && cur < cutoff) ||
+          (blockedLeaveType === 'HALF_DAY_AFTERNOON' && cur >= cutoff)
+        ) {
+          cur = slotEnd;
+          continue;
+        }
+        const isBooked = existing.some(
+          (a) => Math.max(cur, new Date(a.startTime).getTime()) < Math.min(slotEnd, new Date(a.endTime).getTime())
+        );
+        if (!isBooked && slotEnd > Date.now()) {
+          slots.push({
+            startTime: new Date(cur).toISOString(),
+            endTime: new Date(slotEnd).toISOString(),
+            session: cur < cutoff ? 'MORNING' : 'AFTERNOON',
+          });
+        }
+        cur = slotEnd;
+      }
+    }
+
+    res.json({ success: true, data: slots });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/patient-portal/me/radiology-images/:imageId
 router.get('/me/radiology-images/:imageId', authenticatePatient, async (req: any, res, next) => {
   try {

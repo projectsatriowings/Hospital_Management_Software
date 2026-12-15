@@ -569,6 +569,10 @@ export const schedulingApi = {
     return request('/scheduling/doctor-leaves');
   },
 
+  checkAppointmentAvailability: async (id: string) => {
+    return request('/scheduling/appointments/' + id + '/availability');
+  },
+
   confirmAppointment: async (id: string) => {
     return request('/scheduling/appointments/' + id + '/confirm', {
       method: 'POST',
