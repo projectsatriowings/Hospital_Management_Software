@@ -53,28 +53,15 @@ router.get('/diet-types', requirePermission('dietary.orders.read'), async (req, 
           where: { tenantId, OR: [{ code: d.code }, { code: scopedCode }] },
         });
         if (!existing) {
-          try {
-            await req.prismaTenant.dietType.create({
-              data: {
-                tenantId,
-                code: d.code,
-                name: d.name,
-                description: d.description,
-                isActive: true,
-              },
-            });
-          } catch {
-            // Fallback to tenant-scoped code if another tenant already claimed the bare code
-            await req.prismaTenant.dietType.create({
-              data: {
-                tenantId,
-                code: scopedCode,
-                name: d.name,
-                description: d.description,
-                isActive: true,
-              },
-            }).catch(() => null);
-          }
+          await req.prismaTenant.dietType.create({
+            data: {
+              tenantId,
+              code: scopedCode,
+              name: d.name,
+              description: d.description,
+              isActive: true,
+            },
+          }).catch(() => null);
         }
       }
       types = await req.prismaTenant.dietType.findMany({
