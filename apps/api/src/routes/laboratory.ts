@@ -10,7 +10,6 @@ import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
-import { notificationService } from '../services/notifications';
 import { roundMoney } from '../utils/money';
 
 const router = Router();
@@ -1171,25 +1170,6 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       return verifiedSample;
     });
 
-    try {
-      const ordDoc = await req.prismaTenant.labSample.findFirst({
-        where: { id: updatedSample.id },
-        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
-      });
-      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
-      void notificationService.dispatch({
-        tenantId,
-        recipientId: targetUserId,
-        channel: 'IN_APP',
-        title: 'Lab Report Verified',
-        message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
-        priority: 'NORMAL',
-        metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
-      });
-    } catch {
-      // Non-blocking notification
-    }
-
     const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
     res.json({
       success: true,
@@ -1259,13 +1239,7 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
       where: { id: req.params.id, tenantId },
       include: {
         specimenType: true,
-        results: {
-          include: {
-            parameter: { select: { name: true } },
-            verifiedBy: { select: { firstName: true, lastName: true } },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
+        results: { include: { parameter: { select: { name: true } } }, orderBy: { createdAt: 'asc' } },
         collectedBy: { select: { firstName: true, lastName: true } },
         orderItem: {
           include: {
@@ -1287,9 +1261,8 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
     const profile = await getHospitalProfile(req).catch(() => null);
-    const verifiedResult = (sample.results || []).find((r: any) => (r as any).verifiedBy);
     const pdfBuffer = await pdfService.generateLabReportPdf(
-      { ...sample, verifiedBy: (verifiedResult as any)?.verifiedBy },
+      sample,
       profile
         ? { ...(hospital || {}), name: profile.name, timezone: profile.timezone || hospital?.timezone }
         : hospital

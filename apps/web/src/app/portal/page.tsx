@@ -275,11 +275,6 @@ export default function PatientPortalPage() {
     setError(null);
     setNotice(null);
     try {
-      if (!tenantCode.trim()) {
-        setError('Please enter your Hospital Code (e.g. QAHMS-01).');
-        setLoading(false);
-        return;
-      }
       if (mode === 'register' && branches.length > 1 && !branchId) {
         setError('Please select a branch');
         setLoading(false);
@@ -502,36 +497,6 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && (
-              <div>
-                <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
-                <div className="flex gap-2">
-                  <Input
-                    value={tenantCode}
-                    onChange={(e) => {
-                      setTenantCode(e.target.value.toUpperCase());
-                      if (hospitalName) setHospitalName(null);
-                    }}
-                    placeholder="e.g. QAHMS-01"
-                    required
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void lookupHospital(tenantCode.trim())}
-                    disabled={!tenantCode.trim()}
-                  >
-                    Verify
-                  </Button>
-                </div>
-                {hospitalName && (
-                  <p className="text-[11px] text-success-text mt-1 font-medium">
-                    Hospital verified: {hospitalName}
-                  </p>
-                )}
-              </div>
-            )}
             {mode === 'activate' ? (
               <>
                 <p className="text-[11px] text-text-muted">
@@ -557,7 +522,7 @@ export default function PatientPortalPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD-MM-YYYY) *</label>
+                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth *</label>
                   <Input
                     type="date"
                     value={dobInput}

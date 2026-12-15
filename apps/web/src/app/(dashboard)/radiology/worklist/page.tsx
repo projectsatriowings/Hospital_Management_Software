@@ -248,7 +248,7 @@ export default function RadiologyWorklist() {
       setStudies((prev) =>
         prev.map((s) =>
           s.id === studyId
-            ? { ...s, status: 'REPORTED', report: res?.data?.report || { ...s.report, ...reportForm, status: 'DRAFT' } }
+            ? { ...s, status: 'REPORTED', report: res?.data || { ...s.report, ...reportForm, status: 'DRAFT' } }
             : s
         )
       );
@@ -648,15 +648,6 @@ export default function RadiologyWorklist() {
                   <div><span className="font-semibold text-text-muted">MRN:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.mrn}</div>
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
                   <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
-                  {viewingStudy.report?.reportedAt && (
-                    <div><span className="font-semibold text-text-muted">Reported:</span> {new Date(viewingStudy.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                  )}
-                  {viewingStudy.report?.verifiedAt && (
-                    <div><span className="font-semibold text-text-muted">Verified:</span> {new Date(viewingStudy.report.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                  )}
-                  {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
-                    <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>
-                  )}
                 </div>
                 <div>
                   <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
@@ -713,14 +704,9 @@ export default function RadiologyWorklist() {
                   Open in PACS DICOM Viewer
                 </a>
               ) : <div />}
-              <div className="flex items-center gap-2">
-                <Button variant="outline" onClick={() => window.print()}>
-                  Print Report
-                </Button>
-                <Button variant="outline" onClick={() => setViewingStudy(null)}>
-                  Close
-                </Button>
-              </div>
+              <Button variant="outline" onClick={() => setViewingStudy(null)}>
+                Close
+              </Button>
             </div>
           </div>
         </div>
