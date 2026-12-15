@@ -312,9 +312,7 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     const lockKey = `portal:${body.tenantCode.toLowerCase()}:${body.mrn.toLowerCase()}`;
     authService.checkAccountLockout(lockKey);
 
-    const tenant = await prisma.tenant.findFirst({
-      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
-    });
+    const tenant = await prisma.tenant.findFirst({ where: { code: body.tenantCode } });
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
@@ -331,14 +329,10 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     }
 
     // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
-    const rawDob = body.dateOfBirth.trim();
-    const ddmmyyyy = rawDob.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
-    const normalizedInputDob = ddmmyyyy
-      ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`
-      : new Date(rawDob).toISOString().slice(0, 10);
     const dobMatch = Boolean(
       patient.dateOfBirth &&
-        new Date(patient.dateOfBirth).toISOString().slice(0, 10) === normalizedInputDob
+        new Date(patient.dateOfBirth).toISOString().slice(0, 10) ===
+          new Date(body.dateOfBirth).toISOString().slice(0, 10)
     );
     const cleanInputMob = body.mobile.replace(/\D/g, '').slice(-10);
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);

@@ -1131,7 +1131,7 @@ export default function OnboardingWizardPage() {
                 </p>
               </div>
               <Badge variant="info" size="sm">
-                {resolvedModules.all.length} modules total ({resolvedModules.all.filter((id) => id !== 'foundation').length} selected + Core Foundation)
+                {resolvedModules.all.filter((id) => id !== 'foundation').length} modules selected
               </Badge>
             </div>
 
