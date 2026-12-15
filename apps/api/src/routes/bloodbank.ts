@@ -11,7 +11,7 @@ router.use(requireModule('bloodbank'));
 
 function generateCode(prefix: string): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const rand = crypto.randomInt(1000, 10000);
+  const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `${prefix}-${dateStr}-${rand}`;
 }
 
