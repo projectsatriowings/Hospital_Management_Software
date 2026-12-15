@@ -32,6 +32,7 @@ import { opdApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
+import { rowStatus, type AllergyConflict, type SttAlert } from '@/components/AiPrescriptionPanel';
 import OrderTestsPanel from '@/components/OrderTestsPanel';
 import { getMissingRxFields, type ParsedRxItem } from '@/lib/rxParser';
 import {
@@ -99,6 +100,8 @@ export default function ConsultationWorkspacePage({
 
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
+  const [voiceAllergyConflicts, setVoiceAllergyConflicts] = useState<AllergyConflict[]>([]);
+  const [voiceSttAlerts, setVoiceSttAlerts] = useState<SttAlert[]>([]);
   const [overrideRationale, setOverrideRationale] = useState('');
   const hospitalName = useHospitalProfile()?.name || 'our hospital';
 
@@ -1012,6 +1015,10 @@ export default function ConsultationWorkspacePage({
               onItemsParsed={(parsed: ParsedRxItem[]) => {
                 setPrescriptionItems((prev) => [...prev, ...parsed]);
               }}
+              onAllergyConflicts={(conflicts, alerts) => {
+                setVoiceAllergyConflicts(conflicts);
+                setVoiceSttAlerts(alerts);
+              }}
             />
 
             {/* Items List */}
@@ -1023,22 +1030,26 @@ export default function ConsultationWorkspacePage({
               ) : (
                 prescriptionItems.map((item, idx) => {
                   const missing = getMissingRxFields(item);
+                  const status = rowStatus(item, voiceAllergyConflicts, voiceSttAlerts);
+                  const statusConfig: Record<string, { bg: string; border: string; badge: string; label: string }> = {
+                    green: { bg: 'bg-success-bg/20', border: 'border-success-border', badge: 'success', label: 'Complete' },
+                    amber: { bg: 'bg-warning-bg/30', border: 'border-warning-border', badge: 'warning', label: 'Incomplete' },
+                    red: { bg: 'bg-critical-bg/20', border: 'border-critical-border', badge: 'critical', label: 'Clinical Alert' },
+                  };
+                  const cfg = statusConfig[status];
                   return (
                     <div
                       key={idx}
-                      className={`p-3 border rounded-lg space-y-2 text-xs ${
-                        missing.length > 0
-                          ? 'bg-warning-bg/30 border-warning-border'
-                          : 'bg-surface-subtle border-border'
-                      }`}
+                      className={`p-3 border rounded-lg space-y-2 text-xs ${cfg.bg} ${cfg.border}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-text">Medicine #{idx + 1}</span>
                         <div className="flex items-center gap-1.5">
-                          {missing.length > 0 && (
-                            <Badge variant="warning" size="sm">
-                              Incomplete: {missing.join(', ')}
-                            </Badge>
+                          <Badge variant={cfg.badge as any} size="sm">
+                            {cfg.label}: {missing.length > 0 ? missing.join(', ') : 'All fields present'}
+                          </Badge>
+                          {status === 'red' && (
+                            <AlertTriangle className="w-3 h-3 text-critical" />
                           )}
                           <button
                             type="button"
