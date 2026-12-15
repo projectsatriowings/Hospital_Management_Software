@@ -409,8 +409,11 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -667,8 +670,11 @@ router.post(
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -733,8 +739,11 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1034,8 +1043,11 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1163,8 +1175,11 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1230,8 +1245,11 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1290,8 +1308,11 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1359,8 +1380,11 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const rawHistory = Array.isArray(encounter.clinicalHistory)
+      ? encounter.clinicalHistory[0] || null
+      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      rawHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
