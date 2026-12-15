@@ -528,10 +528,25 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         });
       }
 
+      // Resolve configured GST % from hospital/system settings (same rule as POS)
+      const gstSetting =
+        (await tx.hospitalSetting.findFirst({
+          where: { hospitalId, key: 'billing.gstPercent' },
+          select: { value: true },
+        })) ||
+        (await tx.systemSetting.findFirst({
+          where: { tenantId, key: 'billing.gstPercent' },
+          select: { value: true },
+        }));
+      const gstPercent = Math.max(0, Math.min(100, Number(gstSetting?.value || 0) || 0));
+
+      let totalTaxAmount = 0;
       let chargeResult: any = null;
       for (let idx = 0; idx < dispensedItemDetails.length; idx++) {
         const d = dispensedItemDetails[idx];
         const dispItem = dispensing.items[idx];
+        const lineTax = gstPercent > 0 ? roundMoney((d.totalPrice * gstPercent) / 100) : 0;
+        totalTaxAmount = roundMoney(totalTaxAmount + lineTax);
         chargeResult = await chargeCaptureService.postCharge(
           {
             tenantId,
@@ -543,12 +558,19 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             description: `${d.productName} (Batch: ${d.batchNumber})`,
             quantity: d.quantity,
             unitPrice: d.unitPrice,
+            taxAmount: lineTax,
             sourceModule: 'PHARMACY',
             sourceReferenceId: dispItem?.id || `${dispensing.id}:${d.productId}:${d.batchId}`,
             createdById: userId,
           },
           tx
         );
+      }
+      if (totalTaxAmount > 0) {
+        await tx.pharmacyDispensing.update({
+          where: { id: dispensing.id },
+          data: { totalAmount: roundMoney(totalAmount + totalTaxAmount) },
+        });
       }
 
       if (idempotencyKey) {

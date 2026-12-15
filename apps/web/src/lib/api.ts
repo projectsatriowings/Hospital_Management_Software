@@ -2792,6 +2792,16 @@ export const patientPortalApi = {
     if (!res.ok) throw new Error(json?.error?.message || 'Failed to load booking options');
     return json;
   },
+  getSlots: async (portalToken: string, doctorId: string, date: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(
+      `${base}/patient-portal/me/slots?doctorId=${encodeURIComponent(doctorId)}&date=${encodeURIComponent(date)}`,
+      { headers: { Authorization: `Bearer ${portalToken}` }, cache: 'no-store' }
+    );
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load slots');
+    return json;
+  },
   bookAppointment: async (
     portalToken: string,
     data: {

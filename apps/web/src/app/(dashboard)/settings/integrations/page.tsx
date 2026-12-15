@@ -81,7 +81,17 @@ export default function HospitalIntegrationsPage() {
                     </p>
                     <h2 className="text-sm font-bold text-text">{item.name}</h2>
                   </div>
-                  <Badge variant={variant}>{item.status.replace(/_/g, ' ')}</Badge>
+                  <Badge variant={variant}>
+                    {item.status === 'NOT_CONFIGURED'
+                      ? 'Not Configured'
+                      : item.status === 'LOCAL_FALLBACK'
+                        ? 'Local Disk'
+                        : item.status === 'CONFIGURED'
+                          ? 'Configured'
+                          : item.status === 'ACTIVE'
+                            ? 'Active'
+                            : 'Deferred'}
+                  </Badge>
                 </div>
                 {item.endpoint && (
                   <p className="text-xs font-mono text-info-text">{item.endpoint}</p>

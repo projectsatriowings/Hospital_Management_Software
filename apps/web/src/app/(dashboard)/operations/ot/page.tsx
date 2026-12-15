@@ -10,6 +10,12 @@ export default function OTDashboard() {
   const { can } = usePermissions();
   const canCreateRequest = can('ot.requests.create');
   const canScheduleOt = can('ot.schedules.create');
+  const canCreateTheatre = can('ot.theatres.create');
+  const [showTheatreModal, setShowTheatreModal] = useState(false);
+  const [theatreName, setTheatreName] = useState('');
+  const [theatreCode, setTheatreCode] = useState('');
+  const [theatreType, setTheatreType] = useState('MAJOR');
+  const [theatreSubmitting, setTheatreSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [theatres, setTheatres] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -204,6 +210,20 @@ export default function OTDashboard() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {canCreateTheatre && (
+            <button
+              onClick={() => {
+                setTheatreName('');
+                setTheatreCode('');
+                setTheatreType('MAJOR');
+                setShowTheatreModal(true);
+                setNotice(null);
+              }}
+              className="inline-flex items-center px-3.5 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm"
+            >
+              + Add Theatre
+            </button>
+          )}
           {canCreateRequest && (
             <button
               onClick={openNewRequestModal}
@@ -831,6 +851,101 @@ export default function OTDashboard() {
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
                   {requestSubmitting ? 'Creating...' : 'Create Request'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Operating Theatre Modal */}
+      {showTheatreModal && (
+        <div className="fixed inset-0 bg-overlay z-50 flex items-center justify-center p-4">
+          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-text">Add Operating Theatre</h3>
+              <button
+                type="button"
+                onClick={() => setShowTheatreModal(false)}
+                className="text-sm text-text-muted hover:text-text"
+              >
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!theatreName.trim() || !theatreCode.trim()) {
+                  setNotice({ type: 'error', text: 'Theatre name and code are required' });
+                  return;
+                }
+                try {
+                  setTheatreSubmitting(true);
+                  await otApi.createTheatre({
+                    name: theatreName.trim(),
+                    code: theatreCode.trim().toUpperCase(),
+                    type: theatreType,
+                  });
+                  setShowTheatreModal(false);
+                  setNotice({ type: 'success', text: `Operating theatre ${theatreName.trim()} created.` });
+                  await loadData();
+                } catch (err: any) {
+                  setNotice({ type: 'error', text: err?.message || 'Failed to create operating theatre' });
+                } finally {
+                  setTheatreSubmitting(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Theatre Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={theatreName}
+                  onChange={(e) => setTheatreName(e.target.value)}
+                  placeholder="e.g. OT-1 Major General"
+                  className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-text"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Theatre Code *</label>
+                <input
+                  type="text"
+                  required
+                  value={theatreCode}
+                  onChange={(e) => setTheatreCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. OT-01"
+                  className="w-full px-3 py-2 text-sm border border-border rounded-lg bg-surface text-text font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Type</label>
+                <Select
+                  value={theatreType}
+                  onChange={(e: any) => setTheatreType(e.target.value)}
+                  options={[
+                    { value: 'MAJOR', label: 'Major OT' },
+                    { value: 'MINOR', label: 'Minor OT' },
+                    { value: 'CARDIAC', label: 'Cardiac OT' },
+                    { value: 'ENDOSCOPY', label: 'Endoscopy Suite' },
+                  ]}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setShowTheatreModal(false)}
+                  className="px-3 py-1.5 text-xs border border-border rounded-lg text-text"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={theatreSubmitting}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
+                >
+                  {theatreSubmitting ? 'Saving...' : 'Create Theatre'}
                 </button>
               </div>
             </form>
