@@ -1621,7 +1621,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="flex items-center gap-2 text-xs text-text-muted hover:text-text bg-surface-subtle hover:bg-surface-raised border border-border rounded-md px-2.5 py-1.5 transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
-              <span className="hidden sm:inline font-medium">Search records & modules...</span>
+              <span className="hidden sm:inline font-medium">Quick jump to module...</span>
               <kbd className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface text-text-muted border border-border">
                 Ctrl K
               </kbd>

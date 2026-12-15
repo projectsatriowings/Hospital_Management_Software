@@ -71,6 +71,8 @@ export function PatientPicker({
   const [regError, setRegError] = useState<string | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const requestSeqRef = useRef(0);
+  const [settledQuery, setSettledQuery] = useState('');
 
   // Sync if selectedPatient prop or value changes
   useEffect(() => {
@@ -89,24 +91,32 @@ export function PatientPicker({
     }
   }, [value, selectedPatient]);
 
-  // Fetch patients on open or query change
+  // Fetch patients on open or query change (ignore out-of-date responses)
   useEffect(() => {
     if (!isOpen) return;
 
+    const trimmed = query.trim();
+    const seq = ++requestSeqRef.current;
+    setResults([]);
+    setLoading(true);
+
     const timer = setTimeout(async () => {
       try {
-        setLoading(true);
         const res = await patientsApi.list({
-          q: query.trim() || undefined,
+          q: trimmed || undefined,
           limit: 10,
         });
+        if (seq !== requestSeqRef.current) return;
         setResults(res.data || []);
-      } catch (err) {
+        setSettledQuery(trimmed);
+      } catch {
+        if (seq !== requestSeqRef.current) return;
         setResults([]);
+        setSettledQuery(trimmed);
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) setLoading(false);
       }
-    }, query.trim() ? 250 : 0);
+    }, trimmed ? 250 : 0);
 
     return () => clearTimeout(timer);
   }, [query, isOpen]);
@@ -270,6 +280,14 @@ export function PatientPicker({
               onChange={(e) => {
                 setQuery(e.target.value);
                 setIsOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (!loading && settledQuery === query.trim() && results.length === 1) {
+                    handleSelect(results[0]);
+                  }
+                }
               }}
               onFocus={() => setIsOpen(true)}
               placeholder={placeholder}
