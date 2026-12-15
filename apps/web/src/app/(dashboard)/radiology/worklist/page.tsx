@@ -168,7 +168,10 @@ export default function RadiologyWorklist() {
     try {
       setError(null);
       await radiologyApi.performStudy(studyId);
-      await loadWorklist();
+      setStudies((prev) =>
+        prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
+      );
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to update study status.');
     }
@@ -238,11 +241,19 @@ export default function RadiologyWorklist() {
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reportingStudy) return;
+    const studyId = reportingStudy.id;
     try {
       setError(null);
-      await radiologyApi.reportStudy(reportingStudy.id, reportForm);
+      const res: any = await radiologyApi.reportStudy(studyId, reportForm);
+      setStudies((prev) =>
+        prev.map((s) =>
+          s.id === studyId
+            ? { ...s, status: 'REPORTED', report: res?.data || { ...s.report, ...reportForm, status: 'DRAFT' } }
+            : s
+        )
+      );
       setReportingStudy(null);
-      await loadWorklist();
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to save diagnostic report.');
     }
@@ -301,7 +312,14 @@ export default function RadiologyWorklist() {
     try {
       setError(null);
       await radiologyApi.verifyStudy(studyId);
-      await loadWorklist();
+      setStudies((prev) =>
+        prev.map((s) =>
+          s.id === studyId
+            ? { ...s, status: 'VERIFIED', report: s.report ? { ...s.report, status: 'VERIFIED' } : s.report }
+            : s
+        )
+      );
+      void loadWorklist();
     } catch (err: any) {
       setError(err.message || 'Failed to verify radiology report.');
     }

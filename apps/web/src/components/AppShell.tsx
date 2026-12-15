@@ -261,7 +261,7 @@ export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string
     if (item.route === pathname) {
       return item.route;
     }
-    if (item.route !== '/dashboard' && pathname.startsWith(item.route + '/')) {
+    if (item.route !== '/dashboard' && item.route !== '/platform' && pathname.startsWith(item.route + '/')) {
       if (item.route.length > maxMatchLength) {
         maxMatchLength = item.route.length;
         bestMatch = item.route;
@@ -558,8 +558,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // 3. Filter Nav Sections by Enabled Modules & Permissions
+  // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
+    if (!sessionReady) return [];
     return NAV_SECTIONS.map((section) => {
       const filteredItems = section.items.filter((item) => {
         if (item.platformOnly && !isPlatformTenant) {
@@ -901,6 +902,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const displayName = currentUser?.firstName
     ? `${currentUser.firstName} ${currentUser.lastName || ''}`.trim()
+    : !sessionReady
+    ? 'Loading...'
     : 'Staff User';
   const displayEmail = currentUser?.email || '';
   const displayRole = currentUser?.roles?.[0] || 'Staff';
@@ -1270,8 +1273,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                 )}
 
-                {/* 3. Collapsible Navigation Groups */}
-                {visibleNavSections.map((section) => {
+                {/* 3. Collapsible Navigation Groups (wait for sessionReady so CORE-only never flickers) */}
+                {!sessionReady ? (
+                  <div className="space-y-2 px-2 py-2" aria-busy="true">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <div key={i} className="h-7 rounded bg-surface-subtle animate-pulse" />
+                    ))}
+                  </div>
+                ) : visibleNavSections.map((section) => {
                   const isOpen = isCollapsed ? false : Boolean(openGroups[section.title]);
                   const hasActiveItem = section.items.some((item) => item.route === activeRoute);
 
@@ -1431,9 +1440,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
               {!isCollapsed && (
                 <div className="overflow-hidden">
-                  <div className="text-xs font-semibold text-text truncate">{displayName}</div>
+                  <div className="text-xs font-semibold text-text truncate">
+                    {sessionReady ? displayName : 'Loading...'}
+                  </div>
                   <div className="text-[10px] text-text-muted truncate">
-                    {displayRole} • {selectedBranch.displayName || 'All Branches'}
+                    {sessionReady
+                      ? `${displayRole} • ${selectedBranch.displayName || 'All Branches'}`
+                      : 'Restoring session...'}
                   </div>
                 </div>
               )}

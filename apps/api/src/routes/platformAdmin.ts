@@ -243,7 +243,7 @@ router.get('/overview', async (req, res, next) => {
           isActive: true,
           createdAt: true,
           hospitals: { take: 1, select: { name: true, city: true } },
-          _count: { select: { entitlements: true } },
+          _count: { select: { entitlements: { where: { enabled: true } } } },
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -1875,7 +1875,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
         pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
         deliveryChannels: {
-          webhookConfigured: Boolean(process.env.DPDP_INCIDENT_WEBHOOK_URL?.trim()),
+          webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
           emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
           smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
         },

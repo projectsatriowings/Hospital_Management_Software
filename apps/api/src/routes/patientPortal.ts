@@ -97,9 +97,13 @@ async function authenticatePatient(req: any, _res: any, next: any) {
 async function resolvePortalTenant(req: any, requestedCode?: string) {
   const code = (requestedCode || '').trim();
   if (code.length >= 2) {
-    return prisma.tenant.findFirst({
+    const t = await prisma.tenant.findFirst({
       where: { code: { equals: code, mode: 'insensitive' } },
     });
+    if (t && isPlatformTenantCode(t.code)) {
+      return null;
+    }
+    return t;
   }
 
   const accessCookie = getCookieValue(req.headers.cookie, 'hms_access_token');
@@ -117,20 +121,7 @@ async function resolvePortalTenant(req: any, requestedCode?: string) {
     }
   }
 
-  const defaultCode = process.env.DEFAULT_HOSPITAL_CODE || process.env.DEFAULT_TENANT_CODE || 'DEMO-HOSP';
-  const defaultTenant = await prisma.tenant.findFirst({
-    where: { code: { equals: defaultCode, mode: 'insensitive' }, isActive: true, status: 'ACTIVE' },
-  });
-  if (defaultTenant) return defaultTenant;
-
-  return prisma.tenant.findFirst({
-    where: {
-      isActive: true,
-      status: 'ACTIVE',
-      hospitals: { some: { isActive: true } },
-    },
-    orderBy: { createdAt: 'asc' },
-  });
+  return null;
 }
 
 // GET /api/v1/patient-portal/public/hospital-info?tenantCode=...
@@ -139,7 +130,10 @@ router.get('/public/hospital-info', async (req, res, next) => {
     const requestedCode = String(req.query.tenantCode || '').trim();
     const tenant = await resolvePortalTenant(req, requestedCode);
 
-    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+    if (!tenant) {
+      throw AppError.badRequest('Hospital code is required to load hospital details');
+    }
+    if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
     }
 

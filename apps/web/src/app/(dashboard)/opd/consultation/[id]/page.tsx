@@ -266,9 +266,14 @@ export default function ConsultationWorkspacePage({
     }
     try {
       setSavingSoap(true);
-      await opdApi.recordSoap(encounterId, soap);
+      const saveRes = await opdApi.recordSoap(encounterId, soap);
       dirtySoapRef.current = false;
       setDirtySoap(false);
+      if (saveRes?.data?.clinicalHistory) {
+        setEncounter((prev: any) =>
+          prev ? { ...prev, clinicalHistory: saveRes.data.clinicalHistory } : prev
+        );
+      }
       setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
       await loadEncounter(true);
     } catch (err: any) {

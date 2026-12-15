@@ -45,13 +45,20 @@ export default function PrescriptionQueuePage() {
   const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastSeqRef = React.useRef(0);
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
-    const id = `toast-${Date.now()}-${toasts.length + 1}`;
-    setToasts(prev => [...prev, { ...toast, id }]);
+    toastSeqRef.current += 1;
+    const id = `toast-${Date.now()}-${toastSeqRef.current}`;
+    setToasts((prev) => {
+      if (prev.some((t) => t.title === toast.title && t.description === toast.description)) {
+        return prev;
+      }
+      return [...prev, { ...toast, id }];
+    });
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 5000);
-  }, [toasts.length]);
+  }, []);
 
   const fetchQueue = useCallback(async () => {
     try {
@@ -91,8 +98,12 @@ export default function PrescriptionQueuePage() {
       setSelectedRx(rxData);
       const initial: any = {};
       (rxData.items || []).forEach((item: any) => {
+        const defaultQty =
+          item.remainingQuantity !== null && item.remainingQuantity !== undefined
+            ? item.remainingQuantity
+            : item.quantity || 1;
         initial[item.id] = {
-          quantity: item.quantity || 1,
+          quantity: defaultQty,
           batchId: item.recommendedBatch?.id || (item.fefoBatches?.[0]?.id || ''),
           productId: item.productId || '',
         };
@@ -107,7 +118,7 @@ export default function PrescriptionQueuePage() {
   };
 
   const handleConfirmDispense = async () => {
-    if (!selectedRx) return;
+    if (!selectedRx || isSubmitting) return;
     if (!selectedLocationId) {
       const msg = 'No pharmacy storage location is selected. Configure a location in Inventory first.';
       setModalError(msg);
@@ -355,6 +366,11 @@ export default function PrescriptionQueuePage() {
                           </div>
                           <div className="text-xs text-text-muted italic mt-1">
                             Rx Qty: {item.quantity === null || item.quantity === 0 ? 'As needed / unspecified' : item.quantity}
+                            {item.dispensedQuantity > 0 && (
+                              <span className="ml-2 text-primary font-medium not-italic">
+                                (Dispensed: {item.dispensedQuantity} / {item.quantity || item.dispensedQuantity}, Remaining: {item.remainingQuantity ?? 0})
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="w-24 shrink-0">

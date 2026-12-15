@@ -298,15 +298,22 @@ export default function UsersPage() {
     setRoleModalOpen(true);
   };
 
-  const handleApplyTemplate = async (templateKey: string) => {
+  const handleApplyTemplate = (templateKey: string) => {
     if (!templateKey) return;
-    try {
-      setError(null);
-      await rolesApi.createFromTemplate(templateKey);
-      await loadData();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create role from template');
-    }
+    const tpl = templates.find((t) => t.key === templateKey);
+    if (!tpl) return;
+    const tplCodes = new Set(tpl.permissions);
+    const matchedPermIds = permissions
+      .filter((p) => tplCodes.has(`${p.category}.${p.action}`) || tplCodes.has(p.code))
+      .map((p) => p.id);
+    setEditingRole(null);
+    setRoleForm({
+      name: tpl.name,
+      description: tpl.description,
+      permissionIds: matchedPermIds,
+    });
+    setRoleModalError(null);
+    setRoleModalOpen(true);
   };
 
   const handleSaveRole = async (e: React.FormEvent) => {

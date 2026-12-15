@@ -281,6 +281,20 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'radiology.worklist.read',
       'radiology.report.create',
       'radiology.report.verify',
+      'dashboard.view',
+    ],
+  },
+  {
+    key: 'radiographer',
+    name: 'Radiographer',
+    description: 'Radiology imaging study performance, worklist management, and preliminary reporting.',
+    permissions: [
+      'patients.read',
+      'radiology.worklist.read',
+      'radiology.perform',
+      'radiology.report.create',
+      'radiology.orders.create',
+      'dashboard.view',
     ],
   },
   {

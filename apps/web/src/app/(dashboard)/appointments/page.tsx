@@ -413,11 +413,15 @@ function AppointmentsContent() {
       try {
         setCheckingInId(apt.id);
         const res = await schedulingApi.checkIn(apt.id);
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === apt.id ? { ...a, status: 'CHECKED_IN' } : a))
+        );
+        setCheckingInId(null);
         setFeedback({
           type: 'success',
           message: `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${res.data?.queueNumber}`,
         });
-        await loadAppointments();
+        void loadAppointments();
       } catch (err: any) {
         setFeedback({ type: 'error', message: `Check-in failed: ${err.message}` });
       } finally {

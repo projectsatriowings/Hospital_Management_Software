@@ -28,7 +28,7 @@ export default function LaboratoryDashboard() {
     try {
       const [sRes, wRes, cRes] = await Promise.all([
         laboratoryApi.getSamples(),
-        laboratoryApi.getWorklist().catch(() => ({ data: [] })),
+        laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })),
         laboratoryApi.getCriticalResults().catch(() => ({ data: [] })),
       ]);
       if (sRes.data) setSamples(sRes.data);

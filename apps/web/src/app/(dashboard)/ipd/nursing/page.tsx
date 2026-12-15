@@ -112,6 +112,8 @@ export default function NursingStationPage() {
         },
       });
       setNews2Result(res.data?.news2 || null);
+      void loadData();
+      void loadData();
     } catch (err: any) {
       alert(err.message || 'Failed to save vitals');
     } finally {

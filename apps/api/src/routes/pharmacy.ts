@@ -61,7 +61,7 @@ router.get('/queue', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']
     const prescriptions = await req.prismaTenant.prescription.findMany({
       where: {
         tenantId,
-        status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED'] },
+        status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED', 'PARTIALLY_DISPENSED'] },
       },
       include: {
         patient: {
@@ -82,23 +82,63 @@ router.get('/queue', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']
           },
         },
         items: true,
+        dispensings: {
+          where: { status: { not: 'CANCELLED' } },
+          include: {
+            items: {
+              select: {
+                productId: true,
+                quantity: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
       orderBy: { createdAt: 'asc' },
     });
 
     res.json({
       success: true,
-      data: prescriptions.map((rx: any) => ({
-        id: rx.id,
-        prescriptionNumber: rx.prescriptionNumber || rx.id.slice(0, 8).toUpperCase(),
-        encounterId: rx.encounterId,
-        patient: rx.patient,
-        prescriber: rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician',
-        createdAt: rx.createdAt,
-        status: rx.status,
-        itemCount: rx.items.length,
-        items: rx.items,
-      })),
+      data: prescriptions.map((rx: any) => {
+        const dispensedByName = new Map<string, number>();
+        let totalDispensedForRx = 0;
+        for (const disp of rx.dispensings || []) {
+          for (const di of disp.items || []) {
+            const pName = String(di.product?.name || '').toLowerCase();
+            if (pName) dispensedByName.set(pName, (dispensedByName.get(pName) || 0) + (di.quantity || 0));
+            totalDispensedForRx += di.quantity || 0;
+          }
+        }
+        const itemsWithProgress = (rx.items || []).map((item: any) => {
+          const medLower = String(item.medicationName || '').toLowerCase();
+          let dispensedQty = 0;
+          for (const [pName, qty] of dispensedByName.entries()) {
+            if (pName === medLower || medLower.includes(pName) || pName.includes(medLower)) {
+              dispensedQty += qty;
+            }
+          }
+          const prescribedQty = item.quantity || 0;
+          const remainingQty = prescribedQty > 0 ? Math.max(0, prescribedQty - dispensedQty) : null;
+          return {
+            ...item,
+            dispensedQuantity: dispensedQty,
+            remainingQuantity: remainingQty,
+          };
+        });
+        return {
+          id: rx.id,
+          prescriptionNumber: rx.prescriptionNumber || rx.id.slice(0, 8).toUpperCase(),
+          encounterId: rx.encounterId,
+          patient: rx.patient,
+          prescriber: rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician',
+          createdAt: rx.createdAt,
+          status: rx.status,
+          itemCount: rx.items.length,
+          totalDispensedCount: totalDispensedForRx,
+          items: itemsWithProgress,
+        };
+      }),
     });
   } catch (error) {
     next(error);
@@ -120,6 +160,18 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
         },
         doctor: { include: { user: true } },
         items: true,
+        dispensings: {
+          where: { status: { not: 'CANCELLED' } },
+          include: {
+            items: {
+              select: {
+                productId: true,
+                quantity: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+        },
       },
     });
 
@@ -191,12 +243,30 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
           }
         }
 
+        const medLower = medName.toLowerCase();
+        let dispensedQuantity = 0;
+        for (const disp of (rx as any).dispensings || []) {
+          for (const di of disp.items || []) {
+            const pName = String(di.product?.name || '').toLowerCase();
+            if (
+              (product && di.productId === product.id) ||
+              (pName && (pName === medLower || medLower.includes(pName) || pName.includes(medLower)))
+            ) {
+              dispensedQuantity += di.quantity || 0;
+            }
+          }
+        }
+        const prescribedQty = item.quantity || 0;
+        const remainingQuantity = prescribedQty > 0 ? Math.max(0, prescribedQty - dispensedQuantity) : null;
+
         return {
           ...item,
           drugName: medName,
           medicationName: medName,
           productId: product?.id || null,
           productName: product?.name || null,
+          dispensedQuantity,
+          remainingQuantity,
           availableStock: product?.batches.reduce((sum: number, b: any) => sum + b.availableQty, 0) || 0,
           fefoBatches: product?.batches || [],
           recommendedBatch: product?.batches[0] || null,
@@ -299,6 +369,8 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       let totalAmount = 0;
       const dispensedItemDetails: Array<{
         productId: string;
+        productName: string;
+        productCode: string;
         batchId: string;
         batchNumber: string;
         quantity: number;
@@ -375,6 +447,8 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
         dispensedItemDetails.push({
           productId: product.id,
+          productName: product.name,
+          productCode: product.code || 'MED',
           batchId: targetBatch.id,
           batchNumber: targetBatch.batchNumber,
           quantity: item.quantity,
@@ -422,30 +496,60 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         });
       }
 
+      let nextPrescriptionStatus: string | undefined;
       if (body.prescriptionId) {
+        const rxWithDispensings = await tx.prescription.findFirst({
+          where: { id: body.prescriptionId, tenantId },
+          include: {
+            items: true,
+            dispensings: {
+              where: { status: { not: 'CANCELLED' } },
+              include: { items: true },
+            },
+          },
+        });
+        const totalPrescribedQty = (rxWithDispensings?.items || []).reduce(
+          (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 0),
+          0
+        );
+        const totalDispensedQty = (rxWithDispensings?.dispensings || []).reduce(
+          (sum: number, d: any) =>
+            sum + (d.items || []).reduce((s: number, di: any) => s + (di.quantity || 0), 0),
+          0
+        );
+        nextPrescriptionStatus =
+          totalPrescribedQty > 0 && totalDispensedQty < totalPrescribedQty
+            ? 'PARTIALLY_DISPENSED'
+            : 'DISPENSED';
+
         await tx.prescription.update({
           where: { id: body.prescriptionId },
-          data: { status: 'DISPENSED' },
+          data: { status: nextPrescriptionStatus },
         });
       }
 
-      const chargeResult = await chargeCaptureService.postCharge(
-        {
-          tenantId,
-          hospitalId,
-          branchId,
-          patientId,
-          encounterId: rxEncounterId,
-          chargeCode: 'PHARM-MED-DISPENSE',
-          description: `Pharmacy Dispensing #${dispensing.id.slice(0, 8).toUpperCase()}`,
-          quantity: 1,
-          unitPrice: totalAmount,
-          sourceModule: 'PHARMACY',
-          sourceReferenceId: dispensing.id,
-          createdById: userId,
-        },
-        tx
-      );
+      let chargeResult: any = null;
+      for (let idx = 0; idx < dispensedItemDetails.length; idx++) {
+        const d = dispensedItemDetails[idx];
+        const dispItem = dispensing.items[idx];
+        chargeResult = await chargeCaptureService.postCharge(
+          {
+            tenantId,
+            hospitalId,
+            branchId,
+            patientId,
+            encounterId: rxEncounterId,
+            chargeCode: `PHARM-${d.productCode}`,
+            description: `${d.productName} (Batch: ${d.batchNumber})`,
+            quantity: d.quantity,
+            unitPrice: d.unitPrice,
+            sourceModule: 'PHARMACY',
+            sourceReferenceId: dispItem?.id || `${dispensing.id}:${d.productId}:${d.batchId}`,
+            createdById: userId,
+          },
+          tx
+        );
+      }
 
       if (idempotencyKey) {
         await tx.auditLog.create({

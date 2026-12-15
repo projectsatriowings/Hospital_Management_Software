@@ -122,9 +122,22 @@ export default function QueueBoardPage() {
     setFeedback(null);
     try {
       setUpdatingId(id);
-      await schedulingApi.updateQueueStatus(id, status);
+      const res = await schedulingApi.updateQueueStatus(id, status);
+      const updatedItem = res?.data;
+      setQueueItems((prev) =>
+        prev.map((q) =>
+          q.id === id
+            ? {
+                ...q,
+                ...(updatedItem || {}),
+                status,
+              }
+            : q
+        )
+      );
+      setUpdatingId(null);
       setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
-      await loadQueue();
+      void loadQueue();
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
     } finally {

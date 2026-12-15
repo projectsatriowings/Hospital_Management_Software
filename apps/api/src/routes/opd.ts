@@ -409,6 +409,12 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
+
     // Build patient banner object
     const p = encounter.patient;
     const now = new Date();
@@ -439,6 +445,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       success: true,
       data: {
         ...encounter,
+        clinicalHistory: resolvedClinicalHistory,
         patientBanner,
       },
     });
@@ -490,48 +497,60 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
     const data = RecordSoapSchema.parse(req.body);
     await assertOpenEncounter(req, req.params.id);
 
-    // Upsert ClinicalHistory
-    const clinicalHistory = await req.prismaTenant.clinicalHistory.upsert({
-      where: { encounterId: req.params.id },
-      update: {
-        chiefComplaint: data.chiefComplaint,
-        historyOfPresent: data.historyOfPresent,
-        pastMedical: data.pastMedical,
-        pastSurgical: data.pastSurgical,
-      },
-      create: {
-        encounterId: req.params.id,
-        chiefComplaint: data.chiefComplaint,
-        historyOfPresent: data.historyOfPresent,
-        pastMedical: data.pastMedical,
-        pastSurgical: data.pastSurgical,
-      },
+    const { clinicalHistory, examination, planNote } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const existingHistory = await tx.clinicalHistory.findFirst({
+        where: { encounterId: req.params.id },
+      });
+
+      const historyData = {
+        ...(data.chiefComplaint !== undefined ? { chiefComplaint: data.chiefComplaint } : {}),
+        ...(data.historyOfPresent !== undefined ? { historyOfPresent: data.historyOfPresent } : {}),
+        ...(data.pastMedical !== undefined ? { pastMedical: data.pastMedical } : {}),
+        ...(data.pastSurgical !== undefined ? { pastSurgical: data.pastSurgical } : {}),
+      };
+
+      const savedHistory = existingHistory
+        ? await tx.clinicalHistory.update({
+            where: { id: existingHistory.id },
+            data: historyData,
+          })
+        : await tx.clinicalHistory.create({
+            data: {
+              encounterId: req.params.id,
+              chiefComplaint: data.chiefComplaint ?? null,
+              historyOfPresent: data.historyOfPresent ?? null,
+              pastMedical: data.pastMedical ?? null,
+              pastSurgical: data.pastSurgical ?? null,
+            },
+          });
+
+      // Record Examination if provided
+      let savedExam = null;
+      if (data.examinationFindings) {
+        savedExam = await tx.clinicalExamination.create({
+          data: {
+            encounterId: req.params.id,
+            system: data.examinationSystem || 'GENERAL',
+            findings: data.examinationFindings,
+          },
+        });
+      }
+
+      // Record Assessment & Plan as EncounterNote if provided
+      let savedPlanNote = null;
+      if (data.assessmentPlan) {
+        savedPlanNote = await tx.encounterNote.create({
+          data: {
+            encounterId: req.params.id,
+            noteType: 'ASSESSMENT_PLAN',
+            content: data.assessmentPlan,
+            authorId: req.user!.userId,
+          },
+        });
+      }
+
+      return { clinicalHistory: savedHistory, examination: savedExam, planNote: savedPlanNote };
     });
-
-    // Record Examination if provided
-    let examination = null;
-    if (data.examinationFindings) {
-      examination = await req.prismaTenant.clinicalExamination.create({
-        data: {
-          encounterId: req.params.id,
-          system: data.examinationSystem || 'GENERAL',
-          findings: data.examinationFindings,
-        },
-      });
-    }
-
-    // Record Assessment & Plan as EncounterNote if provided
-    let planNote = null;
-    if (data.assessmentPlan) {
-      planNote = await req.prismaTenant.encounterNote.create({
-        data: {
-          encounterId: req.params.id,
-          noteType: 'ASSESSMENT_PLAN',
-          content: data.assessmentPlan,
-          authorId: req.user!.userId,
-        },
-      });
-    }
 
     res.json({
       success: true,
@@ -647,6 +666,12 @@ router.post(
         include: { patient: { include: { allergies: { where: { status: 'ACTIVE' } } } } },
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
       if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
         throw AppError.badRequest(
           `Encounter is already ${encounter.status} and cannot be modified`,
@@ -707,6 +732,12 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be modified`,
@@ -1002,6 +1033,12 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be closed again`,
@@ -1126,6 +1163,12 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
+
     res.json({
       success: true,
       printableReport: {
@@ -1187,6 +1230,12 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
+
     const patientBanner = {
       id: encounter.patient.id,
       mrn: encounter.patient.mrn,
@@ -1240,6 +1289,12 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status === 'CANCELLED') {
       throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
     }
@@ -1303,6 +1358,12 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const resolvedClinicalHistory =
+      encounter.clinicalHistory ||
+      (await req.prismaTenant.clinicalHistory.findFirst({
+        where: { encounterId: encounter.id },
+      }));
     if (encounter.status !== 'COMPLETED') {
       throw AppError.badRequest(
         'Clinical amendments are only for COMPLETED encounters; edit the open encounter directly instead.',

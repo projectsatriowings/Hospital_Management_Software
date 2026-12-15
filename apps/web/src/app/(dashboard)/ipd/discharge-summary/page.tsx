@@ -233,9 +233,12 @@ export default function DischargeSummaryPage() {
     setError(null);
     try {
       await dischargeSummaryApi.submit(id);
+      setItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'PENDING_APPROVAL' } : item))
+      );
       setNotice('Submitted for doctor approval.');
       setEditorOpen(false);
-      await fetchList();
+      void fetchList();
     } catch (err: any) {
       setError(err?.message || 'Failed to submit for approval');
     }
@@ -248,9 +251,12 @@ export default function DischargeSummaryPage() {
         doctorRegNumber: form.doctorRegNumber,
         doctorSignature: form.doctorSignature,
       });
+      setItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'APPROVED' } : item))
+      );
       setNotice('Discharge summary approved & finalized.');
       setEditorOpen(false);
-      await fetchList();
+      void fetchList();
     } catch (err: any) {
       setError(err?.message || 'Failed to approve summary');
     }
@@ -260,8 +266,11 @@ export default function DischargeSummaryPage() {
     setError(null);
     try {
       await dischargeSummaryApi.finalizeDischarge(id);
+      setItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'DISCHARGED' } : item))
+      );
       setNotice('Patient discharged and bed released.');
-      await fetchList();
+      void fetchList();
     } catch (err: any) {
       setError(err?.message || 'Failed to finalize patient discharge');
     }

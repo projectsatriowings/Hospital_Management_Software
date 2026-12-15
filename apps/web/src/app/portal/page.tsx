@@ -852,8 +852,8 @@ export default function PatientPortalPage() {
                         <div key={a.id} className="p-3 rounded-lg border border-border bg-surface-subtle text-xs flex items-center justify-between gap-2">
                           <div>
                             <div className="font-semibold text-text">
-                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
-                              {a.startTime ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
+                              {a.startTime ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : ''}
                             </div>
                             <div className="text-text-muted">
                               {a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor'} · {a.department?.name || 'General'}
@@ -925,7 +925,7 @@ export default function PatientPortalPage() {
                   <div>
                     <span className="text-text-muted">Date of Birth</span>
                     <div className="font-semibold text-text mt-0.5">
-                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : 'N/A'}
+                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A'}
                     </div>
                   </div>
                   <div>
@@ -1129,9 +1129,9 @@ export default function PatientPortalPage() {
                           <div className="font-semibold text-text flex items-center gap-2">
                             <Clock className="w-3.5 h-3.5 text-brand" />
                             <span>
-                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
                               {a.startTime
-                                ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
                                 : ''}
                             </span>
                             {a.doctor?.user && (
@@ -1196,7 +1196,7 @@ export default function PatientPortalPage() {
                         <div key={enc.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="font-semibold text-text">
-                              {new Date(enc.startTime).toLocaleDateString()} · {enc.type}
+                              {new Date(enc.startTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · {enc.type}
                               {enc.doctor?.user
                                 ? ` — Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
                                 : ''}
@@ -1228,7 +1228,7 @@ export default function PatientPortalPage() {
                           {vitals && (
                             <div className="text-text-muted font-mono bg-surface-subtle rounded-md px-2.5 py-1.5">
                               Vitals: BP {vitals.bpSystolic || '-'}/{vitals.bpDiastolic || '-'} · Pulse{' '}
-                              {vitals.pulse || '-'} · Temp {vitals.temperature ? `${vitals.temperature} °C` : '-'} · SpO2 {vitals.spo2 || '-'}%
+                              {vitals.pulse || '-'} · Temp {vitals.temperature ? `${Number(vitals.temperature).toFixed(1)} °C` : '-'} · SpO2 {vitals.spo2 || '-'}%
                             </div>
                           )}
                         </div>
@@ -1251,7 +1251,7 @@ export default function PatientPortalPage() {
                       <div key={rx.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-text">
-                            {new Date(rx.createdAt).toLocaleDateString()}
+                            {new Date(rx.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                             {rx.doctor?.user
                               ? ` — Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`
                               : ''}
@@ -1382,7 +1382,7 @@ export default function PatientPortalPage() {
                         <div>
                           <div className="font-mono font-semibold text-text">{b.billNumber}</div>
                           <div className="text-text-muted">
-                            {new Date(b.billDate).toLocaleDateString()} · Total: ₹
+                            {new Date(b.billDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · Total: ₹
                             {Number(b.grossTotal || 0).toFixed(2)} · Paid: ₹
                             {Number(b.paidAmount || 0).toFixed(2)}
                           </div>
@@ -1420,7 +1420,7 @@ export default function PatientPortalPage() {
                             {c.purpose || c.consentType || 'Data Consent'}
                           </div>
                           <div className="text-text-muted">
-                            Granted: {new Date(c.grantedAt).toLocaleDateString()}
+                            Granted: {new Date(c.grantedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">

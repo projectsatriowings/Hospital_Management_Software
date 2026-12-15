@@ -97,8 +97,18 @@ export default function LaboratoryWorklist() {
         specimenTypeName: specimenType,
       });
       const barcode = res?.data?.barcode || res?.data?.sampleNumber || res?.data?.sampleId;
+      const targetId = selectedItem.id;
+      setItems((prev) =>
+        activeTab === 'TO_COLLECT'
+          ? prev.filter((w) => w.id !== targetId)
+          : prev.map((w) =>
+              w.id === targetId
+                ? { ...w, status: 'SAMPLE_COLLECTED', sample: res?.data || w.sample }
+                : w
+            )
+      );
       setIsCollectOpen(false);
-      await loadWorklist();
+      setIsCollecting(false);
       setFeedback({
         type: 'success',
         text: barcode
@@ -106,6 +116,7 @@ export default function LaboratoryWorklist() {
           : 'Sample collected successfully (moved to In Process).',
         nextTab: activeTab === 'TO_COLLECT' ? 'IN_PROCESS' : undefined,
       });
+      void loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Sample collection failed' });
     } finally {
@@ -139,13 +150,32 @@ export default function LaboratoryWorklist() {
           flag: paramFlag,
         },
       ]);
+      const targetId = selectedItem.id;
+      const sampleId = selectedItem.sample.id;
+      setItems((prev) =>
+        activeTab === 'IN_PROCESS'
+          ? prev.filter((w) => w.id !== targetId)
+          : prev.map((w) =>
+              w.id === targetId
+                ? {
+                    ...w,
+                    sample: {
+                      ...w.sample,
+                      id: sampleId,
+                      status: paramFlag === 'CRITICAL' ? 'CRITICAL' : 'TESTED',
+                    },
+                  }
+                : w
+            )
+      );
       setIsResultOpen(false);
-      await loadWorklist();
+      setIsSubmittingResult(false);
       setFeedback({
         type: 'success',
         text: `Result saved for ${selectedItem.testName} (${selectedItem.sample.sampleId}). Ready for validation.`,
         nextTab: activeTab === 'IN_PROCESS' ? 'TO_VALIDATE' : undefined,
       });
+      void loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Result entry failed' });
     } finally {
@@ -157,12 +187,21 @@ export default function LaboratoryWorklist() {
     setFeedback(null);
     try {
       await laboratoryApi.validateSample(sampleId);
-      await loadWorklist();
+      setItems((prev) =>
+        activeTab === 'TO_VALIDATE'
+          ? prev.filter((w) => w.sample?.id !== sampleId)
+          : prev.map((w) =>
+              w.sample?.id === sampleId
+                ? { ...w, status: 'COMPLETED', sample: { ...w.sample, status: 'VERIFIED' } }
+                : w
+            )
+      );
       setFeedback({
         type: 'success',
         text: 'Laboratory report validated & authorized.',
         nextTab: activeTab === 'TO_VALIDATE' ? 'COMPLETED' : undefined,
       });
+      void loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Validation failed' });
     }
