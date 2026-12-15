@@ -376,7 +376,7 @@ router.get('/my-day', async (req, res, next) => {
     };
 
     if (process.env.NODE_ENV !== 'test') {
-      setCachedAnalytics(tenantId, cacheKey, payload, 10_000);
+      setCachedAnalytics(tenantId, cacheKey, payload, 2_000);
     }
 
     res.json({
@@ -1298,7 +1298,7 @@ router.get(
       };
 
       if (process.env.NODE_ENV !== 'test') {
-        setCachedAnalytics(tenantId, dashCacheKey, dashboardPayload, 15_000);
+        setCachedAnalytics(tenantId, dashCacheKey, dashboardPayload, 2_000);
       }
 
       res.json({

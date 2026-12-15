@@ -124,6 +124,24 @@ export default function LaboratoryWorklist() {
     }
   };
 
+  const computeAutoFlag = (valStr: string, rangeStr: string): 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL' => {
+    const num = parseFloat(valStr);
+    if (Number.isNaN(num) || !rangeStr.trim()) return 'NORMAL';
+    const band = rangeStr.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
+    if (band) {
+      const minV = parseFloat(band[1]);
+      const maxV = parseFloat(band[2]);
+      if (num < minV) return 'LOW';
+      if (num > maxV) return 'HIGH';
+      return 'NORMAL';
+    }
+    const lt = rangeStr.match(/^(?:<|<=)\s*(-?\d+(?:\.\d+)?)/);
+    if (lt && num > parseFloat(lt[1])) return 'HIGH';
+    const gt = rangeStr.match(/^(?:>|>=)\s*(-?\d+(?:\.\d+)?)/);
+    if (gt && num < parseFloat(gt[1])) return 'LOW';
+    return 'NORMAL';
+  };
+
   const handleOpenResult = (item: any) => {
     setSelectedItem(item);
     setParamName(item.testName || 'Complete Blood Count');
@@ -491,7 +509,15 @@ export default function LaboratoryWorklist() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-semibold text-text mb-1.5">Observed Value *</label>
-              <Input value={paramVal} onChange={(e) => setParamVal(e.target.value)} required />
+              <Input
+                value={paramVal}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setParamVal(nextVal);
+                  setParamFlag(computeAutoFlag(nextVal, paramRange));
+                }}
+                required
+              />
             </div>
             <div>
               <label className="block text-sm font-semibold text-text mb-1.5">Unit</label>
@@ -502,7 +528,14 @@ export default function LaboratoryWorklist() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-semibold text-text mb-1.5">Reference Range</label>
-              <Input value={paramRange} onChange={(e) => setParamRange(e.target.value)} />
+              <Input
+                value={paramRange}
+                onChange={(e) => {
+                  const nextRange = e.target.value;
+                  setParamRange(nextRange);
+                  setParamFlag(computeAutoFlag(paramVal, nextRange));
+                }}
+              />
             </div>
             <div>
               <label className="block text-sm font-semibold text-text mb-1.5">Flag</label>

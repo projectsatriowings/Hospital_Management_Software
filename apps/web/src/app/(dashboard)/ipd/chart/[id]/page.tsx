@@ -4,10 +4,14 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 export default function IpdChartPage() {
+  const { can } = usePermissions();
+  const canPrescribeMar = can('ipd.medication.create');
+  const canAdministerMar = can('ipd.nursing.administer');
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
@@ -563,12 +567,14 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            <button
-              onClick={() => setShowMedModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-            >
-              + Prescribe Medication Order
-            </button>
+            {canPrescribeMar && (
+              <button
+                onClick={() => setShowMedModal(true)}
+                className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              >
+                + Prescribe Medication Order
+              </button>
+            )}
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
@@ -613,26 +619,30 @@ export default function IpdChartPage() {
                           </span>
                           {admins.length > 0 && (
                             <span className="text-text-muted block mt-1">
-                              Last: {new Date(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              Last: {new Date(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
                             </span>
                           )}
                         </td>
                         <td className="px-5 py-4 text-right">
-                          <button
-                            onClick={() => {
-                              setAdministerOrder(order);
-                              setMarChecks({
-                                patientVerificationChecked: false,
-                                medicationVerificationChecked: false,
-                                doseVerificationChecked: false,
-                                routeVerificationChecked: false,
-                                timeVerificationChecked: false,
-                              });
-                            }}
-                            className="px-3 py-1.5 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-                          >
-                            Administer Dose
-                          </button>
+                          {canAdministerMar ? (
+                            <button
+                              onClick={() => {
+                                setAdministerOrder(order);
+                                setMarChecks({
+                                  patientVerificationChecked: false,
+                                  medicationVerificationChecked: false,
+                                  doseVerificationChecked: false,
+                                  routeVerificationChecked: false,
+                                  timeVerificationChecked: false,
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                            >
+                              Administer Dose
+                            </button>
+                          ) : (
+                            <span className="text-xs text-text-muted">Nursing MAR</span>
+                          )}
                         </td>
                       </tr>
                     );

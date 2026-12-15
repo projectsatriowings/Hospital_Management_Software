@@ -497,7 +497,14 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
           labSample: {
             include: {
               specimenType: true,
-              results: true,
+              enteredBy: { select: { firstName: true, lastName: true } },
+              verifiedBy: { select: { firstName: true, lastName: true } },
+              results: {
+                include: {
+                  parameter: { select: { id: true, name: true, code: true, unit: true } },
+                  enteredBy: { select: { firstName: true, lastName: true } },
+                },
+              },
             },
           },
         },
@@ -510,7 +517,19 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
 
     const mappedItems = items.map((item: any) => ({
       ...item,
-      sample: item.labSample,
+      sample: item.labSample
+        ? {
+            ...item.labSample,
+            results: (item.labSample.results || []).map((r: any) => ({
+              ...r,
+              parameterName:
+                r.parameter?.name ||
+                (typeof r.notes === 'string' && r.notes.includes(':') ? r.notes.split(':')[0].trim() : null) ||
+                item.testName ||
+                'Analyte',
+            })),
+          }
+        : null,
     }));
 
     res.json({
@@ -866,7 +885,10 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
     const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { orderItem: { include: { order: true } } },
+        include: {
+          orderItem: { include: { order: true } },
+          patient: { select: { gender: true, dateOfBirth: true } },
+        },
       });
 
       if (!sample) {
@@ -916,8 +938,11 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           );
         }
         if (catalogParam && catalogParam.ranges && catalogParam.ranges.length > 0) {
+          const patientGender = String(sample.patient?.gender || '').toUpperCase();
           const range =
-            catalogParam.ranges.find((x: any) => !x.gender || x.gender === 'ANY') || catalogParam.ranges[0];
+            catalogParam.ranges.find((x: any) => String(x.gender || '').toUpperCase() === patientGender) ||
+            catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
+            catalogParam.ranges[0];
           const numeric = parseFloat(valStr);
           if (range && !Number.isNaN(numeric)) {
             if (range.minRange != null && range.maxRange != null) {
@@ -928,6 +953,28 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
             else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
             else computedFlag = 'NORMAL';
+          }
+        }
+
+        // Fallback: if catalog range wasn't matched, parse the supplied referenceRange (e.g. "13 - 17", "13.0–17.0", "< 200", "> 40")
+        const refTextForCalc = r.referenceRange || computedRangeText;
+        if (!computedFlag && refTextForCalc) {
+          const numeric = parseFloat(valStr);
+          if (!Number.isNaN(numeric)) {
+            const bandMatch = refTextForCalc.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
+            if (bandMatch) {
+              const minV = parseFloat(bandMatch[1]);
+              const maxV = parseFloat(bandMatch[2]);
+              if (numeric < minV) computedFlag = 'LOW';
+              else if (numeric > maxV) computedFlag = 'HIGH';
+              else computedFlag = 'NORMAL';
+            } else {
+              const ltMatch = refTextForCalc.match(/^(?:<|<=)\s*(-?\d+(?:\.\d+)?)/);
+              const gtMatch = refTextForCalc.match(/^(?:>|>=)\s*(-?\d+(?:\.\d+)?)/);
+              if (ltMatch && numeric > parseFloat(ltMatch[1])) computedFlag = 'HIGH';
+              else if (gtMatch && numeric < parseFloat(gtMatch[1])) computedFlag = 'LOW';
+              else if (ltMatch || gtMatch) computedFlag = 'NORMAL';
+            }
           }
         }
 

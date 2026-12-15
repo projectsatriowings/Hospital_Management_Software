@@ -392,7 +392,7 @@ export default function PlatformHospitalsPage() {
                       <div className="text-[11px] text-text-muted">{c.contactPhone || '—'}</div>
                     </td>
                     <td className="px-4 py-3 font-mono">{c.branchCount}</td>
-                    <td className="px-4 py-3 font-mono">{c.enabledModules?.length || 0}</td>
+                    <td className="px-4 py-3 font-mono">{(c.enabledModules || []).filter((m: string) => m !== 'foundation').length}</td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -609,9 +609,9 @@ export default function PlatformHospitalsPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="font-semibold text-text">Enabled Modules ({detailCustomer.enabledModules?.length})</div>
+              <div className="font-semibold text-text">Enabled Modules ({(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').length})</div>
               <div className="flex flex-wrap gap-1.5">
-                {detailCustomer.enabledModules?.map((m: string) => {
+                {(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').map((m: string) => {
                   const modMeta = catalogModules.find((cm: any) => cm.id === m);
                   return (
                     <Badge key={m} variant="outline" size="sm">
