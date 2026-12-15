@@ -9,6 +9,7 @@ import { isPlatformTenant } from '../utils/platformTenant';
 import { ROLE_TEMPLATES } from '../utils/hospitalPermissions';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 
 const ROLE_READ_PERMISSIONS = ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'];
 const PROTECTED_PLATFORM_ROLES = new Set(['Platform Super Admin', 'System Administrator', 'Super Admin']);
@@ -96,12 +97,19 @@ async function recordRoleAudit(req: any, action: string, entityId: string, detai
 // GET /api/v1/roles - List roles with permissions
 router.get('/', requireAnyPermission(ROLE_READ_PERMISSIONS), async (req, res, next) => {
   try {
-    const roles = await req.prismaTenant.role.findMany({
-      include: roleInclude,
-      orderBy: { name: 'asc' },
-    });
+    const data = await getOrSetCache(
+      tenantCacheKey(req.tenantId!, 'roles', 'list'),
+      900,
+      async () => {
+        const roles = await req.prismaTenant.role.findMany({
+          include: roleInclude,
+          orderBy: { name: 'asc' },
+        });
+        return roles.map(mapRole);
+      }
+    );
 
-    res.json({ success: true, data: roles.map(mapRole) });
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }

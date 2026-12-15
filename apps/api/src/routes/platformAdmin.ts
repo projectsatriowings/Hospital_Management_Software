@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
+import { getCacheBackendStatus } from '../services/cacheService';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
@@ -438,6 +439,7 @@ router.get('/health', async (_req, res, next) => {
         checkedAt: new Date().toISOString(),
         database: { status: dbStatus, latencyMs: dbLatencyMs },
         redis: { configured: Boolean(process.env.REDIS_URL), status: redisStatus },
+        cache: getCacheBackendStatus(),
         storage: { provider: storageProvider, status: storageStatus },
         redisConfigured: Boolean(process.env.REDIS_URL),
         storageProvider,

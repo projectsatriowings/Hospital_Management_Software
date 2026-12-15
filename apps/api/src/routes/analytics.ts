@@ -6,6 +6,7 @@ import { entitlementService } from '../services/entitlementService';
 import { roundMoney } from '../utils/money';
 import { AppError } from '../utils/errors';
 import { resolveHospitalTimeZone, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
+import { getOrSetCache, tenantCacheKey } from '../services/cacheService';
 import {
   parseAnalyticsFilter,
   getCachedAnalytics,
@@ -68,6 +69,95 @@ function getTimeZoneDayStart(now: Date, timeZone: string): Date {
     return d;
   }
 }
+
+// GET /api/v1/analytics/dashboard/summary
+// Fast single-roundtrip indexed COUNT/aggregate summary cached 45s per tenant/hospital/branch.
+router.get('/dashboard/summary', requirePermission('dashboard.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || undefined;
+    const branchId = req.branchId || undefined;
+    const db = req.prismaTenant as any;
+
+    const summary = await getOrSetCache(
+      tenantCacheKey(tenantId, 'dashboard', 'summary', hospitalId, branchId),
+      45,
+      async () => {
+        const tz = await resolveHospitalTimeZone(db, tenantId);
+        const dayStart = getTimeZoneDayStart(new Date(), tz);
+        const todayStr = todayInTimeZone(tz);
+        const branchScope = branchId ? { branchId } : hospitalId ? { branch: { hospitalId } } : {};
+
+        const [
+          totalPatients,
+          appointmentsToday,
+          waitingQueue,
+          activeAdmissions,
+          pendingLabOrders,
+          pendingRadiologyStudies,
+          revenueToday,
+        ] = await Promise.all([
+          db.patient.count({ where: { mergedIntoPatientId: null, ...(hospitalId ? { hospitalId } : {}) } }),
+          db.appointment.count({
+            where: {
+              ...branchScope,
+              appointmentDate: { gte: dayStart },
+              status: { notIn: ['CANCELLED'] },
+            },
+          }),
+          db.queue.count({
+            where: {
+              ...branchScope,
+              queueDate: new Date(`${todayStr}T00:00:00.000Z`),
+              status: { in: ['WAITING', 'CALLED'] },
+            },
+          }),
+          db.admission.count({
+            where: {
+              ...branchScope,
+              status: 'ADMITTED',
+            },
+          }),
+          db.investigationOrderItem.count({
+            where: {
+              category: 'LABORATORY',
+              status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] },
+              order: { tenantId },
+            },
+          }),
+          db.radiologyStudy.count({
+            where: {
+              tenantId,
+              status: { in: ['ORDERED', 'SCHEDULED', 'PERFORMED'] },
+            },
+          }),
+          db.payment.aggregate({
+            where: {
+              tenantId,
+              paymentDate: { gte: dayStart },
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+
+        return {
+          totalPatients,
+          appointmentsToday,
+          waitingQueue,
+          activeAdmissions,
+          pendingLabOrders,
+          pendingRadiologyStudies,
+          revenueToday: roundMoney(Number(revenueToday?._sum?.amount || 0)),
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    );
+
+    res.json({ success: true, data: summary });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // GET /api/v1/analytics/my-day
 // Role-aware "my work today" dashboard for every hospital login (doctor, nurse, reception,

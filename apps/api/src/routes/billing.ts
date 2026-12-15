@@ -17,6 +17,8 @@ import {
 } from '../utils/billDiscount';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import {
   getPaymentGateway,
   getRazorpayKeyId,
@@ -334,15 +336,20 @@ router.get('/tariffs', requirePermission('billing.tariffs.read'), async (req, re
     const tenantId = req.tenantId!;
     const { category } = req.query;
 
-    const tariffs = await req.prismaTenant.tariff.findMany({
-      where: { tenantId, isActive: true },
-      include: {
-        items: {
-          include: { chargeMaster: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const tariffs = await getOrSetCache<any[]>(
+      tenantCacheKey(tenantId, 'tariffs', 'active'),
+      900,
+      () =>
+        req.prismaTenant.tariff.findMany({
+          where: { tenantId, isActive: true },
+          include: {
+            items: {
+              include: { chargeMaster: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+    );
 
     let result = tariffs;
     if (category) {
@@ -464,9 +471,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     }
     if (real(billType)) where.billType = String(billType);
 
-    const take = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
-    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const skip = (pageNum - 1) * take;
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 50);
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -488,7 +493,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     res.json({
       success: true,
       data: bills.map(withOutstanding),
-      pagination: { total, page: pageNum, limit: take },
+      pagination: buildPaginationMeta(pageNum, take, total),
     });
   } catch (error) {
     next(error);

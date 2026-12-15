@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 
 const router = Router();
 router.use(authenticateToken);
@@ -66,17 +67,24 @@ router.get(
     }
     const includeInactive = req.query.includeInactive === 'true';
 
-    const departments = await req.prismaTenant.department.findMany({
-      where: {
-        ...(branchId ? { branchId } : {}),
-        ...(req.hospitalId ? { branch: { hospitalId: req.hospitalId } } : {}),
-        ...(includeInactive ? {} : { isActive: true }),
-      },
-      include: departmentInclude,
-      orderBy: { name: 'asc' },
-    });
+    const data = await getOrSetCache(
+      tenantCacheKey(req.tenantId!, 'departments', req.hospitalId, branchId, String(includeInactive)),
+      900,
+      async () => {
+        const departments = await req.prismaTenant.department.findMany({
+          where: {
+            ...(branchId ? { branchId } : {}),
+            ...(req.hospitalId ? { branch: { hospitalId: req.hospitalId } } : {}),
+            ...(includeInactive ? {} : { isActive: true }),
+          },
+          include: departmentInclude,
+          orderBy: { name: 'asc' },
+        });
+        return departments.map(mapDepartment);
+      }
+    );
 
-    res.json({ success: true, data: departments.map(mapDepartment) });
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }
@@ -104,6 +112,7 @@ router.get(
         return next(AppError.notFound('Department not found'));
       }
 
+    await invalidateTenantCache(req.tenantId!, 'departments');
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {
     next(err);
@@ -184,6 +193,7 @@ router.post('/', requirePermission('departments.create'), async (req, res, next)
       })
       .catch(() => {});
 
+    await invalidateTenantCache(req.tenantId!, 'departments');
     res.status(201).json({ success: true, data: mapDepartment(department) });
   } catch (err) {
     next(err);
@@ -225,6 +235,7 @@ router.put('/:id', requirePermission('departments.update'), async (req, res, nex
       })
       .catch(() => {});
 
+    await invalidateTenantCache(req.tenantId!, 'departments');
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {
     next(err);
@@ -262,6 +273,7 @@ router.delete('/:id', requirePermission('departments.delete'), async (req, res, 
       })
       .catch(() => {});
 
+    await invalidateTenantCache(req.tenantId!, 'departments');
     res.json({ success: true, data: { id: req.params.id, isActive: false } });
   } catch (err) {
     next(err);

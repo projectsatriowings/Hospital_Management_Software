@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { validateSafeExternalUrl } from '../utils/urlSafety';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
@@ -123,29 +124,50 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
     if (modality && modality !== 'ALL') where.modality = String(modality);
     if (status) where.status = String(status);
 
-    const studies = await req.prismaTenant.radiologyStudy.findMany({
-      where,
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
-        orderItem: {
-          include: {
-            order: {
-              include: {
-                patient: true,
-                doctor: { include: { user: true } },
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+
+    const [studies, total, pacs] = await Promise.all([
+      req.prismaTenant.radiologyStudy.findMany({
+        where,
+        select: {
+          id: true,
+          tenantId: true,
+          patientId: true,
+          orderItemId: true,
+          accessionNumber: true,
+          modality: true,
+          studyName: true,
+          studyInstanceUid: true,
+          pacsReference: true,
+          status: true,
+          scheduledAt: true,
+          performedAt: true,
+          createdAt: true,
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
+          orderItem: {
+            select: {
+              id: true,
+              testName: true,
+              order: {
+                select: {
+                  id: true,
+                  priority: true,
+                  doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+                },
               },
             },
           },
+          report: { select: { id: true, status: true, findings: true, impression: true, verifiedAt: true } },
+          images: { select: { id: true, fileName: true, mimeType: true, storageKey: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
+          technician: { select: { firstName: true, lastName: true } },
         },
-        report: true,
-        images: { orderBy: { createdAt: 'asc' } },
-        technician: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-    });
-
-    const pacs = await getPacsConfig(req.prismaTenant, tenantId);
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.radiologyStudy.count({ where }),
+      getPacsConfig(req.prismaTenant, tenantId),
+    ]);
 
     const enriched = studies.map((s: any) => {
       let attachmentUrl = null;
@@ -160,7 +182,12 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
       };
     });
 
-    res.json({ success: true, data: enriched, pacsConfigured: !!pacs.baseUrl });
+    res.json({
+      success: true,
+      data: enriched,
+      pacsConfigured: !!pacs.baseUrl,
+      pagination: buildPaginationMeta(page, limit, total),
+    });
   } catch (error) {
     next(error);
   }

@@ -446,7 +446,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
     const { status, search, priority, page = '1', limit = '10' } = req.query;
 
     const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const limitNum = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 10));
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(limit), 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {

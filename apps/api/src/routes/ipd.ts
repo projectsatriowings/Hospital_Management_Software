@@ -9,6 +9,7 @@ import {
   requireAnyPermission,
 } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
@@ -666,22 +667,56 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
     if (status) where.status = String(status);
     if (patientId) where.patientId = String(patientId);
 
-    const admissions = await req.prismaTenant.admission.findMany({
-      where,
-      include: {
-        patient: true,
-        department: true,
-        attendingDoctor: { include: { user: true } },
-        bedAllocations: {
-          where: { status: 'ACTIVE' },
-          include: { bed: { include: { ward: true, room: true } } },
-        },
-      },
-      orderBy: { admissionDate: 'desc' },
-      take: 100,
-    });
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
 
-    res.json({ success: true, data: admissions });
+    const [admissions, total] = await Promise.all([
+      req.prismaTenant.admission.findMany({
+        where,
+        select: {
+          id: true,
+          tenantId: true,
+          hospitalId: true,
+          branchId: true,
+          patientId: true,
+          departmentId: true,
+          attendingDoctorId: true,
+          admissionNumber: true,
+          admissionType: true,
+          admissionDate: true,
+          dischargeDate: true,
+          status: true,
+          chiefComplaint: true,
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true } },
+          department: { select: { id: true, name: true } },
+          attendingDoctor: { select: { id: true, specialization: true, user: { select: { firstName: true, lastName: true } } } },
+          bedAllocations: {
+            where: { status: 'ACTIVE' },
+            select: {
+              id: true,
+              bedId: true,
+              bed: {
+                select: {
+                  id: true,
+                  bedNumber: true,
+                  ward: { select: { id: true, name: true } },
+                  room: { select: { id: true, roomNumber: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { admissionDate: 'desc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.admission.count({ where }),
+    ]);
+
+    res.json({
+      success: true,
+      data: admissions,
+      pagination: buildPaginationMeta(page, limit, total),
+    });
   } catch (error) {
     next(error);
   }

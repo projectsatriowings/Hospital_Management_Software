@@ -243,6 +243,10 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <footer className="px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+          <span>Atriowings Enterprise HMS</span>
+          <span>Build v{process.env.NEXT_PUBLIC_BUILD_VERSION || '1.0.0'}</span>
+        </footer>
       </div>
     </div>
   );

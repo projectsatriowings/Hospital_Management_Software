@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 
 const router = Router();
 
@@ -515,22 +516,51 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
       where.appointmentDate = { gte: startOfDay, lte: endOfDay };
     }
 
-    const appointments = await req.prismaTenant.appointment.findMany({
-      where,
-      include: {
-        patient: true,
-        doctor: { include: { user: true } },
-        department: true,
-        branch: true,
-        queues: true,
-      },
-      orderBy: { appointmentDate: 'desc' },
-      take: 100,
-    });
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+
+    const [appointments, total] = await Promise.all([
+      req.prismaTenant.appointment.findMany({
+        where,
+        select: {
+          id: true,
+          tenantId: true,
+          patientId: true,
+          doctorId: true,
+          departmentId: true,
+          branchId: true,
+          appointmentDate: true,
+          startTime: true,
+          endTime: true,
+          type: true,
+          status: true,
+          reason: true,
+          notes: true,
+          createdAt: true,
+          patient: {
+            select: { id: true, mrn: true, firstName: true, lastName: true, mobile: true, gender: true },
+          },
+          doctor: {
+            select: {
+              id: true,
+              specialization: true,
+              user: { select: { firstName: true, lastName: true } },
+            },
+          },
+          department: { select: { id: true, name: true } },
+          branch: { select: { id: true, name: true } },
+          queues: { select: { id: true, queueNumber: true, status: true }, take: 1 },
+        },
+        orderBy: { appointmentDate: 'desc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.appointment.count({ where }),
+    ]);
 
     res.json({
       success: true,
       data: appointments,
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error) {
     next(error);
