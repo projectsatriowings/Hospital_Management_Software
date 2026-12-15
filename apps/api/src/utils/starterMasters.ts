@@ -439,22 +439,7 @@ export async function seedHospitalStarterMasters(
     }
   }
 
-  // 8. Default Clinical Departments if none exist yet
-  if (tx.department) {
-    const existingDept = await tx.department.findFirst({
-      where: { tenantId, branchId },
-      select: { id: true },
-    });
-    if (!existingDept) {
-      await tx.department.createMany({
-        data: [
-          { tenantId, branchId, name: 'General Medicine', code: 'GEN', type: 'CLINICAL', isActive: true },
-          { tenantId, branchId, name: 'Emergency Department', code: 'ER', type: 'EMERGENCY', isActive: true },
-        ],
-        skipDuplicates: true,
-      });
-    }
-  }
+  // 8. Default Clinical Departments are seeded in step 1 above on `branchId` (Department has no tenantId column).
 
   // 9. Ensure all Standard Assignable Roles exist (including Radiologist & Radiographer)
   if (tx.role && tx.permission) {

@@ -293,7 +293,7 @@ export default function PlatformBranchesPage() {
                         {b.contact && <div className="text-[11px] font-mono">{b.contact}</div>}
                       </td>
                       <td className="px-4 py-3 text-text-muted">
-                        {b._count?.departments ?? 0} depts &middot; {b._count?.staff ?? 0} staff &middot; {b._count?.doctors ?? 0} doctors
+                        {b._count?.departments ?? 0} {(b._count?.departments ?? 0) === 1 ? 'dept' : 'depts'} &middot; {b._count?.staff ?? 0} staff &middot; {b._count?.doctors ?? 0} {(b._count?.doctors ?? 0) === 1 ? 'doctor' : 'doctors'}
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={b.isActive ? 'stable' : 'neutral'} size="sm">
