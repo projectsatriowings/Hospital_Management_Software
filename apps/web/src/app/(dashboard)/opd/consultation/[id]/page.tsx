@@ -576,7 +576,9 @@ export default function ConsultationWorkspacePage({
         <div className="flex items-center gap-2 px-4 py-3 rounded-xl border border-info-border bg-info-bg/50 text-xs text-info-text">
           <Stethoscope className="w-4 h-4 shrink-0" />
           <span>
-            Supervisory read-only view — recording vitals, SOAP notes, diagnoses, prescriptions, and closing consultations require a <strong>Doctor</strong> role.
+            {canRecordVitals
+              ? 'Triage / Vitals view — you can record and save patient vitals. SOAP notes, diagnoses, prescriptions, and closing consultations require a Doctor role.'
+              : 'Supervisory read-only view — recording vitals, SOAP notes, diagnoses, prescriptions, and closing consultations require an authorised clinical role.'}
           </span>
         </div>
       )}

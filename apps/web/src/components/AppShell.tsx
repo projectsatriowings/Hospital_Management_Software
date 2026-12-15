@@ -69,7 +69,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi, licensingApi, clearClientSessionState } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, clearClientSessionState } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -304,6 +304,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCollapsed, setIsCollapsed] = useState(false); // 72px rail on desktop
   const [isDrawerOpen, setIsDrawerOpen] = useState(false); // Mobile / tablet drawer
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [palettePatients, setPalettePatients] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dropdown States
@@ -858,9 +860,45 @@ export function AppShell({ children }: { children: ReactNode }) {
     return results;
   }, [searchQuery, visibleNavSections]);
 
-  // Command palette items
+  // Command palette items (plus live authorised patient search)
+  const canReadPatients = sessionReady && userHasAnyPermission(userPermissions, currentUser?.roles, ['patients.read']);
+  useEffect(() => {
+    if (!isCommandPaletteOpen || !canReadPatients) {
+      setPalettePatients([]);
+      return;
+    }
+    const q = paletteQuery.trim();
+    if (q.length < 3) {
+      setPalettePatients([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await patientsApi.list({ q, limit: 5 });
+        if (!cancelled) setPalettePatients(Array.isArray(res?.data) ? res.data : []);
+      } catch {
+        if (!cancelled) setPalettePatients([]);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCommandPaletteOpen, canReadPatients, paletteQuery]);
+
   const commandItems: CommandItem[] = useMemo(() => {
     const items: CommandItem[] = [];
+    for (const p of palettePatients) {
+      items.push({
+        id: `patient-${p.id}`,
+        title: `${p.firstName || ''} ${p.lastName || ''}`.trim() || p.mrn,
+        subtitle: `MRN: ${p.mrn}${p.mobile ? ` • ${p.mobile}` : ''}`,
+        category: 'Patients',
+        keywords: [p.mrn, p.firstName, p.lastName, p.mobile, p.email].filter(Boolean),
+        href: `/patients/${p.id}`,
+      });
+    }
     for (const section of visibleNavSections) {
       for (const item of section.items) {
         items.push({
@@ -1881,6 +1919,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
         items={commandItems}
+        onQueryChange={setPaletteQuery}
+        placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
     </div>
   );

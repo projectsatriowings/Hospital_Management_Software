@@ -171,7 +171,7 @@ export default function InvoicesList() {
 
   const handleOpenPay = (bill: any) => {
     setSelectedBill(bill);
-    setPayAmount(String(bill.outstandingAmount || bill.grossTotal));
+    setPayAmount(Number(bill.outstandingAmount ?? bill.grossTotal ?? 0).toFixed(2));
     setTransRef('');
     setPayError(null);
     setIsPayOpen(true);
@@ -687,7 +687,7 @@ export default function InvoicesList() {
               type="number"
               step="0.01"
               min="0.01"
-              max={selectedBill?.outstandingAmount}
+              max={Number(selectedBill?.outstandingAmount || 0).toFixed(2)}
               value={cnAmount}
               onChange={(e) => setCnAmount(e.target.value)}
               required

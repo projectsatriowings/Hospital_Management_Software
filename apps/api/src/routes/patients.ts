@@ -401,7 +401,6 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
         include: {
           allergies: { where: { status: 'ACTIVE' } },
           alerts: { where: { isActive: true } },
-          hospital: { select: { id: true, name: true } },
         },
       }),
       req.prismaTenant.patient.count({ where }),

@@ -590,10 +590,17 @@ router.post(
       }
 
       const now = new Date();
-      await req.prismaTenant.admission.update({
+      const updatedAdm = await req.prismaTenant.admission.update({
         where: { id: summary.admissionId },
         data: { status: 'DISCHARGED', actualDischargeDate: now },
+        select: { id: true, encounterId: true },
       });
+      if (updatedAdm?.encounterId) {
+        await req.prismaTenant.encounter.update({
+          where: { id: updatedAdm.encounterId },
+          data: { status: 'COMPLETED', endTime: now },
+        });
+      }
 
       const activeAllocs = await req.prismaTenant.bedAllocation.findMany({
         where: { admissionId: summary.admissionId, endTime: null },

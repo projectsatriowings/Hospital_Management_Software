@@ -63,6 +63,14 @@ export default function IpdChartPage() {
     skinCondition: 'Intact',
     mentalStatus: 'Alert and Oriented',
     notes: '',
+    respiratoryRate: '',
+    spo2: '',
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulse: '',
+    temperature: '',
+    consciousness: 'ALERT' as 'ALERT' | 'CVPU',
+    onOxygen: false,
   });
 
   // New Intake / Output Form
@@ -223,7 +231,29 @@ export default function IpdChartPage() {
   const handleSaveAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await ipdApi.createNursingAssessment(id, assessmentForm);
+      const vitalsPayload: Record<string, any> = {};
+      if (assessmentForm.respiratoryRate) vitalsPayload.respiratoryRate = Number(assessmentForm.respiratoryRate);
+      if (assessmentForm.spo2) vitalsPayload.spo2 = Number(assessmentForm.spo2);
+      if (assessmentForm.bpSystolic) vitalsPayload.bpSystolic = Number(assessmentForm.bpSystolic);
+      if (assessmentForm.bpDiastolic) vitalsPayload.bpDiastolic = Number(assessmentForm.bpDiastolic);
+      if (assessmentForm.pulse) vitalsPayload.pulse = Number(assessmentForm.pulse);
+      if (assessmentForm.temperature) vitalsPayload.temperature = Number(assessmentForm.temperature);
+      if (Object.keys(vitalsPayload).length > 0) {
+        vitalsPayload.consciousness = assessmentForm.consciousness;
+        vitalsPayload.onOxygen = assessmentForm.onOxygen;
+      }
+
+      await ipdApi.createNursingAssessment(id, {
+        generalCondition: assessmentForm.generalCondition,
+        painScore: Number(assessmentForm.painScore),
+        mobility: assessmentForm.mobility,
+        fallRisk: assessmentForm.fallRisk,
+        nutrition: assessmentForm.nutrition,
+        skinCondition: assessmentForm.skinCondition,
+        mentalStatus: assessmentForm.mentalStatus,
+        notes: assessmentForm.notes,
+        ...(Object.keys(vitalsPayload).length > 0 ? { vitals: vitalsPayload } : {}),
+      });
       setMsg({ type: 'success', text: 'Nursing assessment recorded' });
       setShowAssessmentModal(false);
       await loadAllData();
@@ -685,12 +715,23 @@ export default function IpdChartPage() {
                         Shift Assessment
                       </span>
                       <span className="text-xs text-text-muted block">
-                        {new Date(a.recordedAt || a.createdAt).toLocaleString()}
+                        {new Date(a.recordedAt || a.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
                       </span>
                     </div>
-                    <span className="text-xs font-bold text-info-text bg-info-bg px-2 py-0.5 rounded">
-                      Pain: {a.painScore ?? 0} / 10
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {a.news2Score !== null && a.news2Score !== undefined && (
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                          a.news2Risk === 'HIGH' ? 'bg-critical-bg text-critical-text' :
+                          a.news2Risk === 'MEDIUM' ? 'bg-warning-bg text-warning-text' :
+                          'bg-stable-bg text-stable-text'
+                        }`}>
+                          NEWS2: {a.news2Score} ({a.news2Risk || 'LOW'})
+                        </span>
+                      )}
+                      <span className="text-xs font-bold text-info-text bg-info-bg px-2 py-0.5 rounded">
+                        Pain: {a.painScore ?? 0} / 10
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs text-text-muted">
@@ -1418,6 +1459,56 @@ export default function IpdChartPage() {
                     <option value="Moderate">Moderate Risk</option>
                     <option value="High">High Risk</option>
                   </Select>
+                </div>
+              </div>
+              <div className="border-t border-border pt-3 space-y-2">
+                <p className="text-xs font-semibold text-text">Structured Vitals &amp; NEWS2</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">RR (/min)</label>
+                    <input type="number" min="4" max="60" placeholder="18" value={assessmentForm.respiratoryRate} onChange={(e) => setAssessmentForm({ ...assessmentForm, respiratoryRate: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">SpO2 (%)</label>
+                    <input type="number" min="50" max="100" placeholder="98" value={assessmentForm.spo2} onChange={(e) => setAssessmentForm({ ...assessmentForm, spo2: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Pulse (bpm)</label>
+                    <input type="number" min="20" max="250" placeholder="76" value={assessmentForm.pulse} onChange={(e) => setAssessmentForm({ ...assessmentForm, pulse: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic</label>
+                    <input type="number" min="40" max="260" placeholder="120" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic</label>
+                    <input type="number" min="20" max="180" placeholder="80" value={assessmentForm.bpDiastolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpDiastolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Temp (°C)</label>
+                    <input type="number" step="0.1" min="25" max="45" placeholder="37.0" value={assessmentForm.temperature} onChange={(e) => setAssessmentForm({ ...assessmentForm, temperature: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 items-center pt-1">
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Consciousness (AVPU)</label>
+                    <Select
+                      value={assessmentForm.consciousness}
+                      onChange={(e) => setAssessmentForm({ ...assessmentForm, consciousness: e.target.value as 'ALERT' | 'CVPU' })}
+                      className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    >
+                      <option value="ALERT">Alert (A)</option>
+                      <option value="CVPU">New Confusion / V / P / U</option>
+                    </Select>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-text pt-4 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={assessmentForm.onOxygen}
+                      onChange={(e) => setAssessmentForm({ ...assessmentForm, onOxygen: e.target.checked })}
+                    />
+                    On Supplemental O2
+                  </label>
                 </div>
               </div>
               <div>

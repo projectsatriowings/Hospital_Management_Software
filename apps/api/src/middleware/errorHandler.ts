@@ -30,10 +30,16 @@ export function errorHandler(
       code: issue.code,
     }));
 
+    const fieldSummary = details
+      .map((d: any) => (d.field ? `${d.field}: ${d.message}` : d.message))
+      .filter(Boolean)
+      .slice(0, 3)
+      .join('; ');
+
     return res.status(400).json({
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Invalid input parameters',
+        message: fieldSummary || 'Invalid input parameters',
         details,
         requestId,
       },

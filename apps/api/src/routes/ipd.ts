@@ -1150,7 +1150,7 @@ router.get('/admissions/:id/mar', requirePermission('ipd.medication.read'), asyn
       include: {
         patient: true,
         medicationOrders: {
-          where: { status: 'ACTIVE' },
+          orderBy: { createdAt: 'desc' },
           include: {
             administrations: { orderBy: { scheduledTime: 'asc' } },
             doctor: { include: { user: true } },

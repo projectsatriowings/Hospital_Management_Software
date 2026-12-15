@@ -8,6 +8,7 @@ export interface CommandPaletteProps {
   onClose: () => void;
   items: CommandItem[];
   placeholder?: string;
+  onQueryChange?: (query: string) => void;
 }
 
 export function CommandPalette({
@@ -15,6 +16,7 @@ export function CommandPalette({
   onClose,
   items,
   placeholder = 'Type a command, module, or search term...',
+  onQueryChange,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -55,6 +57,10 @@ export function CommandPalette({
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    onQueryChange?.(isOpen ? query : '');
+  }, [isOpen, query, onQueryChange]);
 
   // Keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
