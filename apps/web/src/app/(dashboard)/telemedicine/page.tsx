@@ -22,7 +22,6 @@ import {
   Clock,
 } from 'lucide-react';
 import { telemedicineApi, schedulingApi } from '@/lib/api';
-import { usePermissions } from '@/lib/permissions';
 
 const STATUS_VARIANT: Record<string, string> = {
   SCHEDULED: 'info',
@@ -45,10 +44,6 @@ function formatDateTime(value?: string) {
 }
 
 export default function TelemedicinePage() {
-  const { can } = usePermissions();
-  const canCreate = can('telemedicine.create');
-  const canConsult = can('telemedicine.consult');
-  const canUpdate = can('telemedicine.update');
   const [sessions, setSessions] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selectedAppointment, setSelectedAppointment] = useState('');
@@ -221,22 +216,18 @@ export default function TelemedicinePage() {
             onChange={(e) => setSelectedAppointment(e.target.value)}
           >
             <option value="">Select a scheduled appointment…</option>
-            {appointments.map((a: any) => {
-              const pName = a.patientName || (a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : 'Patient');
-              const dName = a.doctorName || (a.doctor?.user ? `${a.doctor.user.firstName || ''} ${a.doctor.user.lastName || ''}`.trim() : 'Doctor');
-              return (
-                <option key={a.id} value={a.id}>
-                  {pName} — {dName} — {formatDateTime(a.startTime)}
-                </option>
-              );
-            })}
+            {appointments.map((a: any) => (
+              <option key={a.id} value={a.id}>
+                {a.patientName || a.patient?.firstName || 'Patient'} —{' '}
+                {a.doctorName || a.doctor?.user?.firstName || 'Doctor'} —{' '}
+                {formatDateTime(a.startTime)}
+              </option>
+            ))}
           </select>
-          {canCreate && (
-            <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment}>
-              <Video className="w-4 h-4 mr-2" />
-              Create Session
-            </Button>
-          )}
+          <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment}>
+            <Video className="w-4 h-4 mr-2" />
+            Create Session
+          </Button>
         </div>
         <p className="text-xs text-text-muted">
           After creating, copy the patient link and send it to the patient (WhatsApp /
@@ -274,7 +265,7 @@ export default function TelemedicinePage() {
                   </div>
                   <p className="text-xs text-text-muted mt-1 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    {formatDateTime(s.appointment?.startTime)} • Dr. {String(s.doctorName || '').replace(/^Dr\.?\s+/i, '')}
+                    {formatDateTime(s.appointment?.startTime)} • Dr. {s.doctorName}
                     {s.specialization ? ` (${s.specialization})` : ''}
                     {s.durationSeconds
                       ? ` • Duration: ${Math.round(s.durationSeconds / 60)} min`
@@ -291,7 +282,7 @@ export default function TelemedicinePage() {
                     {copiedId === s.id ? 'Copied!' : 'Copy Patient Link'}
                   </Button>
 
-                  {canConsult && (s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                  {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -305,12 +296,10 @@ export default function TelemedicinePage() {
 
                   {s.status === 'IN_PROGRESS' && (
                     <>
-                      {canConsult && (
-                        <Button variant="primary" size="sm" onClick={() => setActiveSession(s)}>
-                          <Video className="w-3.5 h-3.5 mr-1" />
-                          Open Video
-                        </Button>
-                      )}
+                      <Button variant="primary" size="sm" onClick={() => setActiveSession(s)}>
+                        <Video className="w-3.5 h-3.5 mr-1" />
+                        Open Video
+                      </Button>
                       {s.encounterId && (
                         <Link href={`/opd/consultation/${s.encounterId}`}>
                           <Button variant="outline" size="sm">
@@ -319,16 +308,14 @@ export default function TelemedicinePage() {
                           </Button>
                         </Link>
                       )}
-                      {canConsult && (
-                        <Button variant="destructive" size="sm" onClick={() => handleEnd(s)}>
-                          <PhoneOff className="w-3.5 h-3.5 mr-1" />
-                          End
-                        </Button>
-                      )}
+                      <Button variant="destructive" size="sm" onClick={() => handleEnd(s)}>
+                        <PhoneOff className="w-3.5 h-3.5 mr-1" />
+                        End
+                      </Button>
                     </>
                   )}
 
-                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                  {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
                     <>
                       <Button
                         variant="outline"

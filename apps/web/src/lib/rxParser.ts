@@ -49,6 +49,7 @@ function extractTiming(text: string): { timing: FoodTiming; cleaned: string } {
   const cleaned = text;
   const beforePatterns = [
     /\bbefore\s+(food|meals?|eating|breakfast|lunch|dinner)\b/i,
+    /\bbf\b/i,
     /\bon\s+an?\s+empty\s+stomach\b/i,
     /சாப்பாட்டுக்கு\s*முன்/,
     /சாப்பிடுவதற்கு\s*முன்/,
@@ -56,6 +57,7 @@ function extractTiming(text: string): { timing: FoodTiming; cleaned: string } {
   const withPatterns = [/\bwith\s+(food|meals?)\b/i, /சாப்பாட்டுடன்/];
   const afterPatterns = [
     /\bafter\s+(food|meals?|eating|breakfast|lunch|dinner)\b/i,
+    /\baf\b/i,
     /சாப்பாட்டுக்கு\s*(பின்|பிறகு|அப்புறம்)/,
     /சாப்பிட்ட\s*பிறகு/,
   ];
