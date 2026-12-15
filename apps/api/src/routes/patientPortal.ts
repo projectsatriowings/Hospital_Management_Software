@@ -916,10 +916,14 @@ router.post('/me/appointments', authenticatePatient, async (req: any, res, next)
     });
     if (!doctor) throw AppError.notFound('Doctor not found for your hospital');
 
-    if (doctor.employeeId) {
+    const doctorEmp = await prisma.employee.findFirst({
+      where: { tenantId: session.tenantId, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (doctorEmp) {
       const approvedLeave = await prisma.leaveRequest.findFirst({
         where: {
-          employeeId: doctor.employeeId,
+          employeeId: doctorEmp.id,
           status: 'APPROVED',
           startDate: { lte: end },
           endDate: { gte: start },

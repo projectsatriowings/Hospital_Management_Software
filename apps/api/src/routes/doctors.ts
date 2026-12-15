@@ -191,7 +191,7 @@ router.put('/me/schedule', async (req, res, next) => {
       }
     }
 
-    const saved = await prisma.$transaction(async (tx: any) => {
+    const saved = await req.prismaTenant.$transaction(async (tx: any) => {
       await tx.doctorSchedule.deleteMany({
         where: { tenantId: req.tenantId!, doctorId: doctor.id, branchId: doctor.branchId },
       });
@@ -214,7 +214,7 @@ router.put('/me/schedule', async (req, res, next) => {
 router.get('/me/leaves', async (req, res, next) => {
   try {
     const doctor = await resolveLoggedInDoctor(req);
-    const emp = await prisma.employee.findFirst({
+    const emp = await req.prismaTenant.employee.findFirst({
       where: { tenantId: req.tenantId!, userId: doctor.userId },
       select: { id: true },
     });
@@ -228,7 +228,7 @@ router.get('/me/leaves', async (req, res, next) => {
       if (from) where.startDate.gte = new Date(`${from}T00:00:00.000Z`);
       if (to) where.startDate.lte = new Date(`${to}T23:59:59.999Z`);
     }
-    const leaves = await prisma.leaveRequest.findMany({
+    const leaves = await req.prismaTenant.leaveRequest.findMany({
       where,
       orderBy: { startDate: 'desc' },
     });
@@ -242,12 +242,12 @@ router.get('/me/leaves', async (req, res, next) => {
 router.post('/me/leaves', async (req, res, next) => {
   try {
     const doctor = await resolveLoggedInDoctor(req);
-    let emp = await prisma.employee.findFirst({
+    let emp = await req.prismaTenant.employee.findFirst({
       where: { tenantId: req.tenantId!, userId: doctor.userId },
       select: { id: true },
     });
     if (!emp) {
-      emp = await prisma.employee.create({
+      emp = await req.prismaTenant.employee.create({
         data: {
           tenantId: req.tenantId!,
           userId: doctor.userId,
@@ -286,7 +286,7 @@ router.post('/me/leaves', async (req, res, next) => {
     const startDate = new Date(`${fromDate}T00:00:00.000Z`);
     const endDate = new Date(`${toDate}T23:59:59.999Z`);
 
-    const existing = await prisma.leaveRequest.findMany({
+    const existing = await req.prismaTenant.leaveRequest.findMany({
       where: {
         employeeId,
         status: { in: ['PENDING', 'APPROVED'] },
@@ -305,7 +305,7 @@ router.post('/me/leaves', async (req, res, next) => {
       throw AppError.conflict('A leave request already exists for this date/session', 'LEAVE_DUPLICATE');
     }
 
-    const created = await prisma.leaveRequest.create({
+    const created = await req.prismaTenant.leaveRequest.create({
       data: {
         employeeId,
         leaveType,
