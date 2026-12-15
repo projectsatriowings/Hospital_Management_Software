@@ -99,6 +99,234 @@ router.get(
   }
 });
 
+async function resolveLoggedInDoctor(req: any) {
+  const userId = req.user?.userId;
+  if (!userId) throw AppError.unauthorized('Authentication required');
+  const doctor = await req.prismaTenant.doctor.findFirst({
+    where: { userId, isActive: true },
+    include: {
+      user: { select: { firstName: true, lastName: true, email: true } },
+      branch: { select: { id: true, name: true } },
+      department: { select: { id: true, name: true } },
+    },
+  });
+  if (!doctor) {
+    throw AppError.forbidden('Only registered doctors can manage their own schedule and leaves');
+  }
+  return doctor;
+}
+
+// GET /api/v1/doctors/me/schedule
+router.get('/me/schedule', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    const schedules = await req.prismaTenant.doctorSchedule.findMany({
+      where: { doctorId: doctor.id, isActive: true },
+      orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }],
+    });
+    res.json({ success: true, data: { doctor, schedules } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/doctors/me/schedule
+router.put('/me/schedule', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    const days = Array.isArray(req.body?.days) ? req.body.days : [];
+    const slotDuration = Math.min(120, Math.max(5, Number(req.body?.slotDuration || 15)));
+
+    const rowsToCreate: Array<{
+      tenantId: string;
+      branchId: string;
+      doctorId: string;
+      dayOfWeek: number;
+      startTime: string;
+      endTime: string;
+      slotDuration: number;
+      isActive: boolean;
+    }> = [];
+
+    for (const d of days) {
+      const dayOfWeek = Number(d.dayOfWeek);
+      if (Number.isNaN(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6) {
+        throw AppError.badRequest('Invalid dayOfWeek (must be 0-6)');
+      }
+      if (!d.enabled) continue;
+
+      if (d.morningEnabled) {
+        if (!d.morningStart || !d.morningEnd || d.morningEnd <= d.morningStart) {
+          throw AppError.badRequest(`Invalid morning session times for day ${dayOfWeek}`);
+        }
+        rowsToCreate.push({
+          tenantId: req.tenantId!,
+          branchId: doctor.branchId,
+          doctorId: doctor.id,
+          dayOfWeek,
+          startTime: d.morningStart,
+          endTime: d.morningEnd,
+          slotDuration,
+          isActive: true,
+        });
+      }
+
+      if (d.afternoonEnabled) {
+        if (!d.afternoonStart || !d.afternoonEnd || d.afternoonEnd <= d.afternoonStart) {
+          throw AppError.badRequest(`Invalid afternoon session times for day ${dayOfWeek}`);
+        }
+        if (d.morningEnabled && d.afternoonStart < d.morningEnd) {
+          throw AppError.badRequest(`Morning and afternoon sessions overlap on day ${dayOfWeek}`);
+        }
+        rowsToCreate.push({
+          tenantId: req.tenantId!,
+          branchId: doctor.branchId,
+          doctorId: doctor.id,
+          dayOfWeek,
+          startTime: d.afternoonStart,
+          endTime: d.afternoonEnd,
+          slotDuration,
+          isActive: true,
+        });
+      }
+    }
+
+    const saved = await prisma.$transaction(async (tx: any) => {
+      await tx.doctorSchedule.deleteMany({
+        where: { tenantId: req.tenantId!, doctorId: doctor.id, branchId: doctor.branchId },
+      });
+      if (rowsToCreate.length > 0) {
+        await tx.doctorSchedule.createMany({ data: rowsToCreate });
+      }
+      return tx.doctorSchedule.findMany({
+        where: { tenantId: req.tenantId!, doctorId: doctor.id, isActive: true },
+        orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }],
+      });
+    });
+
+    res.json({ success: true, data: saved });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/doctors/me/leaves
+router.get('/me/leaves', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    if (!doctor.employeeId) {
+      return res.json({ success: true, data: [] });
+    }
+    const { from, to } = req.query as Record<string, string>;
+    const where: any = { employeeId: doctor.employeeId };
+    if (from || to) {
+      where.startDate = {};
+      if (from) where.startDate.gte = new Date(`${from}T00:00:00.000Z`);
+      if (to) where.startDate.lte = new Date(`${to}T23:59:59.999Z`);
+    }
+    const leaves = await prisma.leaveRequest.findMany({
+      where,
+      orderBy: { startDate: 'desc' },
+    });
+    res.json({ success: true, data: leaves });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/doctors/me/leaves
+router.post('/me/leaves', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    let employeeId = doctor.employeeId;
+    if (!employeeId) {
+      const existingEmp = await prisma.employee.findFirst({
+        where: { tenantId: req.tenantId!, userId: doctor.userId },
+        select: { id: true },
+      });
+      if (existingEmp) {
+        employeeId = existingEmp.id;
+      } else {
+        const createdEmp = await prisma.employee.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: doctor.userId,
+            employeeCode: `DOC-${doctor.id.slice(0, 8).toUpperCase()}`,
+            departmentId: doctor.departmentId || null,
+            designation: 'Doctor',
+            employmentType: 'FULL_TIME',
+            status: 'ACTIVE',
+            joiningDate: new Date(),
+          },
+          select: { id: true },
+        });
+        employeeId = createdEmp.id;
+      }
+      await prisma.doctor.update({
+        where: { id: doctor.id },
+        data: { employeeId },
+      });
+    }
+    const fromDate = String(req.body?.fromDate || req.body?.date || '').trim();
+    const toDate = String(req.body?.toDate || fromDate).trim();
+    const leaveType = String(req.body?.leaveType || 'FULL_DAY').toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      throw AppError.badRequest('Valid From Date and To Date (YYYY-MM-DD) are required');
+    }
+    if (toDate < fromDate) {
+      throw AppError.badRequest('To Date must be greater than or equal to From Date');
+    }
+    if (!['FULL_DAY', 'HALF_DAY_MORNING', 'HALF_DAY_AFTERNOON'].includes(leaveType)) {
+      throw AppError.badRequest('leaveType must be FULL_DAY, HALF_DAY_MORNING, or HALF_DAY_AFTERNOON');
+    }
+    if ((leaveType === 'HALF_DAY_MORNING' || leaveType === 'HALF_DAY_AFTERNOON') && fromDate !== toDate) {
+      throw AppError.badRequest('Half-Day Leave is allowed for a single date only (From Date and To Date must match)');
+    }
+    if (!reason) {
+      throw AppError.badRequest('Leave reason is required');
+    }
+
+    const startDate = new Date(`${fromDate}T00:00:00.000Z`);
+    const endDate = new Date(`${toDate}T23:59:59.999Z`);
+
+    const existing = await prisma.leaveRequest.findMany({
+      where: {
+        employeeId,
+        status: { in: ['PENDING', 'APPROVED'] },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+    });
+
+    const hasConflict = existing.some(
+      (l: any) =>
+        l.leaveType === 'FULL_DAY' ||
+        leaveType === 'FULL_DAY' ||
+        l.leaveType === leaveType
+    );
+    if (hasConflict) {
+      throw AppError.conflict('A leave request already exists for this date/session', 'LEAVE_DUPLICATE');
+    }
+
+    const created = await prisma.leaveRequest.create({
+      data: {
+        employeeId,
+        leaveType,
+        startDate,
+        endDate,
+        status: 'PENDING',
+        reason,
+      },
+    });
+
+    res.status(201).json({ success: true, data: created });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/doctors/:id
 router.get(
   '/:id',

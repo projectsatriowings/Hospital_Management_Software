@@ -814,11 +814,37 @@ router.post('/me/appointments', authenticatePatient, async (req: any, res, next)
     });
     if (!doctor) throw AppError.notFound('Doctor not found for your hospital');
 
+    if (doctor.employeeId) {
+      const approvedLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          employeeId: doctor.employeeId,
+          status: 'APPROVED',
+          startDate: { lte: end },
+          endDate: { gte: start },
+        },
+        select: { id: true },
+      });
+      if (approvedLeave) {
+        throw AppError.conflict('Doctor is on approved leave for the selected date', 'DOCTOR_ON_LEAVE');
+      }
+    }
+
     const conflict = await prisma.appointment.findFirst({
       where: {
         tenantId: session.tenantId,
         doctorId: body.doctorId,
-        status: { in: ['SCHEDULED', 'CHECKED_IN', 'IN_CONSULTATION'] },
+        status: {
+          in: [
+            'REQUESTED',
+            'SCHEDULED',
+            'CONFIRMED',
+            'ARRIVED',
+            'CHECKED_IN',
+            'WAITING',
+            'IN_CONSULTATION',
+            'RESCHEDULE_REQUESTED',
+          ],
+        },
         startTime: { lt: end },
         endTime: { gt: start },
       },
@@ -838,7 +864,7 @@ router.post('/me/appointments', authenticatePatient, async (req: any, res, next)
         startTime: start,
         endTime: end,
         type: 'NEW',
-        status: 'SCHEDULED',
+        status: 'REQUESTED',
         reason: body.reason || 'Self-service portal booking',
       },
     });
@@ -866,6 +892,43 @@ router.post('/me/appointments/:id/cancel', authenticatePatient, async (req: any,
     const updated = await prisma.appointment.update({
       where: { id: appt.id },
       data: { status: 'CANCELLED' },
+    });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/patient-portal/me/appointments/:id/reschedule-request
+router.post('/me/appointments/:id/reschedule-request', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const appt = await prisma.appointment.findFirst({
+      where: { id: req.params.id, tenantId: session.tenantId },
+    });
+    if (!appt) throw AppError.notFound('Appointment not found');
+
+    await resolveAuthorizedPatientId(session, appt.patientId, 'APPOINTMENTS');
+    if (['COMPLETED', 'CANCELLED', 'REJECTED', 'NO_SHOW'].includes(appt.status)) {
+      throw AppError.badRequest(`Cannot request reschedule for appointment with status ${appt.status}`);
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    const preferredDate = req.body?.preferredDate ? String(req.body.preferredDate).trim() : '';
+    const noteSuffix = [
+      'Reschedule requested by patient',
+      preferredDate ? `Preferred: ${preferredDate}` : '',
+      reason ? `Reason: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const updated = await prisma.appointment.update({
+      where: { id: appt.id },
+      data: {
+        status: 'RESCHEDULE_REQUESTED',
+        notes: appt.notes ? `${appt.notes}\n${noteSuffix}` : noteSuffix,
+      },
     });
     res.json({ success: true, data: updated });
   } catch (error) {
