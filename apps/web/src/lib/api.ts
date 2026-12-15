@@ -145,10 +145,16 @@ async function request<T = any>(
   const branchId = getStoredBranchId();
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
     ...(options.headers as Record<string, string>),
   };
+
+  // When sending FormData (e.g. multipart audio), let the browser set
+  // Content-Type with the correct multipart boundary automatically.
+  const isFormData = options.body instanceof FormData;
+  if (!isFormData) {
+    headers['Content-Type'] = 'application/json';
+  }
 
   if (token) {
     headers['Authorization'] = 'Bearer ' + token;
@@ -636,6 +642,39 @@ export const opdApi = {
     }>('/opd/encounters/' + encounterId + '/prescriptions/voice-parse', {
       method: 'POST',
       body: JSON.stringify({ transcript }),
+    });
+  },
+
+  /** Fast single-hop: upload audio blob -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx. */
+  voiceToRx: async (encounterId: string, audioBlob: Blob) => {
+    const formData = new FormData();
+    formData.append('audio', audioBlob, 'audio.webm');
+    return request<{
+      raw_text: string;
+      verified_text: string;
+      corrections: Array<{ original: string; corrected: string; confidence?: number }>;
+      stt_alerts: Array<{ type: string; message: string; severity?: 'low' | 'medium' | 'high' }>;
+      items: Array<{
+        medicationName: string;
+        strength: string;
+        dosage: string;
+        route: string;
+        frequency: string;
+        duration: string;
+        durationDays: number | null;
+        timing: string;
+        instructions: string;
+        source_snippet?: string;
+        incompleteFields: string[];
+      }>;
+      notes: string;
+      allergy_conflicts: Array<{ medicationName: string; allergen: string; severity: string; warning: string }>;
+      timing_ms: { stt: number; parse: number; total: number };
+      ai_fallback: boolean;
+      source: 'ai' | 'stt_only';
+    }>('/opd/encounters/' + encounterId + '/prescriptions/voice-to-rx', {
+      method: 'POST',
+      body: formData as any,
     });
   },
 
