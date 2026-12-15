@@ -484,6 +484,29 @@ export const encountersApi = {
 // SCHEDULING API
 // ==========================================
 
+export const doctorSelfApi = {
+  getMySchedule: async () => request('/doctors/me/schedule'),
+  saveMySchedule: async (data: { days: any[]; slotDuration: number }) =>
+    request('/doctors/me/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  getMyLeaves: async (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/doctors/me/leaves' + (qs ? `?${qs}` : ''));
+  },
+  submitMyLeave: async (data: {
+    fromDate: string;
+    toDate: string;
+    leaveType: 'FULL_DAY' | 'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON';
+    reason: string;
+  }) =>
+    request('/doctors/me/leaves', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
 export const schedulingApi = {
   getDoctors: async () => request('/scheduling/doctors'),
   getDepartments: async () => request('/scheduling/departments'),
@@ -538,6 +561,27 @@ export const schedulingApi = {
   cancelAppointment: async (id: string, reason: string) => {
     return request('/scheduling/appointments/' + id + '/cancel', {
       method: 'PUT',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  getDoctorLeaves: async () => {
+    return request('/scheduling/doctor-leaves');
+  },
+
+  checkAppointmentAvailability: async (id: string) => {
+    return request('/scheduling/appointments/' + id + '/availability');
+  },
+
+  confirmAppointment: async (id: string) => {
+    return request('/scheduling/appointments/' + id + '/confirm', {
+      method: 'POST',
+    });
+  },
+
+  rejectAppointment: async (id: string, reason: string) => {
+    return request('/scheduling/appointments/' + id + '/reject', {
+      method: 'POST',
       body: JSON.stringify({ reason }),
     });
   },

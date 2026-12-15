@@ -179,6 +179,15 @@ function AppointmentsContent() {
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [doctorLeaves, setDoctorLeaves] = useState<any[]>([]);
+
+  useEffect(() => {
+    schedulingApi
+      .getDoctorLeaves()
+      .then((res: any) => setDoctorLeaves(res?.data || []))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     authApi
@@ -431,6 +440,64 @@ function AppointmentsContent() {
     [checkingInId, loadAppointments]
   );
 
+  const handleCheckAvailability = useCallback(async (apt: AppointmentRecord) => {
+    setFeedback(null);
+    try {
+      const res = await schedulingApi.checkAppointmentAvailability(apt.id);
+      const d = res?.data;
+      const isAvail = d?.availabilityStatus === 'AVAILABLE';
+      setFeedback({
+        type: isAvail ? 'success' : 'error',
+        message: `${d?.doctorName || 'Doctor'} (${d?.date || ''}): ${d?.availabilityStatus} — ${d?.reason}`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Availability check failed: ${err.message}` });
+    }
+  }, []);
+
+  const handleConfirm = useCallback(
+    async (apt: AppointmentRecord) => {
+      if (confirmingId) return;
+      setFeedback(null);
+      try {
+        setConfirmingId(apt.id);
+        const res = await schedulingApi.confirmAppointment(apt.id);
+        const token = res.data?.queue?.queueNumber;
+        setFeedback({
+          type: 'success',
+          message: token
+            ? `Confirmed ${apt.patient?.firstName || 'patient'}! Token: ${token}`
+            : `Confirmed ${apt.patient?.firstName || 'patient'}!`,
+        });
+        await loadAppointments();
+      } catch (err: any) {
+        setFeedback({ type: 'error', message: `Confirmation failed: ${err.message}` });
+      } finally {
+        setConfirmingId(null);
+      }
+    },
+    [confirmingId, loadAppointments]
+  );
+
+  const handleReject = useCallback(
+    async (apt: AppointmentRecord) => {
+      const reason = window.prompt('Enter rejection reason (required):');
+      if (!reason || !reason.trim()) return;
+      setFeedback(null);
+      try {
+        setConfirmingId(apt.id);
+        await schedulingApi.rejectAppointment(apt.id, reason.trim());
+        setFeedback({ type: 'success', message: 'Appointment request rejected.' });
+        await loadAppointments();
+      } catch (err: any) {
+        setFeedback({ type: 'error', message: `Rejection failed: ${err.message}` });
+      } finally {
+        setConfirmingId(null);
+      }
+    },
+    [loadAppointments]
+  );
+
   const openReschedule = useCallback((apt: AppointmentRecord) => {
     const d = apt.appointmentDate
       ? new Date(apt.appointmentDate).toISOString().slice(0, 10)
@@ -632,6 +699,35 @@ function AppointmentsContent() {
               >
                 <Eye className="w-3.5 h-3.5" />
               </Button>
+              {canUpdate && apt.status === 'REQUESTED' && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={confirmingId === apt.id}
+                    disabled={confirmingId !== null}
+                    onClick={() => handleConfirm(apt)}
+                  >
+                    Confirm
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={confirmingId !== null}
+                    onClick={() => handleReject(apt)}
+                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                  >
+                    Reject
+                  </Button>
+                </>
+              )}
               {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
                 <Button
                   variant="primary"
@@ -671,7 +767,7 @@ function AppointmentsContent() {
         },
       },
     ],
-    [canCheckIn, canUpdate, checkingInId, handleCheckIn, openCancel, openReschedule]
+    [canCheckIn, canUpdate, checkingInId, confirmingId, handleCheckIn, handleConfirm, handleReject, openCancel, openReschedule]
   );
 
   return (
@@ -715,7 +811,7 @@ function AppointmentsContent() {
               Live Queue Board
             </Button>
           </Link>
-          {canManageSchedules && doctorsList.length > 0 && (
+          {doctorsList.length > 0 && (
             <Button variant="outline" size="sm" onClick={() => setIsAvailabilityOpen(true)}>
               <CalendarDays className="w-4 h-4 mr-1.5" />
               Doctor Availability
@@ -738,6 +834,23 @@ function AppointmentsContent() {
       </div>
 
       {/* Feedback Banner */}
+      {doctorLeaves.length > 0 && (
+        <div className="rounded-xl border border-warning-border bg-warning-bg/60 px-4 py-3 text-xs text-warning-text">
+          <div className="font-semibold mb-1">Doctor Leave Reports (Upcoming)</div>
+          <div className="flex flex-wrap gap-3">
+            {doctorLeaves.map((lv) => (
+              <span key={lv.id} className="inline-flex items-center gap-1.5 bg-surface/80 px-2.5 py-1 rounded-md border border-border">
+                <span className="font-medium text-text">{lv.doctorName}</span>
+                <span>
+                  ({new Date(lv.startDate).toLocaleDateString()} – {new Date(lv.endDate).toLocaleDateString()})
+                </span>
+                <span className="uppercase font-semibold">[{lv.status}]</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
@@ -792,7 +905,11 @@ function AppointmentsContent() {
           onChange={(e) => setStatusFilter(e.target.value)}
           options={[
             { value: '', label: 'All Statuses' },
+            { value: 'REQUESTED', label: 'Requested (Pending)' },
             { value: 'SCHEDULED', label: 'Scheduled' },
+            { value: 'CONFIRMED', label: 'Confirmed' },
+            { value: 'RESCHEDULE_REQUESTED', label: 'Reschedule Requested' },
+            { value: 'REJECTED', label: 'Rejected' },
             { value: 'ARRIVED', label: 'Arrived (Checked In)' },
             { value: 'IN_CONSULTATION', label: 'In Consultation' },
             { value: 'COMPLETED', label: 'Completed' },
@@ -922,7 +1039,36 @@ function AppointmentsContent() {
                       >
                         Details
                       </Button>
-                      {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
+                      {canUpdate && apt.status === 'REQUESTED' && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={confirmingId === apt.id}
+                    disabled={confirmingId !== null}
+                    onClick={() => handleConfirm(apt)}
+                  >
+                    Confirm
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={confirmingId !== null}
+                    onClick={() => handleReject(apt)}
+                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                  >
+                    Reject
+                  </Button>
+                </>
+              )}
+              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
                         <Button
                           variant="primary"
                           size="sm"
