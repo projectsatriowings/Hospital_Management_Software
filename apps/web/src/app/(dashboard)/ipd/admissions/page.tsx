@@ -235,7 +235,7 @@ export default function AdmissionsPage() {
                           </div>
                         ) : adm.status === 'DISCHARGED' || adm.status === 'CANCELLED' ? (
                           <span className="text-xs text-text-muted">Released</span>
-                        ) : can('ipd.admissions.edit') ? (
+                        ) : (can('ipd.admissions.edit') || can('ipd.beds.allocate')) ? (
                           <button
                             onClick={() => openAllocateModal(adm)}
                             className="text-xs font-semibold text-warning-text bg-warning-bg hover:bg-warning-bg border border-warning-border px-2.5 py-1 rounded-lg"

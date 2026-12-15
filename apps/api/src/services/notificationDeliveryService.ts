@@ -12,11 +12,12 @@ export function resolveConfiguredProvider(channel: string): {
   providerName: string;
   webhookUrl?: string;
 } {
-  if (channel === 'WEBHOOK' && process.env.DPDP_INCIDENT_WEBHOOK_URL) {
+  const dpdpWebhook = process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL;
+  if (channel === 'WEBHOOK' && dpdpWebhook) {
     return {
       configured: true,
       providerName: 'HTTP_WEBHOOK',
-      webhookUrl: process.env.DPDP_INCIDENT_WEBHOOK_URL,
+      webhookUrl: dpdpWebhook,
     };
   }
   if (channel === 'EMAIL' && process.env.EMAIL_WEBHOOK_URL) {

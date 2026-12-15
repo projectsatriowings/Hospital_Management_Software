@@ -191,19 +191,27 @@ export default function OnboardingWizardPage() {
         setPresets(prs);
         // Only apply default Standard preset when no draft restored a preset/module selection
         let hasRestoredModules = false;
+        let restoredPresetId = 'hospital-standard';
         try {
           const rawDraft = sessionStorage.getItem(ONBOARDING_DRAFT_KEY);
           if (rawDraft) {
             const parsed = JSON.parse(rawDraft);
+            if (typeof parsed?.selectedPresetId === 'string') {
+              restoredPresetId = parsed.selectedPresetId;
+            }
             hasRestoredModules =
-              (Array.isArray(parsed?.selectedModules) && parsed.selectedModules.length > 0) ||
-              typeof parsed?.selectedPresetId === 'string';
+              parsed?.selectedPresetId === 'custom' &&
+              Array.isArray(parsed?.selectedModules) &&
+              parsed.selectedModules.length > 0;
           }
         } catch {}
         if (!hasRestoredModules) {
-          const std = prs.find((p) => p.id === 'hospital-standard');
-          if (std) {
-            setSelectedModules(['foundation', ...std.modules]);
+          const matchedPreset =
+            prs.find((p) => p.id === restoredPresetId) ||
+            prs.find((p) => p.id === 'hospital-standard');
+          if (matchedPreset) {
+            setSelectedPresetId(matchedPreset.id);
+            setSelectedModules(Array.from(new Set(['foundation', ...matchedPreset.modules])));
           }
         }
       })
@@ -1123,7 +1131,7 @@ export default function OnboardingWizardPage() {
                 </p>
               </div>
               <Badge variant="info" size="sm">
-                {resolvedModules.all.filter((id) => id !== 'foundation').length} modules selected
+                {resolvedModules.all.length} modules total ({resolvedModules.all.filter((id) => id !== 'foundation').length} selected + Core Foundation)
               </Badge>
             </div>
 

@@ -117,14 +117,14 @@ export default function IpdChartPage() {
       setLoading(true);
       const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
         ipdApi.getAdmission(id),
-        ipdApi.getNursingAssessments(id),
-        ipdApi.getIntakeOutput(id),
-        ipdApi.getRounds(id),
+        ipdApi.getNursingAssessments(id).catch(() => ({ data: [] })),
+        ipdApi.getIntakeOutput(id).catch(() => ({ data: [] })),
+        ipdApi.getRounds(id).catch(() => ({ data: [] })),
         ipdApi.getCarePlans(id).catch(() => ({ data: [] })),
-        ipdApi.getMedicationOrders(id),
-        ipdApi.getMar(id),
-        ipdApi.getDischargeSummary(id),
-        ipdApi.getBillingClearance(id),
+        ipdApi.getMedicationOrders(id).catch(() => ({ data: [] })),
+        ipdApi.getMar(id).catch(() => ({ data: [] })),
+        ipdApi.getDischargeSummary(id).catch(() => ({ data: null })),
+        ipdApi.getBillingClearance(id).catch(() => ({ data: null })),
       ]);
 
       setAdmission(admRes.data);

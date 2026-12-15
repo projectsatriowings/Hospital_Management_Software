@@ -9,7 +9,7 @@ export function restrictDigits(value: string, maxLength?: number): string {
 }
 
 export function restrictPersonName(value: string, maxLength = 80): string {
-  return value.replace(/[^A-Za-z .'-]/g, '').slice(0, maxLength);
+  return value.replace(/[^A-Za-z0-9 .'-]/g, '').slice(0, maxLength);
 }
 
 export function restrictDecimal(value: string): string {

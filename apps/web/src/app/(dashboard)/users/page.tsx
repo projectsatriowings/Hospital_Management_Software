@@ -160,24 +160,17 @@ export default function UsersPage() {
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
   }, [allowedPermissions]);
 
-  const handleToggleRole = async (role: RoleDef, currentlyAssigned: boolean) => {
-    if (!editingUser) return;
+  const handleSelectRole = async (role: RoleDef, currentlyAssigned: boolean) => {
+    if (!editingUser || currentlyAssigned) return;
     setRoleError(null);
     setTogglingRoleId(role.id);
     try {
-      if (currentlyAssigned) {
-        await rolesApi.unassignRole(role.id, editingUser.id);
-      } else {
-        await rolesApi.assignRole(role.id, editingUser.id);
-      }
+      await userApi.updateUser(editingUser.id, { roleIds: [role.id] });
 
-      const nextRoles = currentlyAssigned
-        ? (editingUser.roles || []).filter((r: string) => r !== role.name)
-        : [...(editingUser.roles || []), role.name];
-
-      setEditingUser({ ...editingUser, roles: nextRoles });
+      const nextRoles = [role.name];
+      setEditingUser({ ...editingUser, roles: nextRoles, roleIds: [role.id] });
       setUsers((prev) =>
-        prev.map((u) => (u.id === editingUser.id ? { ...u, roles: nextRoles } : u))
+        prev.map((u) => (u.id === editingUser.id ? { ...u, roles: nextRoles, roleIds: [role.id] } : u))
       );
     } catch (err: any) {
       setRoleError(err?.message || 'Failed to update role assignment');
@@ -305,15 +298,22 @@ export default function UsersPage() {
     setRoleModalOpen(true);
   };
 
-  const handleApplyTemplate = async (templateKey: string) => {
+  const handleApplyTemplate = (templateKey: string) => {
     if (!templateKey) return;
-    try {
-      setError(null);
-      await rolesApi.createFromTemplate(templateKey);
-      await loadData();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create role from template');
-    }
+    const tpl = templates.find((t) => t.key === templateKey);
+    if (!tpl) return;
+    const tplCodes = new Set(tpl.permissions);
+    const matchedPermIds = permissions
+      .filter((p) => tplCodes.has(`${p.category}.${p.action}`) || tplCodes.has(p.code))
+      .map((p) => p.id);
+    setEditingRole(null);
+    setRoleForm({
+      name: tpl.name,
+      description: tpl.description,
+      permissionIds: matchedPermIds,
+    });
+    setRoleModalError(null);
+    setRoleModalOpen(true);
   };
 
   const handleSaveRole = async (e: React.FormEvent) => {
@@ -691,6 +691,7 @@ export default function UsersPage() {
             )}
 
             <div className="space-y-2 max-h-72 overflow-y-auto">
+              <p className="text-[11px] text-text-muted">Select one role for this user.</p>
               {roles.map((role) => {
                 const assigned = (editingUser.roles || []).includes(role.name);
                 const busy = togglingRoleId === role.id;
@@ -700,11 +701,12 @@ export default function UsersPage() {
                     className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-surface-subtle/50"
                   >
                     <input
-                      type="checkbox"
+                      type="radio"
+                      name="edit-user-role"
                       checked={assigned}
-                      disabled={busy}
-                      onChange={() => handleToggleRole(role, assigned)}
-                      className="mt-0.5 h-4 w-4 rounded border-border"
+                      disabled={busy || Boolean(togglingRoleId)}
+                      onChange={() => handleSelectRole(role, assigned)}
+                      className="mt-0.5 h-4 w-4 border-border"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold text-text flex items-center justify-between">
@@ -937,19 +939,17 @@ export default function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Roles</label>
-              <div className="max-h-32 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
+              <label className="block text-xs font-medium text-text mb-1">
+                Role <span className="text-[11px] font-normal text-text-muted">(single role per user)</span>
+              </label>
+              <div className="max-h-36 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
                 {roles.map((r) => (
                   <label key={r.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={newUser.roleIds.includes(r.id)}
-                      onChange={(e) => {
-                        const next = e.target.checked
-                          ? [...newUser.roleIds, r.id]
-                          : newUser.roleIds.filter((id) => id !== r.id);
-                        setNewUser({ ...newUser, roleIds: next });
-                      }}
+                      type="radio"
+                      name="create-user-role"
+                      checked={newUser.roleIds[0] === r.id}
+                      onChange={() => setNewUser({ ...newUser, roleIds: [r.id] })}
                     />
                     <span>{r.name}</span>
                   </label>

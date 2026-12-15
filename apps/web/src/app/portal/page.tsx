@@ -120,7 +120,7 @@ function PortalRadiologyImage({
 }
 
 export default function PatientPortalPage() {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'activate'>('login');
   const [portalToken, setPortalToken] = useState<string | null>(null);
   const [dashboard, setDashboard] = useState<any | null>(null);
   const [bookingOptions, setBookingOptions] = useState<{
@@ -141,6 +141,8 @@ export default function PatientPortalPage() {
   const [branchId, setBranchId] = useState('');
 
   const [identifier, setIdentifier] = useState('');
+  const [mrnInput, setMrnInput] = useState('');
+  const [dobInput, setDobInput] = useState('');
   const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
@@ -273,6 +275,11 @@ export default function PatientPortalPage() {
     setError(null);
     setNotice(null);
     try {
+      if (!tenantCode.trim()) {
+        setError('Please enter your Hospital Code (e.g. QAHMS-01).');
+        setLoading(false);
+        return;
+      }
       if (mode === 'register' && branches.length > 1 && !branchId) {
         setError('Please select a branch');
         setLoading(false);
@@ -286,6 +293,14 @@ export default function PatientPortalPage() {
             branchId: branchId || undefined,
             mobile: mobile.trim(),
             email: email.trim(),
+            password,
+          })
+          : mode === 'activate'
+          ? await patientPortalApi.activate({
+            tenantCode: tenantCode.trim(),
+            mrn: mrnInput.trim(),
+            mobile: mobile.trim(),
+            dateOfBirth: dobInput,
             password,
           })
           : await patientPortalApi.login({
@@ -468,6 +483,16 @@ export default function PatientPortalPage() {
             >
               Create Account
             </Button>
+            <Button
+              size="sm"
+              variant={mode === 'activate' ? 'primary' : 'outline'}
+              onClick={() => {
+                setMode('activate');
+                setError(null);
+              }}
+            >
+              Activate MRN
+            </Button>
           </div>
 
           {error && (
@@ -477,7 +502,92 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {mode === 'register' ? (
+            {!hospitalLocked && (
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
+                <div className="flex gap-2">
+                  <Input
+                    value={tenantCode}
+                    onChange={(e) => {
+                      setTenantCode(e.target.value.toUpperCase());
+                      if (hospitalName) setHospitalName(null);
+                    }}
+                    placeholder="e.g. QAHMS-01"
+                    required
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void lookupHospital(tenantCode.trim())}
+                    disabled={!tenantCode.trim()}
+                  >
+                    Verify
+                  </Button>
+                </div>
+                {hospitalName && (
+                  <p className="text-[11px] text-success-text mt-1 font-medium">
+                    Hospital verified: {hospitalName}
+                  </p>
+                )}
+              </div>
+            )}
+            {mode === 'activate' ? (
+              <>
+                <p className="text-[11px] text-text-muted">
+                  Already registered at the hospital reception? Enter your MRN, registered mobile, and date of birth to set your portal password.
+                </p>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Medical Record Number (MRN) *</label>
+                  <Input
+                    value={mrnInput}
+                    onChange={(e) => setMrnInput(e.target.value)}
+                    placeholder="e.g. MRN-20261214-437443"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Registered Mobile Number *</label>
+                  <Input
+                    type="tel"
+                    value={mobile}
+                    onChange={(e) => setMobile(e.target.value)}
+                    placeholder="10-digit mobile registered at reception"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD-MM-YYYY) *</label>
+                  <Input
+                    type="date"
+                    value={dobInput}
+                    onChange={(e) => setDobInput(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Set Portal Password *</label>
+                  <div className="relative">
+                    <Input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Minimum 8 characters"
+                      minLength={8}
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : mode === 'register' ? (
               <>
                 <div>
                   <label className="block text-xs font-semibold text-text mb-1">Patient Name *</label>
@@ -576,7 +686,13 @@ export default function PatientPortalPage() {
             )}
 
             <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? 'Please wait...' : mode === 'register' ? 'Create Account' : 'Sign In'}
+              {loading
+                ? 'Please wait...'
+                : mode === 'register'
+                ? 'Create Account'
+                : mode === 'activate'
+                ? 'Verify & Activate Portal'
+                : 'Sign In'}
             </Button>
           </form>
         </div>
@@ -771,8 +887,8 @@ export default function PatientPortalPage() {
                         <div key={a.id} className="p-3 rounded-lg border border-border bg-surface-subtle text-xs flex items-center justify-between gap-2">
                           <div>
                             <div className="font-semibold text-text">
-                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
-                              {a.startTime ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
+                              {a.startTime ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : ''}
                             </div>
                             <div className="text-text-muted">
                               {a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor'} · {a.department?.name || 'General'}
@@ -844,7 +960,7 @@ export default function PatientPortalPage() {
                   <div>
                     <span className="text-text-muted">Date of Birth</span>
                     <div className="font-semibold text-text mt-0.5">
-                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : 'N/A'}
+                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A'}
                     </div>
                   </div>
                   <div>
@@ -1048,9 +1164,9 @@ export default function PatientPortalPage() {
                           <div className="font-semibold text-text flex items-center gap-2">
                             <Clock className="w-3.5 h-3.5 text-brand" />
                             <span>
-                              {new Date(a.appointmentDate).toLocaleDateString()} ·{' '}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
                               {a.startTime
-                                ? new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                                ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
                                 : ''}
                             </span>
                             {a.doctor?.user && (
@@ -1115,7 +1231,7 @@ export default function PatientPortalPage() {
                         <div key={enc.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="font-semibold text-text">
-                              {new Date(enc.startTime).toLocaleDateString()} · {enc.type}
+                              {new Date(enc.startTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · {enc.type}
                               {enc.doctor?.user
                                 ? ` — Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
                                 : ''}
@@ -1147,7 +1263,7 @@ export default function PatientPortalPage() {
                           {vitals && (
                             <div className="text-text-muted font-mono bg-surface-subtle rounded-md px-2.5 py-1.5">
                               Vitals: BP {vitals.bpSystolic || '-'}/{vitals.bpDiastolic || '-'} · Pulse{' '}
-                              {vitals.pulse || '-'} · Temp {vitals.temperature ? `${vitals.temperature} °C` : '-'} · SpO2 {vitals.spo2 || '-'}%
+                              {vitals.pulse || '-'} · Temp {vitals.temperature ? `${Number(vitals.temperature).toFixed(1)} °C` : '-'} · SpO2 {vitals.spo2 || '-'}%
                             </div>
                           )}
                         </div>
@@ -1170,7 +1286,7 @@ export default function PatientPortalPage() {
                       <div key={rx.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-text">
-                            {new Date(rx.createdAt).toLocaleDateString()}
+                            {new Date(rx.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                             {rx.doctor?.user
                               ? ` — Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`
                               : ''}
@@ -1301,7 +1417,7 @@ export default function PatientPortalPage() {
                         <div>
                           <div className="font-mono font-semibold text-text">{b.billNumber}</div>
                           <div className="text-text-muted">
-                            {new Date(b.billDate).toLocaleDateString()} · Total: ₹
+                            {new Date(b.billDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · Total: ₹
                             {Number(b.grossTotal || 0).toFixed(2)} · Paid: ₹
                             {Number(b.paidAmount || 0).toFixed(2)}
                           </div>
@@ -1339,7 +1455,7 @@ export default function PatientPortalPage() {
                             {c.purpose || c.consentType || 'Data Consent'}
                           </div>
                           <div className="text-text-muted">
-                            Granted: {new Date(c.grantedAt).toLocaleDateString()}
+                            Granted: {new Date(c.grantedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">

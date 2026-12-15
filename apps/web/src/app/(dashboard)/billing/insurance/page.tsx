@@ -27,6 +27,8 @@ export default function InsuranceDashboard() {
   const [claimAmount, setClaimAmount] = useState('');
   const [claimRemarks, setClaimRemarks] = useState('');
   const [isSubmittingClaim, setIsSubmittingClaim] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Settle Claim Modal
   const [isSettleOpen, setIsSettleOpen] = useState(false);
@@ -65,17 +67,29 @@ export default function InsuranceDashboard() {
     if (!selectedBillId || !selectedProviderId) return;
 
     setIsSubmittingClaim(true);
+    setClaimError(null);
+    setFeedback(null);
     try {
-      await insuranceApi.createClaim({
+      const res = await insuranceApi.createClaim({
         billId: selectedBillId,
         providerId: selectedProviderId,
         claimedAmount: parseFloat(claimAmount),
         remarks: claimRemarks || undefined,
       });
+      if (res?.data) {
+        setClaims((prev) => [res.data, ...prev]);
+      }
       setIsSubmitOpen(false);
-      loadData();
+      setSelectedBillId('');
+      setSelectedProviderId('');
+      setClaimAmount('');
+      setClaimRemarks('');
+      setFeedback({ type: 'success', message: 'Insurance claim submitted successfully.' });
+      void loadData();
     } catch (err: any) {
-      alert(err.message || 'Failed to submit insurance claim');
+      const msg = err?.message || 'Failed to submit insurance claim';
+      setClaimError(msg);
+      setFeedback({ type: 'error', message: msg });
     } finally {
       setIsSubmittingClaim(false);
     }
@@ -133,6 +147,18 @@ export default function InsuranceDashboard() {
           </Button>
         </div>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-lg border text-sm ${
+            feedback.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          {feedback.message}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
@@ -260,6 +286,11 @@ export default function InsuranceDashboard() {
       {/* Submit Claim Modal */}
       <Dialog isOpen={isSubmitOpen} onClose={() => setIsSubmitOpen(false)} title="Submit Insurance Claim">
         <form onSubmit={handleSubmitClaim} className="space-y-4">
+          {claimError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+              {claimError}
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-text mb-1">Select Bill Invoice *</label>
             <Select

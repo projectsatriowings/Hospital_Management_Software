@@ -210,20 +210,51 @@ const UpdateQueueStatusSchema = z.object({
 // Default OPD hours used to offer slots for doctors with no schedule yet, so a newly
 // onboarded hospital can book from day one. Configurable per hospital in settings.
 async function getDefaultOpdHours(req: any) {
-  const defaults = { startTime: '09:00', endTime: '17:00', slotDuration: 15, maxOverbooking: 0 };
+  const defaults = {
+    startTime: '09:00',
+    endTime: '17:00',
+    slotDuration: 15,
+    maxOverbooking: 0,
+    breakStart: '',
+    breakEnd: '',
+    leaveDates: [] as string[],
+  };
   try {
     if (!req.hospitalId) return defaults;
     const rows = await req.prismaTenant.hospitalSetting.findMany({
-      where: { hospitalId: req.hospitalId, key: { in: ['opd.startTime', 'opd.endTime', 'opd.slotMinutes'] } },
+      where: {
+        hospitalId: req.hospitalId,
+        key: {
+          in: [
+            'opd.startTime',
+            'opd.endTime',
+            'opd.slotMinutes',
+            'opd.maxOverbooking',
+            'opd.breakStart',
+            'opd.breakEnd',
+            'opd.leaveDates',
+          ],
+        },
+      },
     });
     const get = (k: string) => rows.find((r: any) => r.key === k)?.value;
     const hm = /^([01]\d|2[0-3]):[0-5]\d$/;
     const slot = Number(get('opd.slotMinutes'));
+    const overbook = Number(get('opd.maxOverbooking'));
+    const leaveRaw = get('opd.leaveDates') || '';
+    const leaveDates = leaveRaw
+      .split(',')
+      .map((s: string) => s.trim())
+      .filter((s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s));
     return {
       ...defaults,
       startTime: hm.test(get('opd.startTime') || '') ? get('opd.startTime') : defaults.startTime,
       endTime: hm.test(get('opd.endTime') || '') ? get('opd.endTime') : defaults.endTime,
       slotDuration: Number.isInteger(slot) && slot >= 5 && slot <= 120 ? slot : defaults.slotDuration,
+      maxOverbooking: Number.isInteger(overbook) && overbook >= 0 && overbook <= 10 ? overbook : defaults.maxOverbooking,
+      breakStart: hm.test(get('opd.breakStart') || '') ? get('opd.breakStart') : '',
+      breakEnd: hm.test(get('opd.breakEnd') || '') ? get('opd.breakEnd') : '',
+      leaveDates,
     };
   } catch {
     return defaults;
@@ -349,6 +380,16 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
       orderBy: { startTime: 'asc' },
     });
 
+    const defaultOpd = await getDefaultOpdHours(req);
+    if (defaultOpd.leaveDates.includes(date)) {
+      return res.json({
+        success: true,
+        data: [],
+        message: 'OPD is closed on this scheduled leave / holiday date',
+        timeZone,
+      });
+    }
+
     // A doctor with sessions on other days is off today; one with no schedule at all
     // gets the hospital's default OPD hours.
     let usingDefaultHours = false;
@@ -364,7 +405,7 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
           timeZone,
         });
       }
-      sessions = [{ ...(await getDefaultOpdHours(req)), dayOfWeek }];
+      sessions = [{ ...defaultOpd, dayOfWeek }];
       usingDefaultHours = true;
     }
 
@@ -389,6 +430,15 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
       isPast?: boolean;
     }> = [];
 
+    const breakStartMs =
+      defaultOpd.breakStart && defaultOpd.breakEnd && defaultOpd.breakEnd > defaultOpd.breakStart
+        ? zonedWallTimeToUtc(date, defaultOpd.breakStart, timeZone).getTime()
+        : null;
+    const breakEndMs =
+      defaultOpd.breakStart && defaultOpd.breakEnd && defaultOpd.breakEnd > defaultOpd.breakStart
+        ? zonedWallTimeToUtc(date, defaultOpd.breakEnd, timeZone).getTime()
+        : null;
+
     for (const session of sessions) {
       const slotDurationMs = session.slotDuration * 60 * 1000;
       const sessionEnd = zonedWallTimeToUtc(date, session.endTime, timeZone).getTime();
@@ -396,6 +446,10 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
 
       while (current + slotDurationMs <= sessionEnd) {
         const slotEndMs = current + slotDurationMs;
+        if (breakStartMs !== null && breakEndMs !== null && Math.max(current, breakStartMs) < Math.min(slotEndMs, breakEndMs)) {
+          current = slotEndMs;
+          continue;
+        }
         const bookedCount = existingAppointments.filter((a: any) => {
           const aStart = new Date(a.startTime).getTime();
           const aEnd = new Date(a.endTime).getTime();
@@ -406,7 +460,7 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
         if (bookedCount >= 1 + session.maxOverbooking) status = 'BOOKED';
         else if (bookedCount > 0) status = 'OVERBOOKING_AVAILABLE';
 
-        const isPast = slotEndMs <= nowMs;
+        const isPast = current <= nowMs;
         slots.push({
           startTime: new Date(current).toISOString(),
           endTime: new Date(slotEndMs).toISOString(),

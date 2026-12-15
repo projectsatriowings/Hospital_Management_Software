@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   Activity,
   ShieldCheck,
@@ -560,7 +561,13 @@ export default function LoginPage() {
               </div>
             </div>
           )}
-          <div className="mt-6 pt-5 border-t border-border text-center">
+          <div className="mt-6 pt-5 border-t border-border text-center space-y-3">
+            <div className="text-xs text-text-muted">
+              Are you a patient?{' '}
+              <Link href="/portal" className="font-semibold text-brand hover:underline">
+                Open Patient Portal &rarr;
+              </Link>
+            </div>
             <div className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-text-muted">
               <ShieldCheck className="w-3.5 h-3.5 text-stable" aria-hidden="true" />
               <span>Protected Health Information (PHI) Secure System</span>

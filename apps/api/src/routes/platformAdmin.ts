@@ -243,7 +243,7 @@ router.get('/overview', async (req, res, next) => {
           isActive: true,
           createdAt: true,
           hospitals: { take: 1, select: { name: true, city: true } },
-          _count: { select: { entitlements: true } },
+          _count: { select: { entitlements: { where: { enabled: true } } } },
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -1317,6 +1317,63 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
   }
 });
 
+router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.params;
+    const { password } = z
+      .object({
+        password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+      })
+      .parse(req.body);
+
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, code: true },
+    });
+    if (!tenant || tenant.code === PLATFORM_TENANT_CODE) {
+      throw AppError.notFound('Customer tenant not found');
+    }
+
+    const existing = await prisma.user.findFirst({
+      where: { id: userId, tenantId },
+      select: { id: true, email: true, firstName: true, lastName: true },
+    });
+    if (!existing) {
+      throw AppError.notFound('User not found in this hospital organization');
+    }
+
+    const passwordHash = await authService.hashPassword(password);
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: existing.id },
+        data: { passwordHash },
+      });
+      await tx.session.deleteMany({ where: { userId: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user?.userId || null,
+          action: 'PLATFORM_RESET_USER_PASSWORD',
+          entity: 'User',
+          entityId: existing.id,
+          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
+          ipAddress: req.ip || null,
+          userAgent: (req.headers['user-agent'] as string) || null,
+        },
+      });
+    });
+
+    await authService.revokeUserTokensPersistent(existing.id);
+
+    res.json({
+      success: true,
+      message: `Password reset for ${existing.email}. Active sessions were signed out.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ==========================================
 // 6. CUSTOMER MODULES & LICENSE MANAGEMENT
 // ==========================================
@@ -1875,7 +1932,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
         pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
         deliveryChannels: {
-          webhookConfigured: Boolean(process.env.DPDP_INCIDENT_WEBHOOK_URL?.trim()),
+          webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
           emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
           smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
         },

@@ -297,8 +297,11 @@ export default function InvoicesList() {
     try {
       setActionMsg(null);
       await billingApi.finalizeBill(billId);
+      setBills((prev) =>
+        prev.map((b) => (b.id === billId ? { ...b, status: 'INVOICED' } : b))
+      );
       setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
-      loadBills();
+      void loadBills();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message || 'Finalization failed' });
     }

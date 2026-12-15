@@ -604,6 +604,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
           tenantId,
           type: 'EMERGENCY',
           status: { in: ['OPEN', 'IN_PROGRESS'] },
+          admission: { is: null },
           ...(branchId ? { branchId } : {}),
         },
       })
@@ -641,6 +642,147 @@ router.get('/sidebar-badges', async (req, res, next) => {
       success: true,
       data: payload,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ==========================================
+// 7. HOSPITAL AUDIT LOGS & INTEGRATIONS STATUS
+// ==========================================
+
+router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { action, entity, search, limit } = req.query as Record<string, string>;
+    const take = Math.min(200, Math.max(10, parseInt(limit || '100', 10) || 100));
+
+    const where: any = { tenantId };
+    if (action) where.action = { contains: action, mode: 'insensitive' };
+    if (entity) where.entity = { contains: entity, mode: 'insensitive' };
+    if (search) {
+      where.OR = [
+        { action: { contains: search, mode: 'insensitive' } },
+        { entity: { contains: search, mode: 'insensitive' } },
+        { entityId: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+
+    const logs = await req.prismaTenant.auditLog.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take,
+    });
+
+    const userIds = Array.from(new Set(logs.map((l: any) => l.userId).filter(Boolean))) as string[];
+    const users = userIds.length
+      ? await req.prismaTenant.user.findMany({
+          where: { tenantId, id: { in: userIds } },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        })
+      : [];
+    const userMap = new Map(users.map((u: any) => [u.id, `${u.firstName} ${u.lastName}`.trim() || u.email]));
+
+    res.json({
+      success: true,
+      data: logs.map((l: any) => ({
+        id: l.id,
+        action: l.action,
+        entity: l.entity,
+        entityId: l.entityId,
+        actorName: l.userId ? userMap.get(l.userId) || 'Staff User' : 'System',
+        ipAddress: l.ipAddress || null,
+        createdAt: l.createdAt,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/integrations', requireAnyPermission(['settings.update', 'audit.read']), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
+
+    const [hospSettings, sysSettings] = await Promise.all([
+      hospitalId
+        ? req.prismaTenant.hospitalSetting.findMany({ where: { hospitalId } })
+        : Promise.resolve([]),
+      req.prismaTenant.systemSetting.findMany({ where: { tenantId } }),
+    ]);
+
+    const settingMap = new Map<string, string>();
+    for (const s of sysSettings) settingMap.set(s.key, s.value);
+    for (const s of hospSettings) settingMap.set(s.key, s.value);
+
+    const pacsUrl = settingMap.get('PACS_VIEWER_URL') || process.env.PACS_VIEWER_URL || '';
+    const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+    const smsConfigured = Boolean(process.env.TWILIO_ACCOUNT_SID || process.env.SMS_API_KEY);
+    const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+    const abdmConfigured = Boolean(process.env.ABDM_CLIENT_ID && process.env.ABDM_CLIENT_SECRET);
+    const s3Configured = Boolean(process.env.S3_BUCKET && (process.env.AWS_ACCESS_KEY_ID || process.env.S3_ENDPOINT));
+
+    const integrations = [
+      {
+        id: 'pacs',
+        name: 'PACS / DICOM Viewer',
+        category: 'Diagnostics',
+        status: pacsUrl ? 'CONFIGURED' : 'NOT_CONFIGURED',
+        endpoint: pacsUrl ? 'Configured' : null,
+        notes: pacsUrl ? 'PACS viewer URL is set for radiology studies.' : 'Set PACS_VIEWER_URL in Hospital Settings to launch external DICOM viewers.',
+      },
+      {
+        id: 'razorpay',
+        name: 'Payment Gateway (Razorpay)',
+        category: 'Billing & Payments',
+        status: razorpayConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
+        endpoint: razorpayConfigured ? 'API Key + Webhook Secret Configured' : null,
+        notes: razorpayConfigured ? 'Online payment links and webhook verification active.' : 'Configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in server environment.',
+      },
+      {
+        id: 'smtp',
+        name: 'Email (SMTP)',
+        category: 'Notifications',
+        status: smtpConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
+        endpoint: smtpConfigured ? process.env.SMTP_HOST || 'SMTP Configured' : null,
+        notes: smtpConfigured ? 'Outbound transactional email delivery enabled.' : 'Configure SMTP_HOST, SMTP_USER, and SMTP_PASS for password reset & report emails.',
+      },
+      {
+        id: 'sms',
+        name: 'SMS & WhatsApp Gateway',
+        category: 'Notifications',
+        status: smsConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
+        endpoint: null,
+        notes: smsConfigured ? 'Appointment reminders and OTP delivery active.' : 'Configure SMS/WhatsApp provider credentials in server environment.',
+      },
+      {
+        id: 'abdm',
+        name: 'ABDM / ABHA Health ID',
+        category: 'National Health Stack',
+        status: abdmConfigured ? 'CONFIGURED' : 'DEFERRED',
+        endpoint: null,
+        notes: abdmConfigured ? 'ABHA verification and health record exchange enabled.' : 'ABDM sandbox/production client credentials pending.',
+      },
+      {
+        id: 'fhir',
+        name: 'FHIR R4 DiagnosticReport API',
+        category: 'Interoperability',
+        status: 'ACTIVE',
+        endpoint: '/api/v1/fhir/DiagnosticReport',
+        notes: 'Verified lab & radiology reports exposed via authenticated FHIR R4 endpoint.',
+      },
+      {
+        id: 's3',
+        name: 'Object Storage (S3)',
+        category: 'Storage',
+        status: s3Configured ? 'CONFIGURED' : 'LOCAL_FALLBACK',
+        endpoint: s3Configured ? process.env.S3_BUCKET || 'S3 Bucket' : 'Local Disk Storage',
+        notes: s3Configured ? 'Encrypted S3 object storage active.' : 'Using local disk storage; configure S3_BUCKET for cloud object storage.',
+      },
+    ];
+
+    res.json({ success: true, data: integrations });
   } catch (err) {
     next(err);
   }

@@ -10,7 +10,7 @@ export default function BedBoardPage() {
   const { can } = usePermissions();
   const canCreateWard = can('ipd.wards.create');
   const canCreateBed = can('ipd.beds.create');
-  const canEditAdmission = can('ipd.admissions.edit');
+  const canEditAdmission = can('ipd.admissions.edit') || can('ipd.beds.allocate');
   const [loading, setLoading] = useState(true);
   const [bedBoard, setBedBoard] = useState<any>(null);
   const [selectedWardId, setSelectedWardId] = useState<string>('ALL');

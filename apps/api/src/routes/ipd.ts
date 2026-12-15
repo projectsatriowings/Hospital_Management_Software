@@ -730,7 +730,7 @@ router.get('/admissions/:id', requirePermission('ipd.admissions.read'), async (r
 });
 
 // POST /api/v1/ipd/admissions/:id/allocate-bed
-router.post('/admissions/:id/allocate-bed', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
+router.post('/admissions/:id/allocate-bed', requireAnyPermission(['ipd.admissions.edit', 'ipd.beds.allocate']), async (req, res, next) => {
   try {
     const userId = req.user!.userId;
     const body = AllocateBedSchema.parse(req.body);
@@ -1251,7 +1251,7 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
 // =========================================================================
 
 // POST /api/v1/ipd/admissions/:id/transfer
-router.post('/admissions/:id/transfer', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
+router.post('/admissions/:id/transfer', requireAnyPermission(['ipd.admissions.edit', 'ipd.beds.allocate']), async (req, res, next) => {
   try {
     const userId = req.user!.userId;
     const body = TransferBedSchema.parse(req.body);
@@ -1371,6 +1371,10 @@ router.post('/admissions/:id/discharge-summary', requirePermission('ipd.admissio
     const summary = await req.prismaTenant.dischargeSummary.upsert({
       where: { admissionId: admission.id },
       update: {
+        tenantId: admission.tenantId,
+        hospitalId: admission.hospitalId,
+        patientId: admission.patientId,
+        doctorId: admission.attendingDocId,
         finalDiagnosis: body.finalDiagnosis,
         hospitalCourse: body.hospitalCourse,
         dischargeCondition: body.dischargeCondition,
@@ -1379,6 +1383,10 @@ router.post('/admissions/:id/discharge-summary', requirePermission('ipd.admissio
         completedById: userId,
       },
       create: {
+        tenantId: admission.tenantId,
+        hospitalId: admission.hospitalId,
+        patientId: admission.patientId,
+        doctorId: admission.attendingDocId,
         admissionId: admission.id,
         finalDiagnosis: body.finalDiagnosis,
         hospitalCourse: body.hospitalCourse,

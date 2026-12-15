@@ -143,16 +143,29 @@ export default function PlatformPrivacyPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ov, inc, sp, dpa] = await Promise.all([
+      const [ovRes, incRes, spRes, dpaRes] = await Promise.allSettled([
         platformAdminApi.getPrivacyOverview(),
         platformAdminApi.getIncidents(),
         platformAdminApi.getSubprocessors(),
         platformAdminApi.getDpas(),
       ]);
-      setOverview(ov?.data || null);
-      setIncidents(Array.isArray(inc?.data) ? inc.data : []);
-      setSubprocessors(Array.isArray(sp?.data) ? sp.data : []);
-      setDpas(Array.isArray(dpa?.data) ? dpa.data : []);
+
+      const errors: string[] = [];
+      if (ovRes.status === 'fulfilled') setOverview(ovRes.value?.data || null);
+      else errors.push(ovRes.reason?.message || 'Overview failed');
+
+      if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
+      else errors.push(incRes.reason?.message || 'Incidents failed');
+
+      if (spRes.status === 'fulfilled') setSubprocessors(Array.isArray(spRes.value?.data) ? spRes.value.data : []);
+      else errors.push(spRes.reason?.message || 'Subprocessors failed');
+
+      if (dpaRes.status === 'fulfilled') setDpas(Array.isArray(dpaRes.value?.data) ? dpaRes.value.data : []);
+      else errors.push(dpaRes.reason?.message || 'DPAs failed');
+
+      if (errors.length > 0) {
+        setError(errors.join(' | '));
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load platform DPDP governance data');
     } finally {

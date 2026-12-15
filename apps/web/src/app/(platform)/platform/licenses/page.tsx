@@ -210,7 +210,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Total Customers</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.total}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.total}</div>
         </button>
         <button
           type="button"
@@ -220,7 +220,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Active / Valid</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.valid}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.valid}</div>
         </button>
         <button
           type="button"
@@ -232,7 +232,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Expiring / Grace</div>
-          <div className="text-xl font-bold text-text mt-1">{attentionCount}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : attentionCount}</div>
         </button>
         <button
           type="button"
@@ -244,7 +244,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Expired / Revoked</div>
-          <div className="text-xl font-bold text-text mt-1">{blockedCount}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : blockedCount}</div>
         </button>
         <button
           type="button"
@@ -254,7 +254,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Missing License</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.missing}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.missing}</div>
         </button>
       </div>
 

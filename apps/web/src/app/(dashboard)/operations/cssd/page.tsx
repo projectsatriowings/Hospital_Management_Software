@@ -53,9 +53,13 @@ export default function CSSDDashboard() {
         machineId,
         method,
       });
+      if (res.data) {
+        setCycles((prev) => [res.data, ...prev]);
+      }
       setNotice({ type: 'success', text: `Cycle ${res.data?.cycleNumber} started on ${machineId}` });
       setShowNewModal(false);
-      await loadData();
+      setSubmitting(false);
+      void loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to start cycle' });
     } finally {
@@ -69,14 +73,19 @@ export default function CSSDDashboard() {
 
     try {
       setCompleting(true);
+      const resultValue = chemIndicator && bioIndicator ? 'PASSED' : 'FAILED';
       const res = await cssdApi.completeCycle(completeCycleId, {
-        result: chemIndicator && bioIndicator ? 'PASSED' : 'FAILED',
+        result: resultValue,
         chemicalIndicatorPassed: chemIndicator,
         biologicalIndicatorPassed: bioIndicator,
       });
+      setCycles((prev) =>
+        prev.map((c) => (c.id === completeCycleId ? { ...c, result: resultValue, ...(res.data || {}) } : c))
+      );
       setNotice({ type: 'success', text: res.message || 'Sterilization cycle certified' });
       setCompleteCycleId(null);
-      await loadData();
+      setCompleting(false);
+      void loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to complete cycle' });
     } finally {

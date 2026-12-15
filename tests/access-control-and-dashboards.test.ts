@@ -754,5 +754,32 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
       expect(Array.isArray(dashRes.body.data.departmentComparison)).toBe(true);
       expect(Array.isArray(dashRes.body.data.warnings)).toBe(true);
     });
+
+    it('Enforces single-role-per-user across POST /users, PUT /users/:id, and POST /roles/:id/assign', async () => {
+      const multiCreate = await request(app)
+        .post('/api/v1/users')
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({
+          email: `multi-role-${ts}@hospa.test`,
+          password: 'Password123!',
+          firstName: 'Multi',
+          lastName: 'Role',
+          roleIds: [systemRoleAId, customRoleAId],
+          branchId: branchAId,
+        });
+      expect(multiCreate.status).toBe(400);
+
+      const multiUpdate = await request(app)
+        .put(`/api/v1/users/${createdUserAId}`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ roleIds: [systemRoleAId, customRoleAId] });
+      expect(multiUpdate.status).toBe(400);
+
+      const extraAssign = await request(app)
+        .post(`/api/v1/roles/${systemRoleAId}/assign`)
+        .set('Authorization', `Bearer ${hospitalAdminTokenA}`)
+        .send({ userId: createdUserAId });
+      expect(extraAssign.status).toBe(409);
+    });
   });
 });

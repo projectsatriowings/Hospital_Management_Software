@@ -1,4 +1,9 @@
 import crypto from 'crypto';
+import {
+  STANDARD_ROLE_NAMES,
+  standardRolePermissionIds,
+  ensurePermissionCatalog,
+} from './standardRoles';
 
 export interface SeedStarterMastersInput {
   tenantId: string;
@@ -20,6 +25,23 @@ export async function seedHospitalStarterMasters(
 ): Promise<void> {
   const { tenantId, hospitalId, branchId, enabledModules } = input;
   const prefix = tenantId.replace(/-/g, '').slice(0, 8).toUpperCase();
+
+  // 0. Default Clinical Departments
+  if (tx.department) {
+    const existingDept = await tx.department.findFirst({
+      where: { branchId },
+      select: { id: true },
+    });
+    if (!existingDept) {
+      await tx.department.createMany({
+        data: [
+          { branchId, name: 'General Medicine', code: 'GEN', type: 'CLINICAL', isActive: true },
+          { branchId, name: 'Emergency Department', code: 'ER', type: 'EMERGENCY', isActive: true },
+        ],
+        skipDuplicates: true,
+      });
+    }
+  }
 
   // 1. Default Storage Locations (Inventory / Pharmacy)
   if (enabledModules.has('inventory') || enabledModules.has('pharmacy')) {
@@ -373,6 +395,30 @@ export async function seedHospitalStarterMasters(
     }
   }
 
+  // 8. Ensure Standard Assignable Roles (including Radiologist & Radiographer)
+  if (tx.role && tx.permission) {
+    const existingRoles = await tx.role.findMany({
+      where: { tenantId },
+      select: { name: true },
+    });
+    const existingNames = new Set(existingRoles.map((r: any) => r.name));
+    for (const roleName of STANDARD_ROLE_NAMES) {
+      if (existingNames.has(roleName)) continue;
+      const permIds = await standardRolePermissionIds(tx, roleName);
+      await tx.role.create({
+        data: {
+          tenantId,
+          name: roleName,
+          description: `Standard ${roleName} role`,
+          isSystem: true,
+          permissions: {
+            create: permIds.map((permissionId: string) => ({ permissionId })),
+          },
+        },
+      });
+    }
+  }
+
   // 7. Standard Insurance Payers so Insurance Claims have payer options out of the box
   if (enabledModules.has('insurance') || enabledModules.has('billing')) {
     const existingPayer = await tx.insuranceProvider.findFirst({
@@ -389,6 +435,37 @@ export async function seedHospitalStarterMasters(
           { tenantId, name: 'PM-JAY / AB-NHPM', code: `${prefix}:PMJAY`, isActive: true },
         ],
         skipDuplicates: true,
+      });
+    }
+  }
+
+  // 8. Default Clinical Departments are seeded in step 1 above on `branchId` (Department has no tenantId column).
+
+  // 9. Ensure all Standard Assignable Roles exist (including Radiologist & Radiographer)
+  if (tx.role && tx.permission) {
+    await ensurePermissionCatalog(tx);
+    const existingRoles = await tx.role.findMany({
+      where: { tenantId },
+      select: { name: true },
+    });
+    const existingRoleNames = new Set(existingRoles.map((r: any) => r.name));
+    for (const roleName of STANDARD_ROLE_NAMES) {
+      if (existingRoleNames.has(roleName)) continue;
+      const permIds = await standardRolePermissionIds(tx, roleName);
+      await tx.role.create({
+        data: {
+          tenantId,
+          name: roleName,
+          description: `Standard ${roleName} role`,
+          isSystem: true,
+          ...(permIds.length > 0
+            ? {
+                permissions: {
+                  create: permIds.map((permissionId: string) => ({ permissionId })),
+                },
+              }
+            : {}),
+        },
       });
     }
   }
