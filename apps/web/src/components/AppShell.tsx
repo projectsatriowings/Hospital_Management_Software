@@ -758,21 +758,51 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener('pageshow', onPageShow);
 
-    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 15 * 60 * 1000;
+    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 60 * 60 * 1000;
+    const ACTIVITY_KEY = 'hms_last_activity_at';
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    const resetIdleTimer = () => {
+    let lastWrittenAt = 0;
+
+    const scheduleIdleCheck = (delayMs: number) => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
+        const lastActive = Number(localStorage.getItem(ACTIVITY_KEY) || 0);
+        const elapsed = Date.now() - lastActive;
+        if (lastActive > 0 && elapsed < idleMs) {
+          scheduleIdleCheck(idleMs - elapsed);
+          return;
+        }
         void performSignOut('inactivity');
-      }, idleMs);
+      }, delayMs);
+    };
+
+    const resetIdleTimer = () => {
+      const now = Date.now();
+      if (now - lastWrittenAt > 5000) {
+        lastWrittenAt = now;
+        try {
+          localStorage.setItem(ACTIVITY_KEY, String(now));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      scheduleIdleCheck(idleMs);
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ACTIVITY_KEY && e.newValue) {
+        scheduleIdleCheck(idleMs);
+      }
     };
 
     const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'] as const;
     activityEvents.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    window.addEventListener('storage', onStorage);
     resetIdleTimer();
 
     return () => {
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('storage', onStorage);
       activityEvents.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
       if (idleTimer) clearTimeout(idleTimer);
     };
