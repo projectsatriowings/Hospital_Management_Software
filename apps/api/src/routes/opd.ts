@@ -1422,26 +1422,58 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
-
-    const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
-      (await req.prismaTenant.clinicalHistory.findFirst({
-        where: { encounterId: encounter.id },
-      }));
     if (encounter.status === 'CANCELLED') {
       throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
     }
 
-    const followUp = await req.prismaTenant.followUp.create({
-      data: {
-        encounterId: encounter.id,
-        patientId: encounter.patientId,
-        doctorId: encounter.doctorId,
-        followUpDate: new Date(data.followUpDate),
-        reason: data.reason,
-        instructions: data.instructions,
-        status: 'SCHEDULED',
-      },
+    const followUpDateObj = new Date(data.followUpDate);
+    const followUp = await req.prismaTenant.$transaction(async (tx: any) => {
+      const createdFu = await tx.followUp.create({
+        data: {
+          encounterId: encounter.id,
+          patientId: encounter.patientId,
+          doctorId: encounter.doctorId,
+          followUpDate: followUpDateObj,
+          reason: data.reason,
+          instructions: data.instructions,
+          status: 'SCHEDULED',
+        },
+      });
+
+      if (encounter.doctorId && encounter.branchId && encounter.departmentId) {
+        const dateKey = followUpDateObj.toISOString().slice(0, 10);
+        const startTime = new Date(`${dateKey}T04:30:00.000Z`); // 10:00 IST default follow-up slot
+        const endTime = new Date(`${dateKey}T04:45:00.000Z`);
+        const existingAppt = await tx.appointment.findFirst({
+          where: {
+            patientId: encounter.patientId,
+            doctorId: encounter.doctorId,
+            appointmentDate: new Date(`${dateKey}T00:00:00.000Z`),
+            type: 'FOLLOW_UP',
+            status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+          },
+          select: { id: true },
+        });
+        if (!existingAppt) {
+          await tx.appointment.create({
+            data: {
+              tenantId: req.tenantId!,
+              branchId: encounter.branchId,
+              patientId: encounter.patientId,
+              doctorId: encounter.doctorId,
+              departmentId: encounter.departmentId,
+              appointmentDate: new Date(`${dateKey}T00:00:00.000Z`),
+              startTime,
+              endTime,
+              type: 'FOLLOW_UP',
+              status: 'SCHEDULED',
+              notes: data.reason || data.instructions || 'Scheduled follow-up visit',
+            },
+          });
+        }
+      }
+
+      return createdFu;
     });
 
     res.status(201).json({ success: true, data: followUp });

@@ -97,7 +97,7 @@ export default function InsuranceDashboard() {
 
   const handleOpenSettle = (claim: any) => {
     setActiveClaim(claim);
-    setSettleAmount(String(claim.claimedAmount));
+    setSettleAmount(String(claim.approvedAmount ?? 0));
     setDeductAmount('0');
     setSettleRef(`SETTLE-${Date.now().toString().slice(-6)}`);
     setIsSettleOpen(true);
@@ -262,7 +262,7 @@ export default function InsuranceDashboard() {
                         Adjudicate
                       </Button>
                     )}
-                    {c.status !== 'SETTLED' && c.status !== 'REJECTED' && (
+                    {['APPROVED', 'PARTIALLY_APPROVED'].includes(c.status) && (
                       <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
                         Settle
                       </Button>

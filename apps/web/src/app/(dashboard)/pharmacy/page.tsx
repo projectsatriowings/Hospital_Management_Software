@@ -562,7 +562,10 @@ export default function PharmacyDashboard() {
                     : [];
               const subtotal = previewItems.reduce((sum, it) => {
                 const prod = products.find((p) => p.id === it.productId);
-                const price = Number(prod?.mrp ?? prod?.sellingPrice ?? prod?.unitPrice ?? 0);
+                const firstBatchRate = Array.isArray(prod?.batches) && prod.batches[0]?.sellingRate;
+                const price = Number(
+                  prod?.sellingRate ?? firstBatchRate ?? prod?.mrp ?? prod?.sellingPrice ?? prod?.unitPrice ?? 0
+                );
                 return sum + price * it.quantity;
               }, 0);
               const gstAmount = gstPercent > 0 ? Math.round(((subtotal * gstPercent) / 100) * 100) / 100 : 0;

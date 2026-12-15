@@ -552,7 +552,17 @@ router.get(
 // ==========================================
 
 const sidebarBadgesCache = new Map<string, { data: any; expiresAt: number }>();
-const SIDEBAR_BADGES_TTL_MS = 10_000;
+const SIDEBAR_BADGES_TTL_MS = 2_000;
+
+export function invalidateSidebarBadgesCache(tenantId?: string) {
+  if (!tenantId) {
+    sidebarBadgesCache.clear();
+    return;
+  }
+  for (const key of sidebarBadgesCache.keys()) {
+    if (key.startsWith(`${tenantId}:`)) sidebarBadgesCache.delete(key);
+  }
+}
 
 router.get('/sidebar-badges', async (req, res, next) => {
   try {
