@@ -143,6 +143,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.read', 'patients.update'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
+      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'opd.consultation.read'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
