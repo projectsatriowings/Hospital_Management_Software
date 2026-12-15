@@ -8,6 +8,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
 import { roundMoney } from '../utils/money';
+import { notificationService } from '../services/notifications';
 import multer from 'multer';
 
 const imageUpload = multer({
@@ -572,6 +573,26 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
 
       return verifiedStudy;
     });
+
+    // Notify ordering doctor / requester in-app
+    try {
+      const ordDoc = await req.prismaTenant.radiologyStudy.findFirst({
+        where: { id: updatedStudy.id },
+        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+      });
+      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: targetUserId,
+        channel: 'IN_APP',
+        title: 'Radiology Report Verified',
+        message: `${ordDoc?.orderItem?.testName || 'Radiology study'} (${updatedStudy.studyNumber}) has been verified.`,
+        priority: 'NORMAL',
+        metadata: { link: '/radiology/worklist', studyId: updatedStudy.id },
+      });
+    } catch {
+      // Non-blocking notification
+    }
 
     res.json({
       success: true,
