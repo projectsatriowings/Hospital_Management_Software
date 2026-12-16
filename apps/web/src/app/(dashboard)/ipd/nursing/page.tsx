@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
 import { Select, Button, Dialog, Textarea, Input, Skeleton, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
+import { calculateNews2 } from '@enterprise-hms/types';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
@@ -23,8 +24,39 @@ export default function NursingStationPage() {
   // NEWS2 vitals state
   const [vitalsModalOpen, setVitalsModalOpen] = useState(false);
   const [selectedAdmForVitals, setSelectedAdmForVitals] = useState<any>(null);
-  const [vitals, setVitals] = useState({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
+  const [vitals, setVitals] = useState({
+    respRate: '',
+    spo2: '',
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulse: '',
+    temperature: '',
+    consciousness: 'ALERT',
+    onOxygen: false,
+  });
   const [news2Result, setNews2Result] = useState<any>(null);
+
+  const liveNews2 = (() => {
+    const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+    const hasAny =
+      vitals.respRate.trim() !== '' ||
+      vitals.spo2.trim() !== '' ||
+      vitals.bpSystolic.trim() !== '' ||
+      vitals.pulse.trim() !== '' ||
+      vitals.temperature.trim() !== '';
+    if (!hasAny) return null;
+    return calculateNews2({
+      respRate: num(vitals.respRate),
+      spo2: num(vitals.spo2),
+      spo2Scale: vitals.spo2Scale,
+      onOxygen: vitals.onOxygen,
+      bpSystolic: num(vitals.bpSystolic),
+      pulse: num(vitals.pulse),
+      temperature: num(vitals.temperature),
+      consciousness: vitals.consciousness,
+    });
+  })();
   const [submittingVitals, setSubmittingVitals] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const vitalsSubmitLockRef = useRef(false);
@@ -102,13 +134,13 @@ export default function NursingStationPage() {
 
   const openVitals = (adm: any) => {
     setSelectedAdmForVitals(adm);
-    setVitals({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
+    setVitals({ respRate: '', spo2: '', spo2Scale: 'SCALE_1', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
     setNews2Result(null);
     vitalsSubmitLockRef.current = false;
     vitalsIdempotencyKeyRef.current =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
-        : `news2-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        : `news2-${Date.now()}-${activeAdmissions.length}`;
     setVitalsModalOpen(true);
   };
 
@@ -124,6 +156,7 @@ export default function NursingStationPage() {
         vitals: {
           respRate: num(vitals.respRate),
           spo2: num(vitals.spo2),
+          spo2Scale: vitals.spo2Scale,
           onOxygen: vitals.onOxygen,
           bpSystolic: num(vitals.bpSystolic),
           bpDiastolic: num(vitals.bpDiastolic),
@@ -462,6 +495,17 @@ export default function NursingStationPage() {
                 <option value="UNRESPONSIVE">Unresponsive</option>
               </Select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">SpO2 Scale</label>
+              <Select
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
+                value={vitals.spo2Scale}
+                onChange={(e: any) => setVitals({ ...vitals, spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2' })}
+              >
+                <option value="SCALE_1">Scale 1 (Standard)</option>
+                <option value="SCALE_2">Scale 2 (Hypercapnic / COPD)</option>
+              </Select>
+            </div>
             <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 text-sm text-text cursor-pointer">
                 <input
@@ -469,22 +513,37 @@ export default function NursingStationPage() {
                   checked={vitals.onOxygen}
                   onChange={(e) => setVitals({ ...vitals, onOxygen: e.target.checked })}
                 />
-                On supplemental oxygen
+                On supplemental oxygen (+2)
               </label>
             </div>
           </div>
 
-          {news2Result && (
-            <div className={`p-4 rounded-lg border text-center ${news2Result.risk === 'HIGH' ? 'bg-critical-bg border-critical-border text-critical-text' : news2Result.risk === 'MEDIUM' ? 'bg-warning-bg border-warning-border text-warning-text' : 'bg-stable-bg border-stable-border text-stable-text'}`}>
-              <div className="text-3xl font-bold">{news2Result.score}</div>
-              <div className="text-sm font-semibold">NEWS2 Score — {news2Result.risk} RISK</div>
-              <div className="text-xs mt-1">
-                {news2Result.risk === 'HIGH' && 'Urgent review by critical care / senior doctor required.'}
-                {news2Result.risk === 'MEDIUM' && 'Urgent review by ward doctor required; increase monitoring.'}
-                {news2Result.risk === 'LOW' && 'Continue routine monitoring.'}
+          {(news2Result || liveNews2) && (() => {
+            const active = news2Result || liveNews2;
+            const isPreview = !news2Result;
+            return (
+              <div className={`p-4 rounded-lg border text-center ${active.risk === 'HIGH' ? 'bg-critical-bg border-critical-border text-critical-text' : active.risk === 'MEDIUM' ? 'bg-warning-bg border-warning-border text-warning-text' : 'bg-stable-bg border-stable-border text-stable-text'}`}>
+                <div className="text-[11px] uppercase tracking-wider font-semibold opacity-80">
+                  {isPreview ? 'Live NEWS2 Preview' : 'Saved NEWS2 Result'}
+                </div>
+                <div className="text-3xl font-bold mt-0.5">{active.score}</div>
+                <div className="text-sm font-semibold">
+                  NEWS2 Score — {active.risk} RISK
+                  {active.redFlag && ' (RED FLAG)'}
+                </div>
+                <div className="text-xs mt-1">{active.escalationAlert}</div>
+                {active.components && Object.keys(active.components).length > 0 && (
+                  <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
+                    {Object.entries(active.components).map(([k, v]: [string, any]) => (
+                      <span key={k} className="px-2 py-0.5 rounded bg-surface/80 border border-border font-mono">
+                        {k}: {v}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="flex justify-end gap-3 pt-4 border-t border-border mt-6">
             <Button variant="outline" onClick={() => setVitalsModalOpen(false)} disabled={submittingVitals}>

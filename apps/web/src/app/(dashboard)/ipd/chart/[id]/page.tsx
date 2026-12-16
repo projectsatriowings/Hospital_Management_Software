@@ -6,8 +6,9 @@ import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
-import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
+import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
+import { calculateNews2 } from '@enterprise-hms/types';
 
 export default function IpdChartPage() {
   const { can } = usePermissions();
@@ -72,6 +73,7 @@ export default function IpdChartPage() {
     notes: '',
     respiratoryRate: '',
     spo2: '',
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
     bpSystolic: '',
     bpDiastolic: '',
     pulse: '',
@@ -254,13 +256,14 @@ export default function IpdChartPage() {
     e.preventDefault();
     try {
       const vitalsPayload: Record<string, any> = {};
-      if (assessmentForm.respiratoryRate) vitalsPayload.respiratoryRate = Number(assessmentForm.respiratoryRate);
+      if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);
       if (assessmentForm.spo2) vitalsPayload.spo2 = Number(assessmentForm.spo2);
       if (assessmentForm.bpSystolic) vitalsPayload.bpSystolic = Number(assessmentForm.bpSystolic);
       if (assessmentForm.bpDiastolic) vitalsPayload.bpDiastolic = Number(assessmentForm.bpDiastolic);
       if (assessmentForm.pulse) vitalsPayload.pulse = Number(assessmentForm.pulse);
       if (assessmentForm.temperature) vitalsPayload.temperature = Number(assessmentForm.temperature);
       if (Object.keys(vitalsPayload).length > 0) {
+        vitalsPayload.spo2Scale = assessmentForm.spo2Scale;
         vitalsPayload.consciousness = assessmentForm.consciousness;
         vitalsPayload.onOxygen = assessmentForm.onOxygen;
       }
@@ -782,6 +785,22 @@ export default function IpdChartPage() {
                     <div><span className="text-text-muted">Fall Risk:</span> {a.fallRisk || 'Low'}</div>
                     <div><span className="text-text-muted">Mental:</span> {a.mentalStatus || 'Alert'}</div>
                   </div>
+                  {a.news2Components && typeof a.news2Components === 'object' && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                      {Object.entries(a.news2Components).map(([k, v]: [string, any]) => (
+                        <span
+                          key={k}
+                          className={`px-1.5 py-0.5 rounded border font-mono ${
+                            Number(v) === 3
+                              ? 'bg-critical-bg border-critical-border text-critical-text font-bold'
+                              : 'bg-surface-subtle border-border text-text-muted'
+                          }`}
+                        >
+                          {k}: {v}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {a.notes && (
                     <p className="text-xs text-text-muted pt-2 border-t border-border italic">
@@ -1225,11 +1244,10 @@ export default function IpdChartPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-text mb-1">Target Date (Optional)</label>
-            <input
-              type="date"
+            <DateInput
               value={carePlanForm.targetDate}
               onChange={(e) => setCarePlanForm({ ...carePlanForm, targetDate: e.target.value })}
-              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              className="text-xs"
             />
           </div>
           <div className="space-y-2 border-t border-border pt-2">
@@ -1620,6 +1638,19 @@ export default function IpdChartPage() {
                       <option value="PAIN">Responds to Pain (P)</option>
                       <option value="UNRESPONSIVE">Unresponsive (U)</option>
                     </Select>
+                    <Select
+                      value={assessmentForm.spo2Scale}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface mt-1.5"
+                    >
+                      <option value="SCALE_1">SpO2 Scale 1 (Standard)</option>
+                      <option value="SCALE_2">SpO2 Scale 2 (Hypercapnic)</option>
+                    </Select>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-text pt-4 cursor-pointer">
                     <input
@@ -1627,9 +1658,45 @@ export default function IpdChartPage() {
                       checked={assessmentForm.onOxygen}
                       onChange={(e) => setAssessmentForm({ ...assessmentForm, onOxygen: e.target.checked })}
                     />
-                    On Supplemental O2
+                    On Supplemental O2 (+2)
                   </label>
                 </div>
+                {(() => {
+                  const hasAny =
+                    assessmentForm.respiratoryRate ||
+                    assessmentForm.spo2 ||
+                    assessmentForm.bpSystolic ||
+                    assessmentForm.pulse ||
+                    assessmentForm.temperature;
+                  if (!hasAny) return null;
+                  const preview = calculateNews2({
+                    respRate: assessmentForm.respiratoryRate ? Number(assessmentForm.respiratoryRate) : undefined,
+                    spo2: assessmentForm.spo2 ? Number(assessmentForm.spo2) : undefined,
+                    spo2Scale: assessmentForm.spo2Scale,
+                    onOxygen: assessmentForm.onOxygen,
+                    bpSystolic: assessmentForm.bpSystolic ? Number(assessmentForm.bpSystolic) : undefined,
+                    pulse: assessmentForm.pulse ? Number(assessmentForm.pulse) : undefined,
+                    temperature: assessmentForm.temperature ? Number(assessmentForm.temperature) : undefined,
+                    consciousness: assessmentForm.consciousness,
+                  });
+                  return (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs ${
+                        preview.risk === 'HIGH'
+                          ? 'bg-critical-bg border-critical-border text-critical-text'
+                          : preview.risk === 'MEDIUM'
+                            ? 'bg-warning-bg border-warning-border text-warning-text'
+                            : 'bg-stable-bg border-stable-border text-stable-text'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        Live NEWS2 Preview: {preview.score} ({preview.risk}
+                        {preview.redFlag ? ' • RED FLAG' : ''})
+                      </div>
+                      <div className="text-[11px] mt-0.5">{preview.escalationAlert}</div>
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>

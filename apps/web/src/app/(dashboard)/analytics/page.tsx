@@ -5,6 +5,7 @@ import {
   Button,
   Badge,
   Skeleton,
+  DateInput,
   ErrorState,
   Select,
 } from '@enterprise-hms/ui';
@@ -429,20 +430,16 @@ export default function AnalyticsDashboardPage() {
       <div className="bg-card border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">From Date</label>
-          <input
-            type="date"
+          <DateInput
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           />
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">To Date</label>
-          <input
-            type="date"
+          <DateInput
             value={toDate}
             onChange={(e) => setToDate(e.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           />
         </div>
         <div>

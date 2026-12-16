@@ -1,5 +1,6 @@
 import React, { forwardRef, InputHTMLAttributes, ReactNode, useId } from 'react';
 import { cn } from './utils';
+import { DateInput } from './DateInput';
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   label?: string;
@@ -29,6 +30,26 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const id = customId || generatedId;
     const errorId = `${id}-error`;
     const helperId = `${id}-helper`;
+
+    if (props.type === 'date') {
+      const { type: _type, value, defaultValue: _defaultValue, min, max, ...rest } = props;
+      return (
+        <DateInput
+          ref={ref}
+          id={id}
+          label={label}
+          helperText={helperText}
+          error={error}
+          required={required}
+          disabled={disabled}
+          className={className}
+          value={value != null ? String(value) : undefined}
+          min={min != null ? String(min) : undefined}
+          max={max != null ? String(max) : undefined}
+          {...(rest as any)}
+        />
+      );
+    }
 
     return (
       <div className="w-full space-y-1">

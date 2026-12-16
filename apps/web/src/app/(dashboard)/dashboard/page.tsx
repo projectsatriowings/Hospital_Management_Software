@@ -18,7 +18,7 @@ import {
   UserCheck,
   Clock,
 } from 'lucide-react';
-import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
+import { Button, Badge, DateInput, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
 import { formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
@@ -334,19 +334,17 @@ function HospitalOverviewDashboard({
 
           {datePreset === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customFrom}
                 onChange={(e) => setCustomFrom(e.target.value)}
                 aria-label="Custom start date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 px-2 py-1 text-xs"
               />
-              <input
-                type="date"
+              <DateInput
                 value={customTo}
                 onChange={(e) => setCustomTo(e.target.value)}
                 aria-label="Custom end date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 px-2 py-1 text-xs"
               />
             </div>
           )}

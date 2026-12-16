@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { hrApi, departmentsApi } from '@/lib/api';
 import { validatePersonName, validateEmail } from '@/lib/validation';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HumanResourcesDashboard() {
   const [activeTab, setActiveTab] = useState<'employees' | 'credentials' | 'attendance' | 'leave' | 'payroll'>('employees');
@@ -1117,22 +1117,18 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Valid From</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={credentialForm.validFrom}
                     onChange={(e) => setCredentialForm({ ...credentialForm, validFrom: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">Valid Until (Expiry)</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={credentialForm.validTo}
                     onChange={(e) => setCredentialForm({ ...credentialForm, validTo: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
                   />
                 </div>
               </div>
@@ -1182,12 +1178,10 @@ export default function HumanResourcesDashboard() {
 
               <div>
                 <label className="text-xs font-semibold text-text">Date</label>
-                <input
-                  type="date"
+                <DateInput
                   required
                   value={attendanceForm.date}
                   onChange={(e) => setAttendanceForm({ ...attendanceForm, date: e.target.value })}
-                  className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 />
               </div>
 
@@ -1288,22 +1282,18 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Start Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={leaveForm.startDate}
                     onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">End Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={leaveForm.endDate}
                     onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg"
                   />
                 </div>
               </div>

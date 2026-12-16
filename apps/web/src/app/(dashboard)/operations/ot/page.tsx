@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
   const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
@@ -721,11 +721,10 @@ export default function OTDashboard() {
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Date (IST) *</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={scheduleDate}
                     onChange={(e) => setScheduleDate(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    className="px-2.5 py-1.5 text-xs"
                     required
                   />
                 </div>

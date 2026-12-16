@@ -6,6 +6,7 @@ import {
   Button,
   Badge,
   Skeleton,
+  DateInput,
   ErrorState,
   EmptyState,
 } from '@enterprise-hms/ui';
@@ -408,11 +409,10 @@ export default function TelemedicinePage() {
                 <div className="pt-3 border-t border-border flex flex-wrap items-end gap-2 text-xs">
                   <div>
                     <label className="block text-text-muted mb-1">New Date</label>
-                    <input
-                      type="date"
+                    <DateInput
                       value={rescheduleDate}
                       onChange={(e) => setRescheduleDate(e.target.value)}
-                      className="px-2.5 py-1.5 rounded border border-border bg-surface text-text"
+                      className="px-2.5 py-1.5 text-xs"
                     />
                   </div>
                   <div>

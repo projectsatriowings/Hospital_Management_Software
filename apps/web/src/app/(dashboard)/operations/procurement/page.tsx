@@ -16,7 +16,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { procurementApi, inventoryApi } from '@/lib/api';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function ProcurementDashboard() {
   const [activeTab, setActiveTab] = useState<'requests' | 'orders' | 'receipts' | 'suppliers'>('requests');
@@ -896,11 +896,9 @@ export default function ProcurementDashboard() {
                   <label className="block text-xs font-semibold uppercase tracking-wider text-text-muted mb-1">
                     Expiry Date
                   </label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={grnForm.expiryDate}
                     onChange={(e) => setGrnForm({ ...grnForm, expiryDate: e.target.value })}
-                    className="w-full border border-border rounded-lg p-2 text-sm"
                     required
                   />
                 </div>

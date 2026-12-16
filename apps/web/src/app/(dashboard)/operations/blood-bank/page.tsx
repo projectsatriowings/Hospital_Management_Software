@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
   const [loading, setLoading] = useState(true);
@@ -665,15 +665,14 @@ export default function BloodBankDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Date of Birth <span className="text-critical-text">*</span></label>
-                  <input
-                    type="date"
+                  <DateInput
                     max={new Date().toISOString().slice(0, 10)}
                     value={donorForm.dateOfBirth}
                     onChange={(e) => {
                       setDonorForm({ ...donorForm, dateOfBirth: e.target.value });
                       if (donorErrors.dateOfBirth) setDonorErrors((prev) => ({ ...prev, dateOfBirth: undefined }));
                     }}
-                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.dateOfBirth ? 'border-critical' : 'border-border'}`}
+                    className={`px-3 py-1.5 text-xs ${donorErrors.dateOfBirth ? 'border-critical' : ''}`}
                     required
                   />
                   {donorErrors.dateOfBirth && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.dateOfBirth}</p>}

@@ -201,3 +201,11 @@ export {
   freeTextSchema,
 } from './validators';
 export type { BloodGroup } from './validators';
+export {
+  calculateNews2,
+  type News2RiskLevel,
+  type News2Spo2Scale,
+  type News2Consciousness,
+  type News2VitalsInput,
+  type News2Result,
+} from './news2';

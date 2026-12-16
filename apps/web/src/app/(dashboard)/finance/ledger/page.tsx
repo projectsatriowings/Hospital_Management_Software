@@ -19,7 +19,7 @@ import {
   ArrowDownLeft,
 } from 'lucide-react';
 import { financeApi } from '@/lib/api';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function GeneralLedgerPage() {
   const [activeTab, setActiveTab] = useState<'journals' | 'accounts' | 'trialBalance' | 'aging'>('journals');
@@ -668,12 +668,10 @@ export default function GeneralLedgerPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-semibold text-text">Entry Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={journalForm.entryDate}
                     onChange={(e) => setJournalForm({ ...journalForm, entryDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-ring"
                   />
                 </div>
                 <div>
