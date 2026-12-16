@@ -206,8 +206,7 @@ export default function HospitalPrivacyPage() {
     setLoading(true);
     setError(null);
     try {
-      const [noticeRes, noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes, whRes] = await Promise.all([
-        privacyApi.getNotice(),
+      const secondaryPromise = Promise.allSettled([
         privacyApi.getNotices(),
         privacyApi.getRequests(),
         privacyApi.getRetentionPolicies(),
@@ -215,12 +214,12 @@ export default function HospitalPrivacyPage() {
         privacyApi.getPrivacyAudit(),
         privacyApi.getDpa(),
         privacyApi.getIncidents(),
-        privacyApi.getWebhookStatus().catch(() => ({ data: null })),
+        privacyApi.getWebhookStatus(),
       ]);
 
+      const noticeRes = await privacyApi.getNotice();
       const n: PrivacyNotice | null = noticeRes?.data?.notice || null;
       setNotice(n);
-      setNoticeHistory(Array.isArray(noticesRes?.data) ? noticesRes.data : []);
       if (n) {
         setNoticeForm({
           version: `${n.version}-next`,
@@ -233,16 +232,19 @@ export default function HospitalPrivacyPage() {
           grievanceOfficerPhone: n.grievanceOfficerPhone || '',
         });
       }
-      setRequests(Array.isArray(reqRes?.data) ? reqRes.data : []);
-      setPolicies(Array.isArray(retRes?.data) ? retRes.data : []);
-      setExecutions(Array.isArray(execRes?.data) ? execRes.data : []);
-      setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
-      setDpa(dpaRes?.data || null);
-      setIncidents(Array.isArray(incRes?.data) ? incRes.data : []);
-      setWebhookStatus(whRes?.data || null);
+      setLoading(false);
+
+      const [noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes, whRes] = await secondaryPromise;
+      if (noticesRes.status === 'fulfilled') setNoticeHistory(Array.isArray(noticesRes.value?.data) ? noticesRes.value.data : []);
+      if (reqRes.status === 'fulfilled') setRequests(Array.isArray(reqRes.value?.data) ? reqRes.value.data : []);
+      if (retRes.status === 'fulfilled') setPolicies(Array.isArray(retRes.value?.data) ? retRes.value.data : []);
+      if (execRes.status === 'fulfilled') setExecutions(Array.isArray(execRes.value?.data) ? execRes.value.data : []);
+      if (auditRes.status === 'fulfilled') setAuditLogs(Array.isArray(auditRes.value?.data) ? auditRes.value.data : []);
+      if (dpaRes.status === 'fulfilled') setDpa(dpaRes.value?.data || null);
+      if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
+      if (whRes.status === 'fulfilled') setWebhookStatus(whRes.value?.data || null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load DPDP compliance settings');
-    } finally {
       setLoading(false);
     }
   };

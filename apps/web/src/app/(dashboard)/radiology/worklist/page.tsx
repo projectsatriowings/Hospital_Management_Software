@@ -149,6 +149,8 @@ export default function RadiologyWorklist() {
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [pacsConfigured, setPacsConfigured] = useState(true);
   const [search, setSearch] = useState('');
   const [modalityFilter, setModalityFilter] = useState('ALL');
@@ -423,8 +425,10 @@ export default function RadiologyWorklist() {
   };
 
   const handleVerify = async (studyId: string) => {
+    if (verifyingId) return;
     try {
-      setError(null);
+      setVerifyingId(studyId);
+      setActionError(null);
       await radiologyApi.verifyStudy(studyId);
       setStudies((prev) =>
         prev.map((s) =>
@@ -433,9 +437,12 @@ export default function RadiologyWorklist() {
             : s
         )
       );
+      setOrderBanner('Radiology report signed & verified.');
       void loadWorklist();
     } catch (err: any) {
-      setError(err.message || 'Failed to verify radiology report.');
+      setActionError(err.message || 'Failed to verify radiology report.');
+    } finally {
+      setVerifyingId(null);
     }
   };
 
@@ -478,7 +485,19 @@ export default function RadiologyWorklist() {
         </div>
       )}
 
-      {error ? (
+      {actionError && (
+        <div
+          role="alert"
+          className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg flex items-center justify-between gap-2"
+        >
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {error && studies.length === 0 ? (
         <div
           role="alert"
           className="p-6 bg-critical-bg border border-critical-border text-critical-text rounded-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
@@ -655,9 +674,11 @@ export default function RadiologyWorklist() {
                             <Button
                               size="sm"
                               variant="primary"
+                              isLoading={verifyingId === study.id}
+                              disabled={verifyingId !== null}
                               onClick={() => handleVerify(study.id)}
                             >
-                              Sign & Verify
+                              {verifyingId === study.id ? 'Verifying...' : 'Sign & Verify'}
                             </Button>
                           )}
                         </>

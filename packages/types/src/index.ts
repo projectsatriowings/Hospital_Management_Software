@@ -158,6 +158,7 @@ export {
   AADHAAR_REGEX,
   BANK_ACCOUNT_REGEX,
   BLOOD_GROUPS,
+  formatBloodGroup,
   sanitizeText,
   normalizeIndianMobile,
   normalizeEmail,

@@ -3,14 +3,15 @@
 import { formatTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { ipdApi } from '@/lib/api';
-import { Select, Button, Dialog, Textarea, Input, Skeleton, ToastContainer } from '@enterprise-hms/ui';
+import { ipdApi, patientsApi } from '@/lib/api';
+import { Select, Button, Dialog, Textarea, Input, Skeleton, ErrorState, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2 } from '@enterprise-hms/types';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeAdmissions, setActiveAdmissions] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [wardFilter, setWardFilter] = useState('ALL');
@@ -73,10 +74,11 @@ export default function NursingStationPage() {
   const loadData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await ipdApi.getNursingWorklist();
       setActiveAdmissions(res.data || []);
     } catch (err: any) {
-      console.error('Failed to load nursing worklist data', err);
+      setLoadError(err?.message || 'Failed to load nursing worklist data');
     } finally {
       setLoading(false);
     }
@@ -169,6 +171,7 @@ export default function NursingStationPage() {
       setNews2Result(savedNews2);
       setVitalsModalOpen(false);
       await loadData();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       showToast(
         'NEWS2 assessment saved',
         savedNews2
@@ -226,25 +229,33 @@ export default function NursingStationPage() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active Inpatients</p>
-          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2 tabular-nums">{filtered.length}</p>}
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-text mt-2 tabular-nums">{filtered.length}</p>}
           <p className="text-xs text-text-muted mt-1">Currently in selected ward(s)</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Meds Due / Overdue</p>
-          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalMedsDue}</p>}
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalMedsDue}</p>}
           <p className="text-xs text-text-muted mt-1">From MAR schedule</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Pending Ward Orders</p>
-          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-warning mt-2 tabular-nums">{totalPendingOrders}</p>}
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-warning mt-2 tabular-nums">{totalPendingOrders}</p>}
           <p className="text-xs text-text-muted mt-1">IPD Lab, Rad &amp; Dietary</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Critical Alerts</p>
-          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalAlerts}</p>}
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalAlerts}</p>}
           <p className="text-xs text-text-muted mt-1">Active patient flags</p>
         </div>
       </div>
+
+      {loadError && (
+        <ErrorState
+          title="Unable to Load Nursing Worklist"
+          message={loadError}
+          onRetry={loadData}
+        />
+      )}
 
       {/* Main Worklist Table */}
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
@@ -340,9 +351,27 @@ export default function NursingStationPage() {
                               </span>
                             ))}
                             {activeAlerts.map((al: any) => (
-                              <span key={al.id} className="inline-flex items-center gap-1 text-[10px] font-semibold text-warning bg-warning-bg border border-warning-border px-1.5 py-0.5 rounded">
-                                <Activity className="w-3 h-3" />
-                                {al.title}
+                              <span key={al.id} className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-critical-text bg-critical-bg border border-critical-border px-2 py-0.5 rounded">
+                                <Activity className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[200px]" title={al.description || al.title}>
+                                  {al.description || al.title || 'Clinical Alert'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await patientsApi.resolveAlert(adm.patientId, al.id, 'Acknowledged by nurse');
+                                      showToast('Alert acknowledged', 'Clinical alert cleared and audited.', 'success');
+                                      await loadData();
+                                      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+                                    } catch (e: any) {
+                                      showToast('Acknowledge failed', e?.message || 'Unable to resolve alert', 'error');
+                                    }
+                                  }}
+                                  className="underline font-bold ml-1 hover:no-underline cursor-pointer"
+                                >
+                                  Ack
+                                </button>
                               </span>
                             ))}
                           </div>

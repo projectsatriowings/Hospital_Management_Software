@@ -8,6 +8,7 @@ import {
   PatientBanner,
   Button,
   Badge,
+  DateInput,
   Input,
   Select,
   Textarea,
@@ -15,6 +16,7 @@ import {
   ErrorState,
   Skeleton,
 } from '@enterprise-hms/ui';
+import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
 import {
   Stethoscope,
   Activity,
@@ -63,6 +65,9 @@ export default function ConsultationWorkspacePage({
     bpDiastolic: undefined as number | undefined,
     respiratoryRate: undefined as number | undefined,
     spo2: undefined as number | undefined,
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
+    onOxygen: false,
+    consciousness: 'ALERT' as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
     height: undefined as number | undefined,
     weight: undefined as number | undefined,
   });
@@ -189,6 +194,9 @@ export default function ConsultationWorkspacePage({
           bpDiastolic: v.bpDiastolic,
           respiratoryRate: v.respiratoryRate,
           spo2: v.spo2,
+          spo2Scale: 'SCALE_1',
+          onOxygen: false,
+          consciousness: 'ALERT',
           height: v.height,
           weight: v.weight,
         });
@@ -269,10 +277,23 @@ export default function ConsultationWorkspacePage({
       setDirtyVitals(false);
       if (vitalsRes?.data) {
         setEncounter((prev: any) =>
-          prev ? { ...prev, vitals: [vitalsRes.data, ...(prev.vitals || [])] } : prev
+          prev
+            ? {
+                ...prev,
+                vitals: [vitalsRes.data, ...(prev.vitals || [])],
+                latestVitalsNews2: vitalsRes.data.news2 || prev.latestVitalsNews2,
+              }
+            : prev
         );
       }
-      setFeedback({ type: 'success', message: 'Vitals saved successfully.' });
+      const savedNews2 = vitalsRes?.data?.news2;
+      setFeedback({
+        type: savedNews2?.risk === 'HIGH' ? 'error' : 'success',
+        message: savedNews2
+          ? `Vitals saved — NEWS2 ${savedNews2.score} (${savedNews2.risk}${savedNews2.redFlag ? ' RED FLAG' : ''}). ${savedNews2.escalationAlert}`
+          : 'Vitals saved successfully.',
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to save vitals: ${err.message}` });
@@ -715,9 +736,12 @@ export default function ConsultationWorkspacePage({
         ageYears: pb.age,
         mobile: pb.mobile || encounter.patient?.mobile || undefined,
         bloodGroup:
-          pb.bloodGroup && pb.bloodGroup !== 'Unknown'
-            ? pb.bloodGroup
-            : encounter.patient?.bloodGroup || 'Unknown',
+          formatBloodGroup(
+            pb.bloodGroup && pb.bloodGroup !== 'Unknown'
+              ? pb.bloodGroup
+              : encounter.patient?.bloodGroup,
+            'Unknown'
+          ),
         allergyStatus: pb.allergyStatus || encounter.patient?.allergyStatus || 'NOT_ASSESSED',
         allergies: (pb.allergies || []).map((sub: string) => ({
           substance: sub,
@@ -954,7 +978,88 @@ export default function ConsultationWorkspacePage({
                   setVitals({ ...vitals, weight: e.target.value ? Number(e.target.value) : undefined });
                 }}
               />
+              <Select
+                label="SpO2 Scale"
+                disabled={isClosed}
+                value={vitals.spo2Scale}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2' });
+                }}
+                options={[
+                  { value: 'SCALE_1', label: 'Scale 1 (Standard)' },
+                  { value: 'SCALE_2', label: 'Scale 2 (Hypercapnic)' },
+                ]}
+              />
+              <Select
+                label="Consciousness (AVPU)"
+                disabled={isClosed}
+                value={vitals.consciousness}
+                onChange={(e) => {
+                  setDirtyVitals(true);
+                  setVitals({ ...vitals, consciousness: e.target.value as any });
+                }}
+                options={[
+                  { value: 'ALERT', label: 'Alert (A)' },
+                  { value: 'CONFUSION', label: 'New Confusion (C)' },
+                  { value: 'VOICE', label: 'Voice (V)' },
+                  { value: 'PAIN', label: 'Pain (P)' },
+                  { value: 'UNRESPONSIVE', label: 'Unresponsive (U)' },
+                ]}
+              />
+              <label className="flex items-center gap-2 text-xs text-text pt-6 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={isClosed}
+                  checked={vitals.onOxygen}
+                  onChange={(e) => {
+                    setDirtyVitals(true);
+                    setVitals({ ...vitals, onOxygen: e.target.checked });
+                  }}
+                />
+                Supplemental O2 (+2)
+              </label>
             </div>
+            {(() => {
+              const hasAny =
+                vitals.respiratoryRate !== undefined ||
+                vitals.spo2 !== undefined ||
+                vitals.bpSystolic !== undefined ||
+                vitals.pulse !== undefined ||
+                vitals.temperature !== undefined;
+              const liveOpdNews2 = hasAny
+                ? calculateNews2({
+                    respRate: vitals.respiratoryRate,
+                    spo2: vitals.spo2,
+                    spo2Scale: vitals.spo2Scale,
+                    onOxygen: vitals.onOxygen,
+                    bpSystolic: vitals.bpSystolic,
+                    pulse: vitals.pulse,
+                    temperature: vitals.temperature,
+                    consciousness: vitals.consciousness,
+                  })
+                : encounter.latestVitalsNews2 || null;
+              if (!liveOpdNews2) return null;
+              return (
+                <div
+                  className={`mt-4 p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    liveOpdNews2.risk === 'HIGH'
+                      ? 'bg-critical-bg border-critical-border text-critical-text'
+                      : liveOpdNews2.risk === 'MEDIUM'
+                        ? 'bg-warning-bg border-warning-border text-warning-text'
+                        : 'bg-stable-bg border-stable-border text-stable-text'
+                  }`}
+                >
+                  <div>
+                    <span className="font-bold">
+                      NEWS2 Score: {liveOpdNews2.score} ({liveOpdNews2.risk}
+                      {liveOpdNews2.redFlag ? ' • RED FLAG' : ''})
+                    </span>
+                    <span className="ml-2">{liveOpdNews2.escalationAlert}</span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* SOAP Clinical Notes Card */}
@@ -1583,9 +1688,8 @@ export default function ConsultationWorkspacePage({
 
               {canCreateFollowUp ? (
                 <form onSubmit={handleCreateFollowUp} className="space-y-3">
-                  <Input
+                  <DateInput
                     label="Follow-up Date"
-                    type="date"
                     value={followUpForm.followUpDate}
                     onChange={(e) =>
                       setFollowUpForm((prev) => ({ ...prev, followUpDate: e.target.value }))

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { isoToDdMmYyyy, parseDdMmYyyyToIso } from '../packages/ui/src/DateInput';
+import { formatBloodGroup } from '@enterprise-hms/types';
 
 describe('dd/MM/yyyy DateInput parsing & formatting', () => {
   it('converts ISO YYYY-MM-DD to dd/MM/yyyy display', () => {
@@ -21,5 +22,15 @@ describe('dd/MM/yyyy DateInput parsing & formatting', () => {
     expect(parseDdMmYyyyToIso('16/13/2026')).toBeNull(); // month 13
     expect(parseDdMmYyyyToIso('00/12/2026')).toBeNull();
     expect(parseDdMmYyyyToIso('12-16-2026')).toBeNull();
+  });
+
+  it('normalizes legacy enum blood group values to human labels', () => {
+    expect(formatBloodGroup('B_POSITIVE')).toBe('B+');
+    expect(formatBloodGroup('O_NEGATIVE')).toBe('O-');
+    expect(formatBloodGroup('AB_POSITIVE')).toBe('AB+');
+    expect(formatBloodGroup('A_NEGATIVE')).toBe('A-');
+    expect(formatBloodGroup('B+')).toBe('B+');
+    expect(formatBloodGroup(null, 'Unknown')).toBe('Unknown');
+    expect(formatBloodGroup('UNKNOWN', 'Unspecified')).toBe('Unspecified');
   });
 });

@@ -8,7 +8,7 @@ import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
-import { calculateNews2 } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
 
 export default function IpdChartPage() {
   const { can } = usePermissions();
@@ -527,7 +527,7 @@ export default function IpdChartPage() {
                 </span>
               </div>
               <p className="text-xs text-text-muted mt-1">
-                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{patient.bloodGroup || 'Unspecified'}</strong> • Mobile: <strong className="text-text">{patient.mobile || 'N/A'}</strong>
+                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{patient.mobile || 'N/A'}</strong>
               </p>
             </div>
           </div>

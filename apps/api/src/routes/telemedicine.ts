@@ -259,6 +259,7 @@ router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.crea
       where,
       include: sessionInclude,
       orderBy: { createdAt: 'desc' },
+      take: 100,
     });
 
     res.json({ success: true, data: sessions.map(mapSession), meta: { videoConfigured: VIDEO_PROVIDER_CONFIGURED } });

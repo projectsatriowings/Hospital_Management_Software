@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatBloodGroup } from '@/lib/validation';
 import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
@@ -797,7 +798,7 @@ export default function BloodBankDashboard() {
                   <option value="">-- Choose Patient --</option>
                   {patients.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn} • Blood: {p.bloodGroup || 'Unspecified'})
+                      {p.firstName} {p.lastName} (MRN: {p.mrn} • Blood: {formatBloodGroup(p.bloodGroup, 'Unspecified')})
                     </option>
                   ))}
                 </Select>

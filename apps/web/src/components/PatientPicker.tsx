@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Search, UserCheck, Plus, Check, Loader2, X } from 'lucide-react';
-import { Button, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, DateInput, Dialog, Input, Select } from '@enterprise-hms/ui';
 import { patientsApi } from '@/lib/api';
 import {
   validatePersonName,
@@ -437,9 +437,9 @@ export function PatientPicker({
                 { value: 'OTHER', label: 'Other' },
               ]}
             />
-            <Input
+            <DateInput
               label="Date of Birth *"
-              type="date"
+              required
               max={new Date().toISOString().slice(0, 10)}
               value={regForm.dateOfBirth}
               onChange={(e) => setRegForm({ ...regForm, dateOfBirth: e.target.value })}

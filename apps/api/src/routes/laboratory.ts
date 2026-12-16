@@ -224,12 +224,24 @@ function generateSampleId(): string {
 
 export async function getUnacknowledgedCriticalAlertsCount(tenantId?: string, client?: any): Promise<number> {
   const db = client || (await import('@enterprise-hms/database')).prisma;
-  return db.criticalResult.count({
-    where: {
-      ...(tenantId ? { tenantId } : {}),
-      status: 'PENDING',
-    },
-  });
+  const [labCriticalCount, news2AlertCount] = await Promise.all([
+    db.criticalResult.count({
+      where: {
+        ...(tenantId ? { tenantId } : {}),
+        status: 'PENDING',
+      },
+    }),
+    db.patientAlert
+      .count({
+        where: {
+          isActive: true,
+          description: { startsWith: 'NEWS2 ' },
+          ...(tenantId ? { patient: { tenantId } } : {}),
+        },
+      })
+      .catch(() => 0),
+  ]);
+  return labCriticalCount + news2AlertCount;
 }
 
 // =========================================================================

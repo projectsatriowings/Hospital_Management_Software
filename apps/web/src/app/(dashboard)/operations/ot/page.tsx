@@ -56,7 +56,14 @@ export default function OTDashboard() {
   const [surgeonUserId, setSurgeonUserId] = useState('');
   const [anaesthetistUserId, setAnaesthetistUserId] = useState('');
   const [anaesthesiaType, setAnaesthesiaType] = useState('GENERAL');
-  const [scheduleDate, setScheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [scheduleDate, setScheduleDate] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
+  );
   const [startTimeIst, setStartTimeIst] = useState('10:00');
   const [endTimeIst, setEndTimeIst] = useState('11:00');
   const [doctors, setDoctors] = useState<any[]>([]);
@@ -221,8 +228,8 @@ export default function OTDashboard() {
   const handleScheduleSurgery = async (e: React.FormEvent) => {
     e.preventDefault();
     setScheduleModalError(null);
-    if (!selectedOtId || !scheduleDate || !startTimeIst || !endTimeIst) {
-      setScheduleModalError('Theatre, date, start time, and end time (IST) are required.');
+    if (!selectedOtId || !/^\d{4}-\d{2}-\d{2}$/.test(scheduleDate) || !startTimeIst || !endTimeIst) {
+      setScheduleModalError('Theatre, a valid date (dd/mm/yyyy), start time, and end time (IST) are required.');
       return;
     }
     if (scheduleMode === 'request' && !selectedRequestId) {
@@ -254,7 +261,29 @@ export default function OTDashboard() {
         scheduledEnd,
       });
 
-      setNotice({ type: 'success', text: res.message || 'Surgery scheduled successfully' });
+      const savedStart = res?.data?.scheduledStart;
+      const savedIstDateIso = savedStart
+        ? new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date(savedStart))
+        : scheduleDate;
+      if (savedIstDateIso !== scheduleDate) {
+        const msg = `Date mismatch detected: requested ${formatIstDate(`${scheduleDate}T00:00:00+05:30`)}, server returned ${formatIstDate(savedStart)}.`;
+        setScheduleModalError(msg);
+        setNotice({ type: 'error', text: msg });
+        return;
+      }
+
+      const confirmedDate = savedStart
+        ? `${formatIstDate(savedStart)} ${formatIstTime(savedStart)}`
+        : formatIstDate(`${scheduleDate}T00:00:00+05:30`);
+      setNotice({
+        type: 'success',
+        text: `${res.message || 'Surgery scheduled'} (${confirmedDate})`,
+      });
       setShowScheduleModal(false);
       setDirectProcedure('');
       setSelectedRequestId('');

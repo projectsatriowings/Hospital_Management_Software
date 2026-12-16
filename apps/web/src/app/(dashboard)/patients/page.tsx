@@ -16,6 +16,7 @@ import {
   TableSkeletonRows,
   ToastContainer,
 } from '@enterprise-hms/ui';
+import { formatBloodGroup } from '@/lib/validation';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   UserPlus,
@@ -551,7 +552,7 @@ export default function PatientsDirectoryPage() {
         header: 'Blood Group',
         cell: ({ row }) => (
           <Badge variant="neutral" size="sm">
-            {row.original.bloodGroup || 'Unknown'}
+            {formatBloodGroup(row.original.bloodGroup, 'Unknown')}
           </Badge>
         ),
       },

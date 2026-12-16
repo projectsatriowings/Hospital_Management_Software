@@ -13,6 +13,9 @@ import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { triggerNews2EscalationAlert } from '../services/news2AlertService';
+import { calculateNews2 } from '@enterprise-hms/types';
+export { calculateNews2 };
 
 const router = Router();
 
@@ -69,50 +72,6 @@ const AllocateBedSchema = z.object({
   reason: z.string().optional(),
 });
 
-// NEWS2 (National Early Warning Score 2) — standard adult scoring bands.
-// Returns total score, risk band, and per-parameter component scores.
-export function calculateNews2(v: {
-  respRate?: number;
-  spo2?: number;
-  onOxygen?: boolean;
-  bpSystolic?: number;
-  pulse?: number;
-  temperature?: number;
-  consciousness?: string;
-}): { score: number; risk: 'LOW' | 'MEDIUM' | 'HIGH'; components: Record<string, number> } {
-  const components: Record<string, number> = {};
-
-  if (v.respRate !== undefined) {
-    const rr = v.respRate;
-    components.respRate = rr <= 8 ? 3 : rr <= 11 ? 1 : rr <= 20 ? 0 : rr <= 24 ? 2 : 3;
-  }
-  if (v.spo2 !== undefined) {
-    const s = v.spo2;
-    components.spo2 = s <= 91 ? 3 : s <= 93 ? 2 : s <= 95 ? 1 : 0;
-  }
-  if (v.onOxygen) components.oxygen = 2;
-  if (v.bpSystolic !== undefined) {
-    const bp = v.bpSystolic;
-    components.bpSystolic = bp <= 90 ? 3 : bp <= 100 ? 2 : bp <= 110 ? 1 : bp <= 219 ? 0 : 3;
-  }
-  if (v.pulse !== undefined) {
-    const p = v.pulse;
-    components.pulse = p <= 40 ? 3 : p <= 50 ? 1 : p <= 90 ? 0 : p <= 110 ? 1 : p <= 130 ? 2 : 3;
-  }
-  if (v.temperature !== undefined) {
-    const t = v.temperature;
-    components.temperature = t <= 35.0 ? 3 : t <= 36.0 ? 1 : t <= 38.0 ? 0 : t <= 39.0 ? 1 : 2;
-  }
-  if (v.consciousness !== undefined) {
-    components.consciousness = v.consciousness === 'ALERT' ? 0 : 3;
-  }
-
-  const score = Object.values(components).reduce((a, b) => a + b, 0);
-  const anyRed = Object.values(components).some((c) => c === 3);
-  const risk: 'LOW' | 'MEDIUM' | 'HIGH' = score >= 7 ? 'HIGH' : score >= 5 || anyRed ? 'MEDIUM' : 'LOW';
-  return { score, risk, components };
-}
-
 const NursingAssessmentSchema = z.object({
   idempotencyKey: z.string().min(1).max(128).optional(),
   recordedAt: z.string().datetime().optional(),
@@ -128,13 +87,17 @@ const NursingAssessmentSchema = z.object({
     .object({
       respRate: z.number().min(0).max(80).optional(),
       spo2: z.number().min(0).max(100).optional(),
+      spo2Scale: z.enum(['SCALE_1', 'SCALE_2']).optional(),
       onOxygen: z.boolean().optional(),
       bpSystolic: z.number().min(0).max(300).optional(),
       bpDiastolic: z.number().min(0).max(200).optional(),
       pulse: z.number().min(0).max(300).optional(),
       temperature: z.number().min(25).max(45).optional(),
       consciousness: z
-        .enum(['ALERT', 'CONFUSION', 'VOICE', 'PAIN', 'UNRESPONSIVE'])
+        .preprocess(
+          (val) => (val === 'CVPU' ? 'CONFUSION' : val),
+          z.enum(['ALERT', 'CONFUSION', 'VOICE', 'PAIN', 'UNRESPONSIVE'])
+        )
         .optional(),
     })
     .optional(),
@@ -907,6 +870,7 @@ function normalizeVitalsForDedupe(v: any): string {
   return JSON.stringify({
     respRate: v.respRate ?? null,
     spo2: v.spo2 ?? null,
+    spo2Scale: v.spo2Scale ?? 'SCALE_1',
     onOxygen: Boolean(v.onOxygen),
     bpSystolic: v.bpSystolic ?? null,
     bpDiastolic: v.bpDiastolic ?? null,
@@ -926,7 +890,17 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
     if (!admission) throw AppError.notFound('Admission not found');
 
     const news2 = body.vitals ? calculateNews2(body.vitals) : null;
-    const news2Payload = news2 ? { score: news2.score, risk: news2.risk, components: news2.components } : null;
+    const news2Payload = news2
+      ? {
+          score: news2.score,
+          risk: news2.risk,
+          redFlag: news2.redFlag,
+          redFlagParameters: news2.redFlagParameters,
+          escalationAlert: news2.escalationAlert,
+          spo2Scale: news2.spo2Scale,
+          components: news2.components,
+        }
+      : null;
     const now = Date.now();
 
     // Prune expired idempotency entries
@@ -986,6 +960,17 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
       (item: any) => normalizeVitalsForDedupe(item.vitalSigns) === targetVitalsKey
     );
     if (dbDuplicate) {
+      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+          userId,
+          news2,
+          source: 'IPD_NURSING',
+          admissionId: admission.id,
+        });
+      }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
           assessmentId: dbDuplicate.id,
@@ -1018,6 +1003,17 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
         },
         include: { nurse: { select: { firstName: true, lastName: true } } },
       });
+      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+          userId,
+          news2,
+          source: 'IPD_NURSING',
+          admissionId: admission.id,
+        });
+      }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
           assessmentId: assessment.id,
