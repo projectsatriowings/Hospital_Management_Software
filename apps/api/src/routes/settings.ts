@@ -4,6 +4,7 @@ import { authenticateToken, requirePermission, requireAnyPermission } from '../m
 import { AppError } from '../utils/errors';
 import { getHospitalProfile, invalidateHospitalProfileCache } from '../utils/hospitalProfile';
 import { invalidateHospitalTimeZoneCache } from '../utils/hospitalTime';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
 import { entitlementService } from '../services/entitlementService';
 import { prisma } from '@enterprise-hms/database';
@@ -341,6 +342,9 @@ router.put('/', requirePermission('settings.update'), async (req, res, next) => 
     invalidateHospitalProfileCache(req.tenantId);
     invalidateHospitalTimeZoneCache();
     invalidateSetupReadinessCache(req.tenantId);
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'masters:branches');
+    }
 
     res.json({
       success: true,
@@ -363,6 +367,9 @@ router.put('/bulk', requirePermission('settings.update'), async (req, res, next)
     invalidateHospitalProfileCache(req.tenantId);
     invalidateHospitalTimeZoneCache();
     invalidateSetupReadinessCache(req.tenantId);
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'masters:branches');
+    }
 
     const rows = await listSettings(req, scope);
     res.json({ success: true, data: { scope, values: toValuesMap(rows) } });
