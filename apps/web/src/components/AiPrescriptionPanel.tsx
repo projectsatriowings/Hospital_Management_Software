@@ -160,10 +160,9 @@ export default function AiPrescriptionPanel({
 
   // Hydrate persisted encounter consent on load/reload (stays unchecked unless consented for this encounter)
   useEffect(() => {
-    if (!initialVoiceConsent) return;
-    setMicConsent(Boolean(initialVoiceConsent.consented));
-    setConsentMeta(initialVoiceConsent);
-  }, [initialVoiceConsent]);
+    setMicConsent(Boolean(initialVoiceConsent?.consented));
+    setConsentMeta(initialVoiceConsent ?? null);
+  }, [initialVoiceConsent, encounterId]);
 
   const stopAndCancelRecording = () => {
     pendingAutoConvertRef.current = false;
@@ -637,10 +636,16 @@ export default function AiPrescriptionPanel({
             Raw audio is never stored; only the transcript is sent to the hospital&apos;s AI service
             to draft this prescription. Untick at any time to revoke consent and stop recording.
           </span>
-          {micConsent && consentMeta?.grantedAt ? (
+          {consentSaving ? (
+            <span className="text-[10px] text-text-muted">
+              Saving patient voice consent…
+            </span>
+          ) : micConsent ? (
             <span className="text-[10px] text-stable-text font-medium">
-              Consented on {formatDateTimeIN(consentMeta.grantedAt)}
-              {consentMeta.recordedByName ? ` • Recorded by ${consentMeta.recordedByName}` : ''}
+              {consentMeta?.grantedAt
+                ? `Consented on ${formatDateTimeIN(consentMeta.grantedAt)}`
+                : 'Consent granted. Voice dictation and AI drafting are enabled.'}
+              {consentMeta?.recordedByName ? ` • Recorded by ${consentMeta.recordedByName}` : ''}
             </span>
           ) : (
             <span className="text-[10px] text-text-muted">

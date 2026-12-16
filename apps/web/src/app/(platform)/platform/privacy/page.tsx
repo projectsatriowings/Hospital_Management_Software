@@ -152,6 +152,30 @@ export default function PlatformPrivacyPage() {
   };
 
   const [testingPing, setTestingPing] = useState(false);
+  const [showWebhookConfig, setShowWebhookConfig] = useState(false);
+  const [webhookUrlInput, setWebhookUrlInput] = useState('');
+  const [webhookSecretInput, setWebhookSecretInput] = useState('');
+  const [savingWebhookConfig, setSavingWebhookConfig] = useState(false);
+
+  const handleSaveWebhookConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingWebhookConfig(true);
+    setError(null);
+    try {
+      await platformAdminApi.saveWebhookConfig({
+        webhookUrl: webhookUrlInput.trim(),
+        secret: webhookSecretInput ? webhookSecretInput.trim() : undefined,
+      });
+      setShowWebhookConfig(false);
+      setWebhookSecretInput('');
+      showToast('DPDP webhook settings saved.');
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save DPDP webhook settings');
+    } finally {
+      setSavingWebhookConfig(false);
+    }
+  };
 
   const handleTestWebhookPing = async () => {
     setTestingPing(true);
@@ -469,6 +493,13 @@ export default function PlatformPrivacyPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    onClick={() => setShowWebhookConfig((v) => !v)}
+                  >
+                    {showWebhookConfig ? 'Cancel' : 'Configure Webhook'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
                     isLoading={testingPing}
                     onClick={handleTestWebhookPing}
                   >
@@ -476,6 +507,39 @@ export default function PlatformPrivacyPage() {
                   </Button>
                 </div>
               </div>
+
+              {showWebhookConfig && (
+                <form
+                  onSubmit={handleSaveWebhookConfig}
+                  className="p-3 rounded-lg border border-border bg-surface-subtle grid grid-cols-1 md:grid-cols-3 gap-3 items-end text-xs"
+                >
+                  <div>
+                    <label className="block font-medium text-text mb-1">DPDP Webhook URL</label>
+                    <input
+                      type="url"
+                      value={webhookUrlInput}
+                      onChange={(e) => setWebhookUrlInput(e.target.value)}
+                      placeholder="https://dpb-relay.hospital.org/dpdp-webhook"
+                      className="w-full px-2.5 py-1.5 rounded border border-border bg-surface text-text"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-text mb-1">HMAC Signing Secret (optional)</label>
+                    <input
+                      type="password"
+                      value={webhookSecretInput}
+                      onChange={(e) => setWebhookSecretInput(e.target.value)}
+                      placeholder="Leave blank to keep existing"
+                      className="w-full px-2.5 py-1.5 rounded border border-border bg-surface text-text"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm" isLoading={savingWebhookConfig}>
+                      Save Webhook Config
+                    </Button>
+                  </div>
+                </form>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-surface-subtle p-3 rounded-lg border border-border">
                 <div>
@@ -507,6 +571,11 @@ export default function PlatformPrivacyPage() {
                           <span className="font-mono text-text">{d.event}</span>
                           {d.httpStatus && <span className="text-text-muted">HTTP {d.httpStatus}</span>}
                           <span className="text-text-muted">({d.attempts} attempt{d.attempts === 1 ? '' : 's'})</span>
+                          {(d.responseSnippet || d.error) && (
+                            <span className="text-text-muted truncate max-w-xs" title={d.responseSnippet || d.error}>
+                              — {d.responseSnippet || d.error}
+                            </span>
+                          )}
                         </div>
                         <span className="text-text-muted">{formatDateTimeIN(d.deliveredAt)}</span>
                       </div>

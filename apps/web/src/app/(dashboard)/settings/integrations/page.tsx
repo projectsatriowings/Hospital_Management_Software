@@ -3,7 +3,7 @@
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Settings2, PlugZap, Clock } from 'lucide-react';
+import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Settings2, PlugZap, Clock, Server } from 'lucide-react';
 import { Badge, Button, Dialog, ErrorState, Input, Skeleton } from '@enterprise-hms/ui';
 import { settingsApi } from '@/lib/api';
 
@@ -16,7 +16,7 @@ function statusBadge(status: string): { label: string; variant: 'stable' | 'warn
     case 'ERROR':
       return { label: 'Error', variant: 'critical' };
     case 'DEFERRED':
-      return { label: 'Deferred · Coming soon', variant: 'neutral' };
+      return { label: 'Deferred (Roadmap)', variant: 'neutral' };
     case 'LOCAL_FALLBACK':
       return { label: 'Local Disk', variant: 'info' };
     default:
@@ -26,6 +26,7 @@ function statusBadge(status: string): { label: string; variant: 'stable' | 'warn
 
 export default function HospitalIntegrationsPage() {
   const [items, setItems] = useState<any[]>([]);
+  const [systemStatus, setSystemStatus] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
@@ -40,8 +41,12 @@ export default function HospitalIntegrationsPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await settingsApi.getIntegrations();
+      const [res, statusRes] = await Promise.all([
+        settingsApi.getIntegrations(),
+        settingsApi.getSystemStatus().catch(() => null),
+      ]);
       setItems(Array.isArray(res?.data) ? res.data : []);
+      if (statusRes?.data) setSystemStatus(statusRes.data);
     } catch (err: any) {
       setError(err?.message || 'Failed to load integration status.');
     } finally {
@@ -143,6 +148,96 @@ export default function HospitalIntegrationsPage() {
           <button type="button" onClick={() => setBanner(null)} className="underline">
             Dismiss
           </button>
+        </div>
+      )}
+
+      {systemStatus && (
+        <div className="bg-surface border border-border rounded-xl p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+            <h2 className="text-sm font-bold text-text flex items-center gap-2">
+              <Server className="w-4 h-4 text-brand" />
+              System Health, Redis, Queue &amp; Uptime
+            </h2>
+            <div className="flex items-center gap-2 text-[11px] font-mono text-text-muted">
+              <span>{systemStatus.build?.displayVersion || 'v1.0.0'}</span>
+              <span>•</span>
+              <span>Checked {new Date(systemStatus.checkedAt).toLocaleTimeString()}</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">PostgreSQL DB</div>
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                <Badge variant={systemStatus.database?.operational === 'OPERATIONAL' ? 'stable' : 'critical'} size="sm">
+                  {systemStatus.database?.operational || 'UNKNOWN'}
+                </Badge>
+                <span className="font-mono text-text">{systemStatus.database?.latencyMs ?? 0} ms</span>
+              </div>
+              {systemStatus.database?.slowQueryAlert && (
+                <div className="mt-1 text-[10px] text-critical-text font-medium">
+                  Slow queries (15m): {systemStatus.database.slowQueriesLast15m}
+                </div>
+              )}
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Redis Cache</div>
+              <div className="mt-1">
+                <Badge
+                  variant={
+                    systemStatus.redis?.rawStatus === 'CONNECTED'
+                      ? 'stable'
+                      : systemStatus.redis?.rawStatus === 'NOT_CONFIGURED'
+                        ? 'warning'
+                        : 'critical'
+                  }
+                  size="sm"
+                >
+                  {systemStatus.redis?.rawStatus || 'UNKNOWN'}
+                </Badge>
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Background Queue</div>
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                <Badge
+                  variant={
+                    systemStatus.queue?.status === 'OPERATIONAL'
+                      ? 'stable'
+                      : systemStatus.queue?.status === 'NOT_CONFIGURED'
+                        ? 'warning'
+                        : 'critical'
+                  }
+                  size="sm"
+                >
+                  {systemStatus.queue?.status || 'UNKNOWN'}
+                </Badge>
+              </div>
+              <div className="mt-1 text-[10px] text-text-muted">{systemStatus.queue?.backend}</div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Host Disk</div>
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                <Badge variant={systemStatus.disk?.alert ? 'critical' : 'stable'} size="sm">
+                  {systemStatus.disk?.usedPercent !== null && systemStatus.disk?.usedPercent !== undefined
+                    ? `${systemStatus.disk.usedPercent}% used`
+                    : 'N/A'}
+                </Badge>
+              </div>
+              {systemStatus.disk?.freeMb !== null && systemStatus.disk?.freeMb !== undefined && (
+                <div className="mt-1 text-[10px] text-text-muted">{systemStatus.disk.freeMb} MB free</div>
+              )}
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">API Uptime &amp; RAM</div>
+              <div className="mt-1 font-mono font-semibold text-text">
+                {Math.floor((systemStatus.uptime?.uptimeSeconds || 0) / 3600)}h{' '}
+                {Math.floor(((systemStatus.uptime?.uptimeSeconds || 0) % 3600) / 60)}m
+              </div>
+              <div className="mt-1 text-[10px] text-text-muted">
+                RSS: {systemStatus.uptime?.memoryRssMb ?? 0} MB
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

@@ -174,6 +174,15 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
           triageNurseId: userId,
         },
       });
+    } else if (body.chiefComplaint?.trim()) {
+      await req.prismaTenant.encounterNote.create({
+        data: {
+          encounterId: encounter.id,
+          authorId: userId,
+          noteType: 'CHIEF_COMPLAINT',
+          content: body.chiefComplaint.trim(),
+        },
+      });
     }
 
     // If MLC, create clinical alert
@@ -437,6 +446,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
             },
           },
           triageAssessment: true,
+          notes: { where: { noteType: 'CHIEF_COMPLAINT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { content: true } },
           vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
         },
@@ -514,7 +524,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           patient: enc.patient,
           priority,
           priorityRank: priorityWeight[priority] || 99,
-          chiefComplaint: triage?.chiefComplaint || 'Pending assessment',
+          chiefComplaint: triage?.chiefComplaint || enc.notes?.[0]?.content || 'Pending assessment',
           consciousness: triage?.consciousness || 'ALERT',
           painScore: triage?.painScore ?? null,
           arrivalMode: triage?.arrivalMode || 'WALK_IN',

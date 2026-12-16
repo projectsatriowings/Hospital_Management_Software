@@ -674,11 +674,26 @@ export default function IpdChartPage() {
                           <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
                             {givenCount} doses given
                           </span>
-                          {admins.length > 0 && (
-                            <span className="text-text-muted block mt-1">
-                              Last: {formatTimeIN(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime)}
-                            </span>
-                          )}
+                          {(() => {
+                            const givenAdmins = admins.filter((a: any) => a.actualTime || a.status === 'GIVEN');
+                            const lastGiven = givenAdmins[givenAdmins.length - 1];
+                            const nextPending = admins.find((a: any) => a.status === 'PENDING' || a.status === 'SCHEDULED');
+                            if (lastGiven) {
+                              return (
+                                <span className="text-text-muted block mt-1">
+                                  Last: {formatTimeIN(lastGiven.actualTime || lastGiven.scheduledTime)}
+                                </span>
+                              );
+                            }
+                            if (nextPending?.scheduledTime) {
+                              return (
+                                <span className="text-text-muted block mt-1">
+                                  Next: {formatTimeIN(nextPending.scheduledTime)}
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </td>
                         <td className="px-5 py-4 text-right">
                           {canAdministerMar ? (

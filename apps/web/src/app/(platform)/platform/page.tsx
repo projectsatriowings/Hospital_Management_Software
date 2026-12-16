@@ -206,9 +206,34 @@ export default function PlatformOverviewPage() {
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
-              <div className="text-text-muted">Queue / Storage</div>
+              <div className="text-text-muted">Queue / Redis / Storage</div>
               <div className="mt-1 font-semibold text-text">
-                Redis: {health?.redis?.status || 'NOT_CONFIGURED'} · {health?.storage?.provider || 'LOCAL'} ({health?.storage?.status || 'UNKNOWN'})
+                Redis: {health?.redis?.status || 'NOT_CONFIGURED'} · Queue: {health?.queue?.status || 'UNKNOWN'} · {health?.storage?.provider || 'LOCAL'}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Host Disk &amp; Uptime</div>
+              <div className="mt-1 flex items-center gap-2 flex-wrap">
+                <Badge variant={health?.disk?.alert ? 'critical' : 'stable'} size="sm">
+                  {health?.disk?.usedPercent !== null && health?.disk?.usedPercent !== undefined
+                    ? `Disk ${health.disk.usedPercent}%`
+                    : 'Disk N/A'}
+                </Badge>
+                <span className="font-mono text-text">
+                  Up {Math.floor((health?.uptime?.uptimeSeconds || 0) / 3600)}h{' '}
+                  {Math.floor(((health?.uptime?.uptimeSeconds || 0) % 3600) / 60)}m · {health?.uptime?.memoryRssMb ?? 0} MB
+                </span>
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
+              <div className="text-text-muted">Slow Queries (15m)</div>
+              <div className="mt-1 flex items-center gap-2">
+                <span className="font-mono font-bold text-base text-text">
+                  {health?.database?.slowQueriesLast15m ?? 0}
+                </span>
+                {health?.database?.slowQueryAlert && (
+                  <Badge variant="critical" size="sm">ALERT</Badge>
+                )}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">

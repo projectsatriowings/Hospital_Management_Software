@@ -384,7 +384,7 @@ export default function PatientDetailPage({
         lastName: editForm.lastName.trim(),
         gender: editForm.gender,
         dateOfBirth: editForm.dateOfBirth || undefined,
-        bloodGroup: editForm.bloodGroup || undefined,
+        bloodGroup: editForm.bloodGroup || null,
         maritalStatus: editForm.maritalStatus.trim() || undefined,
         preferredLanguage: editForm.preferredLanguage.trim() || undefined,
         mobile: editForm.mobile.trim(),
@@ -2027,7 +2027,11 @@ export default function PatientDetailPage({
               <Input
                 label="First Name *"
                 value={editForm.firstName}
-                onChange={(e) => setEditForm({ ...editForm, firstName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setEditForm({ ...editForm, firstName: val });
+                  setEditFieldErrors((prev) => ({ ...prev, firstName: validatePersonName(val, 'First name') }));
+                }}
               />
               {editFieldErrors.firstName && <p className="text-xs text-critical mt-1">{editFieldErrors.firstName}</p>}
             </div>
@@ -2035,7 +2039,11 @@ export default function PatientDetailPage({
               <Input
                 label="Last Name *"
                 value={editForm.lastName}
-                onChange={(e) => setEditForm({ ...editForm, lastName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setEditForm({ ...editForm, lastName: val });
+                  setEditFieldErrors((prev) => ({ ...prev, lastName: validatePersonName(val, 'Last name') }));
+                }}
               />
               {editFieldErrors.lastName && <p className="text-xs text-critical mt-1">{editFieldErrors.lastName}</p>}
             </div>

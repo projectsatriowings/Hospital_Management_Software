@@ -271,7 +271,7 @@ export class PdfEngine {
     doc.fontSize(9).font('Helvetica-Bold').text(hospital.toUpperCase(), 15, 15);
     doc.fontSize(11).font('Helvetica-Bold').text(data.patientName || 'DOE, JANE', 15, 30);
     doc.fontSize(8).font('Helvetica').text(`MRN: ${data.mrn || 'MRN-1001'} | DOB: ${data.dob || '1995-05-15'}`, 15, 45);
-    doc.text(`Sex: ${data.gender || 'F'} | Blood Group: ${data.bloodGroup || 'O+'}`, 15, 58);
+    doc.text(`Sex: ${data.gender || 'Unknown'} | Blood Group: ${data.bloodGroup || 'Unknown'}`, 15, 58);
     doc.fontSize(8).font('Helvetica-Bold').text(`ALLERGY: ${data.allergies || 'PENICILLIN'}`, 15, 72);
 
     // Draw simulated barcode representation
