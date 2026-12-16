@@ -745,15 +745,6 @@ export default function QueueBoardPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                title="Skip Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
-                              >
-                                Skip
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
                                 title="Cancel Token"
                                 disabled={anyBusy}
                                 onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}

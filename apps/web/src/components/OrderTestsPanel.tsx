@@ -30,6 +30,7 @@ export default function OrderTestsPanel({
   const canOrderScan = can('opd.orders.create') || can('radiology.orders.create');
   const [modules, setModules] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<any[]>([]);
@@ -51,11 +52,13 @@ export default function OrderTestsPanel({
   };
 
   const loadCatalog = React.useCallback(() => {
+    setCatalogLoading(true);
     setCatalogError(null);
     laboratoryApi
       .getCatalogServices()
       .then((r: any) => setCatalog(Array.isArray(r?.data) ? r.data : []))
-      .catch((err: any) => setCatalogError(err?.message || 'Could not load lab test catalog.'));
+      .catch((err: any) => setCatalogError(err?.message || 'Could not load lab test catalog.'))
+      .finally(() => setCatalogLoading(false));
   }, []);
 
   useEffect(() => {
@@ -259,7 +262,12 @@ export default function OrderTestsPanel({
           <p className="flex items-center gap-1.5 text-xs font-semibold text-text">
             <FlaskConical className="w-4 h-4 text-info" /> Lab tests
           </p>
-          {catalogError ? (
+          {catalogLoading ? (
+            <div className="space-y-2 py-1" aria-busy="true" aria-label="Loading lab test catalog">
+              <div className="h-9 rounded-lg bg-surface-subtle animate-pulse" />
+              <div className="h-4 w-48 rounded bg-surface-subtle animate-pulse" />
+            </div>
+          ) : catalogError ? (
             <div className="flex items-center justify-between gap-2 text-xs text-critical-text">
               <span>{catalogError}</span>
               <button type="button" onClick={loadCatalog} className="underline font-medium">

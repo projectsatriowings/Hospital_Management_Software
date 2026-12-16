@@ -4,11 +4,13 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { getCacheBackendStatus } from '../services/cacheService';
 import { getBuildInfo, checkRedisStatus } from '../utils/buildInfo';
+import { getSystemHealthSnapshot } from '../utils/systemHealth';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
   getDpdpWebhookStatus,
   sendDpdpWebhookTestPing,
+  saveDpdpWebhookConfig,
 } from '../services/notificationDeliveryService';
 import {
   ModuleResolver,
@@ -366,64 +368,33 @@ router.get('/overview', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/platform-admin/health — Real database, Redis, storage & background job health
+// GET /api/v1/platform-admin/health — Real database, Redis, queue, disk, uptime & background job health
 router.get('/health', async (_req, res, next) => {
   try {
-    const dbStart = Date.now();
-    let dbStatus: 'OPERATIONAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
-    let dbLatencyMs = 0;
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-      dbStatus = 'OPERATIONAL';
-      dbLatencyMs = Date.now() - dbStart;
-    } catch {
-      dbStatus = 'UNAVAILABLE';
-    }
-
-    // Check real Redis TCP connectivity if REDIS_URL is set
-    const redisStatus = await checkRedisStatus();
-
-    // Check real storage availability
-    const storageProvider = process.env.S3_BUCKET ? 'S3' : 'LOCAL';
-    let storageStatus: 'OPERATIONAL' | 'DEGRADED' | 'CONFIGURED' = 'DEGRADED';
-    if (storageProvider === 'S3') {
-      storageStatus = process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY ? 'CONFIGURED' : 'DEGRADED';
-    } else {
-      try {
-        const fs = require('fs');
-        const path = require('path');
-        const uploadDir = process.env.LOCAL_STORAGE_DIR || path.join(process.cwd(), 'uploads');
-        await fs.promises.mkdir(uploadDir, { recursive: true });
-        await fs.promises.access(uploadDir, fs.constants.R_OK | fs.constants.W_OK);
-        storageStatus = 'OPERATIONAL';
-      } catch {
-        storageStatus = 'DEGRADED';
-      }
-    }
-
-    const last24h = new Date(Date.now() - 24 * 3600_000);
-    const [failedScheduledReports, failedIntegrations] = await Promise.all([
-      prisma.scheduledReportRun.count({
-        where: { status: 'FAILED', startedAt: { gte: last24h } },
-      }).catch(() => 0),
-      prisma.integration.count({
-        where: { status: 'ERROR', createdAt: { gte: last24h } },
-      }).catch(() => 0),
-    ]);
+    const snapshot = await getSystemHealthSnapshot();
 
     res.json({
       success: true,
       data: {
-        checkedAt: new Date().toISOString(),
-        build: getBuildInfo(),
-        database: { status: dbStatus, latencyMs: dbLatencyMs },
-        redis: { configured: Boolean(process.env.REDIS_URL), status: redisStatus },
-        cache: getCacheBackendStatus(),
-        storage: { provider: storageProvider, status: storageStatus },
-        redisConfigured: Boolean(process.env.REDIS_URL),
-        storageProvider,
-        failedScheduledReports24h: failedScheduledReports,
-        failedIntegrations24h: failedIntegrations,
+        checkedAt: snapshot.checkedAt,
+        status: snapshot.status,
+        build: snapshot.build,
+        uptime: snapshot.uptime,
+        database: {
+          status: snapshot.database.operational,
+          latencyMs: snapshot.database.latencyMs,
+          slowQueriesLast15m: snapshot.database.slowQueriesLast15m,
+          slowQueryAlert: snapshot.database.slowQueryAlert,
+        },
+        redis: { configured: snapshot.redis.configured, status: snapshot.redis.rawStatus },
+        cache: snapshot.cache,
+        queue: snapshot.queue,
+        disk: snapshot.disk,
+        storage: snapshot.storage,
+        redisConfigured: snapshot.redis.configured,
+        storageProvider: snapshot.storage.provider,
+        failedScheduledReports24h: snapshot.queue.failedScheduledReports24h,
+        failedIntegrations24h: snapshot.queue.failedIntegrations24h,
       },
     });
   } catch (err) {
@@ -1983,6 +1954,52 @@ router.post('/privacy/webhook-test-ping', async (req, res, next) => {
   try {
     const entry = await sendDpdpWebhookTestPing(req.tenantId!, req.user?.userId);
     res.json({ success: entry.status === 'SENT', data: entry });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/privacy/webhook-config', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        webhookUrl: z.string().trim(),
+        secret: z.string().optional(),
+      })
+      .parse(req.body);
+
+    if (body.webhookUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(body.webhookUrl);
+      } catch {
+        return next(AppError.badRequest('Invalid DPDP webhook URL'));
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol)) {
+        return next(AppError.badRequest('DPDP webhook URL must use http:// or https://'));
+      }
+    }
+
+    await saveDpdpWebhookConfig(req.tenantId!, body);
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'DPDP_WEBHOOK_CONFIG_UPDATED',
+          entity: 'SystemSetting',
+          entityId: 'dpdp_webhook_config',
+          after: {
+            configured: Boolean(body.webhookUrl),
+            secretUpdated: body.secret !== undefined,
+          },
+        },
+      })
+      .catch(() => {});
+
+    const status = await getDpdpWebhookStatus();
+    res.json({ success: true, data: status });
   } catch (err) {
     next(err);
   }

@@ -932,7 +932,11 @@ export default function PatientsDirectoryPage() {
                 label="First Name *"
                 placeholder="e.g. Ananya"
                 value={formData.firstName}
-                onChange={(e) => setFormData({ ...formData, firstName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, firstName: val });
+                  if (/\d/.test(val)) markTouched('firstName');
+                }}
                 onBlur={() => markTouched('firstName')}
               />
               <FieldError msg={showErr('firstName')} />
@@ -943,7 +947,11 @@ export default function PatientsDirectoryPage() {
                 label="Last Name *"
                 placeholder="e.g. Krishnan"
                 value={formData.lastName}
-                onChange={(e) => setFormData({ ...formData, lastName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, lastName: val });
+                  if (/\d/.test(val)) markTouched('lastName');
+                }}
                 onBlur={() => markTouched('lastName')}
               />
               <FieldError msg={showErr('lastName')} />

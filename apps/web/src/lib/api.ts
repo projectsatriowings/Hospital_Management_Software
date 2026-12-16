@@ -2457,6 +2457,7 @@ export const telemedicineApi = {
 export const settingsApi = {
   /** Hospital name, address and contact details; readable by every signed-in staff member. */
   getHospitalProfile: async () => request('/settings/hospital-profile'),
+  getSystemStatus: async () => request('/settings/system-status'),
   getSetupReadiness: async () => request('/settings/setup-readiness'),
   seedStarterMasters: async () => request('/settings/seed-starter-masters', { method: 'POST', body: JSON.stringify({}) }),
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
@@ -2659,6 +2660,8 @@ export const platformAdminApi = {
       body: JSON.stringify(data),
     }),
   getWebhookStatus: async () => request('/platform-admin/privacy/webhook-status'),
+  saveWebhookConfig: async (data: { webhookUrl: string; secret?: string }) =>
+    request('/platform-admin/privacy/webhook-config', { method: 'PUT', body: JSON.stringify(data) }),
   testWebhookPing: async () =>
     request('/platform-admin/privacy/webhook-test-ping', { method: 'POST', body: JSON.stringify({}) }),
 };

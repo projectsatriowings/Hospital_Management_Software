@@ -481,12 +481,20 @@ export default function EmergencyDashboard() {
                             size="sm"
                             onClick={() => {
                               setSelectedEncounterId(p.encounterId);
+                              const bpParts = (p.latestVitals?.bloodPressure || '').split('/');
+                              const sys = bpParts[0]?.trim() || '';
+                              const dia = bpParts[1]?.trim() || '';
                               setTriageForm((prev) => ({
                                 ...prev,
                                 priority: p.priority,
                                 chiefComplaint: p.chiefComplaint === 'Pending assessment' ? '' : p.chiefComplaint,
                                 consciousness: p.consciousness as any,
-                                painScore: p.painScore ? String(p.painScore) : '0',
+                                painScore: p.painScore != null ? String(p.painScore) : '0',
+                                systolic: sys,
+                                diastolic: dia,
+                                heartRate: p.latestVitals?.pulseRate != null ? String(p.latestVitals.pulseRate) : '',
+                                oxygenSaturation: p.latestVitals?.oxygenSaturation != null ? String(p.latestVitals.oxygenSaturation) : '',
+                                temperature: p.latestVitals?.temperature != null ? String(p.latestVitals.temperature) : '',
                               }));
                               setIsTriageOpen(true);
                             }}

@@ -1,7 +1,76 @@
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 
-export function getWebhookSigningSecret(): string | null {
+const DPDP_CONFIG_KEY = 'dpdp_webhook_config';
+let cachedDpdpConfig: { webhookUrl?: string; secret?: string; loadedAt: number } | null = null;
+
+export async function loadDpdpWebhookConfig(): Promise<{ webhookUrl?: string; secret?: string }> {
+  if (cachedDpdpConfig && Date.now() - cachedDpdpConfig.loadedAt < 30_000) {
+    return cachedDpdpConfig;
+  }
+  try {
+    const row = await prisma.systemSetting.findFirst({
+      where: { key: DPDP_CONFIG_KEY },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      cachedDpdpConfig = {
+        webhookUrl: typeof parsed.webhookUrl === 'string' && parsed.webhookUrl.trim() ? parsed.webhookUrl.trim() : undefined,
+        secret: typeof parsed.secret === 'string' && parsed.secret.trim() ? parsed.secret.trim() : undefined,
+        loadedAt: Date.now(),
+      };
+      return cachedDpdpConfig;
+    }
+  } catch {
+    // Ignore DB parse/read fallback
+  }
+  cachedDpdpConfig = { loadedAt: Date.now() };
+  return {};
+}
+
+export async function saveDpdpWebhookConfig(
+  tenantId: string,
+  input: { webhookUrl: string; secret?: string }
+): Promise<{ webhookUrl?: string; secretConfigured: boolean }> {
+  const cleanUrl = input.webhookUrl.trim();
+  const prev = await loadDpdpWebhookConfig();
+  const nextSecret =
+    input.secret !== undefined ? input.secret.trim() : prev.secret || '';
+
+  const payload = JSON.stringify({
+    webhookUrl: cleanUrl,
+    secret: nextSecret,
+  });
+
+  const existing = await prisma.systemSetting.findFirst({
+    where: { tenantId, key: DPDP_CONFIG_KEY },
+  });
+  if (existing) {
+    await prisma.systemSetting.update({
+      where: { id: existing.id },
+      data: { value: payload },
+    });
+  } else {
+    await prisma.systemSetting.create({
+      data: { tenantId, key: DPDP_CONFIG_KEY, value: payload },
+    });
+  }
+
+  cachedDpdpConfig = {
+    webhookUrl: cleanUrl || undefined,
+    secret: nextSecret || undefined,
+    loadedAt: Date.now(),
+  };
+
+  return {
+    webhookUrl: cleanUrl || undefined,
+    secretConfigured: Boolean(nextSecret || getWebhookSigningSecret()),
+  };
+}
+
+export function getWebhookSigningSecret(overrideSecret?: string): string | null {
+  if (overrideSecret && overrideSecret.trim()) return overrideSecret.trim();
   const s = (process.env.DPDP_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
   return s || null;
 }
@@ -37,10 +106,11 @@ function maskWebhookUrl(url?: string): string | null {
 async function postJsonWithBackoff(
   url: string,
   payload: Record<string, unknown>,
-  maxAttempts = 3
-): Promise<{ status: number; requestId: string; attempts: number; signed: boolean }> {
+  maxAttempts = 3,
+  secretOverride?: string
+): Promise<{ status: number; requestId: string; attempts: number; signed: boolean; responseSnippet?: string }> {
   const rawBody = JSON.stringify(payload);
-  const signingSecret = getWebhookSigningSecret();
+  const signingSecret = getWebhookSigningSecret(secretOverride);
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -56,15 +126,18 @@ async function postJsonWithBackoff(
 
     try {
       const resp = await fetch(url, { method: 'POST', headers, body: rawBody });
+      const text = await resp.text().catch(() => '');
+      const responseSnippet = text ? text.slice(0, 200) : undefined;
       if (resp.ok) {
         return {
           status: resp.status,
           requestId: resp.headers.get('x-request-id') || `DEL-${Date.now()}`,
           attempts: attempt,
           signed: Boolean(signingSecret),
+          responseSnippet,
         };
       }
-      lastError = new Error(`Delivery provider returned HTTP ${resp.status}`);
+      lastError = new Error(`Delivery provider returned HTTP ${resp.status}${responseSnippet ? `: ${responseSnippet}` : ''}`);
       // Do not retry client 4xx errors
       if (resp.status >= 400 && resp.status < 500) {
         throw lastError;
@@ -290,6 +363,7 @@ export interface DpdpDeliveryLogEntry {
   event: string;
   status: 'SENT' | 'FAILED' | 'NOT_CONFIGURED';
   httpStatus?: number;
+  responseSnippet?: string;
   attempts: number;
   signed: boolean;
   deliveredAt: string;
@@ -298,8 +372,13 @@ export interface DpdpDeliveryLogEntry {
 }
 
 export async function getDpdpWebhookStatus(tenantId?: string) {
-  const provider = resolveConfiguredProvider('WEBHOOK');
-  const signatureEnabled = Boolean(getWebhookSigningSecret());
+  const stored = await loadDpdpWebhookConfig();
+  const envUrl = (process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL || '').trim();
+  const effectiveUrl = stored.webhookUrl || envUrl || undefined;
+  const provider = effectiveUrl
+    ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: effectiveUrl }
+    : resolveConfiguredProvider('WEBHOOK');
+  const signatureEnabled = Boolean(getWebhookSigningSecret(stored.secret));
 
   const [notifications, pingSettings] = await Promise.all([
     prisma.incidentNotification.findMany({
@@ -364,7 +443,12 @@ export async function getDpdpWebhookStatus(tenantId?: string) {
 }
 
 export async function sendDpdpWebhookTestPing(tenantId: string, triggeredByUserId?: string) {
-  const provider = resolveConfiguredProvider('WEBHOOK');
+  const stored = await loadDpdpWebhookConfig();
+  const envUrl = (process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL || '').trim();
+  const effectiveUrl = stored.webhookUrl || envUrl || undefined;
+  const provider = effectiveUrl
+    ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: effectiveUrl }
+    : resolveConfiguredProvider('WEBHOOK');
   const now = new Date().toISOString();
   let entry: DpdpDeliveryLogEntry;
 
@@ -376,22 +460,28 @@ export async function sendDpdpWebhookTestPing(tenantId: string, triggeredByUserI
       attempts: 0,
       signed: false,
       deliveredAt: now,
-      error: 'DPDP_INCIDENT_WEBHOOK_URL / DPDP_WEBHOOK_URL is not configured in the API environment.',
+      error: 'DPDP webhook URL is not configured. Save a webhook URL in Platform Privacy settings or set DPDP_INCIDENT_WEBHOOK_URL.',
     };
   } else {
     try {
-      const res = await postJsonWithBackoff(provider.webhookUrl, {
-        event: 'DPDP_TEST_PING',
-        tenantId,
-        triggeredByUserId: triggeredByUserId || null,
-        timestamp: now,
-        message: 'Enterprise HMS DPDP webhook verification ping',
-      });
+      const res = await postJsonWithBackoff(
+        provider.webhookUrl,
+        {
+          event: 'DPDP_TEST_PING',
+          tenantId,
+          triggeredByUserId: triggeredByUserId || null,
+          timestamp: now,
+          message: 'Enterprise HMS DPDP webhook verification ping',
+        },
+        3,
+        stored.secret
+      );
       entry = {
         id: `PING-${Date.now()}`,
         event: 'DPDP_TEST_PING',
         status: 'SENT',
         httpStatus: res.status,
+        responseSnippet: res.responseSnippet,
         attempts: res.attempts,
         signed: res.signed,
         deliveredAt: now,
@@ -403,7 +493,7 @@ export async function sendDpdpWebhookTestPing(tenantId: string, triggeredByUserI
         event: 'DPDP_TEST_PING',
         status: 'FAILED',
         attempts: 3,
-        signed: Boolean(getWebhookSigningSecret()),
+        signed: Boolean(getWebhookSigningSecret(stored.secret)),
         deliveredAt: now,
         error: err instanceof Error ? err.message : 'Test ping failed',
       };

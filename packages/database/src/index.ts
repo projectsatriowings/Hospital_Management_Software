@@ -58,8 +58,6 @@ export const prisma =
           ],
   });
 
-const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 500);
-
 if (!globalForPrisma.prisma) {
   (prisma as any).$on('query', (e: { duration?: number; query?: string }) => {
     const duration = Number(e?.duration || 0);

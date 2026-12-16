@@ -13,6 +13,7 @@ import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 
 const router = Router();
 
@@ -196,16 +197,19 @@ function assertAdmissionActive(admission: any, action: string) {
   }
 }
 
-function resolveScheduledTimes(frequency: string, customTimes?: string[]): Date[] {
+function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZone = DEFAULT_HOSPITAL_TIMEZONE): Date[] {
   const now = new Date();
+  const todayStr = todayInTimeZone(timeZone, now);
   if (customTimes && customTimes.length > 0) {
     return customTimes.map((t) => {
       const parsed = new Date(t);
       if (!Number.isNaN(parsed.getTime())) return parsed;
       const [hh, mm] = t.split(':').map(Number);
-      const d = new Date(now);
-      if (!Number.isNaN(hh)) d.setHours(hh, Number.isNaN(mm) ? 0 : mm, 0, 0);
-      return d;
+      if (!Number.isNaN(hh)) {
+        const hhmm = `${String(hh).padStart(2, '0')}:${String(Number.isNaN(mm) ? 0 : mm).padStart(2, '0')}`;
+        return zonedWallTimeToUtc(todayStr, hhmm, timeZone);
+      }
+      return now;
     });
   }
   const freq = frequency.trim().toUpperCase();
@@ -221,11 +225,7 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[]): Date[
   } else {
     hours = [9, 14, 21];
   }
-  return hours.map((hr) => {
-    const d = new Date(now);
-    d.setHours(hr, 0, 0, 0);
-    return d;
-  });
+  return hours.map((hr) => zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone));
 }
 
 const AdministerMarSchema = z.object({
