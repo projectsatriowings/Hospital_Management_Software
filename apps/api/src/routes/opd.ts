@@ -453,12 +453,31 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       alerts: p.alerts.filter((al: any) => al.isActive).map((al: any) => al.description),
     };
 
+    const voiceConsentRecord = await req.prismaTenant.patientConsent.findFirst({
+      where: {
+        patientId: encounter.patientId,
+        consentType: 'VOICE_AI_DICTATION',
+        purposeCode: encounter.id,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const voiceConsent = {
+      consented: voiceConsentRecord?.status === 'GRANTED',
+      grantedAt: voiceConsentRecord?.status === 'GRANTED' ? voiceConsentRecord.grantedAt : null,
+      withdrawnAt: voiceConsentRecord?.status === 'REVOKED' ? voiceConsentRecord.withdrawnAt : null,
+      recordedById: voiceConsentRecord?.status === 'GRANTED' ? voiceConsentRecord.collectedById : null,
+      recordedByName: voiceConsentRecord?.status === 'GRANTED' ? voiceConsentRecord.collectedByName : null,
+      patientId: encounter.patientId,
+      encounterId: encounter.id,
+    };
+
     res.json({
       success: true,
       data: {
         ...encounter,
         clinicalHistory: resolvedClinicalHistory,
         patientBanner,
+        voiceConsent,
       },
     });
   } catch (error) {
@@ -658,6 +677,142 @@ function checkDrugAllergies(
   return conflicts;
 }
 
+// POST /api/v1/opd/encounters/:id/voice-consent (Grant or revoke explicit Voice/AI consent per encounter)
+const VoiceConsentSchema = z.object({
+  granted: z.boolean(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+router.post(
+  '/encounters/:id/voice-consent',
+  requirePermission('opd.prescriptions.create'),
+  async (req, res, next) => {
+    try {
+      const { granted, reason } = VoiceConsentSchema.parse(req.body);
+      const encounter = await req.prismaTenant.encounter.findFirst({
+        where: { id: req.params.id },
+        select: { id: true, patientId: true, status: true },
+      });
+      if (!encounter) throw AppError.notFound('Encounter not found');
+
+      const actor = req.user?.userId
+        ? await req.prismaTenant.user.findUnique({
+            where: { id: req.user.userId },
+            select: { firstName: true, lastName: true, email: true },
+          })
+        : null;
+      const recordedByName = actor
+        ? `${actor.firstName} ${actor.lastName}`.trim() || actor.email
+        : req.user?.email || req.user?.userId || 'Clinician';
+      const now = new Date();
+
+      if (granted) {
+        const created = await req.prismaTenant.patientConsent.create({
+          data: {
+            patientId: encounter.patientId,
+            consentType: 'VOICE_AI_DICTATION',
+            purposeCode: encounter.id,
+            status: 'GRANTED',
+            legalBasis: 'CONSENT',
+            collectionMethod: 'CONSULTATION_UI',
+            collectedById: req.user?.userId || null,
+            collectedByName: recordedByName,
+            grantedAt: now,
+            notes: `Voice & AI prescription consent for encounter ${encounter.id}`,
+          },
+        });
+
+        await req.prismaTenant.auditLog
+          .create({
+            data: {
+              tenantId: req.tenantId,
+              userId: req.user!.userId,
+              action: 'OPD_VOICE_CONSENT_GRANTED',
+              entity: 'PatientConsent',
+              entityId: created.id,
+              after: {
+                patientId: encounter.patientId,
+                encounterId: encounter.id,
+                recordedById: req.user!.userId,
+                recordedByName,
+                grantedAt: created.grantedAt,
+              },
+            },
+          })
+          .catch(() => {});
+
+        return res.status(201).json({
+          success: true,
+          data: {
+            consented: true,
+            grantedAt: created.grantedAt,
+            withdrawnAt: null,
+            recordedById: created.collectedById,
+            recordedByName: created.collectedByName,
+            patientId: encounter.patientId,
+            encounterId: encounter.id,
+          },
+        });
+      }
+
+      const activeConsent = await req.prismaTenant.patientConsent.findFirst({
+        where: {
+          patientId: encounter.patientId,
+          consentType: 'VOICE_AI_DICTATION',
+          purposeCode: encounter.id,
+          status: 'GRANTED',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (activeConsent) {
+        await req.prismaTenant.patientConsent.update({
+          where: { id: activeConsent.id },
+          data: {
+            status: 'REVOKED',
+            withdrawnAt: now,
+            withdrawalReason: reason || 'Revoked during consultation',
+          },
+        });
+
+        await req.prismaTenant.auditLog
+          .create({
+            data: {
+              tenantId: req.tenantId,
+              userId: req.user!.userId,
+              action: 'OPD_VOICE_CONSENT_REVOKED',
+              entity: 'PatientConsent',
+              entityId: activeConsent.id,
+              after: {
+                patientId: encounter.patientId,
+                encounterId: encounter.id,
+                revokedById: req.user!.userId,
+                revokedByName: recordedByName,
+                withdrawnAt: now,
+              },
+            },
+          })
+          .catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        data: {
+          consented: false,
+          grantedAt: null,
+          withdrawnAt: now,
+          recordedById: null,
+          recordedByName: null,
+          patientId: encounter.patientId,
+          encounterId: encounter.id,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 // POST /api/v1/opd/encounters/:id/prescriptions (E-Prescribing with automated Allergy & Interaction Checks)
 const VoiceRxParseSchema = z.object({
   transcript: z.string().trim().min(3, 'Transcript is empty').max(5000, 'Transcript is too long'),
@@ -691,6 +846,22 @@ router.post(
         throw AppError.badRequest(
           `Encounter is already ${encounter.status} and cannot be modified`,
           'ENCOUNTER_CLOSED'
+        );
+      }
+
+      const activeConsent = await req.prismaTenant.patientConsent.findFirst({
+        where: {
+          patientId: encounter.patientId,
+          consentType: 'VOICE_AI_DICTATION',
+          purposeCode: encounter.id,
+          status: 'GRANTED',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!activeConsent) {
+        throw AppError.forbidden(
+          'Explicit patient consent is required before using Voice/AI prescription features.',
+          'VOICE_CONSENT_REQUIRED'
         );
       }
 
@@ -753,6 +924,22 @@ router.post(
         throw AppError.badRequest(
           `Encounter is already ${encounter.status} and cannot be modified`,
           'ENCOUNTER_CLOSED'
+        );
+      }
+
+      const activeConsent = await req.prismaTenant.patientConsent.findFirst({
+        where: {
+          patientId: encounter.patientId,
+          consentType: 'VOICE_AI_DICTATION',
+          purposeCode: encounter.id,
+          status: 'GRANTED',
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!activeConsent) {
+        throw AppError.forbidden(
+          'Explicit patient consent is required before using Voice/AI prescription features.',
+          'VOICE_CONSENT_REQUIRED'
         );
       }
 

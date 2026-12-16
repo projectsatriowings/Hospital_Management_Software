@@ -677,6 +677,21 @@ export const opdApi = {
   },
 
   /** AI: turn a dictated transcript into draft prescription items (nothing is saved). */
+  setVoiceConsent: async (encounterId: string, granted: boolean, reason?: string) => {
+    return request<{
+      consented: boolean;
+      grantedAt: string | null;
+      withdrawnAt: string | null;
+      recordedById: string | null;
+      recordedByName: string | null;
+      patientId: string;
+      encounterId: string;
+    }>('/opd/encounters/' + encounterId + '/voice-consent', {
+      method: 'POST',
+      body: JSON.stringify({ granted, reason }),
+    });
+  },
+
   voiceParsePrescription: async (encounterId: string, transcript: string) => {
     return request<{
       items: any[];

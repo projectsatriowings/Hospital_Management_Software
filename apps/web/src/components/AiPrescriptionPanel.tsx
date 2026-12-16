@@ -20,12 +20,24 @@ import {
 import { parsePrescriptionText, ParsedRxItem, getMissingRxFields } from '@/lib/rxParser';
 import { opdApi, ApiClientError } from '@/lib/api';
 
+export interface VoiceConsentInfo {
+  consented: boolean;
+  grantedAt?: string | null;
+  withdrawnAt?: string | null;
+  recordedById?: string | null;
+  recordedByName?: string | null;
+  patientId?: string;
+  encounterId?: string;
+}
+
 interface AiPrescriptionPanelProps {
   onItemsParsed: (items: ParsedRxItem[]) => void;
   /** Optional callback for allergy conflicts / STT alerts so the parent can color-code rows. */
   onAllergyConflicts?: (conflicts: AllergyConflict[], alerts: SttAlert[]) => void;
   /** When set, dictation is converted by the server-side AI (with allergy check). */
   encounterId?: string;
+  /** Persisted encounter-level voice/AI consent state loaded from the backend. */
+  initialVoiceConsent?: VoiceConsentInfo | null;
 }
 
 interface AllergyConflict {
@@ -88,7 +100,12 @@ function rowStatus(item: ParsedRxItem, conflicts: AllergyConflict[], sttAlerts: 
 
 export { rowStatus, type AllergyConflict, type SttAlert };
 
-export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts, encounterId }: AiPrescriptionPanelProps) {
+export default function AiPrescriptionPanel({
+  onItemsParsed,
+  onAllergyConflicts,
+  encounterId,
+  initialVoiceConsent,
+}: AiPrescriptionPanelProps) {
   const [mode, setMode] = useState<Mode>('voice');
   const [stage, setStage] = useState<VoiceStage>('idle');
   const [text, setText] = useState('');
@@ -99,7 +116,9 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotes, setAiNotes] = useState<string | null>(null);
   const [allergyConflicts, setAllergyConflicts] = useState<AllergyConflict[]>([]);
-  const [micConsent, setMicConsent] = useState(false);
+  const [micConsent, setMicConsent] = useState<boolean>(Boolean(initialVoiceConsent?.consented));
+  const [consentMeta, setConsentMeta] = useState<VoiceConsentInfo | null>(initialVoiceConsent ?? null);
+  const [consentSaving, setConsentSaving] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,6 +156,64 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
   useEffect(() => {
     setSpeechSupported(typeof MediaRecorder !== 'undefined' && chooseMimeType() !== '');
   }, []);
+
+  // Hydrate persisted encounter consent on load/reload (stays unchecked unless consented for this encounter)
+  useEffect(() => {
+    if (!initialVoiceConsent) return;
+    setMicConsent(Boolean(initialVoiceConsent.consented));
+    setConsentMeta(initialVoiceConsent);
+  }, [initialVoiceConsent]);
+
+  const stopAndCancelRecording = () => {
+    pendingAutoConvertRef.current = false;
+    audioChunksRef.current = [];
+    stopRecordingTimer();
+    try {
+      if (recognitionRef.current && recognitionRef.current.state !== 'inactive') {
+        recognitionRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    setListening(false);
+    setInterimText('');
+    setStage('idle');
+  };
+
+  const handleConsentToggle = async (checked: boolean) => {
+    setError(null);
+    setMessage(null);
+
+    if (!checked) {
+      stopAndCancelRecording();
+    }
+
+    setMicConsent(checked);
+    if (!checked) {
+      setConsentMeta((prev) => (prev ? { ...prev, consented: false, grantedAt: null } : null));
+    }
+
+    if (!encounterId) {
+      if (!checked) setMessage('Voice/AI consent revoked. Recording stopped.');
+      return;
+    }
+
+    setConsentSaving(true);
+    try {
+      const res = await opdApi.setVoiceConsent(encounterId, checked);
+      const saved = res.data;
+      setMicConsent(Boolean(saved.consented));
+      setConsentMeta(saved);
+      if (!checked) {
+        setMessage('Voice/AI consent revoked. Recording stopped.');
+      }
+    } catch (err: any) {
+      setMicConsent(!checked);
+      setError(err?.message || 'Failed to update patient voice consent.');
+    } finally {
+      setConsentSaving(false);
+    }
+  };
 
   const startRecordingTimer = () => {
     setRecordingSeconds(0);
@@ -473,7 +550,13 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
                   </span>
                 </>
               ) : (
-                <Button variant="primary" size="sm" onClick={startListening} disabled={aiBusy}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={startListening}
+                  disabled={!micConsent || consentSaving || aiBusy}
+                  title={!micConsent ? 'Patient consent is required before starting voice dictation' : undefined}
+                >
                   <Mic className="w-3.5 h-3.5 mr-1" />
                   Start Dictation
                 </Button>
@@ -494,20 +577,6 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
               Hearing: {interimText}
             </div>
           )}
-
-          <label className="flex items-start gap-2 text-[11px] text-text-muted cursor-pointer">
-            <input
-              type="checkbox"
-              checked={micConsent}
-              onChange={(e) => setMicConsent(e.target.checked)}
-              className="mt-0.5"
-            />
-            <span className="flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-stable shrink-0" />
-              I consent to browser speech recognition. Raw audio is never recorded or stored; the
-              text transcript is sent to the hospital&apos;s AI service only to draft this prescription.
-            </span>
-          </label>
         </div>
       )}
 
@@ -528,7 +597,8 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
           <Button
             variant="primary"
             size="sm"
-            disabled={ocrProgress !== null || aiBusy}
+            disabled={!micConsent || consentSaving || ocrProgress !== null || aiBusy}
+            title={!micConsent ? 'Patient consent is required before using AI prescription parsing' : undefined}
             onClick={() => fileInputRef.current?.click()}
           >
             {ocrProgress !== null ? (
@@ -548,6 +618,36 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
           </p>
         </div>
       )}
+
+      <label className="flex items-start gap-2 text-[11px] text-text-muted cursor-pointer">
+        <input
+          type="checkbox"
+          checked={micConsent}
+          disabled={consentSaving}
+          onChange={(e) => void handleConsentToggle(e.target.checked)}
+          className="mt-0.5"
+        />
+        <span className="flex flex-col gap-0.5">
+          <span className="flex items-center gap-1 text-text font-medium">
+            <ShieldCheck className="w-3.5 h-3.5 text-stable shrink-0" />
+            Patient consented to voice recording &amp; AI prescription drafting
+          </span>
+          <span>
+            Raw audio is never stored; only the transcript is sent to the hospital&apos;s AI service
+            to draft this prescription. Untick at any time to revoke consent and stop recording.
+          </span>
+          {micConsent && consentMeta?.grantedAt ? (
+            <span className="text-[10px] text-stable-text font-medium">
+              Consented on {new Date(consentMeta.grantedAt).toLocaleString()}
+              {consentMeta.recordedByName ? ` • Recorded by ${consentMeta.recordedByName}` : ''}
+            </span>
+          ) : (
+            <span className="text-[10px] text-text-muted">
+              Tick consent above to enable voice dictation and AI drafting.
+            </span>
+          )}
+        </span>
+      </label>
 
       {/* STT Corrections pill bar */}
       {sttCorrections.length > 0 && (
@@ -608,7 +708,8 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
           variant="outline"
           size="sm"
           className="flex-1"
-          disabled={!text.trim() || listening || aiBusy}
+          disabled={!micConsent || consentSaving || !text.trim() || listening || aiBusy}
+          title={!micConsent ? 'Patient consent is required before using AI prescription parsing' : undefined}
           onClick={handleReParse}
         >
           {aiBusy ? (

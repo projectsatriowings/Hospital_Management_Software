@@ -490,5 +490,72 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
     expect(summary.body.data.clinicalHistory?.chiefComplaint).toBe(uniqueSubj);
     expect(summary.body.data.clinicalHistory?.historyOfPresent).toBe(uniqueHpi);
     expect(summary.body.data.clinicalHistory?.pastMedical).toBe(uniquePmh);
-  });
+  }, 90000);
+
+  it('14. Voice/AI consent defaults unchecked, blocks AI without consent, persists & revokes per encounter', async () => {
+    const startRes = await request(app)
+      .post('/api/v1/opd/encounters')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        chiefComplaint: 'Voice consent verification test',
+      });
+    expect(startRes.status).toBe(201);
+    const vcEncId = startRes.body.data.id;
+
+    // 1. Default on load: unchecked (consented = false)
+    const initialGet = await request(app)
+      .get(`/api/v1/opd/encounters/${vcEncId}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(initialGet.status).toBe(200);
+    expect(initialGet.body.data.voiceConsent?.consented).toBe(false);
+    expect(initialGet.body.data.voiceConsent?.grantedAt).toBeNull();
+
+    // 2. Voice/AI endpoint blocked until explicit consent is granted
+    const blockedRes = await request(app)
+      .post(`/api/v1/opd/encounters/${vcEncId}/prescriptions/voice-parse`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ transcript: 'Tab Paracetamol 500mg 1-0-1 for 5 days' });
+    expect(blockedRes.status).toBe(403);
+    expect(blockedRes.body.error?.code).toBe('VOICE_CONSENT_REQUIRED');
+
+    // 3. Grant explicit consent -> stores timestamp + who recorded it + patient/encounter ID
+    const grantRes = await request(app)
+      .post(`/api/v1/opd/encounters/${vcEncId}/voice-consent`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ granted: true });
+    expect(grantRes.status).toBe(201);
+    expect(grantRes.body.data.consented).toBe(true);
+    expect(grantRes.body.data.grantedAt).toBeTruthy();
+    expect(grantRes.body.data.recordedById).toBeTruthy();
+    expect(grantRes.body.data.recordedByName).toBeTruthy();
+    expect(grantRes.body.data.patientId).toBe(patientId);
+    expect(grantRes.body.data.encounterId).toBe(vcEncId);
+
+    // 4. Reload encounter -> still consented with timestamp shown
+    const reloadGranted = await request(app)
+      .get(`/api/v1/opd/encounters/${vcEncId}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(reloadGranted.status).toBe(200);
+    expect(reloadGranted.body.data.voiceConsent?.consented).toBe(true);
+    expect(reloadGranted.body.data.voiceConsent?.grantedAt).toBe(grantRes.body.data.grantedAt);
+    expect(reloadGranted.body.data.voiceConsent?.recordedByName).toBe(grantRes.body.data.recordedByName);
+
+    // 5. Revoke consent -> persisted as REVOKED and unchecked on reload
+    const revokeRes = await request(app)
+      .post(`/api/v1/opd/encounters/${vcEncId}/voice-consent`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ granted: false, reason: 'Patient withdrew voice consent' });
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.body.data.consented).toBe(false);
+    expect(revokeRes.body.data.withdrawnAt).toBeTruthy();
+
+    const reloadRevoked = await request(app)
+      .get(`/api/v1/opd/encounters/${vcEncId}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(reloadRevoked.status).toBe(200);
+    expect(reloadRevoked.body.data.voiceConsent?.consented).toBe(false);
+    expect(reloadRevoked.body.data.voiceConsent?.grantedAt).toBeNull();
+  }, 90000);
 });

@@ -1039,6 +1039,7 @@ export default function ConsultationWorkspacePage({
             {/* AI Prescription Assistant (voice dictation + photo to Rx) */}
             <AiPrescriptionPanel
               encounterId={encounterId}
+              initialVoiceConsent={encounter?.voiceConsent ?? null}
               onItemsParsed={(parsed: ParsedRxItem[]) => {
                 setPrescriptionItems((prev) => [...prev, ...parsed]);
               }}
