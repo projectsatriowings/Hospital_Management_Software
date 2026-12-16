@@ -210,6 +210,7 @@ function AppointmentsContent() {
     }, 4500);
   }, []);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [availabilityModal, setAvailabilityModal] = useState<{ apt: AppointmentRecord; data: any } | null>(null);
   const [doctorLeaves, setDoctorLeaves] = useState<any[]>([]);
 
   useEffect(() => {
@@ -511,12 +512,7 @@ function AppointmentsContent() {
     setFeedback(null);
     try {
       const res = await schedulingApi.checkAppointmentAvailability(apt.id);
-      const d = res?.data;
-      const isAvail = d?.availabilityStatus === 'AVAILABLE';
-      setFeedback({
-        type: isAvail ? 'success' : 'error',
-        message: `${d?.doctorName || 'Doctor'} (${d?.date || ''}): ${d?.availabilityStatus} — ${d?.reason}`,
-      });
+      setAvailabilityModal({ apt, data: res?.data });
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Availability check failed: ${err.message}` });
     }
@@ -808,12 +804,13 @@ function AppointmentsContent() {
               {canModify && (
                 <>
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     title="Reschedule"
                     onClick={() => openReschedule(apt)}
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                    Reschedule
                   </Button>
                   <Button
                     variant="ghost"
@@ -1612,6 +1609,91 @@ function AppointmentsContent() {
           toasts={toasts}
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
         />
+      )}
+      {availabilityModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-text">Doctor Availability Check</h3>
+              <button
+                type="button"
+                onClick={() => setAvailabilityModal(null)}
+                className="text-xs text-text-muted hover:text-text"
+              >
+                Close
+              </button>
+            </div>
+            <div className="rounded-lg bg-surface-subtle p-3 text-xs space-y-1.5">
+              <div>
+                <span className="text-text-muted">Patient:</span>{' '}
+                <span className="font-semibold text-text">
+                  {availabilityModal.apt.patient?.firstName} {availabilityModal.apt.patient?.lastName}
+                </span>
+              </div>
+              <div>
+                <span className="text-text-muted">Doctor:</span>{' '}
+                <span className="font-semibold text-text">{availabilityModal.data?.doctorName}</span>
+              </div>
+              <div>
+                <span className="text-text-muted">Date:</span>{' '}
+                <span className="font-medium text-text">{availabilityModal.data?.date}</span>
+              </div>
+              <div>
+                <span className="text-text-muted">Status:</span>{' '}
+                <span
+                  className={`font-semibold ${
+                    availabilityModal.data?.availabilityStatus === 'AVAILABLE'
+                      ? 'text-success-text'
+                      : 'text-critical-text'
+                  }`}
+                >
+                  {availabilityModal.data?.availabilityStatus}
+                </span>
+              </div>
+              <div className="text-text-muted">{availabilityModal.data?.reason}</div>
+              {Array.isArray(availabilityModal.data?.sessions) && availabilityModal.data.sessions.length > 0 && (
+                <div>
+                  <span className="text-text-muted">Doctor Schedule:</span>{' '}
+                  <span className="font-medium text-text">
+                    {availabilityModal.data.sessions
+                      .map((s: any) => `${s.startTime}–${s.endTime} (${s.slotDuration || 15}m)`)
+                      .join(', ')}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="outline" size="sm" onClick={() => setAvailabilityModal(null)}>
+                Close
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const apt = availabilityModal.apt;
+                  setAvailabilityModal(null);
+                  openReschedule(apt);
+                }}
+              >
+                Reschedule
+              </Button>
+              {availabilityModal.data?.availabilityStatus === 'AVAILABLE' && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isLoading={confirmingId === availabilityModal.apt.id}
+                  onClick={async () => {
+                    const apt = availabilityModal.apt;
+                    setAvailabilityModal(null);
+                    await handleConfirm(apt);
+                  }}
+                >
+                  Confirm Appointment
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
