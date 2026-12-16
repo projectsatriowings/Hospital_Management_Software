@@ -796,19 +796,26 @@ function AppointmentsContent() {
                   </Button>
                 </>
               )}
-              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="whitespace-nowrap shrink-0"
-                  isLoading={checkingInId === apt.id}
-                  disabled={checkingInId !== null}
-                  onClick={() => handleCheckIn(apt)}
-                >
-                  <UserCheck className="w-3.5 h-3.5 mr-1 shrink-0" />
-                  Check In
-                </Button>
-              )}
+              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (() => {
+                const apptDateIst = apt.appointmentDate
+                  ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isFuture = Boolean(apptDateIst && apptDateIst > todayStr);
+                return (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="whitespace-nowrap shrink-0"
+                    isLoading={checkingInId === apt.id}
+                    disabled={checkingInId !== null || isFuture}
+                    title={isFuture ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}` : undefined}
+                    onClick={() => handleCheckIn(apt)}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 mr-1 shrink-0" />
+                    Check In
+                  </Button>
+                );
+              })()}
               {canModify && (
                 <>
                   <Button

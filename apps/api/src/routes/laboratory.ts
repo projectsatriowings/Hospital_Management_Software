@@ -1068,14 +1068,16 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
             catalogParam.ranges[0];
           const numeric = parseFloat(valStr);
+          const minNormal = range?.normalMin ?? range?.minRange;
+          const maxNormal = range?.normalMax ?? range?.maxRange;
           if (range && !Number.isNaN(numeric)) {
-            if (range.minRange != null && range.maxRange != null) {
-              computedRangeText = `${range.minRange} - ${range.maxRange}`;
+            if (minNormal != null && maxNormal != null) {
+              computedRangeText = `${minNormal} - ${maxNormal}`;
             }
             if (range.criticalLow != null && numeric <= range.criticalLow) computedFlag = 'CRITICAL_LOW';
             else if (range.criticalHigh != null && numeric >= range.criticalHigh) computedFlag = 'CRITICAL_HIGH';
-            else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
-            else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
+            else if (minNormal != null && numeric < minNormal) computedFlag = 'LOW';
+            else if (maxNormal != null && numeric > maxNormal) computedFlag = 'HIGH';
             else computedFlag = 'NORMAL';
           }
         }
@@ -1102,9 +1104,9 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           }
         }
 
-        const isPanic = Boolean(
-          r.isCritical || r.flag === 'CRITICAL' || (computedFlag && computedFlag.startsWith('CRITICAL'))
-        );
+        const isPanic = computedFlag
+          ? computedFlag.startsWith('CRITICAL')
+          : Boolean(r.isCritical || r.flag === 'CRITICAL');
         if (isPanic) hasCritical = true;
 
         const flagValue = computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');

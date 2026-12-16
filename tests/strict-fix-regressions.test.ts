@@ -123,4 +123,16 @@ describe('Strict Fix Regressions (Issues 1-10)', () => {
     expect(parseDateInputIN('2026-12-20')).toBe('2026-12-20');
     expect(parseDateInputIN('31/02/2026')).toBeNull();
   });
+
+  it('P0 Regressions: future check-in blocked, lab uses normalMin/normalMax, and analytics includes INSURANCE method', () => {
+    const schedApi = readRepoFile('apps/api/src/routes/scheduling.ts');
+    expect(schedApi).toContain('FUTURE_CHECKIN_BLOCKED');
+    expect(schedApi).toContain('!queueEntry && !isFutureAppt');
+
+    const labApi = readRepoFile('apps/api/src/routes/laboratory.ts');
+    expect(labApi).toContain('range?.normalMin ?? range?.minRange');
+
+    const analyticsSvc = readRepoFile('apps/api/src/services/analyticsService.ts');
+    expect(analyticsSvc).toContain("byPaymentMethod['INSURANCE']");
+  });
 });

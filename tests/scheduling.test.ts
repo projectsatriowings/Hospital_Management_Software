@@ -218,13 +218,37 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
     expect(new Date(res.body.data.startTime).toISOString()).toBe(target.startTime);
   });
 
-  it('5. OPD Queue Check-In: checks patient in on arrival and generates queue token', async () => {
-    const res = await request(app)
+  it('5. OPD Queue Check-In: blocks future-dated check-in, allows same-day check-in and generates queue token', async () => {
+    const blockedRes = await request(app)
       .post(`/api/v1/scheduling/appointments/${appointmentId}/check-in`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(blockedRes.status).toBe(400);
+    expect(blockedRes.body?.error?.code).toBe('FUTURE_CHECKIN_BLOCKED');
+
+    const walkInStartMs = Date.now() - 2 * 60 * 60 * 1000;
+    const todayWalkInRes = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+        appointmentDate: new Date(walkInStartMs).toISOString().slice(0, 10),
+        startTime: new Date(walkInStartMs).toISOString(),
+        endTime: new Date(walkInStartMs + 15 * 60 * 1000).toISOString(),
+        type: 'WALK_IN',
+        reason: 'Same-day arrival check-in',
+      });
+    expect(todayWalkInRes.status).toBe(201);
+    const sameDayApptId = todayWalkInRes.body.data.id;
+
+    const res = await request(app)
+      .post(`/api/v1/scheduling/appointments/${sameDayApptId}/check-in`)
       .set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(res.body.data.queueNumber).toMatch(/^T-/);
+    expect(res.body.data.queueNumber).toMatch(/^[A-Z]+-\d{3}$/);
     expect(res.body.data.status).toBe('WAITING');
 
     queueItemId = res.body.data.id;
@@ -232,7 +256,7 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
 
     // Verify appointment status updated to ARRIVED
     const apt = await prisma.appointment.findUnique({
-      where: { id: appointmentId },
+      where: { id: sameDayApptId },
     });
     expect(apt?.status).toBe('ARRIVED');
   });

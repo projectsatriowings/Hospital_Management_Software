@@ -1167,6 +1167,11 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
       }
     }
 
+    const tz = await resolveHospitalTimeZone(req, appointment.branchId);
+    const todayStr = todayInTimeZone(tz);
+    const apptDateStr = new Date(appointment.appointmentDate).toLocaleDateString('en-CA', { timeZone: tz });
+    const isFutureAppt = apptDateStr > todayStr;
+
     const tokenPrefix = buildDoctorDeptTokenPrefix(
       appointment.department?.name,
       appointment.doctor?.user?.firstName,
@@ -1185,7 +1190,7 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
         where: { appointmentId: appointment.id },
       });
 
-      if (!queueEntry) {
+      if (!queueEntry && !isFutureAppt) {
         const existingQueue = await tx.queue.findMany({
           where: {
             branchId: appointment.branchId,
@@ -1300,6 +1305,18 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
     }
     if (appointment.status === 'ARRIVED') {
       throw AppError.conflict('Patient is already checked in for this appointment');
+    }
+
+    const tz = await resolveHospitalTimeZone(req, appointment.branchId);
+    const todayStr = todayInTimeZone(tz);
+    const apptDateStr = new Date(appointment.appointmentDate).toLocaleDateString('en-CA', { timeZone: tz });
+    if (apptDateStr > todayStr) {
+      const [ay, am, ad] = apptDateStr.split('-');
+      const [ty, tm, td] = todayStr.split('-');
+      throw AppError.badRequest(
+        `Cannot check in before the appointment date (${ad}/${am}/${ay}). Today is ${td}/${tm}/${ty}. Same-day early check-in is allowed on ${ad}/${am}/${ay}.`,
+        'FUTURE_CHECKIN_BLOCKED'
+      );
     }
 
     const existingForAppt = await req.prismaTenant.queue.findFirst({

@@ -612,6 +612,10 @@ export async function getFinancialAnalytics(
     totalCollectedPayments = roundMoney(totalCollectedPayments + (p.amount || 0));
     byPaymentMethod[p.paymentMethod] = roundMoney((byPaymentMethod[p.paymentMethod] || 0) + (p.amount || 0));
   }
+  const nonPaymentCollected = roundMoney(collectedFromBills - totalCollectedPayments);
+  if (nonPaymentCollected > 0.009) {
+    byPaymentMethod['INSURANCE'] = roundMoney((byPaymentMethod['INSURANCE'] || 0) + nonPaymentCollected);
+  }
 
   const byBillType: Record<string, { count: number; billed: number; collected: number; outstanding: number }> = {};
   const byDepartment: Record<string, { department: string; billed: number; collected: number }> = {};
