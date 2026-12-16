@@ -29,6 +29,7 @@ import {
 import { ColumnDef } from '@tanstack/react-table';
 import { schedulingApi, patientsApi, branchesApi, authApi } from '@/lib/api';
 import { validateDateRange } from '@/lib/validation';
+import { formatDateIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
@@ -842,7 +843,7 @@ function AppointmentsContent() {
               <span key={lv.id} className="inline-flex items-center gap-1.5 bg-surface/80 px-2.5 py-1 rounded-md border border-border">
                 <span className="font-medium text-text">{lv.doctorName}</span>
                 <span>
-                  ({new Date(lv.startDate).toLocaleDateString()} – {new Date(lv.endDate).toLocaleDateString()})
+                  ({formatDateIN(lv.startDate)} – {formatDateIN(lv.endDate)})
                 </span>
                 <span className="uppercase font-semibold">[{lv.status}]</span>
               </span>

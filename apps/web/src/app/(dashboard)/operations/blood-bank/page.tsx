@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
@@ -16,6 +17,7 @@ export default function BloodBankDashboard() {
 
   // Modals & Forms
   const [showDonorModal, setShowDonorModal] = useState(false);
+  const [donorErrors, setDonorErrors] = useState<{ firstName?: string; lastName?: string; dateOfBirth?: string; mobile?: string }>({});
   const [donorForm, setDonorForm] = useState({
     firstName: '',
     lastName: '',
@@ -70,11 +72,25 @@ export default function BloodBankDashboard() {
 
   const handleRegisterDonor = async (e: React.FormEvent) => {
     e.preventDefault();
+    const errs: { firstName?: string; lastName?: string; dateOfBirth?: string; mobile?: string } = {};
+    if (!donorForm.firstName.trim()) errs.firstName = 'First name is required';
+    if (!donorForm.lastName.trim()) errs.lastName = 'Last name is required';
+    if (!donorForm.dateOfBirth) {
+      errs.dateOfBirth = 'Date of birth is required';
+    } else if (donorForm.dateOfBirth > new Date().toISOString().slice(0, 10)) {
+      errs.dateOfBirth = 'Date of birth cannot be in the future';
+    }
+    if (!donorForm.mobile.trim()) errs.mobile = 'Mobile phone is required';
+    if (Object.keys(errs).length > 0) {
+      setDonorErrors(errs);
+      return;
+    }
+    setDonorErrors({});
     try {
       await bloodBankApi.createDonor(donorForm);
       setNotice({ type: 'success', text: 'Blood donor registered successfully' });
       setShowDonorModal(false);
-      setDonorForm({ firstName: '', lastName: '', bloodGroup: 'O+', gender: 'MALE', dateOfBirth: '1995-01-01', mobile: '', eligibilityStatus: 'ELIGIBLE' });
+      setDonorForm({ firstName: '', lastName: '', bloodGroup: 'O+', gender: 'MALE', dateOfBirth: '', mobile: '', eligibilityStatus: 'ELIGIBLE' });
       await loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to register donor' });
@@ -450,7 +466,7 @@ export default function BloodBankDashboard() {
                     <td className="px-5 py-3 font-mono font-semibold text-text">{d.donorId}</td>
                     <td className="px-5 py-3 font-medium text-text">{d.firstName} {d.lastName}</td>
                     <td className="px-5 py-3 font-extrabold text-critical-text">{d.bloodGroup}</td>
-                    <td className="px-5 py-3 text-text-muted">{d.gender} • {new Date(d.dateOfBirth).toLocaleDateString()}</td>
+                    <td className="px-5 py-3 text-text-muted">{d.gender} • {formatDateIN(d.dateOfBirth)}</td>
                     <td className="px-5 py-3 text-text-muted">{d.mobile}</td>
                     <td className="px-5 py-3">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${ d.eligibilityStatus ==='ELIGIBLE' ? 'bg-stable-bg text-stable-text' : 'bg-critical-bg text-critical-text'
@@ -587,24 +603,32 @@ export default function BloodBankDashboard() {
             <form onSubmit={handleRegisterDonor} className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">First Name *</label>
+                  <label className="block text-xs font-medium text-text mb-1">First Name <span className="text-critical-text">*</span></label>
                   <input
                     type="text"
                     value={donorForm.firstName}
-                    onChange={(e) => setDonorForm({ ...donorForm, firstName: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-border rounded text-xs"
+                    onChange={(e) => {
+                      setDonorForm({ ...donorForm, firstName: e.target.value });
+                      if (donorErrors.firstName) setDonorErrors((prev) => ({ ...prev, firstName: undefined }));
+                    }}
+                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.firstName ? 'border-critical' : 'border-border'}`}
                     required
                   />
+                  {donorErrors.firstName && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.firstName}</p>}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">Last Name *</label>
+                  <label className="block text-xs font-medium text-text mb-1">Last Name <span className="text-critical-text">*</span></label>
                   <input
                     type="text"
                     value={donorForm.lastName}
-                    onChange={(e) => setDonorForm({ ...donorForm, lastName: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-border rounded text-xs"
+                    onChange={(e) => {
+                      setDonorForm({ ...donorForm, lastName: e.target.value });
+                      if (donorErrors.lastName) setDonorErrors((prev) => ({ ...prev, lastName: undefined }));
+                    }}
+                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.lastName ? 'border-critical' : 'border-border'}`}
                     required
                   />
+                  {donorErrors.lastName && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.lastName}</p>}
                 </div>
               </div>
 
@@ -637,24 +661,33 @@ export default function BloodBankDashboard() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">Date of Birth</label>
+                  <label className="block text-xs font-medium text-text mb-1">Date of Birth <span className="text-critical-text">*</span></label>
                   <input
                     type="date"
+                    max={new Date().toISOString().slice(0, 10)}
                     value={donorForm.dateOfBirth}
-                    onChange={(e) => setDonorForm({ ...donorForm, dateOfBirth: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-border rounded text-xs"
+                    onChange={(e) => {
+                      setDonorForm({ ...donorForm, dateOfBirth: e.target.value });
+                      if (donorErrors.dateOfBirth) setDonorErrors((prev) => ({ ...prev, dateOfBirth: undefined }));
+                    }}
+                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.dateOfBirth ? 'border-critical' : 'border-border'}`}
                     required
                   />
+                  {donorErrors.dateOfBirth && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.dateOfBirth}</p>}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">Mobile Phone *</label>
+                  <label className="block text-xs font-medium text-text mb-1">Mobile Phone <span className="text-critical-text">*</span></label>
                   <input
                     type="text"
                     value={donorForm.mobile}
-                    onChange={(e) => setDonorForm({ ...donorForm, mobile: e.target.value })}
-                    className="w-full px-3 py-1.5 border border-border rounded text-xs"
+                    onChange={(e) => {
+                      setDonorForm({ ...donorForm, mobile: e.target.value });
+                      if (donorErrors.mobile) setDonorErrors((prev) => ({ ...prev, mobile: undefined }));
+                    }}
+                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.mobile ? 'border-critical' : 'border-border'}`}
                     required
                   />
+                  {donorErrors.mobile && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.mobile}</p>}
                 </div>
               </div>
 

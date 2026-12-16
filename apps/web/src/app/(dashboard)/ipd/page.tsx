@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function IpdDashboard() {
@@ -275,7 +276,7 @@ export default function IpdDashboard() {
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs text-text-muted whitespace-nowrap">
-                        {new Date(adm.admissionDate).toLocaleDateString()} {new Date(adm.admissionDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatDateTimeIN(adm.admissionDate)}
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <span className="font-medium text-text">{adm.admissionType}</span>

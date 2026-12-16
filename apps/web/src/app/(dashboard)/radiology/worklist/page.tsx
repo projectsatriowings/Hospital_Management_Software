@@ -154,6 +154,10 @@ export default function RadiologyWorklist() {
 
   // Order & Schedule modal state
   const [isOrderOpen, setIsOrderOpen] = useState(false);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [orderBanner, setOrderBanner] = useState<string | null>(null);
+  const [orderModalError, setOrderModalError] = useState<string | null>(null);
+  const [orderRepeatPrompt, setOrderRepeatPrompt] = useState<{ warning: string; reason: string } | null>(null);
   const [patients, setPatients] = useState<any[]>([]);
   const [orderForm, setOrderForm] = useState({
     patientId: '',
@@ -252,6 +256,8 @@ export default function RadiologyWorklist() {
   };
 
   const handleOpenOrderModal = async () => {
+    setOrderModalError(null);
+    setOrderRepeatPrompt(null);
     setIsOrderOpen(true);
     try {
       const res: any = await patientsApi.list({ limit: 50 });
@@ -265,24 +271,51 @@ export default function RadiologyWorklist() {
     }
   };
 
-  const handleCreateOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!orderForm.patientId) return;
+  const submitRadiologyOrder = async (allowRepeat = false, repeatReason?: string) => {
+    if (!orderForm.patientId || isSubmittingOrder) return;
     try {
+      setIsSubmittingOrder(true);
+      setOrderModalError(null);
       setError(null);
-      await radiologyApi.createOrder({
+      const windowBucket = Math.floor(Date.now() / 30_000);
+      const baseKey = `rad-worklist:${orderForm.patientId}:${orderForm.modality}:${orderForm.bodyPart}:${windowBucket}`;
+      const idempotencyKey = repeatReason ? `${baseKey}:repeat:${repeatReason.trim().slice(0, 40)}` : baseKey;
+      const res: any = await radiologyApi.createOrder({
         patientId: orderForm.patientId,
         modality: orderForm.modality,
         bodyPart: orderForm.bodyPart,
         priority: orderForm.priority,
         clinicalIndication: orderForm.clinicalIndication || undefined,
         price: parseFloat(orderForm.price) || 120,
+        idempotencyKey,
+        ...(allowRepeat ? { allowRepeat: true, repeatReason } : {}),
       });
+      const orderId = res?.data?.id || 'Created';
+      const studyNum = res?.data?.studies?.[0]?.studyNumber;
+      const replayNote = res?.data?.idempotentReplay ? ' (duplicate click prevented)' : '';
+      setOrderBanner(
+        `Imaging order placed (Order ID: ${orderId}${studyNum ? `, Study: ${studyNum}` : ''})${replayNote}.`
+      );
       setIsOrderOpen(false);
-      await loadWorklist();
+      setOrderRepeatPrompt(null);
+      void loadWorklist();
     } catch (err: any) {
-      setError(err.message || 'Failed to place radiology order.');
+      if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
+        setOrderRepeatPrompt({
+          warning: err?.message || 'A pending imaging order already exists for this encounter.',
+          reason: '',
+        });
+      } else {
+        setOrderModalError(err.message || 'Failed to place radiology order.');
+      }
+    } finally {
+      setIsSubmittingOrder(false);
     }
+  };
+
+  const handleCreateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitRadiologyOrder(false);
   };
 
   const handleScheduleStudy = async (e: React.FormEvent) => {
@@ -412,6 +445,15 @@ export default function RadiologyWorklist() {
           <Button variant="primary" onClick={loadWorklist}>Refresh Worklist</Button>
         </div>
       </div>
+
+      {orderBanner && (
+        <div className="p-4 bg-stable-bg border border-stable-border text-stable-text text-sm rounded-lg flex items-center justify-between gap-2">
+          <span>{orderBanner}</span>
+          <button type="button" onClick={() => setOrderBanner(null)} className="text-xs underline">
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg">
@@ -792,6 +834,44 @@ export default function RadiologyWorklist() {
           <div className="bg-surface rounded-xl shadow-xl border border-border max-w-md w-full p-6 space-y-4">
             <h3 className="font-semibold text-lg text-text">Place Radiology Imaging Order</h3>
             <form onSubmit={handleCreateOrder} className="space-y-3">
+              {orderModalError && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {orderModalError}
+                </div>
+              )}
+              {orderRepeatPrompt && (
+                <div className="p-3 rounded-lg border border-warning-border bg-warning-bg space-y-2 text-xs">
+                  <p className="font-semibold text-warning-text">Pending Duplicate Order Detected</p>
+                  <p className="text-warning-text">{orderRepeatPrompt.warning}</p>
+                  <Input
+                    placeholder="Enter clinical reason for intentional repeat (min 3 chars)..."
+                    value={orderRepeatPrompt.reason}
+                    onChange={(e) => setOrderRepeatPrompt((p) => (p ? { ...p, reason: e.target.value } : p))}
+                    disabled={isSubmittingOrder}
+                  />
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      isLoading={isSubmittingOrder}
+                      disabled={isSubmittingOrder || orderRepeatPrompt.reason.trim().length < 3}
+                      onClick={() => void submitRadiologyOrder(true, orderRepeatPrompt.reason.trim())}
+                    >
+                      Confirm Repeat Order
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isSubmittingOrder}
+                      onClick={() => setOrderRepeatPrompt(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-semibold text-text-muted uppercase">Patient *</label>
                 <Select
@@ -866,8 +946,8 @@ export default function RadiologyWorklist() {
                 />
               </div>
               <div className="flex justify-end gap-2 pt-3 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setIsOrderOpen(false)}>Cancel</Button>
-                <Button type="submit" variant="primary" disabled={!orderForm.patientId}>Place Order</Button>
+                <Button type="button" variant="outline" disabled={isSubmittingOrder} onClick={() => setIsOrderOpen(false)}>Cancel</Button>
+                <Button type="submit" variant="primary" isLoading={isSubmittingOrder} disabled={!orderForm.patientId || isSubmittingOrder}>Place Order</Button>
               </div>
             </form>
           </div>

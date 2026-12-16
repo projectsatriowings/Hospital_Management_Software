@@ -1303,7 +1303,35 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
     }
 
     await assertTenantOwnership(req.tenantId!, { patientId, branchId, doctorId, departmentId });
-    const today = await hospitalQueueDate(req, branchId);
+    const tz = await resolveHospitalTimeZone(req, branchId);
+    const todayKey = todayInTimeZone(tz);
+    const today = new Date(`${todayKey}T00:00:00.000Z`);
+
+    if (appointmentId) {
+      const appt = await req.prismaTenant.appointment.findFirst({
+        where: { id: appointmentId },
+        select: { id: true, appointmentDate: true, status: true },
+      });
+      if (!appt) {
+        throw AppError.notFound('Appointment not found');
+      }
+      if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') {
+        throw AppError.badRequest(`Cannot check in an appointment with status ${appt.status}`);
+      }
+      const apptDateKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(appt.appointmentDate));
+      if (apptDateKey > todayKey) {
+        const [y, m, d] = apptDateKey.split('-');
+        throw AppError.badRequest(
+          `Cannot check in before the scheduled appointment date (${d}/${m}/${y}). Same-day early check-in is allowed.`,
+          'FUTURE_CHECKIN_NOT_ALLOWED'
+        );
+      }
+    }
 
     const alreadyQueued = await req.prismaTenant.queue.findFirst({
       where: {
