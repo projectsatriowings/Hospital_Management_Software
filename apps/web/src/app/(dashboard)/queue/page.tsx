@@ -27,7 +27,7 @@ import {
   AlertTriangle,
   Undo2,
 } from 'lucide-react';
-import { schedulingApi, opdApi, authApi } from '@/lib/api';
+import { schedulingApi, opdApi, authApi, invalidateClientGetCache } from '@/lib/api';
 
 function hasPerm(perms: string[], roles: string[], target: string): boolean {
   if (
@@ -159,8 +159,8 @@ export default function QueueBoardPage() {
       setUpdatingId(id);
       const res = await schedulingApi.updateQueueStatus(id, status);
       const updatedItem = res?.data;
-      setQueueItems((prev) =>
-        prev.map((q) =>
+      setQueueItems((prev) => {
+        const nextItems = prev.map((q) =>
           q.id === id
             ? {
                 ...q,
@@ -168,14 +168,20 @@ export default function QueueBoardPage() {
                 status,
               }
             : q
-        )
-      );
+        );
+        setDisplayBoard(buildFallbackBoard(nextItems));
+        return nextItems;
+      });
       setUpdatingId(null);
-      setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
+      const statusLabel = status.replace('_', ' ');
+      setFeedback({ type: 'success', message: `Queue token updated to ${statusLabel}.` });
+      showToast('Queue updated', `Queue token updated to ${statusLabel}.`, 'success');
+      invalidateClientGetCache('/scheduling');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadQueue();
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
+      showToast('Queue update failed', err?.message || 'Please retry.', 'error');
     } finally {
       setUpdatingId(null);
     }

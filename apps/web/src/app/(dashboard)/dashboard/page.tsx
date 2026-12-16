@@ -411,6 +411,8 @@ function HospitalOverviewDashboard({
 
       {error && <ErrorState title="Dashboard data unavailable" message={error} onRetry={() => loadData(true)} />}
 
+      {!(error && !data) && (
+      <>
       {warnings.length > 0 && (
         <div className="rounded-xl border border-warning-border bg-warning-bg px-4 py-3 flex items-center justify-between gap-3 text-xs text-warning-text">
           <div className="flex items-center gap-2">
@@ -802,6 +804,8 @@ function HospitalOverviewDashboard({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

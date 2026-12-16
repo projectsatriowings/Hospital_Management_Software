@@ -170,7 +170,7 @@ async function request<T = any>(
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : '/' + endpoint;
   const url = API_BASE + cleanEndpoint;
 
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : 15_000);
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : 10_000);
   const controller = !fetchOptions.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
   const timeoutTimer = controller
@@ -566,7 +566,7 @@ export const schedulingApi = {
     return request('/scheduling/slots?' + qs.toString());
   },
 
-  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string }) => {
+  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string; search?: string }) => {
     const cleanParams: Record<string, string> = {};
     if (params) {
       Object.entries(params).forEach(([key, val]) => {
@@ -1508,7 +1508,7 @@ export const laboratoryApi = {
 // ==========================================
 
 export const radiologyApi = {
-  getWorklist: async (params?: { modality?: string; status?: string }) => {
+  getWorklist: async (params?: { modality?: string; status?: string; page?: number; limit?: number }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
     return request('/radiology/worklist' + (qs ? '?' + qs : ''));

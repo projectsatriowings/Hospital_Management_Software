@@ -27,16 +27,24 @@ export default function IpdDashboard() {
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [createdBanner, setCreatedBanner] = useState<{
+    id: string;
+    admissionNumber: string;
+    status: string;
+    bedLabel?: string;
+  } | null>(null);
 
-  const loadData = async () => {
+  const loadData = async (statusOverride?: string) => {
     try {
       setLoading(true);
       setErrorMsg('');
+      const activeFilter = statusOverride ?? statusFilter;
+      const admParams =
+        activeFilter === 'DISCHARGED' || activeFilter === 'CANCELLED'
+          ? { status: activeFilter }
+          : undefined;
       const [admRes, boardRes] = await Promise.all([
-        ipdApi.getAdmissions().catch((e) => {
-          console.warn('Admissions fetch warning:', e.message);
-          return { success: false, data: [] };
-        }),
+        ipdApi.getAdmissions(admParams),
         ipdApi.getBedBoard().catch((e) => {
           console.warn('Bed board fetch warning:', e.message);
           return { success: false, data: null };
@@ -54,7 +62,7 @@ export default function IpdDashboard() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [statusFilter]);
 
   const openQuickAdmit = async () => {
     setShowAdmitModal(true);
@@ -80,13 +88,25 @@ export default function IpdDashboard() {
     try {
       setSubmitting(true);
       setErrorMsg('');
-      await ipdApi.createAdmission({
+      const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
         bedId: selectedBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      const created = res.data;
+      const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
+      if (created?.id) {
+        setCreatedBanner({
+          id: created.id,
+          admissionNumber: created.admissionNumber,
+          status: created.status,
+          bedLabel: allocatedBed
+            ? `${allocatedBed.bedNumber} (${allocatedBed.ward?.name || 'Ward'})`
+            : undefined,
+        });
+      }
       setShowAdmitModal(false);
       setSelectedPatientId('');
       setSelectedBedId('');
@@ -138,6 +158,42 @@ export default function IpdDashboard() {
       </div>
 
       {/* Metric Cards */}
+      {createdBanner && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl border border-stable-border bg-stable-bg text-stable-text flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            Admission created: <span className="font-mono font-semibold">{createdBanner.admissionNumber}</span>{' '}
+            (ID: <span className="font-mono text-xs">{createdBanner.id}</span>)
+            {createdBanner.bedLabel
+              ? ` • Bed ${createdBanner.bedLabel}`
+              : ' • Bed Pending (assign from Admissions or Bed Board)'}
+          </span>
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/ipd/chart/${createdBanner.id}`}
+              className="font-semibold underline hover:no-underline"
+            >
+              Open Admission Detail
+            </Link>
+            <button
+              type="button"
+              onClick={() => setCreatedBanner(null)}
+              className="text-xs opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && !showAdmitModal && (
+        <div role="alert" className="p-3.5 rounded-xl border border-critical-border bg-critical-bg text-critical-text text-sm">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Active Inpatient Census</p>
@@ -145,7 +201,8 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-text mt-2 tabular-nums">
-              {bedBoard?.occupiedBeds ?? admissions.filter((a) => a.status === 'ADMITTED').length}
+              {bedBoard?.occupiedBeds ??
+                admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">
@@ -173,7 +230,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-info mt-2 tabular-nums">
-              {`${bedBoard?.occupancyRate ?? 0}%`}
+              {`${bedBoard?.metrics?.occupancyRatePercent ?? bedBoard?.occupancyRate ?? 0}%`}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Across all active wards</p>
@@ -275,8 +332,8 @@ export default function IpdDashboard() {
                             </span>
                           </div>
                         ) : (
-                          <span className="text-xs text-warning bg-warning-bg px-2 py-0.5 rounded font-medium">
-                            Bed Unallocated
+                          <span className="text-xs text-warning-text bg-warning-bg border border-warning-border px-2 py-0.5 rounded font-medium">
+                            Bed Pending
                           </span>
                         )}
                       </td>

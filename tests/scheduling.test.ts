@@ -512,4 +512,74 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
     expect(futureQueueCheckIn.status).toBe(400);
     expect(futureQueueCheckIn.body.error?.code).toBe('FUTURE_CHECKIN_NOT_ALLOWED');
   });
+
+  it('12. Book -> server-side search -> check-in -> queue call reflect immediately without stale cache', async () => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const uniqueReason = `QA_REFRESH_${Date.now()}`;
+
+    const t0 = Date.now();
+    const bookRes = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+        type: 'WALK_IN',
+        appointmentDate: todayStr,
+        startTime: `${todayStr}T16:00:00.000Z`,
+        endTime: `${todayStr}T16:15:00.000Z`,
+        reason: uniqueReason,
+      });
+    const bookMs = Date.now() - t0;
+    expect(bookRes.status).toBe(201);
+    const apptId = bookRes.body.data.id;
+
+    // Server-side search immediately finds the newly booked appointment
+    const tSearch0 = Date.now();
+    const searchRes = await request(app)
+      .get(`/api/v1/scheduling/appointments?search=${encodeURIComponent(uniqueReason)}`)
+      .set('Authorization', `Bearer ${token}`);
+    const searchMs = Date.now() - tSearch0;
+    expect(searchRes.status).toBe(200);
+    expect((searchRes.body.data || []).some((a: any) => a.id === apptId)).toBe(true);
+
+    // Check-in -> ARRIVED + token in queue immediately
+    const tCheckIn0 = Date.now();
+    const checkInRes = await request(app)
+      .post(`/api/v1/scheduling/appointments/${apptId}/check-in`)
+      .set('Authorization', `Bearer ${token}`);
+    const checkInMs = Date.now() - tCheckIn0;
+    expect(checkInRes.status).toBe(200);
+    const queueId = checkInRes.body.data?.queue?.id || checkInRes.body.data?.id;
+    const queueNumber = checkInRes.body.data?.queue?.queueNumber || checkInRes.body.data?.queueNumber;
+    expect(queueId).toBeTruthy();
+    expect(queueNumber).toBeTruthy();
+
+    const afterCheckInList = await request(app)
+      .get(`/api/v1/scheduling/appointments?search=${encodeURIComponent(uniqueReason)}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(afterCheckInList.status).toBe(200);
+    const matched = (afterCheckInList.body.data || []).find((a: any) => a.id === apptId);
+    expect(matched?.status).toBe('ARRIVED');
+
+    // Queue Call -> CALLED immediately
+    const tCall0 = Date.now();
+    const callRes = await request(app)
+      .put(`/api/v1/scheduling/queue/${queueId}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ status: 'CALLED' });
+    const callMs = Date.now() - tCall0;
+    expect(callRes.status).toBe(200);
+    expect(callRes.body.data?.status).toBe('CALLED');
+
+    const queueRes = await request(app)
+      .get('/api/v1/scheduling/queue')
+      .set('Authorization', `Bearer ${token}`);
+    expect(queueRes.status).toBe(200);
+    const calledRow = (queueRes.body.data || []).find((q: any) => q.id === queueId);
+    expect(calledRow?.status).toBe('CALLED');
+    console.log(`TIMINGS_MS book=${bookMs} search=${searchMs} checkIn=${checkInMs} call=${callMs}`);
+  }, 60000);
 });

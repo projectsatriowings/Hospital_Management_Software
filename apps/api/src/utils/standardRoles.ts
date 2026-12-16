@@ -314,6 +314,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'radiology.worklist.read',
     'radiology.perform',
     'radiology.report.create',
+    'radiology.report.verify',
     'radiology.orders.create',
     'dashboard.view',
   ],

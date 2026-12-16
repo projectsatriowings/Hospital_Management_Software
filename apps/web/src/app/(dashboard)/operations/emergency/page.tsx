@@ -276,6 +276,7 @@ export default function EmergencyDashboard() {
       </div>
 
       {/* Triage Acuity Stat Cards */}
+      {!(error && boardData.patients.length === 0) && (
       <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
         <div className="bg-critical-bg border border-critical-border p-4 rounded-xl">
           <div className="flex items-center space-x-1.5 text-critical-text text-xs font-semibold uppercase">
@@ -364,6 +365,7 @@ export default function EmergencyDashboard() {
           <span className="text-xs text-text-muted">In ER</span>
         </div>
       </div>
+      )}
 
       {/* ER Wait Escalation Alert Banner */}
       {(() => {

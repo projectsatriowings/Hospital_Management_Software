@@ -24,20 +24,35 @@ export default function AdmissionsPage() {
   // New Admission Modal
   const [showNewModal, setShowNewModal] = useState(false);
   const [patients, setPatients] = useState<any[]>([]);
+  const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
+  const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
   const [reason, setReason] = useState('');
   const [submittingNew, setSubmittingNew] = useState(false);
   const [newError, setNewError] = useState('');
+  const [listError, setListError] = useState('');
+  const [createdBanner, setCreatedBanner] = useState<{
+    id: string;
+    admissionNumber: string;
+    status: string;
+    bedLabel?: string;
+  } | null>(null);
 
   const loadAdmissions = async () => {
     try {
       setLoading(true);
-      const res = await ipdApi.getAdmissions();
+      setListError('');
+      const params =
+        statusFilter === 'DISCHARGED' || statusFilter === 'CANCELLED'
+          ? { status: statusFilter }
+          : undefined;
+      const res = await ipdApi.getAdmissions(params);
       setAdmissions(res.data || []);
     } catch (err: any) {
       console.error('Failed to load admissions', err);
+      setListError(err.message || 'Failed to load admissions');
     } finally {
       setLoading(false);
     }
@@ -45,7 +60,7 @@ export default function AdmissionsPage() {
 
   useEffect(() => {
     loadAdmissions();
-  }, []);
+  }, [statusFilter]);
 
   const openAllocateModal = async (adm: any) => {
     setAllocatingAdm(adm);
@@ -85,9 +100,14 @@ export default function AdmissionsPage() {
   const openNewAdmission = async () => {
     setShowNewModal(true);
     setNewError('');
+    setNewAdmissionBedId('');
     try {
-      const res = await patientsApi.getAll({ limit: 50 });
-      setPatients(res.data || []);
+      const [ptsRes, bedsRes] = await Promise.all([
+        patientsApi.getAll({ limit: 50 }),
+        ipdApi.getBeds({ status: 'AVAILABLE' }),
+      ]);
+      setPatients(ptsRes.data || []);
+      setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {
       console.error(err);
     }
@@ -102,14 +122,28 @@ export default function AdmissionsPage() {
     try {
       setSubmittingNew(true);
       setNewError('');
-      await ipdApi.createAdmission({
+      const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
+        bedId: newAdmissionBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      const created = res.data;
+      const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
+      if (created?.id) {
+        setCreatedBanner({
+          id: created.id,
+          admissionNumber: created.admissionNumber,
+          status: created.status,
+          bedLabel: allocatedBed
+            ? `${allocatedBed.bedNumber} (${allocatedBed.ward?.name || 'Ward'})`
+            : undefined,
+        });
+      }
       setShowNewModal(false);
       setSelectedPatientId('');
+      setNewAdmissionBedId('');
       setReason('');
       await loadAdmissions();
     } catch (err: any) {
@@ -151,6 +185,37 @@ export default function AdmissionsPage() {
           </span>
         )}
       </div>
+
+      {createdBanner && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl border border-stable-border bg-stable-bg text-stable-text flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            Admission created: <span className="font-mono font-semibold">{createdBanner.admissionNumber}</span>{' '}
+            (ID: <span className="font-mono text-xs">{createdBanner.id}</span>)
+            {createdBanner.bedLabel ? ` • Bed ${createdBanner.bedLabel}` : ' • Bed Pending'}
+          </span>
+          <div className="flex items-center gap-3">
+            <Link href={`/ipd/chart/${createdBanner.id}`} className="font-semibold underline hover:no-underline">
+              Open Admission Detail
+            </Link>
+            <button
+              type="button"
+              onClick={() => setCreatedBanner(null)}
+              className="text-xs opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {listError && (
+        <div role="alert" className="p-3.5 rounded-xl border border-critical-border bg-critical-bg text-critical-text text-sm">
+          {listError}
+        </div>
+      )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
         <div className="p-4 border-b border-border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -378,6 +443,22 @@ export default function AdmissionsPage() {
                   {patients.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.firstName} {p.lastName} (MRN: {p.mrn})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Allocate Bed (Optional)</label>
+                <Select
+                  value={newAdmissionBedId}
+                  onChange={(e) => setNewAdmissionBedId(e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                >
+                  <option value="">-- Bed Allocation Later (Bed Pending) --</option>
+                  {newModalBeds.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.bedNumber} ({b.ward?.name || 'Ward'} • {b.bedType})
                     </option>
                   ))}
                 </Select>

@@ -287,12 +287,13 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   {
     key: 'radiographer',
     name: 'Radiographer',
-    description: 'Radiology imaging study performance, worklist management, and preliminary reporting.',
+    description: 'Radiology imaging study performance, worklist management, reporting, and report sign-off.',
     permissions: [
       'patients.read',
       'radiology.worklist.read',
       'radiology.perform',
       'radiology.report.create',
+      'radiology.report.verify',
       'radiology.orders.create',
       'dashboard.view',
     ],

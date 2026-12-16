@@ -606,7 +606,16 @@ export default function DischargeSummaryPage() {
                                 {row.admissionStatus !== 'DISCHARGED' && canApproveOrFinalize && (
                                   <Button
                                     size="sm"
-                                    disabled={finalizingId === row.summary.id}
+                                    disabled={
+                                      finalizingId === row.summary.id ||
+                                      !row.summary.finalDiagnosis?.trim() ||
+                                      !row.summary.hospitalCourse?.trim()
+                                    }
+                                    title={
+                                      !row.summary.finalDiagnosis?.trim() || !row.summary.hospitalCourse?.trim()
+                                        ? 'Save a valid Final Diagnosis and Hospital Course before finalizing discharge'
+                                        : undefined
+                                    }
                                     onClick={() => handleFinalizeDischarge(row.summary.id)}
                                   >
                                     {finalizingId === row.summary.id ? 'Finalizing...' : 'Finalize Discharge'}

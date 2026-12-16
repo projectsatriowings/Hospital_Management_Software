@@ -140,7 +140,7 @@ router.get(
       const admissions = await req.prismaTenant.admission.findMany({
         where: {
           tenantId,
-          status: { in: ['ADMITTED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
+          status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
           ...(patientId ? { patientId } : {}),
           ...searchWhere,
         },

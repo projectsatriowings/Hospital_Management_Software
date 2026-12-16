@@ -603,7 +603,7 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
-    const { doctorId, patientId, branchId, date, status, type } = req.query as Record<string, string>;
+    const { doctorId, patientId, branchId, date, status, type, search } = req.query as Record<string, string>;
     const where: any = {};
 
     if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
@@ -611,6 +611,34 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     if (branchId && branchId !== 'undefined') where.branchId = branchId;
     if (status && status !== 'undefined') where.status = status;
     if (type && type !== 'undefined') where.type = type;
+
+    if (search && search !== 'undefined' && search.trim()) {
+      const q = search.trim();
+      where.OR = [
+        {
+          patient: {
+            OR: [
+              { firstName: { contains: q, mode: 'insensitive' } },
+              { lastName: { contains: q, mode: 'insensitive' } },
+              { mrn: { contains: q, mode: 'insensitive' } },
+              { mobile: { contains: q, mode: 'insensitive' } },
+            ],
+          },
+        },
+        {
+          doctor: {
+            user: {
+              OR: [
+                { firstName: { contains: q, mode: 'insensitive' } },
+                { lastName: { contains: q, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
+        { reason: { contains: q, mode: 'insensitive' } },
+        { department: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
     const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase());
     const isDoctorOnly =
@@ -676,7 +704,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
           queues: { select: { id: true, queueNumber: true, status: true }, take: 1 },
           telemedicineSession: { select: { id: true, status: true } },
         },
-        orderBy: { appointmentDate: 'desc' },
+        orderBy: [{ appointmentDate: 'desc' }, { createdAt: 'desc' }],
         skip,
         take: limit,
       }),

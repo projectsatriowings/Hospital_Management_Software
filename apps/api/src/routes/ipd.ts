@@ -69,6 +69,17 @@ const AllocateBedSchema = z.object({
   reason: z.string().optional(),
 });
 
+// Canonical admission status sets shared across registry, census, nursing, and discharge
+const NON_DISCHARGED_ADMISSION_STATUSES = [
+  'REQUESTED',
+  'APPROVED',
+  'ADMITTED',
+  'TRANSFERRED',
+  'DISCHARGE_PLANNED',
+] as const;
+
+const IN_BED_ADMISSION_STATUSES = ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] as const;
+
 // NEWS2 (National Early Warning Score 2) — standard adult scoring bands.
 // Returns total score, risk band, and per-parameter component scores.
 export function calculateNews2(v: {
@@ -495,6 +506,8 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
       }
     }
 
+    const occupancyRate = totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
+
     res.json({
       success: true,
       data: {
@@ -504,13 +517,14 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         availableBeds,
         cleaningBeds,
         maintenanceBeds,
+        occupancyRate,
         metrics: {
           totalBeds,
           occupiedBeds,
           availableBeds,
           cleaningBeds,
           maintenanceBeds,
-          occupancyRatePercent: totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0,
+          occupancyRatePercent: occupancyRate,
         },
       },
     });
@@ -575,24 +589,6 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
       departmentId = dept.id;
     }
 
-    // Resolve or create encounter
-    let encounterId = body.encounterId;
-    if (!encounterId) {
-      const enc = await req.prismaTenant.encounter.create({
-        data: {
-          tenantId,
-          hospitalId: hospitalId!,
-          branchId: branchId!,
-          departmentId,
-          doctorId,
-          patientId: body.patientId,
-          type: 'IPD',
-          status: 'IN_PROGRESS',
-        },
-      });
-      encounterId = enc.id;
-    }
-
     const admissionNumber = generateAdmissionNumber();
 
     const admission = await req.prismaTenant.$transaction(async (tx: any) => {
@@ -612,6 +608,23 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         if (claimed.count === 0) {
           throw AppError.conflict(`Bed ${targetBed.bedNumber} is no longer available`, 'BED_CONFLICT');
         }
+      }
+
+      let encounterId = body.encounterId;
+      if (!encounterId) {
+        const enc = await tx.encounter.create({
+          data: {
+            tenantId,
+            hospitalId: hospitalId!,
+            branchId: branchId!,
+            departmentId,
+            doctorId,
+            patientId: body.patientId,
+            type: 'IPD',
+            status: 'IN_PROGRESS',
+          },
+        });
+        encounterId = enc.id;
       }
 
       const created = await tx.admission.create({
@@ -650,7 +663,36 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         });
       }
 
-      return created;
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'IPD_ADMISSION_CREATED',
+          entity: 'Admission',
+          entityId: created.id,
+          after: {
+            admissionNumber: created.admissionNumber,
+            patientId: created.patientId,
+            branchId: created.branchId,
+            bedId: body.bedId || null,
+            status: created.status,
+          },
+        },
+      });
+
+      return tx.admission.findUniqueOrThrow({
+        where: { id: created.id },
+        include: {
+          patient: true,
+          department: true,
+          admittingDoctor: { include: { user: true } },
+          attendingDoctor: { include: { user: true } },
+          bedAllocations: {
+            where: { status: 'ACTIVE' },
+            include: { bed: { include: { ward: true, room: true } } },
+          },
+        },
+      });
     });
 
     res.status(201).json({
@@ -667,9 +709,20 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
 router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { status, patientId } = req.query;
+    const { status, patientId, branchId, includeDischarged } = req.query;
     const where: any = { tenantId };
-    if (status) where.status = String(status);
+
+    if (branchId) {
+      where.branchId = String(branchId);
+    }
+
+    if (status && String(status).toUpperCase() !== 'ALL') {
+      where.status = String(status);
+    } else if (!status && includeDischarged !== 'true') {
+      // Return all non-discharged admissions by default regardless of role
+      where.status = { in: [...NON_DISCHARGED_ADMISSION_STATUSES] };
+    }
+
     if (patientId) where.patientId = String(patientId);
 
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
@@ -684,13 +737,16 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
           branchId: true,
           patientId: true,
           departmentId: true,
-          attendingDoctorId: true,
+          admittingDocId: true,
+          attendingDocId: true,
           admissionNumber: true,
           admissionType: true,
+          admissionSource: true,
           admissionDate: true,
-          dischargeDate: true,
+          expectedDischargeDate: true,
+          actualDischargeDate: true,
           status: true,
-          chiefComplaint: true,
+          reason: true,
           patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true } },
           department: { select: { id: true, name: true } },
           attendingDoctor: { select: { id: true, specialization: true, user: { select: { firstName: true, lastName: true } } } },
@@ -699,10 +755,12 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
             select: {
               id: true,
               bedId: true,
+              status: true,
               bed: {
                 select: {
                   id: true,
                   bedNumber: true,
+                  bedType: true,
                   ward: { select: { id: true, name: true } },
                   room: { select: { id: true, roomNumber: true } },
                 },
@@ -863,7 +921,7 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
   try {
     const tenantId = req.tenantId!;
     const admissions = await req.prismaTenant.admission.findMany({
-      where: { tenantId, status: 'ADMITTED' },
+      where: { tenantId, status: { in: [...IN_BED_ADMISSION_STATUSES] } },
       include: {
         patient: {
           include: {

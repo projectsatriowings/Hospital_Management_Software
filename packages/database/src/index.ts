@@ -35,6 +35,8 @@ function getPooledDatabaseUrl(): string | undefined {
 
 const resolvedDbUrl = getPooledDatabaseUrl();
 
+const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 200);
+
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
@@ -61,7 +63,10 @@ const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 50
 if (!globalForPrisma.prisma) {
   (prisma as any).$on('query', (e: { duration?: number; query?: string }) => {
     const duration = Number(e?.duration || 0);
-    if (process.env.NODE_ENV !== 'test' && duration >= SLOW_QUERY_THRESHOLD_MS) {
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      (duration >= SLOW_QUERY_THRESHOLD_MS || process.env.LOG_ALL_QUERIES === 'true')
+    ) {
       const compactQuery = String(e?.query || '').replace(/\s+/g, ' ').slice(0, 180);
       console.warn(`[DB-SLOW-QUERY] ${duration}ms | ${compactQuery}`);
     }
