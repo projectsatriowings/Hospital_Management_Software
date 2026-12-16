@@ -156,7 +156,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'admissions', label: 'Admissions', route: '/ipd/admissions', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.admissions.create'] },
       { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'] },
       { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
-      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create', 'ipd.admissions.read'] },
+      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create'] },
       { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
       { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read'] },
       { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { dischargeSummaryApi } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { usePermissions } from '@/lib/permissions';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea } from '@enterprise-hms/ui';
 
 const CATEGORIES = [
@@ -211,7 +212,15 @@ export default function DischargeSummaryPage() {
     }
   };
 
+  const { can } = usePermissions();
+  const canSaveDraft = can('ipd.admissions.edit') || can('ipd.rounds.create') || can('ipd.nursing.create');
+  const canApproveOrFinalize = can('ipd.admissions.edit') || can('ipd.rounds.create');
+
   const handleSaveDraft = async () => {
+    if (!canSaveDraft) {
+      setError('You do not have permission to edit discharge summaries.');
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -456,29 +465,36 @@ export default function DischargeSummaryPage() {
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-1.5 flex-wrap">
                         {!row.summary ? (
-                          <Button size="sm" onClick={() => openEditor(row.admissionId)}>
-                            <Plus className="w-3.5 h-3.5 mr-1" />
-                            Create Summary
-                          </Button>
+                          canSaveDraft ? (
+                            <Button size="sm" onClick={() => openEditor(row.admissionId)}>
+                              <Plus className="w-3.5 h-3.5 mr-1" />
+                              Create Summary
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" onClick={() => openEditor(row.admissionId)}>
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              View
+                            </Button>
+                          )
                         ) : (
                           <>
                             <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)}>
                               <Eye className="w-3.5 h-3.5 mr-1" />
                               Preview
                             </Button>
-                            {!row.summary.isLocked && (
+                            {!row.summary.isLocked && canSaveDraft && (
                               <Button size="sm" variant="secondary" onClick={() => openEditor(row.admissionId)}>
                                 <Edit3 className="w-3.5 h-3.5 mr-1" />
                                 Edit Draft
                               </Button>
                             )}
-                            {row.summary.status === 'DRAFT' && (
+                            {row.summary.status === 'DRAFT' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleSubmitForApproval(row.summary.id)}>
                                 <Send className="w-3.5 h-3.5 mr-1" />
                                 Submit
                               </Button>
                             )}
-                            {row.summary.status === 'PENDING_APPROVAL' && (
+                            {row.summary.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleApprove(row.summary.id)}>
                                 <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
                                 Approve
@@ -490,7 +506,7 @@ export default function DischargeSummaryPage() {
                                   <Download className="w-3.5 h-3.5 mr-1" />
                                   PDF
                                 </Button>
-                                {row.admissionStatus !== 'DISCHARGED' && (
+                                {row.admissionStatus !== 'DISCHARGED' && canApproveOrFinalize && (
                                   <Button size="sm" onClick={() => handleFinalizeDischarge(row.summary.id)}>
                                     Finalize Discharge
                                   </Button>
@@ -516,6 +532,16 @@ export default function DischargeSummaryPage() {
         title={form.isLocked ? 'View Finalized Discharge Summary' : 'Discharge Summary'}
       >
         <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1 text-xs">
+          {error && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
+              {error}
+            </div>
+          )}
+          {!canSaveDraft && !form.isLocked && (
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-text-muted text-xs">
+              Read-only view: only clinicians (Doctors / Nurses) can draft or edit clinical discharge summaries.
+            </div>
+          )}
           {/* A. Patient & Admission Details */}
           {adm && (
             <div className="bg-surface-subtle border border-border rounded-lg p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -698,15 +724,15 @@ export default function DischargeSummaryPage() {
           {/* Footer Actions */}
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="outline" onClick={() => setEditorOpen(false)}>Close</Button>
-            {!form.isLocked && (
+            {!form.isLocked && canSaveDraft && (
               <>
                 <Button variant="secondary" onClick={handleSaveDraft} disabled={saving}>
                   {saving ? 'Saving...' : 'Save Draft'}
                 </Button>
-                {form.id && form.status === 'DRAFT' && (
+                {form.id && form.status === 'DRAFT' && canApproveOrFinalize && (
                   <Button onClick={() => handleSubmitForApproval(form.id)}>Submit for Approval</Button>
                 )}
-                {form.id && form.status === 'PENDING_APPROVAL' && (
+                {form.id && form.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                   <Button onClick={() => handleApprove(form.id)}>Approve & Finalize</Button>
                 )}
               </>

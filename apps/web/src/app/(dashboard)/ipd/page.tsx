@@ -3,9 +3,12 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function IpdDashboard() {
+  const { can } = usePermissions();
+  const canAdmitPatient = can('ipd.admissions.create');
   const [loading, setLoading] = useState(true);
   const [admissions, setAdmissions] = useState<any[]>([]);
   const [bedBoard, setBedBoard] = useState<any>(null);
@@ -122,12 +125,14 @@ export default function IpdDashboard() {
           >
             Bed Board Grid
           </Link>
-          <button
-            onClick={openQuickAdmit}
-            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
-          >
-            Admit Patient
-          </button>
+          {canAdmitPatient && (
+            <button
+              onClick={openQuickAdmit}
+              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+            >
+              Admit Patient
+            </button>
+          )}
         </div>
       </div>
 
