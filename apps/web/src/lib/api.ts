@@ -2517,6 +2517,11 @@ export const platformAdminApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
+  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string) =>
+    request(`/platform-admin/customers/${tenantId}/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
   getActivity: async (params?: { page?: number; limit?: number; action?: string }) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
     return request('/platform-admin/activity' + (qs ? `?${qs}` : ''));

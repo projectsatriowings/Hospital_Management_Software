@@ -3,6 +3,7 @@ import { z } from 'zod';
 import PDFDocument from 'pdfkit';
 import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { notificationService } from '../services/notifications';
 
 const router = Router();
 
@@ -416,7 +417,10 @@ router.post(
   async (req, res, next) => {
     try {
       const summary = await req.prismaTenant.dischargeSummary.findFirst({
-        where: { id: req.params.id, tenantId: req.tenantId! },
+        where: {
+          id: req.params.id,
+          OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (summary.isLocked) throw AppError.conflict('Summary is already finalized');
@@ -426,7 +430,7 @@ router.post(
 
       const updated = await req.prismaTenant.dischargeSummary.update({
         where: { id: summary.id },
-        data: { status: 'PENDING_APPROVAL', updatedById: req.user!.userId },
+        data: { tenantId: req.tenantId!, status: 'PENDING_APPROVAL', updatedById: req.user!.userId },
       });
 
       await req.prismaTenant.dischargeApproval.create({
@@ -438,6 +442,24 @@ router.post(
           comments: req.body?.comments || 'Submitted for doctor approval',
         },
       });
+
+      if (summary.doctorId) {
+        const doc = await req.prismaTenant.doctor.findFirst({
+          where: { id: summary.doctorId },
+          select: { userId: true },
+        }).catch(() => null);
+        if (doc?.userId) {
+          void notificationService.dispatch({
+            tenantId: req.tenantId!,
+            recipientId: doc.userId,
+            channel: 'IN_APP',
+            title: 'Discharge Summary Pending Approval',
+            message: 'A discharge summary has been submitted for your review and approval.',
+            priority: 'HIGH',
+            metadata: { link: '/ipd/discharge-summary', summaryId: summary.id },
+          });
+        }
+      }
 
       res.json({ success: true, data: updated });
     } catch (error) {
@@ -453,7 +475,10 @@ router.post(
   async (req, res, next) => {
     try {
       const summary = await req.prismaTenant.dischargeSummary.findFirst({
-        where: { id: req.params.id, tenantId: req.tenantId! },
+        where: {
+          id: req.params.id,
+          OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (summary.isLocked) throw AppError.conflict('Discharge summary is already finalized');
@@ -461,6 +486,7 @@ router.post(
       const updated = await req.prismaTenant.dischargeSummary.update({
         where: { id: summary.id },
         data: {
+          tenantId: req.tenantId!,
           status: 'COMPLETED',
           isLocked: true,
           approvedById: req.user!.userId,
@@ -481,6 +507,18 @@ router.post(
         },
       });
 
+      if (summary.createdById) {
+        void notificationService.dispatch({
+          tenantId: req.tenantId!,
+          recipientId: summary.createdById,
+          channel: 'IN_APP',
+          title: 'Discharge Summary Approved',
+          message: 'Discharge summary has been approved and finalized.',
+          priority: 'NORMAL',
+          metadata: { link: '/ipd/discharge-summary', summaryId: summary.id },
+        });
+      }
+
       res.json({ success: true, data: updated });
     } catch (error) {
       next(error);
@@ -498,7 +536,10 @@ router.post(
       if (reason.length < 5) throw AppError.badRequest('Amendment reason (min 5 characters) is required');
 
       const summary = await req.prismaTenant.dischargeSummary.findFirst({
-        where: { id: req.params.id, tenantId: req.tenantId! },
+        where: {
+          id: req.params.id,
+          OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (!summary.isLocked) throw AppError.badRequest('Only finalized summaries require an amendment');
@@ -538,7 +579,10 @@ router.post(
   async (req, res, next) => {
     try {
       const summary = await req.prismaTenant.dischargeSummary.findFirst({
-        where: { id: req.params.id, tenantId: req.tenantId! },
+        where: {
+          id: req.params.id,
+          OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (!['COMPLETED', 'AMENDED'].includes(summary.status)) {
@@ -591,7 +635,10 @@ router.get(
   async (req, res, next) => {
     try {
       const summary = await req.prismaTenant.dischargeSummary.findFirst({
-        where: { id: req.params.id, tenantId: req.tenantId! },
+        where: {
+          id: req.params.id,
+          OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
         include: {
           admission: {
             include: {
@@ -628,7 +675,10 @@ router.get(
       doc.fontSize(9).font('Helvetica');
       doc.text(`Patient: ${p.firstName} ${p.lastName}   |   UHID/MRN: ${p.mrn}   |   Gender: ${p.gender}`);
       doc.text(`Admission No: ${summary.admission.admissionNumber}   |   Ward/Bed: ${bed ? `${bed.ward?.name} / ${bed.bedNumber}` : 'N/A'}`);
-      doc.text(`Admitted: ${new Date(summary.admission.admissionDate).toLocaleString()}   |   Discharge Type: ${summary.dischargeType}`);
+      doc.text(`Admitted: ${new Date(summary.admission.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}   |   Discharge Type: ${summary.dischargeType}`);
+      if (summary.dischargeDate) {
+        doc.text(`Discharged: ${new Date(summary.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`);
+      }
       doc.text(`Treating Doctor: Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`);
       doc.moveDown(0.7);
 
@@ -640,8 +690,11 @@ router.get(
       };
 
       section('Chief Complaints', summary.chiefComplaints);
+      section('History of Present Illness', summary.historyOfPresentIllness);
+      section('Known Allergies', summary.knownAllergies);
       section('Final Diagnosis', summary.finalDiagnosis);
       section('Clinical Examination Findings', summary.clinicalExamFindings);
+      section('Procedures Performed', summary.proceduresPerformed);
       section('Hospital Course & Treatment Provided', summary.hospitalCourse);
       section('Investigation Results', summary.investigationResults);
       section('Condition at Discharge', `${summary.dischargeCondition}${summary.vitalSigns ? ` | Vitals: ${summary.vitalSigns}` : ''}`);
@@ -663,7 +716,7 @@ router.get(
       if (summary.followUp) {
         section(
           'Follow-Up Plan',
-          `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString() : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
+          `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
         );
       }
 
