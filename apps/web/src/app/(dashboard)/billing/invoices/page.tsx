@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
 import { billingApi, patientsApi } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
@@ -439,7 +440,7 @@ export default function InvoicesList() {
                 <tr key={b.id} className="hover:bg-surface-subtle/60 transition-colors">
                   <td className="px-5 py-3.5">
                     <span className="font-bold font-mono text-text">{b.billNumber}</span>
-                    <div className="text-xs text-text-muted">{new Date(b.billDate).toLocaleDateString()}</div>
+                    <div className="text-xs text-text-muted">{formatDateIN(b.billDate)}</div>
                   </td>
                   <td className="px-5 py-3.5">
                     <div className="font-semibold text-text">
@@ -823,7 +824,7 @@ export default function InvoicesList() {
                   {detailBill.patient?.firstName} {detailBill.patient?.lastName} ({detailBill.patient?.mrn || 'N/A'})
                 </div>
                 <div className="text-text-muted">
-                  Type: {detailBill.billType || 'OPD'} · Created {detailBill.createdAt ? new Date(detailBill.createdAt).toLocaleString() : '-'}
+                  Type: {detailBill.billType || 'OPD'} · Created {detailBill.createdAt ? formatDateTimeIN(detailBill.createdAt) : '-'}
                 </div>
               </div>
               <Badge variant={detailBill.status === 'PAID' ? 'stable' : detailBill.status === 'CANCELLED' ? 'critical' : 'warning'}>

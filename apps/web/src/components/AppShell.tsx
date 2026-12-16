@@ -227,6 +227,7 @@ interface RouteAccessRule {
 const EXTRA_ROUTE_RULES: RouteAccessRule[] = [
   { prefix: '/opd/consultation', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
   { prefix: '/opd', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
+  { prefix: '/ipd/icu', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
   { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'] },
   { prefix: '/queue/display', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'] },
 ];
@@ -316,6 +317,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     emergency: 0,
     criticalAlerts: 0,
   });
+  const [inAppNotifs, setInAppNotifs] = useState<any[]>([]);
 
   // Active hospital branch state
   const [allowedBranches, setAllowedBranches] = useState<Array<{ id: string; name: string; displayName: string }>>([]);
@@ -552,7 +554,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     let isMounted = true;
     async function fetchBadges() {
       try {
-        const res = await platformServiceApi.getSidebarBadges();
+        const [res, notifRes] = await Promise.all([
+          platformServiceApi.getSidebarBadges(),
+          platformServiceApi.getNotifications().catch(() => null),
+        ]);
         if (res?.data && isMounted) {
           setBadges({
             queue: Number(res.data.queue) || 0,
@@ -561,13 +566,21 @@ export function AppShell({ children }: { children: ReactNode }) {
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
           });
         }
+        if (Array.isArray(notifRes?.data) && isMounted) {
+          setInAppNotifs(notifRes.data);
+        }
       } catch {}
     }
 
     fetchBadges();
+    const handleRefreshBadges = () => {
+      void fetchBadges();
+    };
+    window.addEventListener('hms:refresh-badges', handleRefreshBadges);
     const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
     return () => {
       isMounted = false;
+      window.removeEventListener('hms:refresh-badges', handleRefreshBadges);
       clearInterval(interval);
     };
   }, []);
@@ -961,7 +974,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       });
     }
     return items;
-  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser]);
+  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser, palettePatients]);
 
   // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
   const breadcrumbs = useMemo(() => {
@@ -1702,11 +1715,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
 
               {isNotificationsOpen && (() => {
+                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead);
                 const totalNotifs =
                   badges.criticalAlerts +
                   badges.emergency +
                   badges.lab +
-                  badges.queue;
+                  badges.queue +
+                  unreadNotifs.length;
                 return (
                 <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
@@ -1768,6 +1783,47 @@ export function AppShell({ children }: { children: ReactNode }) {
                             <div className="text-[11px] text-text-muted">Open Live Queue Board</div>
                           </Link>
                         )}
+                        {inAppNotifs.slice(0, 6).map((n) => {
+                          const targetHref = n.deepLink || n.metadata?.link || '/dashboard';
+                          return (
+                            <div
+                              key={n.id}
+                              className={`p-2 rounded border ${
+                                n.isRead ? 'bg-surface border-border text-text-muted' : 'bg-info-bg/50 border-info-border text-text'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <Link
+                                  href={targetHref}
+                                  onClick={() => setIsNotificationsOpen(false)}
+                                  className="font-semibold hover:underline flex-1"
+                                >
+                                  {n.title}
+                                </Link>
+                                {!n.isRead && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await platformServiceApi.markNotificationRead(n.id);
+                                        setInAppNotifs((prev) =>
+                                          prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                        );
+                                      } catch {}
+                                    }}
+                                    className="text-[10px] text-brand hover:underline shrink-0"
+                                  >
+                                    Mark read
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
+                              <div className="text-[10px] opacity-75 mt-0.5">
+                                {new Date(n.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                              </div>
+                            </div>
+                          );
+                        })}
                       </>
                     )}
                   </div>

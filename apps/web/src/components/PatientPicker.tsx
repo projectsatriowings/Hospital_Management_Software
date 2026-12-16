@@ -73,15 +73,18 @@ export function PatientPicker({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
   const [settledQuery, setSettledQuery] = useState('');
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   // Sync if selectedPatient prop or value changes
   useEffect(() => {
+    let active = true;
     if (selectedPatient) {
       setCurrent(selectedPatient);
     } else if (value && (!current || current.id !== value)) {
       // Fetch details by ID
       patientsApi.get(value).then((res) => {
-        if (res?.data) {
+        if (active && res?.data) {
           setCurrent(res.data);
           onSelect(res.data);
         }
@@ -89,6 +92,9 @@ export function PatientPicker({
     } else if (!value && !selectedPatient) {
       setCurrent(null);
     }
+    return () => {
+      active = false;
+    };
   }, [value, selectedPatient]);
 
   // Fetch patients on open or query change (ignore out-of-date responses)
@@ -98,6 +104,7 @@ export function PatientPicker({
     const trimmed = query.trim();
     const seq = ++requestSeqRef.current;
     setResults([]);
+    setSearchError(null);
     setLoading(true);
 
     const timer = setTimeout(async () => {
@@ -109,9 +116,10 @@ export function PatientPicker({
         if (seq !== requestSeqRef.current) return;
         setResults(res.data || []);
         setSettledQuery(trimmed);
-      } catch {
+      } catch (err: any) {
         if (seq !== requestSeqRef.current) return;
         setResults([]);
+        setSearchError(err?.message || 'Unable to search patients. Please try again.');
         setSettledQuery(trimmed);
       } finally {
         if (seq === requestSeqRef.current) setLoading(false);
@@ -119,7 +127,7 @@ export function PatientPicker({
     }, trimmed ? 250 : 0);
 
     return () => clearTimeout(timer);
-  }, [query, isOpen]);
+  }, [query, isOpen, retryTick]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -337,6 +345,18 @@ export function PatientPicker({
                     </button>
                   );
                 })
+              ) : !loading && searchError ? (
+                <div className="p-4 text-center space-y-2">
+                  <p className="text-xs text-critical-text">{searchError}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRetryTick((t) => t + 1)}
+                  >
+                    Retry Search
+                  </Button>
+                </div>
               ) : !loading ? (
                 <div className="p-4 text-center space-y-2">
                   <p className="text-xs text-text-muted">

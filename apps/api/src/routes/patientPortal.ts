@@ -12,6 +12,9 @@ import { authenticateToken, requirePermission } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getCookieValue } from '../utils/sessionCookies';
 import { isPlatformTenantCode } from '../utils/platformTenant';
+import { resolveHospitalTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
+import { notificationService } from '../services/notifications';
+import { renderDischargeSummaryPdf } from './dischargeSummary';
 
 const router = Router();
 
@@ -553,6 +556,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       allergies,
       encounters,
       prescriptions,
+      admissions,
     ] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
@@ -679,6 +683,39 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             take: 15,
           })
         : Promise.resolve([]),
+      prisma.admission.findMany({
+        where: { tenantId: session.tenantId, patientId: targetPatientId },
+        include: {
+          attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+          bedAllocations: {
+            orderBy: { startTime: 'desc' },
+            take: 1,
+            include: { bed: { include: { ward: { select: { name: true } } } } },
+          },
+          encounter: {
+            select: {
+              branch: {
+                select: {
+                  hospital: { select: { name: true, address: true, phone: true, email: true, registrationNumber: true } },
+                },
+              },
+              bills: {
+                where: { status: { not: 'CANCELLED' } },
+                select: { billNumber: true, grossTotal: true, paidAmount: true, outstandingAmount: true },
+              },
+            },
+          },
+          dischargeSummary: {
+            include: {
+              medicationItems: true,
+              instructions: true,
+              followUp: true,
+            },
+          },
+        },
+        orderBy: { admissionDate: 'desc' },
+        take: 10,
+      }),
     ]);
 
     await prisma.auditLog.create({
@@ -703,8 +740,77 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
         allergies,
         encounters,
         prescriptions,
+        notifications: await notificationService.getInAppNotifications(session.tenantId, targetPatientId),
+        admissions: admissions.map((adm: any) => {
+          const billsList = adm.encounter?.bills || [];
+          return {
+            ...adm,
+            hospital: adm.encounter?.branch?.hospital || null,
+            billingSummary: {
+              totalBilled: billsList.reduce((s: number, b: any) => s + (b.grossTotal || 0), 0),
+              totalPaid: billsList.reduce((s: number, b: any) => s + (b.paidAmount || 0), 0),
+              outstandingDue: billsList.reduce((s: number, b: any) => s + (b.outstandingAmount || 0), 0),
+            },
+          };
+        }),
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/v1/patient-portal/me/notifications/:id/read
+router.put('/me/notifications/:id/read', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const ok = await notificationService.markAsRead(session.tenantId, req.params.id, session.patientId);
+    if (!ok) throw AppError.notFound('Notification not found');
+    res.json({ success: true, message: 'Notification marked as read' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/discharge-summaries/:id/pdf (strictly scoped to authenticated patient)
+router.get('/me/discharge-summaries/:id/pdf', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const summary = await prisma.dischargeSummary.findFirst({
+      where: {
+        id: req.params.id,
+        tenantId: session.tenantId,
+        admission: { patientId: session.patientId },
+      },
+      include: {
+        admission: {
+          include: {
+            patient: true,
+            department: true,
+            attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+            bedAllocations: { orderBy: { startTime: 'desc' }, take: 1, include: { bed: { include: { ward: true } } } },
+            encounter: {
+              select: {
+                bills: {
+                  where: { status: { not: 'CANCELLED' } },
+                  select: { billNumber: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
+                },
+              },
+            },
+          },
+        },
+        medicationItems: true,
+        instructions: true,
+        followUp: true,
+      },
+    });
+    if (!summary) throw AppError.notFound('Discharge summary not found');
+
+    const hospital = summary.hospitalId
+      ? await prisma.hospital.findUnique({ where: { id: summary.hospitalId } })
+      : null;
+
+    renderDischargeSummaryPdf(res, summary, hospital);
   } catch (error) {
     next(error);
   }
@@ -769,18 +875,60 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
     });
     if (!doctor) throw AppError.notFound('Doctor not found');
 
-    const dayOfWeek = new Date(`${date}T00:00:00.000Z`).getUTCDay();
-    const sessions = await prisma.doctorSchedule.findMany({
-      where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
-      orderBy: { startTime: 'asc' },
-    });
+    const timeZone = await resolveHospitalTimeZone(
+      { prismaTenant: prisma, tenantId: session.tenantId, hospitalId: session.hospitalId },
+      doctor.branchId
+    );
+    const dayOfWeek = new Date(`${date}T12:00:00.000Z`).getUTCDay();
 
-    if (sessions.length === 0) {
-      return res.json({ success: true, data: [], message: 'Doctor is not working on this day' });
+    const opdSettingRows = await prisma.hospitalSetting.findMany({
+      where: {
+        hospitalId: session.hospitalId,
+        key: { in: ['opd.startTime', 'opd.endTime', 'opd.slotDurationMinutes', 'opd.breakStart', 'opd.breakEnd', 'opd.leaveDates', 'opd.workingDays'] },
+      },
+      select: { key: true, value: true },
+    });
+    const opdMap = new Map(opdSettingRows.map((r) => [r.key, r.value]));
+    const leaveDates = (opdMap.get('opd.leaveDates') || '')
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (leaveDates.includes(date)) {
+      return res.json({ success: true, data: [], message: 'Hospital is closed on this date (holiday/leave)' });
     }
 
-    const dayStart = new Date(`${date}T00:00:00.000Z`);
-    const dayEnd = new Date(`${date}T23:59:59.999Z`);
+    let sessions: Array<{ startTime: string; endTime: string; slotDuration: number; maxOverbooking: number }> =
+      await prisma.doctorSchedule.findMany({
+        where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
+        orderBy: { startTime: 'asc' },
+      });
+
+    if (sessions.length === 0) {
+      const anyDoctorSchedules = await prisma.doctorSchedule.count({
+        where: { doctorId, branchId: doctor.branchId, isActive: true },
+      });
+      if (anyDoctorSchedules > 0) {
+        return res.json({ success: true, data: [], message: 'Doctor is not working on this day' });
+      }
+      const workingDays = (opdMap.get('opd.workingDays') || '1,2,3,4,5,6')
+        .split(',')
+        .map((n) => Number(n.trim()))
+        .filter((n) => !Number.isNaN(n));
+      if (!workingDays.includes(dayOfWeek)) {
+        return res.json({ success: true, data: [], message: 'Hospital OPD is closed on this day' });
+      }
+      sessions = [
+        {
+          startTime: opdMap.get('opd.startTime') || '09:00',
+          endTime: opdMap.get('opd.endTime') || '17:00',
+          slotDuration: Math.max(5, Number(opdMap.get('opd.slotDurationMinutes') || 15) || 15),
+          maxOverbooking: 0,
+        },
+      ];
+    }
+
+    const dayStart = zonedWallTimeToUtc(date, '00:00', timeZone);
+    const dayEnd = new Date(zonedWallTimeToUtc(date, '23:59', timeZone).getTime() + 59_999);
 
     const emp = await prisma.employee.findFirst({
       where: { tenantId: session.tenantId, userId: doctor.userId },
@@ -818,14 +966,18 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
       select: { startTime: true, endTime: true },
     });
 
-    const slots: Array<{ startTime: string; endTime: string; session: 'MORNING' | 'AFTERNOON' }> = [];
+    const breakStartStr = opdMap.get('opd.breakStart');
+    const breakEndStr = opdMap.get('opd.breakEnd');
+    const breakStartMs = breakStartStr ? zonedWallTimeToUtc(date, breakStartStr, timeZone).getTime() : null;
+    const breakEndMs = breakEndStr ? zonedWallTimeToUtc(date, breakEndStr, timeZone).getTime() : null;
+    const cutoff = zonedWallTimeToUtc(date, '13:00', timeZone).getTime();
+
+    const slots: Array<{ startTime: string; endTime: string; session: 'MORNING' | 'AFTERNOON'; isAvailable: boolean }> = [];
     for (const s of sessions) {
       const durMs = (s.slotDuration || 15) * 60 * 1000;
-      const [sh, sm] = s.startTime.split(':').map(Number);
-      const [eh, em] = s.endTime.split(':').map(Number);
-      let cur = new Date(`${date}T00:00:00.000Z`).getTime() + (sh * 60 + sm) * 60 * 1000;
-      const endMs = new Date(`${date}T00:00:00.000Z`).getTime() + (eh * 60 + em) * 60 * 1000;
-      const cutoff = new Date(`${date}T13:00:00.000Z`).getTime();
+      let cur = zonedWallTimeToUtc(date, s.startTime, timeZone).getTime();
+      const endMs = zonedWallTimeToUtc(date, s.endTime, timeZone).getTime();
+      const capacity = 1 + (s.maxOverbooking || 0);
 
       while (cur + durMs <= endMs) {
         const slotEnd = cur + durMs;
@@ -836,14 +988,19 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
           cur = slotEnd;
           continue;
         }
-        const isBooked = existing.some(
+        if (breakStartMs !== null && breakEndMs !== null && cur < breakEndMs && slotEnd > breakStartMs) {
+          cur = slotEnd;
+          continue;
+        }
+        const bookedCount = existing.filter(
           (a) => Math.max(cur, new Date(a.startTime).getTime()) < Math.min(slotEnd, new Date(a.endTime).getTime())
-        );
-        if (!isBooked && slotEnd > Date.now()) {
+        ).length;
+        if (bookedCount < capacity && slotEnd > Date.now()) {
           slots.push({
             startTime: new Date(cur).toISOString(),
             endTime: new Date(slotEnd).toISOString(),
             session: cur < cutoff ? 'MORNING' : 'AFTERNOON',
+            isAvailable: true,
           });
         }
         cur = slotEnd;

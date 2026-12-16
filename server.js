@@ -37,9 +37,24 @@ nextApp
       return handle(req, res);
     });
 
+    // Prevent slow clients / hung sockets from exhausting VPS file descriptors & DB pool
+    server.keepAliveTimeout = 65000;
+    server.headersTimeout = 66000;
+    server.requestTimeout = 45000;
+
     server.listen(port, hostname, () => {
       console.log(`Enterprise HMS unified server running at http://${hostname}:${port}`);
     });
+
+    const shutdown = (signal) => {
+      console.log(`Received ${signal}, draining Enterprise HMS HTTP server...`);
+      server.close(() => {
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(1), 9000).unref();
+    };
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
 
     // Only start BullMQ worker when Redis is configured; otherwise the API uses InMemoryWorkerSimulator.
     if (process.env.REDIS_URL && process.env.REDIS_URL.startsWith('redis://')) {

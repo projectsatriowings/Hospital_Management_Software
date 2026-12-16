@@ -225,6 +225,7 @@ export async function getExecutiveOverview(
         tenantId,
         status: { not: 'CANCELLED' },
         ...branchFilter,
+        ...(filter.departmentId ? { encounter: { departmentId: filter.departmentId } } : {}),
         ...(dateWhere ? { billDate: dateWhere } : {}),
       },
       _sum: { grossTotal: true, paidAmount: true, totalDiscount: true },
@@ -257,7 +258,7 @@ export async function getExecutiveOverview(
     }),
     prismaTenant.purchaseRequest.count({ where: { tenantId, status: 'PENDING' } }),
     prismaTenant.purchaseOrder.count({ where: { tenantId, status: { in: ['ISSUED', 'PARTIALLY_RECEIVED'] } } }),
-    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE' } }),
+    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE', ...deptFilter } }),
     prismaTenant.attendance.count({
       where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
     }),
@@ -274,6 +275,7 @@ export async function getExecutiveOverview(
       where: {
         tenantId,
         ...branchFilter,
+        ...deptFilter,
         ...deptFilter,
         ...(dateWhere ? { queueDate: dateWhere } : {}),
       },

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
+import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
 
@@ -36,7 +37,9 @@ const CreateSurgeryScheduleSchema = z
     priority: z.enum(['ROUTINE', 'URGENT', 'EMERGENCY']).optional().default('ROUTINE'),
     otId: z.string().min(1, 'Operating theatre ID is required'),
     surgeonUserId: z.string().optional(),
+    anaesthetistUserId: z.string().optional(),
     anaesthesiaType: z.string().optional(),
+    procedureFee: z.number().min(0).optional(),
     scheduledStart: z.string().min(1, 'Scheduled start time is required'),
     scheduledEnd: z.string().min(1, 'Scheduled end time is required'),
   })
@@ -466,6 +469,10 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
     }
 
     // Create schedule & transition request to SCHEDULED
+    const teamCreate: Array<{ userId: string; role: string }> = [];
+    if (data.surgeonUserId) teamCreate.push({ userId: data.surgeonUserId, role: 'SURGEON' });
+    if (data.anaesthetistUserId) teamCreate.push({ userId: data.anaesthetistUserId, role: 'ANESTHETIST' });
+
     const schedule = await req.prismaTenant.surgerySchedule.create({
       data: {
         requestId: targetRequestId,
@@ -473,13 +480,7 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
         scheduledStart: start,
         scheduledEnd: end,
         status: 'SCHEDULED',
-        ...(data.surgeonUserId
-          ? {
-              team: {
-                create: [{ userId: data.surgeonUserId, role: 'SURGEON' }],
-              },
-            }
-          : {}),
+        ...(teamCreate.length > 0 ? { team: { create: teamCreate } } : {}),
       },
       include: {
         ot: true,
@@ -514,7 +515,7 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
 
     const current = await req.prismaTenant.surgerySchedule.findUnique({
       where: { id: req.params.id },
-      include: { ot: true },
+      include: { ot: true, request: true },
     });
     if (!current) {
       throw AppError.notFound('Surgery schedule not found');
@@ -591,6 +592,33 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
             status: 'REQUESTED',
           },
         });
+
+        // Post idempotent OT procedure charge on surgery completion
+        if (current.request?.patientId) {
+          const branch = await tx.branch.findUnique({
+            where: { id: current.ot.branchId },
+            select: { hospitalId: true },
+          });
+          if (branch?.hospitalId) {
+            await chargeCaptureService.postCharge(
+              {
+                tenantId: req.tenantId!,
+                hospitalId: branch.hospitalId,
+                branchId: current.ot.branchId,
+                patientId: current.request.patientId,
+                encounterId: current.request.encounterId,
+                chargeCode: 'OT-PROCEDURE',
+                description: `OT Procedure: ${current.request.procedureName}`,
+                quantity: 1,
+                unitPrice: 5000,
+                sourceModule: 'IPD',
+                sourceReferenceId: current.id,
+                createdById: req.user!.userId,
+              },
+              tx
+            );
+          }
+        }
       } else if (status === 'CANCELLED') {
         await tx.operatingTheatre.update({
           where: { id: current.otId },

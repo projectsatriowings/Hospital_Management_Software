@@ -155,22 +155,25 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     );
 
     const refreshToken = authService.generateRefreshToken();
-    await authService.createSession(user.id, refreshToken);
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    const enabledModules = await entitlementService.getTenantModules(user.tenantId);
-
-    await authService.logSecurityEvent(
-      user.tenantId,
-      'auth.login.success',
-      user.id,
-      req.ip,
-      req.headers['user-agent'] as string
-    );
+    const [, enabledModules] = await Promise.all([
+      authService.createSession(user.id, refreshToken),
+      entitlementService.getTenantModules(user.tenantId),
+      prisma.user
+        .update({
+          where: { id: user.id },
+          data: { lastLoginAt: new Date() },
+        })
+        .catch(() => {}),
+      authService
+        .logSecurityEvent(
+          user.tenantId,
+          'auth.login.success',
+          user.id,
+          req.ip,
+          req.headers['user-agent'] as string
+        )
+        .catch(() => {}),
+    ]);
 
     setSessionCookies(res, accessToken, refreshToken);
     const transportMode = resolveAuthTransportMode(req);

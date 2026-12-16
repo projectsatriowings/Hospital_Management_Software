@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Search,
@@ -99,6 +99,7 @@ export default function DischargeSummaryPage() {
   const [items, setItems] = useState<any[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [finalizingId, setFinalizingId] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const pushToast = useCallback((variant: ToastVariant, title: string, description?: string) => {
     const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
@@ -129,6 +130,7 @@ export default function DischargeSummaryPage() {
   const [amendReason, setAmendReason] = useState('');
 
   const fetchList = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -138,18 +140,25 @@ export default function DischargeSummaryPage() {
         fromDate: fromDate || undefined,
         toDate: toDate || undefined,
       });
+      if (seq !== fetchSeqRef.current) return;
       setCounts(res.data?.counts || { all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
       setItems(res.data?.items || []);
     } catch (err: any) {
+      if (seq !== fetchSeqRef.current) return;
       setError(err?.message || 'Failed to load discharge summaries');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [category, search, fromDate, toDate]);
 
   useEffect(() => {
-    fetchList();
-  }, [fetchList]);
+    const timer = setTimeout(() => {
+      void fetchList();
+    }, search.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchList, search]);
 
   const openEditor = async (admissionId: string) => {
     setError(null);
@@ -882,7 +891,14 @@ export default function DischargeSummaryPage() {
                 <p className="text-xs font-semibold text-brand uppercase tracking-wider">
                   {hospitalProfile?.name || 'Hospital'}
                 </p>
-                <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
+                {(hospitalProfile?.address || hospitalProfile?.phone || hospitalProfile?.email) && (
+                  <p className="text-[11px] text-text-muted">
+                    {[hospitalProfile?.address, hospitalProfile?.phone ? `Tel: ${hospitalProfile.phone}` : null, hospitalProfile?.email]
+                      .filter(Boolean)
+                      .join(' | ')}
+                  </p>
+                )}
+                <h2 className="text-lg font-bold uppercase mt-1">Hospital Discharge Summary</h2>
                 <p className="text-[11px] text-text-muted">
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
                 </p>
@@ -952,6 +968,17 @@ export default function DischargeSummaryPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+              {previewRow.billingSummary && (
+                <div className="bg-surface-subtle p-3 rounded border border-border text-[11px]">
+                  <strong>Final Bill &amp; Dues Summary:</strong>
+                  <p className="mt-0.5">
+                    {previewRow.billingSummary.billNumbers?.length > 0
+                      ? `Invoices: ${previewRow.billingSummary.billNumbers.join(', ')} | `
+                      : ''}
+                    Total Billed: ₹{(previewRow.billingSummary.totalBilled || 0).toFixed(2)} | Paid: ₹{(previewRow.billingSummary.totalPaid || 0).toFixed(2)} | Outstanding Due: ₹{(previewRow.billingSummary.outstandingDue || 0).toFixed(2)}
+                  </p>
                 </div>
               )}
               <div className="pt-4 border-t flex justify-between text-[11px]">

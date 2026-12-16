@@ -161,7 +161,7 @@ export default function BiomedicalAssetsDashboard() {
   const totalAssets = assets.length;
   const activeAssets = assets.filter((a) => a.status === 'ACTIVE').length;
   const inMaintenance = assets.filter((a) => a.status === 'MAINTENANCE').length;
-  const pendingTasks = tasks.filter((t) => t.status === 'SCHEDULED').length;
+  const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED').length;
 
   const filteredAssets = assets.filter((a) => {
     const q = searchQuery.toLowerCase();
@@ -284,7 +284,7 @@ export default function BiomedicalAssetsDashboard() {
             CMMS Work Orders ({tasks.length})
             {inMaintenance > 0 && (
               <span className="px-2 py-0.5 text-xs bg-critical-bg text-critical-text rounded-full font-bold">
-                {inMaintenance} in service
+                {inMaintenance} in maintenance
               </span>
             )}
           </button>
@@ -399,8 +399,12 @@ export default function BiomedicalAssetsDashboard() {
                             </button>
                             <button
                               onClick={async () => {
-                                await assetsApi.disposeAsset(asset.id, 'End of lifecycle disposal');
-                                loadData();
+                                try {
+                                  await assetsApi.disposeAsset(asset.id, 'End of lifecycle disposal');
+                                  await loadData();
+                                } catch (err: any) {
+                                  setError(err?.message || 'Failed to dispose asset');
+                                }
                               }}
                               className="px-2.5 py-1 text-xs font-semibold text-text-muted hover:bg-surface-subtle rounded border border-border"
                             >

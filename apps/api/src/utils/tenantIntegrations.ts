@@ -5,12 +5,23 @@ import { validateSafeExternalUrl } from './urlSafety';
 
 export type IntegrationStatus =
   | 'ACTIVE'
+  | 'CONFIGURED'
   | 'NOT_CONFIGURED'
   | 'DEFERRED'
   | 'ERROR'
   | 'LOCAL_FALLBACK';
 
-export type IntegrationId = 'smtp' | 'sms' | 'razorpay' | 'abdm' | 'pacs' | 'fhir' | 's3';
+export type IntegrationId =
+  | 'smtp'
+  | 'sms'
+  | 'razorpay'
+  | 'stripe'
+  | 'payu'
+  | 'abdm'
+  | 'pacs'
+  | 'analyser'
+  | 'fhir'
+  | 's3';
 
 export interface IntegrationFieldDef {
   key: string;
@@ -94,9 +105,19 @@ const INTEGRATION_FIELDS: Record<IntegrationId, IntegrationFieldDef[]> = {
     { key: 'fromNumber', label: 'Sender Phone / WhatsApp Number', placeholder: '+91...' },
   ],
   razorpay: [
-    { key: 'keyId', label: 'Razorpay Key ID', placeholder: 'rzp_live_...', required: true },
+    { key: 'keyId', label: 'Razorpay Key ID', placeholder: 'rzp_test_... or rzp_live_...', required: true },
     { key: 'keySecret', label: 'Razorpay Key Secret', secret: true, required: true },
     { key: 'webhookSecret', label: 'Webhook Secret', secret: true },
+  ],
+  stripe: [
+    { key: 'publishableKey', label: 'Publishable Key', placeholder: 'pk_test_... or pk_live_...', required: true },
+    { key: 'secretKey', label: 'Secret Key', placeholder: 'sk_test_...', secret: true, required: true },
+    { key: 'webhookSecret', label: 'Webhook Secret', placeholder: 'whsec_...', secret: true },
+  ],
+  payu: [
+    { key: 'merchantKey', label: 'Merchant Key', required: true },
+    { key: 'merchantSalt', label: 'Merchant Salt', secret: true, required: true },
+    { key: 'mode', label: 'Mode (TEST or PRODUCTION)', placeholder: 'TEST' },
   ],
   abdm: [
     { key: 'clientId', label: 'ABDM Client ID', required: true },
@@ -106,6 +127,11 @@ const INTEGRATION_FIELDS: Record<IntegrationId, IntegrationFieldDef[]> = {
   pacs: [
     { key: 'viewerUrl', label: 'PACS / DICOM Viewer URL', placeholder: 'https://pacs.hospital.in/viewer', required: true },
     { key: 'aeTitle', label: 'DICOM AE Title', placeholder: 'ATRIOWINGS_PACS' },
+  ],
+  analyser: [
+    { key: 'endpointUrl', label: 'Lab Analyser / LIS Gateway URL', placeholder: 'http://lis-gateway.local:5000/health', required: true },
+    { key: 'protocol', label: 'Protocol (HL7 or ASTM)', placeholder: 'HL7' },
+    { key: 'apiKey', label: 'Gateway API Key', secret: true },
   ],
   fhir: [],
   s3: [],
@@ -142,6 +168,18 @@ function loadEnvDefaults(id: IntegrationId): Record<string, string> {
         keySecret: process.env.RAZORPAY_KEY_SECRET || '',
         webhookSecret: process.env.PAYMENT_WEBHOOK_SECRET || '',
       };
+    case 'stripe':
+      return {
+        publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || '',
+        secretKey: process.env.STRIPE_SECRET_KEY || '',
+        webhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
+      };
+    case 'payu':
+      return {
+        merchantKey: process.env.PAYU_MERCHANT_KEY || '',
+        merchantSalt: process.env.PAYU_MERCHANT_SALT || '',
+        mode: process.env.PAYU_MODE || 'TEST',
+      };
     case 'abdm':
       return {
         clientId: process.env.ABDM_CLIENT_ID || '',
@@ -152,6 +190,12 @@ function loadEnvDefaults(id: IntegrationId): Record<string, string> {
       return {
         viewerUrl: process.env.PACS_VIEWER_URL || '',
         aeTitle: process.env.DICOM_AE_TITLE || '',
+      };
+    case 'analyser':
+      return {
+        endpointUrl: process.env.LAB_ANALYSER_URL || '',
+        protocol: process.env.LAB_ANALYSER_PROTOCOL || 'HL7',
+        apiKey: process.env.LAB_ANALYSER_API_KEY || '',
       };
     default:
       return {};
@@ -231,10 +275,13 @@ export async function listTenantIntegrations(
     const { cfg, source } = resolveConfig(id);
     const health = resolveHealth(id);
     const isConfigured = source !== 'NONE';
+    // Never mark an integration ACTIVE without a passing real health check
     let status: IntegrationStatus = isConfigured
       ? health.status === 'ERROR'
         ? 'ERROR'
-        : 'ACTIVE'
+        : health.status === 'ACTIVE' && Boolean(health.lastCheckedAt)
+          ? 'ACTIVE'
+          : 'CONFIGURED'
       : meta.deferredWhenUnconfigured
       ? 'DEFERRED'
       : 'NOT_CONFIGURED';
@@ -256,7 +303,7 @@ export async function listTenantIntegrations(
       lastError: status === 'ERROR' ? health.lastError : null,
       latencyMs: health.latencyMs,
       configurable: INTEGRATION_FIELDS[id].length > 0,
-      testable: true,
+      testable: isConfigured,
       fields: INTEGRATION_FIELDS[id],
       configuredFields: maskConfigForResponse(id, cfg),
     };
@@ -291,10 +338,28 @@ export async function listTenantIntegrations(
       missingNotes: 'Configure Razorpay Key ID and Key Secret to enable live online patient payments.',
       endpointOf: (c) => (c.keyId ? `Key ${c.keyId.slice(0, 12)}...` : null),
     }),
+    buildItem('stripe', {
+      name: 'Payment Gateway (Stripe)',
+      category: 'Billing & Payments',
+      priority: 4,
+      deferredWhenUnconfigured: true,
+      activeNotes: 'Stripe international card checkout configured.',
+      missingNotes: 'Stripe keys not configured (Deferred / Coming soon).',
+      endpointOf: (c) => (c.publishableKey ? `Key ${c.publishableKey.slice(0, 12)}...` : null),
+    }),
+    buildItem('payu', {
+      name: 'Payment Gateway (PayU)',
+      category: 'Billing & Payments',
+      priority: 5,
+      deferredWhenUnconfigured: true,
+      activeNotes: 'PayU checkout and UPI payment gateway configured.',
+      missingNotes: 'PayU merchant key/salt not configured (Deferred / Coming soon).',
+      endpointOf: (c) => (c.merchantKey ? `Merchant ${c.merchantKey.slice(0, 8)}...` : null),
+    }),
     buildItem('abdm', {
       name: 'ABDM / ABHA Health ID',
       category: 'National Health Stack',
-      priority: 4,
+      priority: 6,
       deferredWhenUnconfigured: true,
       activeNotes: 'ABHA verification and health record exchange configured.',
       missingNotes: 'ABDM sandbox/production credentials not configured (Coming soon).',
@@ -303,16 +368,26 @@ export async function listTenantIntegrations(
     buildItem('pacs', {
       name: 'PACS / DICOM Viewer',
       category: 'Diagnostics',
-      priority: 5,
+      priority: 7,
+      deferredWhenUnconfigured: true,
       activeNotes: 'PACS viewer endpoint configured for radiology studies.',
       missingNotes: 'Set a PACS / DICOM viewer URL to launch external imaging studies.',
       endpointOf: (c) => c.viewerUrl || null,
+    }),
+    buildItem('analyser', {
+      name: 'Lab Analyser (HL7 / ASTM)',
+      category: 'Diagnostics',
+      priority: 8,
+      deferredWhenUnconfigured: true,
+      activeNotes: 'Lab analyser / LIS bridge endpoint configured.',
+      missingNotes: 'Lab analyser gateway not configured (Deferred / Coming soon).',
+      endpointOf: (c) => c.endpointUrl || null,
     }),
     {
       id: 'fhir',
       name: 'FHIR R4 DiagnosticReport API',
       category: 'Interoperability',
-      priority: 6,
+      priority: 9,
       status: 'ACTIVE',
       source: 'BUILT_IN',
       endpoint: '/api/v1/fhir/DiagnosticReport',
@@ -329,7 +404,7 @@ export async function listTenantIntegrations(
       id: 's3',
       name: 'Object Storage (S3)',
       category: 'Storage',
-      priority: 7,
+      priority: 10,
       status: s3Configured ? 'ACTIVE' : 'LOCAL_FALLBACK',
       source: s3Configured ? 'ENV' : 'BUILT_IN',
       endpoint: s3Configured ? process.env.S3_BUCKET || 'S3 Bucket' : 'Local Disk Storage',
@@ -481,6 +556,46 @@ export async function testTenantIntegration(
           }
           status = 'ACTIVE';
           message = 'Razorpay API credentials verified.';
+        } finally {
+          clearTimeout(t);
+        }
+      } else if (id === 'stripe') {
+        if (!cfg.publishableKey?.startsWith('pk_') || !cfg.secretKey?.startsWith('sk_')) {
+          throw new Error('Invalid Stripe key format (expected pk_... and sk_...).');
+        }
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 3000);
+        try {
+          const res = await fetch('https://api.stripe.com/v1/balance', {
+            headers: { Authorization: `Bearer ${cfg.secretKey}` },
+            signal: controller.signal,
+          });
+          if (!res.ok) throw new Error(`Stripe rejected credentials (HTTP ${res.status}).`);
+          status = 'ACTIVE';
+          message = 'Stripe API credentials verified.';
+        } finally {
+          clearTimeout(t);
+        }
+      } else if (id === 'payu') {
+        if (!cfg.merchantKey || !cfg.merchantSalt) {
+          throw new Error('Missing PayU merchantKey or merchantSalt.');
+        }
+        status = 'CONFIGURED';
+        message = 'PayU credentials validated locally (live handshake occurs on checkout).';
+      } else if (id === 'analyser') {
+        const url = await validateSafeExternalUrl(cfg.endpointUrl);
+        const controller = new AbortController();
+        const t = setTimeout(() => controller.abort(), 2500);
+        try {
+          const res = await fetch(url.toString(), {
+            method: 'GET',
+            headers: cfg.apiKey ? { 'x-api-key': cfg.apiKey } : undefined,
+            signal: controller.signal,
+            redirect: 'error',
+          });
+          if (!res.ok) throw new Error(`Lab Analyser returned HTTP ${res.status}`);
+          status = 'ACTIVE';
+          message = `Lab Analyser gateway reachable (HTTP ${res.status}).`;
         } finally {
           clearTimeout(t);
         }

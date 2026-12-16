@@ -179,10 +179,16 @@ router.post('/', requirePermission('settings.update'), async (req, res, next) =>
     const prefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'BR';
     const codeUpper = rawCode ? rawCode.toUpperCase() : `BR-${prefix}-${crypto.randomInt(100, 1000)}`;
     const existing = await prisma.branch.findFirst({
-      where: { hospitalId: hospital.id, code: codeUpper },
+      where: {
+        hospitalId: hospital.id,
+        OR: [
+          { code: codeUpper },
+          { name: { equals: body.name.trim(), mode: 'insensitive' } },
+        ],
+      },
     });
     if (existing) {
-      return next(AppError.conflict('A branch with this code already exists in this hospital'));
+      return next(AppError.conflict('A branch with this name or code already exists in this hospital'));
     }
 
     const created = await prisma.branch.create({

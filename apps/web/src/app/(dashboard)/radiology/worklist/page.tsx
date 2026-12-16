@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
@@ -509,7 +510,7 @@ export default function RadiologyWorklist() {
                     <td className="px-6 py-4">
                       <div className="font-mono font-medium text-text text-xs">{study.studyNumber}</div>
                       <div className="text-xs text-text-muted mt-0.5">
-                        {new Date(study.createdAt).toLocaleDateString()}
+                        {formatDateIN(study.createdAt)}
                       </div>
                     </td>
                     <td className="px-6 py-4">

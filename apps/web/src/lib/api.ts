@@ -139,7 +139,7 @@ async function refreshSession(): Promise<boolean> {
 async function request<T = any>(
   endpoint: string,
   options: RequestInit & { timeoutMs?: number } = {}
-): Promise<{ success: boolean; data: T; meta?: any; message?: string; displayBoard?: any }> {
+): Promise<{ success: boolean; data: T; meta?: any; pagination?: any; message?: string; displayBoard?: any }> {
   const token = getStoredToken();
   const tenantId = getStoredTenantId();
   const branchId = getStoredBranchId();
@@ -197,6 +197,13 @@ async function request<T = any>(
     }
 
     if (!res.ok) {
+      const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
+      const isGetRetried = Boolean((options as any)._getRetried);
+      if (isGet && !isGetRetried && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((r) => setTimeout(r, 300));
+        return request<T>(endpoint, { ...options, _getRetried: true } as any);
+      }
+
       // Attempt silent session refresh via HttpOnly refresh cookie on 401
       const isRetried = (options as any)._retried;
       const isAuthEndpoint =
@@ -218,7 +225,7 @@ async function request<T = any>(
         clearClientSessionState();
         if (window.location.pathname !== '/login') {
           const redirect = encodeURIComponent(window.location.pathname + window.location.search);
-          window.location.href = `/login?redirect=${redirect}`;
+          window.location.href = `/login?redirect=${redirect}&reason=session_expired`;
         }
       }
 
@@ -651,7 +658,7 @@ export const opdApi = {
     return request('/opd/encounters' + (qs ? '?' + qs : ''));
   },
 
-  startEncounter: async (data: { patientId: string; doctorId: string; branchId: string; departmentId: string; appointmentId?: string; type?: string }) => {
+  startEncounter: async (data: { patientId: string; doctorId: string; branchId: string; departmentId: string; appointmentId?: string; type?: string; triageOnly?: boolean }) => {
     return request('/opd/encounters', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -769,6 +776,16 @@ export const opdApi = {
 
   createReferral: async (encounterId: string, data: any) => {
     return request('/opd/encounters/' + encounterId + '/referrals', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  createAdmissionAdvice: async (
+    encounterId: string,
+    data: { wardType: string; priority: 'ROUTINE' | 'URGENT' | 'EMERGENCY'; reason: string; estimatedDays?: number; notes?: string }
+  ) => {
+    return request('/opd/encounters/' + encounterId + '/admission-advice', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -1041,16 +1058,18 @@ export const pharmacyApi = {
     return request('/pharmacy/prescriptions/' + id);
   },
 
-  dispense: async (data: any) => {
+  dispense: async (data: any, idempotencyKey?: string) => {
     return request('/pharmacy/dispense', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   },
 
-  posSale: async (data: any) => {
+  posSale: async (data: any, idempotencyKey?: string) => {
     return request('/pharmacy/pos', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(data),
     });
   },
@@ -1154,9 +1173,10 @@ export const billingApi = {
       body: JSON.stringify({ reason }),
     });
   },
-  processPayment: async (billId: string, payment: any) => {
+  processPayment: async (billId: string, payment: any, idempotencyKey?: string) => {
     return request('/billing/bills/' + billId + '/payments', {
       method: 'POST',
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
       body: JSON.stringify(payment),
     });
   },
@@ -2245,9 +2265,19 @@ export const platformServiceApi = platformApi;
 // ==========================================
 
 export const userApi = {
-  getUsers: async (branchId?: string) => {
-    const qs = branchId && branchId !== 'all' ? `?branchId=${encodeURIComponent(branchId)}` : '';
-    return request('/users' + qs);
+  getUsers: async (
+    branchId?: string,
+    opts?: { search?: string; page?: number; limit?: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }
+  ) => {
+    const params = new URLSearchParams();
+    if (branchId && branchId !== 'all') params.set('branchId', branchId);
+    if (opts?.search) params.set('search', opts.search);
+    if (opts?.page) params.set('page', String(opts.page));
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    if (opts?.sortBy) params.set('sortBy', opts.sortBy);
+    if (opts?.sortOrder) params.set('sortOrder', opts.sortOrder);
+    const qs = params.toString();
+    return request('/users' + (qs ? '?' + qs : ''));
   },
   createUser: async (data: {
     email: string;
@@ -2407,6 +2437,8 @@ export const telemedicineApi = {
     request(`/telemedicine/${id}/end`, { method: 'POST' }),
   cancelSession: async (id: string) =>
     request(`/telemedicine/${id}/cancel`, { method: 'POST' }),
+  rescheduleSession: async (id: string, data: { appointmentDate: string; startTime: string; endTime: string }) =>
+    request(`/telemedicine/${id}/reschedule`, { method: 'POST', body: JSON.stringify(data) }),
   markNoShow: async (id: string) =>
     request(`/telemedicine/${id}/no-show`, { method: 'POST' }),
 
@@ -2430,7 +2462,7 @@ export const settingsApi = {
   getSettings: async (scope: 'hospital' | 'system' = 'hospital') => {
     return request(`/settings?scope=${scope}`);
   },
-  getAuditLogs: async (params?: { action?: string; entity?: string; search?: string; limit?: number }) => {
+  getAuditLogs: async (params?: { action?: string; entity?: string; search?: string; limit?: number; page?: number; sortOrder?: 'asc' | 'desc' }) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
     return request('/platform/audit-logs' + (qs ? '?' + qs : ''));
   },

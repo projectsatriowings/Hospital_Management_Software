@@ -3,10 +3,11 @@
 import React from 'react';
 import Link from 'next/link';
 import { Badge } from '@enterprise-hms/ui';
+import { formatDateIN } from '@/lib/dateFormat';
 
 type View = 'history' | 'reports' | 'treatment';
 
-const fmt = (d?: string | null) => (d ? new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+const fmt = (d?: string | null) => formatDateIN(d);
 
 function Section({ title, children, empty }: { title: string; children: React.ReactNode; empty?: boolean }) {
   return (

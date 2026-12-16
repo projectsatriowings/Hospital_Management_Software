@@ -142,6 +142,24 @@ export default function ConsultationWorkspacePage({
     instructions: '',
   });
 
+  // Referral & Admission Advice & Print state
+  const [printingSummary, setPrintingSummary] = useState(false);
+  const [referralForm, setReferralForm] = useState({
+    referralType: 'INTERNAL' as 'INTERNAL' | 'EXTERNAL',
+    toExternalFacility: '',
+    reason: '',
+    notes: '',
+  });
+  const [savingReferral, setSavingReferral] = useState(false);
+  const [admissionForm, setAdmissionForm] = useState({
+    wardType: 'General Ward',
+    priority: 'ROUTINE' as 'ROUTINE' | 'URGENT' | 'EMERGENCY',
+    reason: '',
+    estimatedDays: '',
+    notes: '',
+  });
+  const [savingAdmissionAdvice, setSavingAdmissionAdvice] = useState(false);
+
   const loadEncounter = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
@@ -346,6 +364,89 @@ export default function ConsultationWorkspacePage({
       setFollowUpError(err.message || 'Failed to schedule follow-up');
     } finally {
       setSavingFollowUp(false);
+    }
+  };
+
+  const handlePrintSummary = async () => {
+    if (printingSummary) return;
+    setPrintingSummary(true);
+    try {
+      const res = await opdApi.getPrintSummary(encounterId);
+      const r: any = (res as any)?.printableReport || res?.data || {};
+      const win = window.open('', '_blank', 'width=900,height=700');
+      if (!win) {
+        setFeedback({ type: 'error', message: 'Popup blocked. Please allow popups to print.' });
+        return;
+      }
+      const rxRows = (r.prescriptions || [])
+        .flatMap((p: any) => p.items || [])
+        .map(
+          (it: any) =>
+            `<tr><td>${it.medicineName}</td><td>${it.dosage || ''}</td><td>${it.frequency || ''}</td><td>${it.duration || ''}</td><td>${it.instructions || ''}</td></tr>`
+        )
+        .join('');
+      const diagRows = (r.diagnoses || [])
+        .map((d: any) => `<li>${d.description} ${d.icdCode ? `(${d.icdCode})` : ''}</li>`)
+        .join('');
+      win.document.write(`<!doctype html><html><head><title>OPD Prescription & Summary</title>
+        <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}h1,h2{margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}.meta{font-size:12px;color:#444;margin-bottom:16px}</style>
+        </head><body>
+        <h1>OPD Consultation &amp; Prescription</h1>
+        <div class="meta"><strong>Patient:</strong> ${r.patientName || encounter?.patientBanner?.name || ''} (${r.mrn || encounter?.patientBanner?.mrn || ''}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${r.doctorName || ''} &nbsp;|&nbsp; <strong>Date:</strong> ${new Date().toLocaleDateString('en-IN')}</div>
+        ${diagRows ? `<h2>Diagnoses</h2><ul>${diagRows}</ul>` : ''}
+        <h2>Prescriptions</h2>
+        ${rxRows ? `<table><thead><tr><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Instructions</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p>No medicines prescribed.</p>'}
+        <script>window.onload=function(){window.print();}</script></body></html>`);
+      win.document.close();
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to load printable summary' });
+    } finally {
+      setPrintingSummary(false);
+    }
+  };
+
+  const handleCreateReferral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingReferral || isClosed || !referralForm.reason.trim()) return;
+    setSavingReferral(true);
+    setFeedback(null);
+    try {
+      await opdApi.createReferral(encounterId, {
+        referralType: referralForm.referralType,
+        toExternalFacility: referralForm.toExternalFacility.trim() || undefined,
+        reason: referralForm.reason.trim(),
+        notes: referralForm.notes.trim() || undefined,
+      });
+      setReferralForm({ referralType: 'INTERNAL', toExternalFacility: '', reason: '', notes: '' });
+      setFeedback({ type: 'success', message: 'Referral recorded.' });
+      await loadEncounter(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to record referral' });
+    } finally {
+      setSavingReferral(false);
+    }
+  };
+
+  const handleCreateAdmissionAdvice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingAdmissionAdvice || isClosed || !admissionForm.reason.trim()) return;
+    setSavingAdmissionAdvice(true);
+    setFeedback(null);
+    try {
+      await opdApi.createAdmissionAdvice(encounterId, {
+        wardType: admissionForm.wardType.trim() || 'General Ward',
+        priority: admissionForm.priority,
+        reason: admissionForm.reason.trim(),
+        estimatedDays: admissionForm.estimatedDays ? Number(admissionForm.estimatedDays) : undefined,
+        notes: admissionForm.notes.trim() || undefined,
+      });
+      setAdmissionForm({ wardType: 'General Ward', priority: 'ROUTINE', reason: '', estimatedDays: '', notes: '' });
+      setFeedback({ type: 'success', message: 'Admission advice saved.' });
+      await loadEncounter(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to save admission advice' });
+    } finally {
+      setSavingAdmissionAdvice(false);
     }
   };
 
@@ -588,6 +689,10 @@ export default function ConsultationWorkspacePage({
           Back to Patient 360
         </Link>
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handlePrintSummary} isLoading={printingSummary}>
+            <Printer className="w-4 h-4 mr-1.5" />
+            Print Rx / Summary
+          </Button>
           <Badge
             variant={
               encounter.status === 'COMPLETED'
@@ -1501,6 +1606,132 @@ export default function ConsultationWorkspacePage({
                 )}
               </div>
             </div>
+
+            {/* Lab & Radiology Results Visibility */}
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+              <h2 className="text-sm font-bold text-text">Ordered Investigations &amp; Results</h2>
+              {(!encounter.investigations || encounter.investigations.length === 0) ? (
+                <p className="text-xs text-text-muted">No lab or radiology orders yet for this encounter.</p>
+              ) : (
+                <div className="space-y-3">
+                  {encounter.investigations.flatMap((ord: any) => ord.items || []).map((item: any) => (
+                    <div key={item.id} className="p-3 rounded-lg border border-border bg-surface-subtle/50 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-text">{item.testName} ({item.category})</span>
+                        <Badge variant={item.status === 'COMPLETED' || item.status === 'VERIFIED' ? 'stable' : 'info'}>
+                          {item.status}
+                        </Badge>
+                      </div>
+                      {item.labSample?.results?.length > 0 && (
+                        <div className="space-y-1 pt-1 border-t border-border/60">
+                          {item.labSample.results.map((r: any) => (
+                            <div key={r.id} className="flex items-center justify-between">
+                              <span className="text-text-muted">{r.parameter?.name || r.parameterName}</span>
+                              <span className="font-mono font-medium text-text">
+                                {r.value} {r.unit || ''} {r.referenceRange ? `(${r.referenceRange})` : ''} [{r.flag}]
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {item.radiologyStudy?.report && (
+                        <div className="pt-1 border-t border-border/60 space-y-0.5">
+                          <div><strong className="text-text">Findings:</strong> {item.radiologyStudy.report.findings}</div>
+                          <div><strong className="text-text">Impression:</strong> {item.radiologyStudy.report.impression}</div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Referral & Admission Advice */}
+            {canConsult && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <form onSubmit={handleCreateReferral} className="bg-surface border border-border rounded-xl p-4 shadow-sm space-y-3">
+                  <h3 className="text-sm font-bold text-text">Specialist Referral</h3>
+                  <Select
+                    label="Referral Type"
+                    value={referralForm.referralType}
+                    onChange={(e) => setReferralForm((p) => ({ ...p, referralType: e.target.value as 'INTERNAL' | 'EXTERNAL' }))}
+                    disabled={isClosed}
+                    options={[
+                      { value: 'INTERNAL', label: 'Internal Department / Specialist' },
+                      { value: 'EXTERNAL', label: 'External Hospital / Facility' },
+                    ]}
+                  />
+                  {referralForm.referralType === 'EXTERNAL' && (
+                    <Input
+                      label="External Facility"
+                      value={referralForm.toExternalFacility}
+                      onChange={(e) => setReferralForm((p) => ({ ...p, toExternalFacility: e.target.value }))}
+                      disabled={isClosed}
+                      placeholder="e.g. City Heart Institute"
+                    />
+                  )}
+                  <Input
+                    label="Referral Reason *"
+                    value={referralForm.reason}
+                    onChange={(e) => setReferralForm((p) => ({ ...p, reason: e.target.value }))}
+                    disabled={isClosed}
+                    placeholder="Reason for referral"
+                    required
+                  />
+                  <Button type="submit" size="sm" variant="outline" isLoading={savingReferral} disabled={isClosed || savingReferral}>
+                    Save Referral
+                  </Button>
+                  {encounter.referrals?.length > 0 && (
+                    <div className="pt-2 border-t border-border space-y-1 text-xs">
+                      {encounter.referrals.map((refItem: any) => (
+                        <div key={refItem.id} className="text-text-muted">
+                          <strong className="text-text">{refItem.referralType}</strong>: {refItem.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </form>
+
+                <form onSubmit={handleCreateAdmissionAdvice} className="bg-surface border border-border rounded-xl p-4 shadow-sm space-y-3">
+                  <h3 className="text-sm font-bold text-text">IPD Admission Advice</h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      label="Ward Type"
+                      value={admissionForm.wardType}
+                      onChange={(e) => setAdmissionForm((p) => ({ ...p, wardType: e.target.value }))}
+                      disabled={isClosed}
+                    />
+                    <Select
+                      label="Priority"
+                      value={admissionForm.priority}
+                      onChange={(e) => setAdmissionForm((p) => ({ ...p, priority: e.target.value as any }))}
+                      disabled={isClosed}
+                      options={[
+                        { value: 'ROUTINE', label: 'Routine' },
+                        { value: 'URGENT', label: 'Urgent' },
+                        { value: 'EMERGENCY', label: 'Emergency' },
+                      ]}
+                    />
+                  </div>
+                  <Input
+                    label="Admission Reason *"
+                    value={admissionForm.reason}
+                    onChange={(e) => setAdmissionForm((p) => ({ ...p, reason: e.target.value }))}
+                    disabled={isClosed}
+                    placeholder="Clinical indication for admission"
+                    required
+                  />
+                  <Button type="submit" size="sm" variant="outline" isLoading={savingAdmissionAdvice} disabled={isClosed || savingAdmissionAdvice}>
+                    Record Admission Advice
+                  </Button>
+                  {(encounter.notes || []).filter((n: any) => n.noteType === 'ADMISSION_ADVICE').map((n: any) => (
+                    <div key={n.id} className="pt-2 border-t border-border text-xs text-text-muted">
+                      {n.content}
+                    </div>
+                  ))}
+                </form>
+              </div>
+            )}
           </div>
         </div>
       </div>

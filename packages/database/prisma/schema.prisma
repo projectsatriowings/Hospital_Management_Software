@@ -502,9 +502,7 @@ model Patient {
   @@index([tenantId, firstName, lastName])
   @@index([tenantId, mergedIntoPatientId, createdAt])
   @@index([mobile])
-    @@index([tenantId, status])
-  @@index([tenantId, mobile])
-  @@index([tenantId, firstName, lastName])
+  @@index([tenantId, status])
   @@index([tenantId, createdAt])
   @@map("patients")
 }
@@ -598,8 +596,7 @@ model Appointment {
   @@index([tenantId, status, appointmentDate])
   @@index([doctorId, appointmentDate])
   @@index([patientId])
-    @@index([tenantId])
-  @@index([tenantId, appointmentDate, doctorId, status])
+  @@index([tenantId])
   @@index([tenantId, status])
   @@map("appointments")
 }

@@ -221,43 +221,51 @@ export class CsvImportService {
   }
 
   async commitImport(
-    prisma: any,
+    prismaClient: any,
     tenantId: string,
     hospitalId: string,
     domain: ImportDomain,
     records: any[]
   ): Promise<number> {
+    return prismaClient.$transaction(async (prisma: any) => {
     let count = 0;
 
     switch (domain) {
       case 'patients':
         for (const r of records) {
-          await prisma.patient.upsert({
-            where: {
-              mrn: r.mrn,
-            },
-            update: {
-              firstName: r.firstName,
-              lastName: r.lastName,
-              gender: r.gender,
-              dateOfBirth: new Date(r.dateOfBirth),
-              mobile: r.mobile,
-              email: r.email || null,
-              bloodGroup: r.bloodGroup || null,
-            },
-            create: {
-              tenantId,
-              hospitalId,
-              mrn: r.mrn,
-              firstName: r.firstName,
-              lastName: r.lastName,
-              gender: r.gender,
-              dateOfBirth: new Date(r.dateOfBirth),
-              mobile: r.mobile,
-              email: r.email || null,
-              bloodGroup: r.bloodGroup || null,
-            },
+          const existingPatient = await prisma.patient.findFirst({
+            where: { tenantId, mrn: r.mrn },
+            select: { id: true },
           });
+          if (existingPatient) {
+            await prisma.patient.update({
+              where: { id: existingPatient.id },
+              data: {
+                firstName: r.firstName,
+                lastName: r.lastName,
+                gender: r.gender,
+                dateOfBirth: new Date(r.dateOfBirth),
+                mobile: r.mobile,
+                email: r.email || null,
+                bloodGroup: r.bloodGroup || null,
+              },
+            });
+          } else {
+            await prisma.patient.create({
+              data: {
+                tenantId,
+                hospitalId,
+                mrn: r.mrn,
+                firstName: r.firstName,
+                lastName: r.lastName,
+                gender: r.gender,
+                dateOfBirth: new Date(r.dateOfBirth),
+                mobile: r.mobile,
+                email: r.email || null,
+                bloodGroup: r.bloodGroup || null,
+              },
+            });
+          }
           count++;
         }
         break;
@@ -378,6 +386,7 @@ export class CsvImportService {
     }
 
     return count;
+    });
   }
 
   private getSchemaForDomain(domain: ImportDomain): z.ZodObject<any> {

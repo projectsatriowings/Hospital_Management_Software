@@ -394,21 +394,15 @@ export default function PatientPortalPage() {
       return;
     }
 
-    let startIso = bookForm.selectedStartTime;
-    let endIso = bookForm.selectedEndTime;
+    const startIso = bookForm.selectedStartTime;
+    const endIso = bookForm.selectedEndTime;
     if (!startIso || !endIso) {
-      if (portalSlots.length > 0) {
-        setError('Please select an available time slot.');
-        return;
-      }
-      const start = new Date(`${bookForm.appointmentDate}T${bookForm.startClock}:00`);
-      const end = new Date(`${bookForm.appointmentDate}T${bookForm.endClock}:00`);
-      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
-        setError('Please select a valid appointment slot.');
-        return;
-      }
-      startIso = start.toISOString();
-      endIso = end.toISOString();
+      setError(
+        portalSlots.length > 0
+          ? 'Please select an available time slot.'
+          : 'No available slots on the selected date. Please choose another date or doctor.'
+      );
+      return;
     }
 
     setBookingBusy(true);
@@ -499,6 +493,21 @@ export default function PatientPortalPage() {
     setPassword('');
     setShowPassword(false);
   }, [mode, tenantCode]);
+
+  // Clear sensitive session/password state if restored from browser Back/Forward cache (bfcache) after sign-out
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !sessionStorage.getItem('hms_portal_token')) {
+        setPortalToken(null);
+        setDashboard(null);
+        setPassword('');
+        setShowPassword(false);
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   if (restoring) {
     return (
@@ -1414,21 +1423,106 @@ export default function PatientPortalPage() {
                             </Badge>
                           </div>
                           {ds && (
-                            <div className="bg-surface-subtle rounded-md p-2.5 space-y-1 border border-border">
-                              <div className="font-semibold text-text">
-                                Discharge Summary ({ds.summaryNumber || ds.status})
+                            <div className="bg-surface-subtle rounded-md p-3 space-y-1.5 border border-border">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-text">
+                                  Discharge Summary ({ds.summaryNumber || ds.status})
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  {adm.hospital?.name && (
+                                    <span className="text-[11px] text-text-muted">{adm.hospital.name}</span>
+                                  )}
+                                  {portalToken && ds.id && (
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={async () => {
+                                        try {
+                                          const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+                                          const res = await fetch(`${base}/patient-portal/me/discharge-summaries/${ds.id}/pdf`, {
+                                            headers: { Authorization: `Bearer ${portalToken}` },
+                                          });
+                                          if (!res.ok) throw new Error('Failed to download discharge PDF');
+                                          const blob = await res.blob();
+                                          const url = URL.createObjectURL(blob);
+                                          const a = document.createElement('a');
+                                          a.href = url;
+                                          a.download = `Discharge-Summary-${adm.admissionNumber || ds.id}.pdf`;
+                                          a.click();
+                                          URL.revokeObjectURL(url);
+                                        } catch (err: any) {
+                                          setError(err?.message || 'Failed to download discharge PDF');
+                                        }
+                                      }}
+                                    >
+                                      Download PDF
+                                    </Button>
+                                  )}
+                                </div>
                               </div>
+                              {(ds.dischargeDate || adm.actualDischargeDate) && (
+                                <div>
+                                  <span className="text-text-muted">Discharged (IST):</span>{' '}
+                                  {new Date(ds.dischargeDate || adm.actualDischargeDate).toLocaleString('en-IN', {
+                                    timeZone: 'Asia/Kolkata',
+                                  })}
+                                </div>
+                              )}
+                              {ds.dischargeCondition && (
+                                <div><span className="text-text-muted">Condition at Discharge:</span> {ds.dischargeCondition}</div>
+                              )}
+                              {ds.knownAllergies && (
+                                <div><span className="text-text-muted">Known Allergies:</span> {ds.knownAllergies}</div>
+                              )}
                               {ds.finalDiagnosis && (
                                 <div><span className="text-text-muted">Final Diagnosis:</span> {ds.finalDiagnosis}</div>
                               )}
                               {ds.hospitalCourse && (
                                 <div><span className="text-text-muted">Hospital Course:</span> {ds.hospitalCourse}</div>
                               )}
-                              {ds.medications && (
+                              {Array.isArray(ds.medicationItems) && ds.medicationItems.length > 0 ? (
+                                <div>
+                                  <span className="text-text-muted">Discharge Medications:</span>
+                                  <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
+                                    {ds.medicationItems.map((m: any) => (
+                                      <li key={m.id}>
+                                        {m.medicineName} — {m.dosage}, {m.frequency}, {m.route} ({m.duration})
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ) : ds.medications ? (
                                 <div><span className="text-text-muted">Discharge Medications:</span> {ds.medications}</div>
-                              )}
-                              {ds.followUpPlan && (
+                              ) : null}
+                              {ds.followUp ? (
+                                <div>
+                                  <span className="text-text-muted">Follow-Up Plan:</span>{' '}
+                                  {ds.followUp.followUpDate
+                                    ? new Date(ds.followUp.followUpDate).toLocaleDateString('en-IN', {
+                                        timeZone: 'Asia/Kolkata',
+                                      })
+                                    : 'As advised'}
+                                  {ds.followUp.doctorName ? ` — ${ds.followUp.doctorName}` : ''}
+                                  {ds.followUp.instructions ? ` (${ds.followUp.instructions})` : ''}
+                                </div>
+                              ) : ds.followUpPlan ? (
                                 <div><span className="text-text-muted">Follow-Up Plan:</span> {ds.followUpPlan}</div>
+                              ) : null}
+                              {adm.billingSummary && (
+                                <div>
+                                  <span className="text-text-muted">Final Bill &amp; Dues:</span>{' '}
+                                  Total ₹{(adm.billingSummary.totalBilled || 0).toFixed(2)} · Paid ₹
+                                  {(adm.billingSummary.totalPaid || 0).toFixed(2)} · Due ₹
+                                  {(adm.billingSummary.outstandingDue || 0).toFixed(2)}
+                                </div>
+                              )}
+                              {(ds.doctorSignature || adm.attendingDoctor?.user) && (
+                                <div className="pt-1 border-t border-border/60 text-[11px] text-text-muted">
+                                  Authorized:{' '}
+                                  {ds.doctorSignature ||
+                                    `Dr. ${adm.attendingDoctor?.user?.firstName || ''} ${adm.attendingDoctor?.user?.lastName || ''}`.trim()}
+                                  {ds.doctorRegNumber ? ` (Reg: ${ds.doctorRegNumber})` : ''}
+                                </div>
                               )}
                             </div>
                           )}
@@ -1702,6 +1796,54 @@ export default function PatientPortalPage() {
                   </Button>
                 </div>
               </form>
+            </div>
+          )}
+          {/* Notifications */}
+          {Array.isArray(dashboard.notifications) && (
+            <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between text-sm font-bold text-text">
+                <span>Notifications ({dashboard.notifications.filter((n: any) => !n.isRead).length} unread)</span>
+              </div>
+              {dashboard.notifications.length === 0 ? (
+                <p className="text-xs text-text-muted">No notifications yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {dashboard.notifications.slice(0, 10).map((n: any) => (
+                    <div
+                      key={n.id}
+                      className={`text-xs border rounded-lg p-3 flex items-start justify-between gap-2 ${
+                        n.isRead ? 'border-border bg-surface' : 'border-info-border bg-info-bg/40'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-text">{n.title}</div>
+                        <div className="text-text-muted">{n.message}</div>
+                        <div className="text-[11px] text-text-muted">
+                          {new Date(n.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                        </div>
+                      </div>
+                      {!n.isRead && portalToken && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            try {
+                              const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+                              await fetch(`${base}/patient-portal/me/notifications/${n.id}/read`, {
+                                method: 'PUT',
+                                headers: { Authorization: `Bearer ${portalToken}` },
+                              });
+                              await loadDashboard(portalToken);
+                            } catch {}
+                          }}
+                        >
+                          Mark read
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </main>

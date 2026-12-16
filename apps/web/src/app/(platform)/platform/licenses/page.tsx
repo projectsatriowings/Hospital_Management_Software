@@ -104,6 +104,10 @@ export default function PlatformLicensesPage() {
       setModalError('Expiry date is required.');
       return;
     }
+    if (new Date(expiresAt).getTime() <= Date.now()) {
+      setModalError('Expiry date must be in the future.');
+      return;
+    }
 
     const parsedGrace = gracePeriodDays.trim() !== '' ? Number(gracePeriodDays) : 14;
     const parsedUsers = maxUsers.trim() !== '' ? Number(maxUsers) : 100;

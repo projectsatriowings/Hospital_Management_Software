@@ -228,6 +228,15 @@ export default function AmbulanceDashboard() {
 
       {/* TAB 1: FLEET LIST */}
       {activeTab === 'fleet' && (
+        loading ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            Loading ambulance fleet...
+          </div>
+        ) : ambulances.length === 0 ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            No ambulances registered in the fleet yet.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {ambulances.map((amb) => {
             const isAvail = amb.status === 'AVAILABLE';
@@ -299,6 +308,7 @@ export default function AmbulanceDashboard() {
             );
           })}
         </div>
+        )
       )}
 
       {/* TAB 2: TRIPS LOG */}

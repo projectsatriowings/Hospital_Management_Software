@@ -147,7 +147,9 @@ export default function AnalyticsDashboardPage() {
         );
       } else if (activeTab === 'diagnostics') {
         tasks.push(
-          analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data))
+          analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data)),
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {}),
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {})
         );
       } else if (activeTab === 'operations') {
         tasks.push(
@@ -433,7 +435,10 @@ export default function AnalyticsDashboardPage() {
           <label className="text-xs font-medium text-muted-foreground block mb-1">Branch</label>
           <select
             value={branchId}
-            onChange={(e) => setBranchId(e.target.value)}
+            onChange={(e) => {
+              setBranchId(e.target.value);
+              setDepartmentId('');
+            }}
             aria-label="Filter analytics by branch"
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           >
@@ -498,8 +503,17 @@ export default function AnalyticsDashboardPage() {
         ))}
       </div>
 
+      {loading && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+        </div>
+      )}
+
       {/* TAB 1: EXECUTIVE OVERVIEW */}
-      {activeTab === 'executive' && (
+      {!loading && activeTab === 'executive' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
@@ -602,7 +616,12 @@ export default function AnalyticsDashboardPage() {
       )}
 
       {/* TAB 2: FINANCIAL & BILLING */}
-      {activeTab === 'financial' && financial && (
+      {!loading && activeTab === 'financial' && !financial && (
+        <div className="bg-card border border-border rounded-xl p-8 text-center text-sm text-muted-foreground">
+          No financial analytics data available for the selected filters.
+        </div>
+      )}
+      {!loading && activeTab === 'financial' && financial && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">

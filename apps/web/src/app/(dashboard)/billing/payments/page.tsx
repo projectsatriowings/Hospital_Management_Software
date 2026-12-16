@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { CreditCard, Download, RefreshCw, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { Button, Badge, Input, Dialog, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function PaymentsList() {
@@ -132,7 +133,7 @@ export default function PaymentsList() {
                 <tr key={p.id} className="hover:bg-surface-subtle/60 transition-colors">
                   <td className="px-5 py-3.5">
                     <span className="font-bold font-mono text-text">{p.receiptNumber}</span>
-                    <div className="text-xs text-text-muted">{new Date(p.paymentDate).toLocaleString()}</div>
+                    <div className="text-xs text-text-muted">{formatDateTimeIN(p.paymentDate)}</div>
                   </td>
                   <td className="px-5 py-3.5 font-semibold text-text">
                     {p.patient ? `${p.patient.firstName} ${p.patient.lastName}` : 'Walk-in'}

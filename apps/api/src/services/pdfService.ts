@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { formatDateTimeIN } from '../utils/hospitalTime';
 
 export interface InvoicePdfData {
   hospitalName?: string;
@@ -258,7 +259,7 @@ export class PdfService {
 
       rowY += 18;
       doc.text('Payment Date:', leftCol, rowY);
-      doc.text(new Date(data.paymentDate || new Date()).toLocaleString(), rightCol, rowY);
+      doc.text(formatDateTimeIN(data.paymentDate || new Date()), rightCol, rowY);
 
       rowY += 18;
       doc.text('Patient Name:', leftCol, rowY);

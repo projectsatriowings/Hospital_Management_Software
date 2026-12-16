@@ -137,3 +137,10 @@ export const publicReportRateLimiter = createRateLimiter({
   keyPrefix: 'public_report',
   message: 'Too many report requests. Please try again later.',
 });
+
+export const apiRateLimiter = createRateLimiter({
+  windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
+  max: Number(process.env.RATE_LIMIT_API_MAX || 600),
+  keyPrefix: 'api_global',
+  message: 'API rate limit exceeded. Please slow down and retry shortly.',
+});

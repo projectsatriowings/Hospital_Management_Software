@@ -220,46 +220,6 @@ export default function OnboardingWizardPage() {
       .catch((err: any) => setError(err.message || 'Failed to load module catalog'))
       .finally(() => setLoadingCatalog(false));
 
-    // Restore saved onboarding draft (excluding passwords)
-    try {
-      const rawDraft = sessionStorage.getItem(ONBOARDING_DRAFT_KEY);
-      if (rawDraft) {
-        const d = JSON.parse(rawDraft);
-        if (typeof d.step === 'number' && d.step >= 1 && d.step <= 6) setStep(d.step);
-        if (typeof d.organizationName === 'string') setOrganizationName(d.organizationName);
-        if (d.organizationType) setOrganizationType(d.organizationType);
-        if (typeof d.customerCode === 'string') {
-          setCustomerCode(d.customerCode);
-          setCustomerCodeEdited(Boolean(d.customerCode));
-        }
-        if (typeof d.contactPerson === 'string') setContactPerson(d.contactPerson);
-        if (typeof d.contactEmail === 'string') setContactEmail(d.contactEmail);
-        if (typeof d.contactPhone === 'string') setContactPhone(d.contactPhone);
-        if (typeof d.address === 'string') setAddress(d.address);
-        if (typeof d.country === 'string') setCountry(d.country);
-        if (typeof d.state === 'string') setState(d.state);
-        if (typeof d.city === 'string') setCity(d.city);
-        if (typeof d.postalCode === 'string') setPostalCode(d.postalCode);
-        if (typeof d.hospitalName === 'string') setHospitalName(d.hospitalName);
-        if (Array.isArray(d.branches) && d.branches.length > 0) setBranches(d.branches);
-        if (Array.isArray(d.departments) && d.departments.length > 0) setDepartments(d.departments);
-        if (typeof d.selectedPresetId === 'string') setSelectedPresetId(d.selectedPresetId);
-        if (Array.isArray(d.selectedModules) && d.selectedModules.length > 0) setSelectedModules(d.selectedModules);
-        if (typeof d.adminFirstName === 'string') setAdminFirstName(d.adminFirstName);
-        if (typeof d.adminLastName === 'string') setAdminLastName(d.adminLastName);
-        if (typeof d.adminEmail === 'string') setAdminEmail(d.adminEmail);
-        if (typeof d.licenseStartDate === 'string') setLicenseStartDate(d.licenseStartDate);
-        if (typeof d.licenseExpiryDate === 'string') setLicenseExpiryDate(d.licenseExpiryDate);
-        if (typeof d.gracePeriodDays === 'string') setGracePeriodDays(d.gracePeriodDays);
-        if (typeof d.maxUsers === 'string') setMaxUsers(d.maxUsers);
-        if (typeof d.maxBeds === 'string') setMaxBeds(d.maxBeds);
-        if (typeof d.maxHospitals === 'string') setMaxHospitals(d.maxHospitals);
-        if (typeof d.activateImmediately === 'boolean') setActivateImmediately(d.activateImmediately);
-        if (d.organizationName || d.contactEmail || d.hospitalName) setDraftRestored(true);
-      }
-    } catch {}
-    setDraftHydrated(true);
-
     platformAdminApi
       .getCustomers({ limit: 100 })
       .then((res: any) => {

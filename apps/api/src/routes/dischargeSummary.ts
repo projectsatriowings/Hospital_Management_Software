@@ -97,16 +97,52 @@ router.get(
     try {
       const tenantId = req.tenantId!;
       const category = String(req.query.category || 'all').toLowerCase();
-      const search = String(req.query.search || '').trim().toLowerCase();
+      const rawSearch = String(req.query.search || '').trim();
+      const search = rawSearch.toLowerCase();
       const patientId = String(req.query.patientId || '').trim();
       const fromDate = req.query.fromDate ? new Date(String(req.query.fromDate)) : null;
       const toDate = req.query.toDate ? new Date(String(req.query.toDate)) : null;
+
+      const searchTokens = rawSearch.split(/\s+/).filter(Boolean);
+      const searchWhere =
+        rawSearch.length > 0
+          ? {
+              OR: [
+                { admissionNumber: { contains: rawSearch, mode: 'insensitive' as const } },
+                { dischargeSummary: { is: { summaryNumber: { contains: rawSearch, mode: 'insensitive' as const } } } },
+                {
+                  patient: {
+                    is: {
+                      OR: [
+                        { mrn: { contains: rawSearch, mode: 'insensitive' as const } },
+                        { firstName: { contains: rawSearch, mode: 'insensitive' as const } },
+                        { lastName: { contains: rawSearch, mode: 'insensitive' as const } },
+                        ...(searchTokens.length > 1
+                          ? [
+                              {
+                                AND: searchTokens.map((tok) => ({
+                                  OR: [
+                                    { firstName: { contains: tok, mode: 'insensitive' as const } },
+                                    { lastName: { contains: tok, mode: 'insensitive' as const } },
+                                  ],
+                                })),
+                              },
+                            ]
+                          : []),
+                      ],
+                    },
+                  },
+                },
+              ],
+            }
+          : {};
 
       const admissions = await req.prismaTenant.admission.findMany({
         where: {
           tenantId,
           status: { in: ['ADMITTED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
           ...(patientId ? { patientId } : {}),
+          ...searchWhere,
         },
         include: {
           patient: {
@@ -120,6 +156,14 @@ router.get(
             orderBy: { startTime: 'desc' },
             take: 1,
             include: { bed: { include: { ward: { select: { name: true } } } } },
+          },
+          encounter: {
+            select: {
+              bills: {
+                where: { status: { not: 'CANCELLED' } },
+                select: { id: true, billNumber: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
+              },
+            },
           },
           dischargePlan: true,
           dischargeSummary: {
@@ -149,6 +193,10 @@ router.get(
           const sum = adm.dischargeSummary;
           const summaryStatus = sum ? sum.status : adm.status === 'DISCHARGE_PLANNED' || adm.dischargePlan?.status === 'READY' ? 'READY' : 'NOT_STARTED';
           const bedAlloc = adm.bedAllocations?.[0];
+          const bills = adm.encounter?.bills || [];
+          const totalBilled = bills.reduce((acc: number, b: any) => acc + (b.grossTotal || 0), 0);
+          const totalPaid = bills.reduce((acc: number, b: any) => acc + (b.paidAmount || 0), 0);
+          const outstandingDue = bills.reduce((acc: number, b: any) => acc + (b.outstandingAmount || 0), 0);
           return {
             admissionId: adm.id,
             admissionNumber: adm.admissionNumber,
@@ -162,6 +210,12 @@ router.get(
             dischargeType: sum?.dischargeType || 'NORMAL',
             summaryStatus,
             summary: sum || null,
+            billingSummary: {
+              totalBilled,
+              totalPaid,
+              outstandingDue,
+              billNumbers: bills.map((b: any) => b.billNumber),
+            },
           };
         })
         .filter((row: any) => {
@@ -680,6 +734,89 @@ router.post(
   }
 );
 
+export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any) {
+  const doc = new PDFDocument({ size: 'A4', margin: 40 });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="Discharge-Summary-${summary.admission.admissionNumber}.pdf"`);
+  doc.pipe(res);
+
+  doc.fontSize(16).font('Helvetica-Bold').text(hospital?.name || 'Hospital Discharge Summary', { align: 'center' });
+  const hospContactLine = [hospital?.address, hospital?.phone ? `Tel: ${hospital.phone}` : null, hospital?.email, hospital?.registrationNumber ? `Reg: ${hospital.registrationNumber}` : null]
+    .filter(Boolean)
+    .join('  |  ');
+  if (hospContactLine) doc.fontSize(9).font('Helvetica').text(hospContactLine, { align: 'center' });
+  doc.moveDown(0.5);
+  doc.fontSize(13).font('Helvetica-Bold').text('DISCHARGE SUMMARY', { align: 'center' });
+  doc.moveDown(0.5);
+
+  const p = summary.admission.patient;
+  const bed = summary.admission.bedAllocations?.[0]?.bed;
+  doc.fontSize(9).font('Helvetica');
+  doc.text(`Patient: ${p.firstName} ${p.lastName}   |   UHID/MRN: ${p.mrn}   |   Gender: ${p.gender}`);
+  doc.text(`Admission No: ${summary.admission.admissionNumber}   |   Ward/Bed: ${bed ? `${bed.ward?.name} / ${bed.bedNumber}` : 'N/A'}`);
+  doc.text(`Admitted: ${new Date(summary.admission.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}   |   Discharge Type: ${summary.dischargeType}`);
+  if (summary.dischargeDate) {
+    doc.text(`Discharged: ${new Date(summary.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`);
+  }
+  doc.text(`Treating Doctor: Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`);
+  doc.moveDown(0.7);
+
+  const section = (title: string, body?: string | null) => {
+    if (!body) return;
+    doc.fontSize(10).font('Helvetica-Bold').text(title);
+    doc.fontSize(9).font('Helvetica').text(body);
+    doc.moveDown(0.4);
+  };
+
+  section('Chief Complaints', summary.chiefComplaints);
+  section('History of Present Illness', summary.historyOfPresentIllness);
+  section('Past Medical History', summary.pastMedicalHistory);
+  section('Known Allergies', summary.knownAllergies);
+  section('Final Diagnosis', summary.finalDiagnosis);
+  section('Clinical Examination Findings', summary.clinicalExamFindings);
+  section('Procedures Performed', summary.proceduresPerformed);
+  section('Hospital Course & Treatment Provided', summary.hospitalCourse);
+  section('Investigation Results', summary.investigationResults);
+  section('Condition at Discharge', `${summary.dischargeCondition}${summary.vitalSigns ? ` | Vitals: ${summary.vitalSigns}` : ''}`);
+
+  if (summary.medicationItems?.length > 0) {
+    doc.fontSize(10).font('Helvetica-Bold').text('Discharge Medications');
+    doc.fontSize(9).font('Helvetica');
+    for (const m of summary.medicationItems) {
+      doc.text(`• ${m.medicineName} — ${m.dosage}, ${m.frequency}, ${m.route}, for ${m.duration}${m.instructions ? ` (${m.instructions})` : ''}`);
+    }
+    doc.moveDown(0.4);
+  }
+
+  if (summary.instructions) {
+    section('Diet & Activity Instructions', [summary.instructions.dietInstructions, summary.instructions.activityRestrictions].filter(Boolean).join(' | '));
+    section('Warning Signs & Emergency Instructions', [summary.instructions.precautions, summary.instructions.emergencyInstructions].filter(Boolean).join(' | '));
+  }
+
+  if (summary.followUp) {
+    section(
+      'Follow-Up Plan',
+      `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
+    );
+  }
+
+  const encBills = summary.admission?.encounter?.bills || [];
+  const totalBilled = encBills.reduce((acc: number, b: any) => acc + (b.grossTotal || 0), 0);
+  const totalPaid = encBills.reduce((acc: number, b: any) => acc + (b.paidAmount || 0), 0);
+  const outstandingDue = encBills.reduce((acc: number, b: any) => acc + (b.outstandingAmount || 0), 0);
+  section(
+    'Final Bill & Dues Summary',
+    encBills.length > 0
+      ? `Invoices: ${encBills.map((b: any) => b.billNumber).join(', ')}  |  Total Billed: Rs. ${totalBilled.toFixed(2)}  |  Paid: Rs. ${totalPaid.toFixed(2)}  |  Outstanding Due: Rs. ${outstandingDue.toFixed(2)}`
+      : 'No inpatient invoices recorded.'
+  );
+
+  doc.moveDown(1);
+  doc.fontSize(9).font('Helvetica-Bold').text(`Authorized By: ${summary.doctorSignature || `Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`}${summary.doctorRegNumber ? ` (Reg: ${summary.doctorRegNumber})` : ''}`);
+
+  doc.end();
+}
+
 // GET /api/v1/discharge-summaries/:id/pdf
 router.get(
   '/:id/pdf',
@@ -698,6 +835,14 @@ router.get(
               department: true,
               attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
               bedAllocations: { orderBy: { startTime: 'desc' }, take: 1, include: { bed: { include: { ward: true } } } },
+              encounter: {
+                select: {
+                  bills: {
+                    where: { status: { not: 'CANCELLED' } },
+                    select: { billNumber: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
+                  },
+                },
+              },
             },
           },
           medicationItems: true,
@@ -711,72 +856,7 @@ router.get(
         ? await req.prismaTenant.hospital.findUnique({ where: { id: summary.hospitalId } })
         : null;
 
-      const doc = new PDFDocument({ size: 'A4', margin: 40 });
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="Discharge-Summary-${summary.admission.admissionNumber}.pdf"`);
-      doc.pipe(res);
-
-      doc.fontSize(16).font('Helvetica-Bold').text(hospital?.name || 'Hospital Discharge Summary', { align: 'center' });
-      if (hospital?.address) doc.fontSize(9).font('Helvetica').text(hospital.address, { align: 'center' });
-      doc.moveDown(0.5);
-      doc.fontSize(13).font('Helvetica-Bold').text('DISCHARGE SUMMARY', { align: 'center' });
-      doc.moveDown(0.5);
-
-      const p = summary.admission.patient;
-      const bed = summary.admission.bedAllocations?.[0]?.bed;
-      doc.fontSize(9).font('Helvetica');
-      doc.text(`Patient: ${p.firstName} ${p.lastName}   |   UHID/MRN: ${p.mrn}   |   Gender: ${p.gender}`);
-      doc.text(`Admission No: ${summary.admission.admissionNumber}   |   Ward/Bed: ${bed ? `${bed.ward?.name} / ${bed.bedNumber}` : 'N/A'}`);
-      doc.text(`Admitted: ${new Date(summary.admission.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}   |   Discharge Type: ${summary.dischargeType}`);
-      if (summary.dischargeDate) {
-        doc.text(`Discharged: ${new Date(summary.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`);
-      }
-      doc.text(`Treating Doctor: Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`);
-      doc.moveDown(0.7);
-
-      const section = (title: string, body?: string | null) => {
-        if (!body) return;
-        doc.fontSize(10).font('Helvetica-Bold').text(title);
-        doc.fontSize(9).font('Helvetica').text(body);
-        doc.moveDown(0.4);
-      };
-
-      section('Chief Complaints', summary.chiefComplaints);
-      section('History of Present Illness', summary.historyOfPresentIllness);
-      section('Past Medical History', summary.pastMedicalHistory);
-      section('Known Allergies', summary.knownAllergies);
-      section('Final Diagnosis', summary.finalDiagnosis);
-      section('Clinical Examination Findings', summary.clinicalExamFindings);
-      section('Procedures Performed', summary.proceduresPerformed);
-      section('Hospital Course & Treatment Provided', summary.hospitalCourse);
-      section('Investigation Results', summary.investigationResults);
-      section('Condition at Discharge', `${summary.dischargeCondition}${summary.vitalSigns ? ` | Vitals: ${summary.vitalSigns}` : ''}`);
-
-      if (summary.medicationItems?.length > 0) {
-        doc.fontSize(10).font('Helvetica-Bold').text('Discharge Medications');
-        doc.fontSize(9).font('Helvetica');
-        for (const m of summary.medicationItems) {
-          doc.text(`• ${m.medicineName} — ${m.dosage}, ${m.frequency}, ${m.route}, for ${m.duration}${m.instructions ? ` (${m.instructions})` : ''}`);
-        }
-        doc.moveDown(0.4);
-      }
-
-      if (summary.instructions) {
-        section('Diet & Activity Instructions', [summary.instructions.dietInstructions, summary.instructions.activityRestrictions].filter(Boolean).join(' | '));
-        section('Warning Signs & Emergency Instructions', [summary.instructions.precautions, summary.instructions.emergencyInstructions].filter(Boolean).join(' | '));
-      }
-
-      if (summary.followUp) {
-        section(
-          'Follow-Up Plan',
-          `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
-        );
-      }
-
-      doc.moveDown(1);
-      doc.fontSize(9).font('Helvetica-Bold').text(`Authorized By: ${summary.doctorSignature || `Dr. ${summary.admission.attendingDoctor?.user?.firstName || ''} ${summary.admission.attendingDoctor?.user?.lastName || ''}`}${summary.doctorRegNumber ? ` (Reg: ${summary.doctorRegNumber})` : ''}`);
-
-      doc.end();
+      renderDischargeSummaryPdf(res, summary, hospital);
     } catch (error) {
       next(error);
     }

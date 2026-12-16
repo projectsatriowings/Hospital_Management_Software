@@ -44,6 +44,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { patientsApi, opdApi, schedulingApi, ipdApi, authApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
@@ -1183,8 +1184,8 @@ export default function PatientDetailPage({
                         </Badge>
                       </div>
                       <p className="text-xs text-text-muted mt-1">
-                        Admitted: {new Date(adm.admissionDate || adm.createdAt).toLocaleDateString()}
-                        {adm.dischargeDate ? ` • Discharged: ${new Date(adm.dischargeDate).toLocaleDateString()}` : ''}
+                        Admitted: {formatDateIN(adm.admissionDate || adm.createdAt)}
+                        {adm.dischargeDate ? ` • Discharged: ${formatDateIN(adm.dischargeDate)}` : ''}
                         {adm.reason ? ` • ${adm.reason}` : ''}
                       </p>
                     </div>
@@ -1221,7 +1222,7 @@ export default function PatientDetailPage({
                         <Badge variant="neutral">{rx.status || 'ISSUED'}</Badge>
                       </div>
                       <p className="text-xs text-text-muted mt-1">
-                        Date: {new Date(rx.createdAt || rx.encounterDate).toLocaleDateString()}
+                        Date: {formatDateIN(rx.createdAt || rx.encounterDate)}
                         {rx.notes ? ` • ${rx.notes}` : ''}
                       </p>
                     </div>
@@ -1256,7 +1257,7 @@ export default function PatientDetailPage({
                     <div className="bg-surface-subtle p-3.5 rounded-lg border border-border">
                       <div className="flex items-center justify-between text-xs text-text-muted mb-1">
                         <span className="font-semibold text-text">{event.title}</span>
-                        <span className="tabular-nums">{new Date(event.date).toLocaleDateString()}</span>
+                        <span className="tabular-nums">{formatDateIN(event.date)}</span>
                       </div>
                       {event.details?.diagnoses?.length > 0 && (
                         <p className="text-xs text-text-muted">
@@ -1296,7 +1297,7 @@ export default function PatientDetailPage({
                         Dr. {apt.doctor?.user?.firstName} {apt.doctor?.user?.lastName}
                       </span>
                       <p className="text-xs text-text-muted">
-                        {new Date(apt.appointmentDate).toLocaleDateString()} • {apt.type} • Status: {apt.status}
+                        {formatDateIN(apt.appointmentDate)} • {apt.type} • Status: {apt.status}
                       </p>
                     </div>
                     <Badge variant={apt.status === 'ARRIVED' ? 'stable' : 'neutral'}>
@@ -1458,7 +1459,7 @@ export default function PatientDetailPage({
                               <span>{formatBytes(doc.fileSize)}</span>
                             </div>
                             <p className="text-[11px] text-text-muted mt-1">
-                              Uploaded {new Date(doc.uploadedAt).toLocaleDateString()}
+                              Uploaded {formatDateIN(doc.uploadedAt)}
                               {doc.uploadedBy && ` by ${doc.uploadedBy.firstName || ''} ${doc.uploadedBy.lastName || ''}`.trim()}
                             </p>
                           </div>
@@ -1530,7 +1531,7 @@ export default function PatientDetailPage({
                         {c.notes && <p className="text-text-muted mt-0.5">{c.notes}</p>}
                       </div>
                       <span className="text-text-muted tabular-nums">
-                        {new Date(c.signedAt || c.createdAt).toLocaleDateString()}
+                        {formatDateIN(c.signedAt || c.createdAt)}
                       </span>
                     </div>
                   ))}
@@ -1944,7 +1945,7 @@ export default function PatientDetailPage({
                   {patient.gender} &bull; {patient.mobile}
                 </p>
                 <p className="text-text-muted">
-                  DOB: {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
+                  DOB: {formatDateIN(patient.dateOfBirth, '-')}
                 </p>
               </div>
               <div className="p-3 rounded-lg border border-stable-border bg-stable-bg/30 text-xs space-y-1">
@@ -1959,7 +1960,7 @@ export default function PatientDetailPage({
                       {mergeTargetPatient.gender} &bull; {mergeTargetPatient.mobile}
                     </p>
                     <p className="text-text-muted">
-                      DOB: {mergeTargetPatient.dateOfBirth ? new Date(mergeTargetPatient.dateOfBirth).toLocaleDateString() : '-'}
+                      DOB: {formatDateIN(mergeTargetPatient.dateOfBirth, '-')}
                     </p>
                   </>
                 ) : (

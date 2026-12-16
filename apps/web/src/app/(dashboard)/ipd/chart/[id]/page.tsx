@@ -50,6 +50,8 @@ export default function IpdChartPage() {
     timeVerificationChecked: false,
   });
   const [marNotes, setMarNotes] = useState('');
+  const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'WITHHELD'>('GIVEN');
+  const [marReason, setMarReason] = useState('');
   const [marSubmitting, setMarSubmitting] = useState(false);
 
   // New Assessment Form
@@ -69,7 +71,7 @@ export default function IpdChartPage() {
     bpDiastolic: '',
     pulse: '',
     temperature: '',
-    consciousness: 'ALERT' as 'ALERT' | 'CVPU',
+    consciousness: 'ALERT' as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
     onOxygen: false,
   });
 
@@ -185,30 +187,43 @@ export default function IpdChartPage() {
     loadAllData();
   }, [params.id]);
 
-  // Handle MAR 5-Rights Administration
+  // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!marChecks.patientVerificationChecked ||
-        !marChecks.medicationVerificationChecked ||
-        !marChecks.doseVerificationChecked ||
-        !marChecks.routeVerificationChecked ||
-        !marChecks.timeVerificationChecked) {
-      const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+    if (marStatus === 'GIVEN') {
+      if (!marChecks.patientVerificationChecked ||
+          !marChecks.medicationVerificationChecked ||
+          !marChecks.doseVerificationChecked ||
+          !marChecks.routeVerificationChecked ||
+          !marChecks.timeVerificationChecked) {
+        const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Verification Incomplete', errorMsg, 'error');
+        return;
+      }
+    } else if (!marReason.trim()) {
+      const errorMsg = `Please provide a reason when marking a dose as ${marStatus}`;
       setMsg({ type: 'error', text: errorMsg });
-      showToast('Verification Incomplete', errorMsg, 'error');
+      showToast('Reason Required', errorMsg, 'error');
       return;
     }
 
     try {
       setMarSubmitting(true);
       await ipdApi.administerMar(administerOrder.id, {
-        ...marChecks,
+        status: marStatus,
+        ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
         notes: marNotes,
       });
-      const successMsg = `Dose administered and signed for ${administerOrder.medicationName}`;
+      const successMsg =
+        marStatus === 'GIVEN'
+          ? `Dose administered and signed for ${administerOrder.medicationName}`
+          : `Dose marked ${marStatus} for ${administerOrder.medicationName}`;
       setMsg({ type: 'success', text: successMsg });
-      showToast('Medication Administered', successMsg, 'success');
+      showToast(marStatus === 'GIVEN' ? 'Medication Administered' : `Dose ${marStatus}`, successMsg, 'success');
       setAdministerOrder(null);
+      setMarStatus('GIVEN');
+      setMarReason('');
       setMarChecks({
         patientVerificationChecked: false,
         medicationVerificationChecked: false,
@@ -1230,6 +1245,20 @@ export default function IpdChartPage() {
             </div>
 
             <form onSubmit={handleAdministerMed} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
+                <Select
+                  value={marStatus}
+                  onChange={(e) => setMarStatus(e.target.value as 'GIVEN' | 'MISSED' | 'WITHHELD')}
+                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                >
+                  <option value="GIVEN">Administer Dose (GIVEN)</option>
+                  <option value="MISSED">Skipped / Patient Refused (MISSED)</option>
+                  <option value="WITHHELD">Clinically Held (WITHHELD)</option>
+                </Select>
+              </div>
+
+              {marStatus === 'GIVEN' ? (
               <div className="space-y-2 border border-border rounded-lg p-3 bg-surface-subtle">
                 <label className="flex items-center gap-2.5 text-xs font-medium text-text cursor-pointer">
                   <input
@@ -1281,6 +1310,19 @@ export default function IpdChartPage() {
                   <span>5. <strong>Right Time:</strong> Scheduled interval verified ({administerOrder.frequency})</span>
                 </label>
               </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Reason for {marStatus} *</label>
+                  <input
+                    type="text"
+                    value={marReason}
+                    onChange={(e) => setMarReason(e.target.value)}
+                    placeholder="e.g. Patient NPO / Refused / BP low..."
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                    required
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Administration Notes (Optional)</label>
@@ -1494,11 +1536,19 @@ export default function IpdChartPage() {
                     <label className="block text-[11px] text-text-muted mb-0.5">Consciousness (AVPU)</label>
                     <Select
                       value={assessmentForm.consciousness}
-                      onChange={(e) => setAssessmentForm({ ...assessmentForm, consciousness: e.target.value as 'ALERT' | 'CVPU' })}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          consciousness: e.target.value as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
+                        })
+                      }
                       className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
                     >
                       <option value="ALERT">Alert (A)</option>
-                      <option value="CVPU">New Confusion / V / P / U</option>
+                      <option value="CONFUSION">New Confusion (C)</option>
+                      <option value="VOICE">Responds to Voice (V)</option>
+                      <option value="PAIN">Responds to Pain (P)</option>
+                      <option value="UNRESPONSIVE">Unresponsive (U)</option>
                     </Select>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-text pt-4 cursor-pointer">

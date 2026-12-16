@@ -258,7 +258,11 @@ export default function HousekeepingDashboard() {
                       </span>
                     </td>
                     <td className="px-5 py-4 text-text font-medium">
-                      {t.assignedTo?.name || 'Unassigned'}
+                      {t.assignedTo
+                        ? `${t.assignedTo.firstName || ''} ${t.assignedTo.lastName || ''}`.trim() ||
+                          t.assignedTo.email ||
+                          'Assigned'
+                        : 'Unassigned'}
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
                       {new Date(t.requestedTime).toLocaleString()}

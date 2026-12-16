@@ -482,6 +482,23 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         const priority = triage?.priority || 'YELLOW';
         const waitMinutes = Math.floor((now.getTime() - new Date(enc.startTime).getTime()) / (1000 * 60));
         const latestVitals = enc.vitals[0] || null;
+        const thresholdByPriority: Record<string, number> = {
+          RED: 5,
+          ORANGE: 10,
+          YELLOW: 30,
+          GREEN: 60,
+          BLUE: 120,
+        };
+        const waitThresholdMinutes = thresholdByPriority[priority] ?? 30;
+        const waitBreached = waitMinutes > waitThresholdMinutes;
+        const escalationLevel =
+          waitMinutes >= waitThresholdMinutes * 2 || (priority === 'RED' && waitBreached)
+            ? 'CRITICAL'
+            : waitBreached
+              ? 'BREACHED'
+              : waitMinutes >= Math.floor(waitThresholdMinutes * 0.75)
+                ? 'WARNING'
+                : 'NORMAL';
 
         return {
           encounterId: enc.id,
@@ -494,6 +511,9 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           arrivalMode: triage?.arrivalMode || 'WALK_IN',
           arrivalTime: enc.startTime,
           elapsedMinutes: waitMinutes,
+          waitThresholdMinutes,
+          waitBreached,
+          escalationLevel,
           attendingDoctor: enc.doctor?.user ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}` : null,
           latestVitals,
           status: enc.status,
@@ -512,6 +532,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           triaged: board.filter((p: any) => p.stage === 'TRIAGED').length,
           inTreatment: board.filter((p: any) => p.stage === 'IN_TREATMENT').length,
           awaitingAdmission: board.filter((p: any) => p.stage === 'AWAITING_ADMISSION').length,
+          breachedCount: board.filter((p: any) => p.waitBreached).length,
           red: board.filter((p: any) => p.priority === 'RED').length,
           orange: board.filter((p: any) => p.priority === 'ORANGE').length,
           yellow: board.filter((p: any) => p.priority === 'YELLOW').length,

@@ -143,14 +143,15 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
           tenantId: true,
           patientId: true,
           orderItemId: true,
-          accessionNumber: true,
+          studyNumber: true,
           modality: true,
-          studyName: true,
-          studyInstanceUid: true,
+          bodyPart: true,
+          priority: true,
           pacsReference: true,
           status: true,
-          scheduledAt: true,
-          performedAt: true,
+          scheduledTime: true,
+          performedTime: true,
+          notes: true,
           createdAt: true,
           patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
           orderItem: {
@@ -169,8 +170,24 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
               },
             },
           },
-          report: { select: { id: true, status: true, findings: true, impression: true, verifiedAt: true } },
-          images: { select: { id: true, fileName: true, mimeType: true, storageKey: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
+          report: {
+            select: {
+              id: true,
+              status: true,
+              clinicalIndication: true,
+              technique: true,
+              findings: true,
+              impression: true,
+              recommendations: true,
+              reportedById: true,
+              verifiedById: true,
+              reportedBy: { select: { firstName: true, lastName: true } },
+              verifiedBy: { select: { firstName: true, lastName: true } },
+              createdAt: true,
+              updatedAt: true,
+            },
+          },
+          images: { select: { id: true, fileName: true, mimeType: true, fileKey: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
           technician: { select: { firstName: true, lastName: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -187,9 +204,24 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
         attachmentUrl = s.pacsReference;
       }
 
+      const reportWithMeta = s.report
+        ? {
+            ...s.report,
+            reportedAt: s.report.createdAt,
+            verifiedAt: s.report.status === 'VERIFIED' ? s.report.updatedAt : null,
+            reportedByName: s.report.reportedBy
+              ? `Dr. ${s.report.reportedBy.firstName} ${s.report.reportedBy.lastName}`.trim()
+              : null,
+            verifiedByName: s.report.verifiedBy
+              ? `Dr. ${s.report.verifiedBy.firstName} ${s.report.verifiedBy.lastName}`.trim()
+              : null,
+          }
+        : null;
+
       return {
         ...s,
-        pacsUrl: pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${s.studyInstanceUid || s.pacsReference || s.id}` : null,
+        report: reportWithMeta,
+        pacsUrl: pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${s.pacsReference || s.studyNumber || s.id}` : null,
         attachmentUrl,
       };
     });
@@ -815,7 +847,7 @@ router.get('/studies/:id/pacs-url', requirePermission('radiology.worklist.read')
     }
 
     const pacs = await getPacsConfig(req.prismaTenant, req.tenantId!);
-    const pacsUrl = pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${study.studyInstanceUid || study.pacsReference || study.id}` : null;
+    const pacsUrl = pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${study.pacsReference || study.studyNumber || study.id}` : null;
 
     let attachmentUrl = null;
     if (study.pacsReference && (study.pacsReference.endsWith('.jpg') || study.pacsReference.endsWith('.png'))) {

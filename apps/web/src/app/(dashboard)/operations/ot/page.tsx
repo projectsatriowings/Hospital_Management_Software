@@ -54,6 +54,7 @@ export default function OTDashboard() {
   const [directPriority, setDirectPriority] = useState<'ROUTINE' | 'URGENT' | 'EMERGENCY'>('ROUTINE');
   const [selectedOtId, setSelectedOtId] = useState('');
   const [surgeonUserId, setSurgeonUserId] = useState('');
+  const [anaesthetistUserId, setAnaesthetistUserId] = useState('');
   const [anaesthesiaType, setAnaesthesiaType] = useState('GENERAL');
   const [scheduleDate, setScheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [startTimeIst, setStartTimeIst] = useState('10:00');
@@ -218,6 +219,7 @@ export default function OTDashboard() {
             }),
         otId: selectedOtId,
         surgeonUserId: surgeonUserId || undefined,
+        anaesthetistUserId: anaesthetistUserId || undefined,
         anaesthesiaType,
         scheduledStart,
         scheduledEnd,
@@ -442,13 +444,17 @@ export default function OTDashboard() {
                   const patient = s.request?.patient;
                   const startStr = formatIstTime(s.scheduledStart);
                   const endStr = formatIstTime(s.scheduledEnd);
+                  const durationMins = Math.max(
+                    0,
+                    Math.round((new Date(s.scheduledEnd).getTime() - new Date(s.scheduledStart).getTime()) / 60000)
+                  );
 
                   return (
                     <tr key={s.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-4 font-mono">
                         <strong className="text-text">{startStr} - {endStr} IST</strong>
                         <span className="text-[11px] text-text-muted block font-sans">
-                          {formatIstDate(s.scheduledStart)}
+                          {formatIstDate(s.scheduledStart)} · {durationMins} mins
                         </span>
                       </td>
                       <td className="px-5 py-4 font-semibold text-text">
@@ -716,20 +722,37 @@ export default function OTDashboard() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Anaesthesia Type</label>
-                <Select
-                  value={anaesthesiaType}
-                  onChange={(e) => setAnaesthesiaType(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
-                >
-                  <option value="GENERAL">General Anaesthesia</option>
-                  <option value="SPINAL">Spinal Anaesthesia</option>
-                  <option value="EPIDURAL">Epidural Anaesthesia</option>
-                  <option value="REGIONAL">Regional Nerve Block</option>
-                  <option value="LOCAL">Local Anaesthesia</option>
-                  <option value="SEDATION">Monitored Anaesthesia Care / Sedation</option>
-                </Select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Anaesthetist</label>
+                  <Select
+                    value={anaesthetistUserId}
+                    onChange={(e) => setAnaesthetistUserId(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  >
+                    <option value="">-- Optional / Assign Later --</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.userId || d.user?.id || ''}>
+                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Anaesthesia Type</label>
+                  <Select
+                    value={anaesthesiaType}
+                    onChange={(e) => setAnaesthesiaType(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  >
+                    <option value="GENERAL">General Anaesthesia</option>
+                    <option value="SPINAL">Spinal Anaesthesia</option>
+                    <option value="EPIDURAL">Epidural Anaesthesia</option>
+                    <option value="REGIONAL">Regional Nerve Block</option>
+                    <option value="LOCAL">Local Anaesthesia</option>
+                    <option value="SEDATION">Monitored Anaesthesia Care / Sedation</option>
+                  </Select>
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-border">

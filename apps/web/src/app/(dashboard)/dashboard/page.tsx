@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
+import { formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
@@ -312,7 +313,7 @@ function HospitalOverviewDashboard({
             <span>Live database-backed hospital operations across authorized branches and modules.</span>
             {lastUpdated && (
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-text-muted">
-                <Clock className="w-3 h-3" /> Updated {new Date(lastUpdated).toLocaleTimeString()}
+                <Clock className="w-3 h-3" /> Updated {formatTimeIN(lastUpdated)}
               </span>
             )}
           </p>
@@ -793,7 +794,7 @@ function HospitalOverviewDashboard({
                       {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
                     </div>
                     <span className="text-[11px] font-mono text-text-muted shrink-0">
-                      {new Date(item.createdAt).toLocaleString()}
+                      {formatDateTimeIN(item.createdAt)}
                     </span>
                   </div>
                 ))

@@ -9,8 +9,9 @@ import { settingsApi } from '@/lib/api';
 function statusBadge(status: string): { label: string; variant: 'stable' | 'warning' | 'critical' | 'info' | 'neutral' } {
   switch (status) {
     case 'ACTIVE':
+      return { label: 'Active (Verified)', variant: 'stable' };
     case 'CONFIGURED':
-      return { label: 'Active', variant: 'stable' };
+      return { label: 'Configured (Unchecked)', variant: 'info' };
     case 'ERROR':
       return { label: 'Error', variant: 'critical' };
     case 'DEFERRED':
@@ -210,7 +211,16 @@ export default function HospitalIntegrationsPage() {
                         size="sm"
                         variant="secondary"
                         isLoading={testingId === item.id}
-                        disabled={testingId !== null}
+                        disabled={
+                          testingId !== null ||
+                          item.status === 'NOT_CONFIGURED' ||
+                          item.status === 'DEFERRED'
+                        }
+                        title={
+                          item.status === 'NOT_CONFIGURED' || item.status === 'DEFERRED'
+                            ? 'Configure credentials first to run a health check'
+                            : 'Run live connection health check'
+                        }
                         onClick={() => void handleTestConnection(item)}
                       >
                         <PlugZap className="w-3.5 h-3.5 mr-1" />

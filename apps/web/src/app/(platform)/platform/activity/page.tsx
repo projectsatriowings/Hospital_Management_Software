@@ -104,8 +104,7 @@ export default function PlatformActivityPage() {
           className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
         >
           <option value="">All Types</option>
-          <option value="CustomerTenant">Customer / Onboarding</option>
-          <option value="License">License</option>
+          <option value="CustomerTenant">Customer / Onboarding / License</option>
           <option value="Branch">Branch</option>
           <option value="Hospital">Hospital</option>
         </select>

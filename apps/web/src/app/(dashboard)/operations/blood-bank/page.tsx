@@ -33,7 +33,7 @@ export default function BloodBankDashboard() {
   const [donationVolume, setDonationVolume] = useState(450);
 
   // Crossmatch State
-  const [checkPatientGroup, setCheckPatientGroup] = useState('');
+  const [checkPatientGroup, setCheckPatientGroup] = useState('A+');
   const [checkComponentId, setCheckComponentId] = useState('');
   const [crossmatchResult, setCrossmatchResult] = useState<any>(null);
 
@@ -43,10 +43,12 @@ export default function BloodBankDashboard() {
   const [patients, setPatients] = useState<any[]>([]);
   const [issuePatientId, setIssuePatientId] = useState('');
   const [issueSubmitting, setIssueSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [sumRes, donRes, collRes, compRes, issRes] = await Promise.all([
         bloodBankApi.getInventorySummary(),
         bloodBankApi.getDonors(),
@@ -57,10 +59,11 @@ export default function BloodBankDashboard() {
       setSummary(sumRes.data || null);
       setDonors(donRes.data || []);
       setDonations(collRes.data || []);
-      setComponents(compRes.data || []);
+      const nowMs = Date.now();
+      setComponents((compRes.data || []).filter((c: any) => !c.expiryDate || new Date(c.expiryDate).getTime() > nowMs));
       setIssues(issRes.data || []);
     } catch (err: any) {
-      console.error('Failed to load blood bank data', err);
+      setLoadError(err?.message || 'Failed to load blood bank data');
     } finally {
       setLoading(false);
     }

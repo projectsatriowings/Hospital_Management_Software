@@ -172,6 +172,7 @@ export default function QueueBoardPage() {
       );
       setUpdatingId(null);
       setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadQueue();
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
@@ -237,6 +238,7 @@ export default function QueueBoardPage() {
         departmentId: item.departmentId,
         appointmentId: item.appointmentId,
         type: 'OPD',
+        triageOnly: true,
       });
       if (created?.data?.id) {
         router.push(`/opd/consultation/${created.data.id}`);
@@ -450,6 +452,7 @@ export default function QueueBoardPage() {
             { value: '', label: 'All Statuses' },
             { value: 'WAITING', label: 'Waiting' },
             { value: 'CALLED', label: 'Called' },
+            { value: 'SKIPPED', label: 'Skipped' },
             { value: 'IN_CONSULTATION', label: 'In Consultation' },
             { value: 'COMPLETED', label: 'Completed' },
             { value: 'CANCELLED', label: 'Cancelled' },
@@ -613,6 +616,15 @@ export default function QueueBoardPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
                                 title="Cancel Token"
                                 disabled={anyBusy}
                                 onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
@@ -645,6 +657,30 @@ export default function QueueBoardPage() {
                             </Button>
                           )}
 
+                          {canManageQueue && item.status === 'SKIPPED' && (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                isLoading={isRowBusy}
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'WAITING')}
+                              >
+                                <Undo2 className="w-3.5 h-3.5 mr-1" />
+                                Waiting
+                              </Button>
+                            </>
+                          )}
+
                           {canManageQueue && item.status === 'CALLED' && (
                             <>
                               {canConsult && (
@@ -674,12 +710,40 @@ export default function QueueBoardPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
+                                title="Recall Patient"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
                                 title="Return to Waiting"
                                 disabled={anyBusy}
                                 onClick={() => handleUpdateStatus(item.id, 'WAITING')}
                               >
                                 <Undo2 className="w-3.5 h-3.5 mr-1" />
                                 Waiting
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
                               </Button>
                               <Button
                                 variant="ghost"

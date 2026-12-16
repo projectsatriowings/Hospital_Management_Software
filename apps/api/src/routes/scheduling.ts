@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
+import { notificationService } from '../services/notifications';
 
 const router = Router();
 
@@ -373,15 +374,23 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
     }
 
     const doctor = await findScopedDoctor(req, doctorId);
-    const timeZone = await resolveHospitalTimeZone(req, doctor.branchId);
     const dayOfWeek = new Date(`${date}T00:00:00.000Z`).getUTCDay();
 
-    let sessions = await req.prismaTenant.doctorSchedule.findMany({
-      where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
-      orderBy: { startTime: 'asc' },
-    });
+    const [timeZone, initialSessions, defaultOpd, doctorEmp] = await Promise.all([
+      resolveHospitalTimeZone(req, doctor.branchId),
+      req.prismaTenant.doctorSchedule.findMany({
+        where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
+        orderBy: { startTime: 'asc' },
+      }),
+      getDefaultOpdHours(req),
+      doctor.userId
+        ? req.prismaTenant.employee.findFirst({
+            where: { tenantId: req.tenantId!, userId: doctor.userId },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    const defaultOpd = await getDefaultOpdHours(req);
     if (defaultOpd.leaveDates.includes(date)) {
       return res.json({
         success: true,
@@ -391,6 +400,7 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
       });
     }
 
+    let sessions = initialSessions;
     // A doctor with sessions on other days is off today; one with no schedule at all
     // gets the hospital's default OPD hours.
     let usingDefaultHours = false;
@@ -413,48 +423,44 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
     const dayStart = zonedWallTimeToUtc(date, '00:00', timeZone);
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
 
-    // Block slots if the doctor has an APPROVED leave covering this date
+    // Block slots if the doctor has an APPROVED leave covering this date, and load appointments in parallel
     let blockedLeaveType: string | null = null;
-    const doctorEmp = doctor.userId
-      ? await req.prismaTenant.employee.findFirst({
-          where: { tenantId: req.tenantId!, userId: doctor.userId },
-          select: { id: true },
-        })
-      : null;
-    if (doctorEmp) {
-      const approvedLeave = await req.prismaTenant.leaveRequest.findFirst({
+    const [approvedLeave, existingAppointments] = await Promise.all([
+      doctorEmp
+        ? req.prismaTenant.leaveRequest.findFirst({
+            where: {
+              employeeId: doctorEmp.id,
+              status: 'APPROVED',
+              startDate: { lte: dayEnd },
+              endDate: { gte: dayStart },
+            },
+            select: { id: true, leaveType: true },
+          })
+        : Promise.resolve(null),
+      req.prismaTenant.appointment.findMany({
         where: {
-          employeeId: doctorEmp.id,
-          status: 'APPROVED',
-          startDate: { lte: dayEnd },
-          endDate: { gte: dayStart },
+          doctorId,
+          startTime: { gte: dayStart, lt: dayEnd },
+          status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
         },
-        select: { id: true, leaveType: true },
-      });
-      if (approvedLeave) {
-        if (
-          approvedLeave.leaveType !== 'HALF_DAY_MORNING' &&
-          approvedLeave.leaveType !== 'HALF_DAY_AFTERNOON'
-        ) {
-          return res.json({
-            success: true,
-            data: [],
-            message: 'Doctor is on approved leave on this date',
-            timeZone,
-          });
-        }
-        blockedLeaveType = approvedLeave.leaveType;
-      }
-    }
+        select: { id: true, startTime: true, endTime: true },
+      }),
+    ]);
 
-    const existingAppointments = await req.prismaTenant.appointment.findMany({
-      where: {
-        doctorId,
-        startTime: { gte: dayStart, lt: dayEnd },
-        status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
-      },
-      select: { id: true, startTime: true, endTime: true },
-    });
+    if (approvedLeave) {
+      if (
+        approvedLeave.leaveType !== 'HALF_DAY_MORNING' &&
+        approvedLeave.leaveType !== 'HALF_DAY_AFTERNOON'
+      ) {
+        return res.json({
+          success: true,
+          data: [],
+          message: 'Doctor is on approved leave on this date',
+          timeZone,
+        });
+      }
+      blockedLeaveType = approvedLeave.leaveType;
+    }
 
     const nowMs = Date.now();
     const slots: Array<{
@@ -737,7 +743,7 @@ async function assertSlotBookable(
     where: {
       ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
       doctorId,
-      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+      status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
       startTime: { lt: slotEnd },
       endTime: { gt: slotStart },
     },
@@ -875,6 +881,31 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
         branch: true,
       },
     });
+
+    const whenIst = new Date(appointment.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+    const doctorLabel = appointment.doctor?.user
+      ? `Dr. ${appointment.doctor.user.firstName} ${appointment.doctor.user.lastName}`
+      : 'Doctor';
+    void notificationService.dispatch({
+      tenantId: req.tenantId!,
+      recipientId: appointment.patientId,
+      channel: 'IN_APP',
+      title: 'Appointment Scheduled',
+      message: `Your ${appointment.type} appointment with ${doctorLabel} is scheduled for ${whenIst} IST.`,
+      deepLink: '/portal',
+      metadata: { link: '/portal', appointmentId: appointment.id },
+    });
+    if (appointment.doctor?.userId) {
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: appointment.doctor.userId,
+        channel: 'IN_APP',
+        title: 'New Appointment Booked',
+        message: `${appointment.patient?.firstName || 'Patient'} ${appointment.patient?.lastName || ''} booked for ${whenIst} IST.`,
+        deepLink: '/appointments',
+        metadata: { link: '/appointments', appointmentId: appointment.id },
+      });
+    }
 
     res.status(201).json({
       success: true,
@@ -1244,6 +1275,22 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       throw AppError.conflict('Patient is already checked in for this appointment');
     }
 
+    const checkInTz = await resolveHospitalTimeZone(req, appointment.branchId);
+    const todayKey = todayInTimeZone(checkInTz);
+    const apptDateKey = new Intl.DateTimeFormat('en-CA', {
+      timeZone: checkInTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(appointment.appointmentDate));
+    if (apptDateKey > todayKey) {
+      const [y, m, d] = apptDateKey.split('-');
+      throw AppError.badRequest(
+        `Cannot check in before the scheduled appointment date (${d}/${m}/${y}). Same-day early check-in is allowed.`,
+        'FUTURE_CHECKIN_NOT_ALLOWED'
+      );
+    }
+
     const existingForAppt = await req.prismaTenant.queue.findFirst({
       where: { appointmentId: appointment.id },
     });
@@ -1590,8 +1637,9 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
     if (!existing) throw AppError.notFound('Queue entry not found');
 
     const ALLOWED_QUEUE_TRANSITIONS: Record<string, string[]> = {
-      WAITING: ['CALLED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
-      CALLED: ['IN_CONSULTATION', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
+      WAITING: ['CALLED', 'SKIPPED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
+      CALLED: ['CALLED', 'IN_CONSULTATION', 'COMPLETED', 'SKIPPED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
+      SKIPPED: ['CALLED', 'WAITING', 'CANCELLED', 'NO_SHOW'],
       IN_CONSULTATION: ['COMPLETED', 'CANCELLED'],
       COMPLETED: [],
       CANCELLED: [],
@@ -1662,10 +1710,16 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
 router.get('/queue/display', async (req, res, next) => {
   try {
     const { branchId } = req.query as Record<string, string>;
-    const today = await hospitalQueueDate(req, branchId);
+    const effectiveBranchId =
+      branchId && branchId !== 'undefined' && branchId !== 'all'
+        ? branchId
+        : req.branchId && req.branchId !== 'all'
+        ? req.branchId
+        : undefined;
+    const today = await hospitalQueueDate(req, effectiveBranchId);
 
     const where: any = { queueDate: today };
-    if (branchId) where.branchId = branchId;
+    if (effectiveBranchId) where.branchId = effectiveBranchId;
 
     const [calling, waiting, completed] = await Promise.all([
       req.prismaTenant.queue.findMany({

@@ -23,7 +23,12 @@ const UpdateDepartmentSchema = CreateDepartmentSchema.partial().extend({
 
 const departmentInclude = {
   branch: { select: { id: true, name: true, hospitalId: true } },
-  _count: { select: { staff: true, doctors: true } },
+  _count: {
+    select: {
+      staff: { where: { isActive: true } },
+      doctors: { where: { isActive: true } },
+    },
+  },
 };
 
 function mapDepartment(d: any) {
@@ -53,6 +58,8 @@ router.get(
     'scheduling.appointments.read',
     'opd.consultation.read',
     'ipd.admissions.read',
+    'dashboard.view',
+    'analytics.view',
   ]),
   async (req, res, next) => {
   try {
@@ -104,6 +111,8 @@ router.get(
     'scheduling.appointments.read',
     'opd.consultation.read',
     'ipd.admissions.read',
+    'dashboard.view',
+    'analytics.view',
   ]),
   async (req, res, next) => {
     try {
@@ -116,7 +125,6 @@ router.get(
         return next(AppError.notFound('Department not found'));
       }
 
-    await invalidateTenantCache(req.tenantId!, 'masters:departments');
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {
     next(err);
@@ -239,7 +247,6 @@ router.put('/:id', requirePermission('departments.update'), async (req, res, nex
       })
       .catch(() => {});
 
-    await invalidateTenantCache(req.tenantId!, 'masters:departments');
     res.json({ success: true, data: mapDepartment(department) });
   } catch (err) {
     next(err);

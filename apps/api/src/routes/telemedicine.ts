@@ -37,9 +37,15 @@ async function validatePublicJoinSession(token: string) {
   return session;
 }
 
-// Video runs on free Jitsi Meet (no paid provider). Room names are unguessable
-// UUIDs. For production privacy, self-host Jitsi or swap the base URL via env.
-const VIDEO_BASE_URL = process.env.TELEMEDICINE_VIDEO_BASE_URL || 'https://meet.jit.si';
+// Video runs on free Jitsi Meet fallback unless TELEMEDICINE_VIDEO_BASE_URL is configured.
+const VIDEO_PROVIDER_CONFIGURED = Boolean(process.env.TELEMEDICINE_VIDEO_BASE_URL?.trim());
+const VIDEO_BASE_URL = process.env.TELEMEDICINE_VIDEO_BASE_URL?.trim() || 'https://meet.jit.si';
+
+const RescheduleSessionSchema = z.object({
+  appointmentDate: z.string().min(4),
+  startTime: z.string().min(4),
+  endTime: z.string().min(4),
+});
 
 const CreateSessionSchema = z.object({
   appointmentId: z.string().uuid(),
@@ -92,6 +98,8 @@ function mapSession(s: any) {
     notes: s.notes,
     appointment: s.appointment,
     videoUrl: `${VIDEO_BASE_URL}/${s.roomName}`,
+    videoConfigured: VIDEO_PROVIDER_CONFIGURED,
+    videoProvider: VIDEO_PROVIDER_CONFIGURED ? 'Configured Video Gateway' : 'Not Configured (Built-in Jitsi Fallback)',
     joinPath: `/telemedicine/join/${s.joinToken}`,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -251,7 +259,7 @@ router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.crea
       orderBy: { createdAt: 'desc' },
     });
 
-    res.json({ success: true, data: sessions.map(mapSession) });
+    res.json({ success: true, data: sessions.map(mapSession), meta: { videoConfigured: VIDEO_PROVIDER_CONFIGURED } });
   } catch (err) {
     next(err);
   }
@@ -406,6 +414,49 @@ router.post('/:id/cancel', requirePermission('telemedicine.update'), async (req,
     const updated = await req.prismaTenant.telemedicineSession.update({
       where: { id: session.id },
       data: { status: 'CANCELLED' },
+      include: sessionInclude,
+    });
+
+    res.json({ success: true, data: mapSession(updated) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/telemedicine/:id/reschedule
+router.post('/:id/reschedule', requirePermission('telemedicine.update'), async (req, res, next) => {
+  try {
+    const parsed = RescheduleSessionSchema.parse(req.body);
+    const session = await req.prismaTenant.telemedicineSession.findUnique({
+      where: { id: req.params.id },
+    });
+    if (!session) {
+      return next(AppError.notFound('Telemedicine session not found'));
+    }
+    if (session.status === 'COMPLETED' || session.status === 'IN_PROGRESS') {
+      return next(AppError.badRequest('An in-progress or completed session cannot be rescheduled'));
+    }
+
+    const start = new Date(parsed.startTime);
+    const end = new Date(parsed.endTime);
+    const apptDate = new Date(parsed.appointmentDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || Number.isNaN(apptDate.getTime()) || end <= start) {
+      return next(AppError.badRequest('Valid appointmentDate, startTime, and endTime are required'));
+    }
+
+    await req.prismaTenant.appointment.update({
+      where: { id: session.appointmentId },
+      data: {
+        appointmentDate: apptDate,
+        startTime: start,
+        endTime: end,
+        status: 'SCHEDULED',
+      },
+    });
+
+    const updated = await req.prismaTenant.telemedicineSession.update({
+      where: { id: session.id },
+      data: { status: 'SCHEDULED' },
       include: sessionInclude,
     });
 

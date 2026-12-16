@@ -24,6 +24,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi } from '@/lib/api';
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 export default function PrescriptionQueuePage() {
@@ -283,7 +284,7 @@ export default function PrescriptionQueuePage() {
                   <td className="px-5 py-3 font-mono text-sm font-semibold text-text">
                     {rx.prescriptionNumber}
                     <div className="text-xs font-normal text-text-muted">
-                      {new Date(rx.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatTimeIN(rx.createdAt)}
                     </div>
                   </td>
 
@@ -476,7 +477,7 @@ export default function PrescriptionQueuePage() {
                               { value: '', label: 'Auto-select via FEFO' },
                               ...locationBatches.map((b: any) => ({
                                 value: b.id,
-                                label: `${b.batchNumber} (Exp: ${new Date(b.expiryDate).toLocaleDateString()}) - Qty: ${b.availableQty}`,
+                                label: `${b.batchNumber} (Exp: ${formatDateIN(b.expiryDate)}) - Qty: ${b.availableQty}`,
                               })),
                             ]}
                           />

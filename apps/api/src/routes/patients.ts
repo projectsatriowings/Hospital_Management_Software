@@ -303,13 +303,16 @@ router.use(requireModule('patients'));
 // GET /api/v1/patients/duplicates (duplicate detection by name + DOB + mobile)
 router.get('/duplicates', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const { firstName, lastName, mobile, dateOfBirth } = req.query as Record<string, string>;
+    const { firstName, lastName, mobile, dateOfBirth, mrn } = req.query as Record<string, string>;
 
-    if (!firstName && !lastName && !mobile) {
+    if (!firstName && !lastName && !mobile && !mrn) {
       return res.json({ success: true, data: [], hasDuplicates: false });
     }
 
     const conditions: any[] = [];
+    if (mrn && mrn.trim()) {
+      conditions.push({ mrn: { equals: mrn.trim(), mode: 'insensitive' } });
+    }
     if (mobile) {
       conditions.push({ mobile });
     }

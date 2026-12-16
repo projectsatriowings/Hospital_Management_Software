@@ -57,6 +57,15 @@ export default function UsersPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('all');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<{ total: number; totalPages: number; page: number; limit: number }>({
+    total: 0,
+    totalPages: 1,
+    page: 1,
+    limit: 20,
+  });
+  const [sortBy, setSortBy] = useState<'createdAt' | 'name' | 'email' | 'lastLoginAt'>('createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   // Edit user roles modal
   const [editingUser, setEditingUser] = useState<any | null>(null);
@@ -114,15 +123,29 @@ export default function UsersPage() {
     try {
       setLoading(true);
       setError(null);
+      const storedUserRaw = typeof window !== 'undefined' ? localStorage.getItem('hms_user') : null;
+      const storedPerms: string[] = storedUserRaw ? JSON.parse(storedUserRaw)?.permissions || [] : [];
+      const storedRoles: string[] = storedUserRaw ? JSON.parse(storedUserRaw)?.roles || [] : [];
+      const isAdminRole =
+        storedRoles.includes('Super Admin') ||
+        storedRoles.includes('System Administrator') ||
+        storedPerms.includes('*');
+      const canReadPerms =
+        isAdminRole ||
+        storedPerms.some((p) => p === 'roles.read' || p === 'roles.manage' || p === 'permissions.read' || p === 'roles.*');
+
       const [usersRes, rolesRes, permsRes, branchesRes, capRes, tplRes] = await Promise.all([
-        userApi.getUsers(branchFilter),
+        userApi.getUsers(branchFilter, { search: searchTerm.trim() || undefined, page, limit: 20, sortBy, sortOrder }),
         rolesApi.getRoles(),
-        permissionsApi.getPermissions().catch(() => ({ data: [] })),
+        canReadPerms ? permissionsApi.getPermissions().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
         branchesApi.getBranches().catch(() => ({ data: [] })),
         authApi.getCapabilities().catch(() => null),
         rolesApi.getTemplates().catch(() => ({ data: [] })),
       ]);
       setUsers(Array.isArray(usersRes?.data) ? usersRes.data : []);
+      if (usersRes?.pagination) {
+        setPagination(usersRes.pagination);
+      }
       setRoles(Array.isArray(rolesRes?.data) ? rolesRes.data : []);
       setTemplates(Array.isArray(tplRes?.data) ? tplRes.data : []);
       setPermissions(Array.isArray(permsRes?.data) ? permsRes.data : []);
@@ -135,7 +158,7 @@ export default function UsersPage() {
     } finally {
       setLoading(false);
     }
-  }, [branchFilter]);
+  }, [branchFilter, searchTerm, page, sortBy, sortOrder]);
 
   useEffect(() => {
     loadData();
@@ -486,13 +509,19 @@ export default function UsersPage() {
                   type="text"
                   placeholder="Search users by name, email..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setPage(1);
+                  }}
                   className="w-full pl-9 pr-3 py-1.5 border border-border rounded-lg text-xs bg-surface focus:outline-hidden focus:ring-2 focus:ring-brand"
                 />
               </div>
               <select
                 value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
+                onChange={(e) => {
+                  setBranchFilter(e.target.value);
+                  setPage(1);
+                }}
                 aria-label="Filter users by branch"
                 className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
               >
@@ -503,9 +532,26 @@ export default function UsersPage() {
                   </option>
                 ))}
               </select>
+              <select
+                value={`${sortBy}:${sortOrder}`}
+                onChange={(e) => {
+                  const [sb, so] = e.target.value.split(':') as any;
+                  setSortBy(sb);
+                  setSortOrder(so);
+                  setPage(1);
+                }}
+                aria-label="Sort users"
+                className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+              >
+                <option value="createdAt:desc">Newest first</option>
+                <option value="name:asc">Name (A-Z)</option>
+                <option value="name:desc">Name (Z-A)</option>
+                <option value="email:asc">Email (A-Z)</option>
+                <option value="lastLoginAt:desc">Recently active</option>
+              </select>
             </div>
             <span className="text-xs text-text-muted font-medium">
-              {filteredUsers.length} users listed
+              {pagination.total || filteredUsers.length} users total
             </span>
           </div>
 
@@ -624,6 +670,31 @@ export default function UsersPage() {
               </tbody>
             </table>
           </div>
+          {pagination.totalPages > 1 && (
+            <div className="px-6 py-3 border-t border-border bg-surface-subtle/30 flex items-center justify-between text-xs text-text-muted">
+              <span>
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} users)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= pagination.totalPages || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

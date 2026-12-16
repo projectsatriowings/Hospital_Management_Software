@@ -620,7 +620,7 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
     const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
       const claim = await tx.claim.findFirst({
         where: { tenantId, id: req.params.id },
-        include: { bill: true },
+        include: { bill: true, settlements: true },
       });
 
       if (!claim) {
@@ -631,22 +631,44 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         throw AppError.badRequest(`Cannot settle claim with status ${claim.status}`, 'INVALID_STATUS_TRANSITION');
       }
 
-      const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? 0);
-      if (settled > roundMoney(claim.claimedAmount) + 0.01) {
+      const alreadySettled = roundMoney(
+        (claim.settlements || []).reduce((acc: number, s: any) => acc + (s.amount || 0), 0)
+      );
+      const maxCap = roundMoney(
+        claim.approvedAmount && claim.approvedAmount > 0 ? claim.approvedAmount : claim.claimedAmount
+      );
+      const remainingCap = Math.max(0, roundMoney(maxCap - alreadySettled));
+      const billRemaining = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
+
+      if (remainingCap <= 0.009) {
+        throw AppError.conflict('Claim is already fully settled', 'DUPLICATE_SETTLEMENT');
+      }
+
+      const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? Math.min(remainingCap, billRemaining));
+      if (settled <= 0) {
+        throw AppError.badRequest('Settlement amount must be greater than zero');
+      }
+      if (settled > remainingCap + 0.01) {
         throw AppError.badRequest(
-          `Settled amount (${settled.toFixed(2)}) exceeds claimed amount (${claim.claimedAmount.toFixed(2)})`
+          `Settled amount (${settled.toFixed(2)}) exceeds remaining settleable claim balance (${remainingCap.toFixed(2)})`
+        );
+      }
+      if (settled > billRemaining + 0.01) {
+        throw AppError.badRequest(
+          `Settled amount (${settled.toFixed(2)}) exceeds remaining unpaid invoice balance (${billRemaining.toFixed(2)})`
         );
       }
 
       const deduction = roundMoney(body.coPayAmount ?? body.deductionAmount ?? 0);
       const ref = body.paymentReference || body.transactionRef || 'SETTLE-REF';
-      const finalStatus = settled < claim.claimedAmount ? 'PARTIALLY_SETTLED' : 'SETTLED';
+      const cumulativeSettled = roundMoney(alreadySettled + settled);
+      const finalStatus = cumulativeSettled + 0.01 < maxCap ? 'PARTIALLY_SETTLED' : 'SETTLED';
       const settleDate = body.settlementDate ? new Date(body.settlementDate) : new Date();
 
       const claimUpdate = await tx.claim.updateMany({
         where: { id: claim.id, status: claim.status },
         data: {
-          approvedAmount: settled,
+          approvedAmount: maxCap,
           patientResponsibility: deduction,
           settlementDate: settleDate,
           status: finalStatus,
@@ -703,6 +725,25 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         description: `Insurance Claim Settlement (${claim.claimNumber})`,
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CLAIM_SETTLED',
+          entity: 'Claim',
+          entityId: claim.id,
+          after: {
+            claimNumber: claim.claimNumber,
+            status: finalStatus,
+            settledAmount: settled,
+            cumulativeSettled,
+            transactionRef: ref,
+            billId: claim.billId,
+            billOutstanding: newOutstanding,
+          },
+        },
+      });
+
       return { updatedClaim, settlement, settled };
     });
 
@@ -743,15 +784,16 @@ router.patch('/claims/:id/adjudicate', requirePermission('insurance.claims.settl
         throw AppError.badRequest('Cannot adjudicate an already settled claim', 'INVALID_STATUS_TRANSITION');
       }
 
+      const billOutstanding = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
+      const defaultApproved = Math.min(roundMoney(claim.claimedAmount), billOutstanding);
       const approved =
         status === 'REJECTED'
           ? 0
-          : roundMoney(Number(approvedAmount ?? claim.claimedAmount));
+          : roundMoney(Number(approvedAmount ?? defaultApproved));
       if (approved > roundMoney(claim.claimedAmount) + 0.01) {
         throw AppError.badRequest('Approved amount cannot exceed claimed amount');
       }
 
-      const billOutstanding = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
       const resp =
         patientResponsibility !== undefined
           ? roundMoney(Number(patientResponsibility))

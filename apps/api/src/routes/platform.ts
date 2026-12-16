@@ -384,6 +384,11 @@ router.post('/import/commit', requireAnyPermission(['settings.update', 'enterpri
     if (report.validRecords.length === 0) {
       throw AppError.badRequest('Cannot commit CSV: 0 valid records found in payload');
     }
+    if (report.invalidRows > 0) {
+      throw AppError.badRequest(
+        `Cannot commit CSV with ${report.invalidRows} invalid row(s). Fix validation errors first.`
+      );
+    }
 
     const importedCount = await csvImportService.commitImport(
       req.prismaTenant,
@@ -392,6 +397,23 @@ router.post('/import/commit', requireAnyPermission(['settings.update', 'enterpri
       domain as ImportDomain,
       report.validRecords
     );
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        userId: req.user?.userId,
+        action: 'CSV_IMPORT_COMMITTED',
+        entity: 'CsvImport',
+        entityId: domain,
+        after: {
+          domain,
+          hospitalId: targetHospitalId,
+          totalRows: report.totalRows,
+          importedCount,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
+    });
 
     res.json({
       success: true,
@@ -594,9 +616,9 @@ router.get('/sidebar-badges', async (req, res, next) => {
           .count({
             where: {
               category: 'LABORATORY',
+              status: 'ORDERED',
               order: {
                 tenantId,
-                status: 'ORDERED',
                 ...(branchId ? { encounter: { branchId } } : {}),
               },
             },
@@ -660,8 +682,11 @@ router.get('/sidebar-badges', async (req, res, next) => {
 router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { action, entity, search, limit } = req.query as Record<string, string>;
-    const take = Math.min(200, Math.max(10, parseInt(limit || '100', 10) || 100));
+    const { action, entity, search, limit, page, sortOrder } = req.query as Record<string, string>;
+    const take = Math.min(200, Math.max(10, parseInt(limit || '50', 10) || 50));
+    const pageNum = Math.max(1, parseInt(page || '1', 10) || 1);
+    const skip = (pageNum - 1) * take;
+    const orderDir = sortOrder?.toLowerCase() === 'asc' ? 'asc' : 'desc';
 
     const where: any = { tenantId };
     if (action) where.action = { contains: action, mode: 'insensitive' };
@@ -674,11 +699,15 @@ router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']
       ];
     }
 
-    const logs = await req.prismaTenant.auditLog.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take,
-    });
+    const [logs, total] = await Promise.all([
+      req.prismaTenant.auditLog.findMany({
+        where,
+        orderBy: { createdAt: orderDir },
+        skip,
+        take,
+      }),
+      req.prismaTenant.auditLog.count({ where }),
+    ]);
 
     const userIds = Array.from(new Set(logs.map((l: any) => l.userId).filter(Boolean))) as string[];
     const users = userIds.length
@@ -700,6 +729,12 @@ router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']
         ipAddress: l.ipAddress || null,
         createdAt: l.createdAt,
       })),
+      pagination: {
+        page: pageNum,
+        limit: take,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / take)),
+      },
     });
   } catch (err) {
     next(err);

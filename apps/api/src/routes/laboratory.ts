@@ -534,6 +534,18 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
             },
           },
+          service: {
+            include: {
+              panels: {
+                include: {
+                  parameter: {
+                    include: { ranges: true },
+                  },
+                },
+                orderBy: { displayOrder: 'asc' },
+              },
+            },
+          },
           labSample: {
             include: {
               specimenType: true,
@@ -1256,7 +1268,7 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
 
-    const updatedSample = await req.prismaTenant.$transaction(async (tx: any) => {
+    const txResult = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
         include: { orderItem: { include: { order: { include: { items: true } } } }, results: true },
@@ -1267,7 +1279,7 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       }
 
       if (sample.status === 'VERIFIED') {
-        throw AppError.badRequest('Sample is already verified', 'INVALID_STATUS_TRANSITION');
+        return { sample, alreadyVerified: true };
       }
 
       if (sample.status === 'CANCELLED' || sample.status === 'REJECTED') {
@@ -1325,8 +1337,20 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
         });
       }
 
-      return verifiedSample;
+      return { sample: verifiedSample, alreadyVerified: false };
     });
+
+    const updatedSample = txResult.sample;
+    if (txResult.alreadyVerified) {
+      const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
+      return res.json({
+        success: true,
+        alreadyVerified: true,
+        message: 'Laboratory investigation was already validated and authorized',
+        data: updatedSample,
+        publicReportToken,
+      });
+    }
 
     try {
       const ordDoc = await req.prismaTenant.labSample.findFirst({

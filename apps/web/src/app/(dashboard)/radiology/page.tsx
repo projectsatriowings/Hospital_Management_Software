@@ -7,6 +7,12 @@ import { Badge, Button, Skeleton, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function RadiologyDashboard() {
   const [studies, setStudies] = useState<any[]>([]);
+  const [stats, setStats] = useState<{
+    scheduled: number;
+    inProgress: number;
+    reported: number;
+    verified: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,20 +24,40 @@ export default function RadiologyDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const res: any = await radiologyApi.getWorklist();
-      const list = res.data?.studies || res.data || [];
-      setStudies(Array.isArray(list) ? list : []);
+      const [wlRes, statsRes]: any[] = await Promise.all([
+        radiologyApi.getWorklist(),
+        radiologyApi.getStats().catch(() => null),
+      ]);
+      const list = wlRes?.data?.studies || wlRes?.data || [];
+      const arr = Array.isArray(list) ? list : [];
+      setStudies(arr);
+      if (statsRes?.data) {
+        setStats({
+          scheduled: Number(statsRes.data.scheduled ?? 0) + Number(statsRes.data.ordered ?? 0),
+          inProgress: Number(statsRes.data.inProgress ?? 0),
+          reported: Number(statsRes.data.reported ?? 0),
+          verified: Number(statsRes.data.verified ?? 0),
+        });
+      } else {
+        setStats({
+          scheduled: arr.filter((s: any) => s.status === 'SCHEDULED' || s.status === 'ORDERED').length,
+          inProgress: arr.filter((s: any) => s.status === 'IN_PROGRESS' || s.status === 'ARRIVED' || s.status === 'PERFORMED').length,
+          reported: arr.filter((s: any) => s.status === 'REPORTED').length,
+          verified: arr.filter((s: any) => s.status === 'VERIFIED').length,
+        });
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load radiology dashboard.');
+      setStats(null);
     } finally {
       setLoading(false);
     }
   };
 
-  const scheduled = studies.filter(s => s.status === 'SCHEDULED').length;
-  const inProgress = studies.filter(s => s.status === 'IN_PROGRESS' || s.status === 'ARRIVED').length;
-  const verificationPending = studies.filter(s => s.status === 'REPORTED').length;
-  const verified = studies.filter(s => s.status === 'VERIFIED').length;
+  const scheduled = stats?.scheduled ?? 0;
+  const inProgress = stats?.inProgress ?? 0;
+  const verificationPending = stats?.reported ?? 0;
+  const verified = stats?.verified ?? 0;
 
   return (
     <div className="space-y-6">
@@ -48,30 +74,31 @@ export default function RadiologyDashboard() {
       </div>
 
       {error && (
-        <div className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg">
-          {error}
+        <div className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={loadDashboard}>Retry</Button>
         </div>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Scheduled</p>
-          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-text mt-2 tabular-nums">{scheduled}</p>}
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-text mt-2 tabular-nums">{error ? '—' : scheduled}</p>}
           <p className="text-xs text-text-muted mt-1">Pending acquisition</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">In Progress</p>
-          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-info mt-2 tabular-nums">{inProgress}</p>}
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-info mt-2 tabular-nums">{error ? '—' : inProgress}</p>}
           <p className="text-xs text-text-muted mt-1">Modality acquisition</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Awaiting Verification</p>
-          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-warning mt-2 tabular-nums">{verificationPending}</p>}
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-warning mt-2 tabular-nums">{error ? '—' : verificationPending}</p>}
           <p className="text-xs text-text-muted mt-1">Report drafted</p>
         </div>
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Verified Reports</p>
-          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-stable mt-2 tabular-nums">{verified}</p>}
+          {loading ? <Skeleton className="h-9 w-16 mt-2" /> : <p className="text-3xl font-bold text-stable mt-2 tabular-nums">{error ? '—' : verified}</p>}
           <p className="text-xs text-text-muted mt-1">Signed by radiologist</p>
         </div>
       </div>

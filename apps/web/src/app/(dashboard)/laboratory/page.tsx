@@ -4,11 +4,16 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
 import { laboratoryApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
 import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function LaboratoryDashboard() {
+  const { can, ready: permsReady } = usePermissions();
+  const canReadSamples = can('laboratory.samples.read');
+  const canReadWorklist = can('laboratory.worklist.read');
+  const canReadResults = can('laboratory.results.verify') || can('laboratory.results.create');
   const [samples, setSamples] = useState<any[]>([]);
   const [worklist, setWorklist] = useState<any[]>([]);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
@@ -27,9 +32,9 @@ export default function LaboratoryDashboard() {
     setError(null);
     try {
       const [sRes, wRes, cRes] = await Promise.all([
-        laboratoryApi.getSamples(),
-        laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })),
-        laboratoryApi.getCriticalResults().catch(() => ({ data: [] })),
+        canReadSamples ? laboratoryApi.getSamples() : Promise.resolve({ data: [] }),
+        canReadWorklist ? laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadResults ? laboratoryApi.getCriticalResults().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       ]);
       if (sRes.data) setSamples(sRes.data);
       if (wRes.data) setWorklist(wRes.data);
@@ -42,8 +47,10 @@ export default function LaboratoryDashboard() {
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    if (permsReady) {
+      loadData();
+    }
+  }, [permsReady, canReadSamples, canReadWorklist, canReadResults]);
 
   const handleOpenAck = (crit: any) => {
     setActiveCritical(crit);

@@ -353,7 +353,7 @@ router.get('/overview', async (req, res, next) => {
         totalBranches: branchesCount,
         totalRegisteredUsers: totalUsers,
         activeUsers,
-        totalCatalogModules: Object.keys(MODULE_CATALOG).length,
+        totalCatalogModules: Object.keys(MODULE_CATALOG).length + 1,
         enabledModulesAcrossCustomers,
         licensesExpiringSoon,
         moduleAdoption,
@@ -1505,6 +1505,9 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     const expDate = input.expiresAt ? new Date(input.expiresAt) : new Date();
     if (Number.isNaN(expDate.getTime())) {
       throw AppError.badRequest('Invalid license expiry date');
+    }
+    if (!input.revoke && expDate.getTime() <= Date.now()) {
+      throw AppError.badRequest('License expiry date must be in the future');
     }
 
     const useEnvPlatformKeys = hasConfiguredPlatformKeys();

@@ -73,8 +73,10 @@ export default function ProcurementDashboard() {
     email: '',
   });
 
+  const [error, setError] = useState<string | null>(null);
   const loadData = async () => {
     setLoading(true);
+    setError(null);
     try {
       const [reqRes, poRes, grnRes, supRes, prodRes, locRes, retRes] = await Promise.all([
         procurementApi.getRequests(),
@@ -93,8 +95,8 @@ export default function ProcurementDashboard() {
       if (prodRes?.data) setProducts(prodRes.data);
       if (locRes?.data) setLocations(locRes.data);
       if (retRes?.data) setSupplierReturns(retRes.data);
-    } catch (err) {
-      console.error('Failed to load procurement data:', err);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load procurement data');
     } finally {
       setLoading(false);
     }
@@ -486,8 +488,12 @@ export default function ProcurementDashboard() {
                             {(o.status === 'SENT' || o.status === 'PARTIAL') && (
                               <button
                                 onClick={async () => {
-                                  await procurementApi.cancelOrder(o.id);
-                                  loadData();
+                                  try {
+                                    await procurementApi.cancelOrder(o.id);
+                                    await loadData();
+                                  } catch (err: any) {
+                                    setError(err?.message || 'Failed to cancel purchase order');
+                                  }
                                 }}
                                 className="px-2.5 py-1 text-xs font-medium text-critical-text bg-critical-bg rounded hover:opacity-80"
                               >

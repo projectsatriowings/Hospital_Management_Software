@@ -149,7 +149,11 @@ export default function CsvImportPage() {
         <textarea
           rows={8}
           value={csvContent}
-          onChange={(e) => setCsvContent(e.target.value)}
+          onChange={(e) => {
+            setCsvContent(e.target.value);
+            setReport(null);
+            setConfirmCommit(false);
+          }}
           className="w-full font-mono text-xs p-3 border border-border rounded-lg bg-surface-subtle/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
         />
 
@@ -241,6 +245,11 @@ export default function CsvImportPage() {
                   </table>
                   </div>
                 </div>
+              </div>
+            ) : report.totalRows === 0 || report.validRows === 0 ? (
+              <div className="p-3 bg-warning-bg border border-warning-border text-warning-text text-xs rounded-lg flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+                No data rows found in CSV (header-only or empty). Add at least 1 data row and run Dry-Run Validate before committing.
               </div>
             ) : (
               <div className="p-3 bg-stable-bg text-stable-text text-xs rounded-lg flex items-center gap-2">

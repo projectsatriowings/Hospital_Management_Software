@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -399,6 +400,9 @@ router.post('/', requirePermission('doctors.create'), async (req, res, next) => 
       },
       include: doctorInclude,
     });
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    }
 
     res.status(201).json({ success: true, data: mapDoctor(doctor) });
   } catch (err) {

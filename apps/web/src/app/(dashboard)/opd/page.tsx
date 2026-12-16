@@ -169,7 +169,7 @@ export default function OpdOverviewPage() {
               <div key={item.id} className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-subtle/40 text-xs">
                 <div className="flex items-center gap-3">
                   <span className="px-2.5 py-1 rounded-md bg-brand/10 text-brand font-mono font-bold">
-                    {item.tokenNumber}
+                    {item.queueNumber || item.tokenNumber || '—'}
                   </span>
                   <div>
                     <div className="font-semibold text-text">

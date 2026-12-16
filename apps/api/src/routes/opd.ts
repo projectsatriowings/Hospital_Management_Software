@@ -6,6 +6,11 @@ import { AppError } from '../utils/errors';
 import { parseDictatedPrescription, isVoiceAiConfigured, getVoiceAIProvider, VoiceRxResult } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import {
+  findOrderIdempotencyReplay,
+  recordOrderIdempotencyKey,
+  assertRepeatAllowedOrReject,
+} from '../utils/orderDeduplication';
 import { defaultEventBus } from '@enterprise-hms/modules';
 import multer from 'multer';
 
@@ -30,6 +35,7 @@ const StartEncounterSchema = z.object({
   departmentId: z.string().optional(),
   hospitalId: z.string().optional(),
   appointmentId: z.string().optional(),
+  triageOnly: z.boolean().optional(),
   type: z
     .enum(['OPD', 'FOLLOW_UP', 'EMERGENCY', 'CONSULTATION', 'IPD'])
     .default('OPD')
@@ -143,6 +149,9 @@ const CreatePrescriptionSchema = z.object({
 });
 
 const CreateInvestigationSchema = z.object({
+  idempotencyKey: z.string().min(1).max(128).optional(),
+  allowRepeat: z.boolean().optional(),
+  repeatReason: z.string().max(300).optional(),
   priority: z.enum(['ROUTINE', 'URGENT', 'STAT']).default('ROUTINE'),
   notes: z.string().optional(),
   items: z
@@ -316,6 +325,59 @@ router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd
       return res.status(422).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'No departments exist in your branch.' } });
     }
 
+    if (validatedData.appointmentId) {
+      const existingEncounter = await req.prismaTenant.encounter.findFirst({
+        where: {
+          appointmentId: validatedData.appointmentId,
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+        },
+        include: {
+          patient: {
+            include: {
+              allergies: { where: { status: 'ACTIVE' } },
+              alerts: { where: { isActive: true } },
+            },
+          },
+          doctor: { include: { user: true } },
+          department: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (existingEncounter) {
+        if (!validatedData.triageOnly) {
+          await req.prismaTenant.appointment.update({
+            where: { id: validatedData.appointmentId },
+            data: { status: 'IN_CONSULTATION' },
+          }).catch(() => {});
+          await req.prismaTenant.queue.updateMany({
+            where: {
+              appointmentId: validatedData.appointmentId,
+              status: { in: ['WAITING', 'CALLED', 'SKIPPED'] },
+            },
+            data: { status: 'IN_CONSULTATION', consultStartTime: new Date() },
+          });
+        }
+        const patientBanner = {
+          id: existingEncounter.patient.id,
+          mrn: existingEncounter.patient.mrn,
+          name: `${existingEncounter.patient.firstName} ${existingEncounter.patient.lastName}`,
+          gender: existingEncounter.patient.gender,
+          bloodGroup: existingEncounter.patient.bloodGroup,
+          mobile: existingEncounter.patient.mobile,
+          allergies: existingEncounter.patient.allergies?.map((a: any) => a.allergen) || [],
+          alerts: existingEncounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],
+        };
+        return res.status(200).json({
+          success: true,
+          reused: true,
+          data: {
+            ...existingEncounter,
+            patientBanner,
+          },
+        });
+      }
+    }
+
     const encounter = await req.prismaTenant.encounter.create({
       data: {
         tenantId: req.tenantId!,
@@ -341,8 +403,8 @@ router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd
       },
     });
 
-    // If an appointment was linked, update its status
-    if (validatedData.appointmentId) {
+    // If an appointment was linked and not triage-only, update its status to IN_CONSULTATION
+    if (validatedData.appointmentId && !validatedData.triageOnly) {
       await req.prismaTenant.appointment.update({
         where: { id: validatedData.appointmentId },
         data: { status: 'IN_CONSULTATION' },
@@ -405,7 +467,31 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
           orderBy: { createdAt: 'desc' },
         },
         investigations: {
-          include: { items: true },
+          include: {
+            items: {
+              include: {
+                labSample: {
+                  include: {
+                    results: {
+                      include: {
+                        parameter: { select: { id: true, name: true, code: true, unit: true } },
+                      },
+                    },
+                  },
+                },
+                radiologyStudy: {
+                  include: {
+                    report: {
+                      include: {
+                        reportedBy: { select: { firstName: true, lastName: true } },
+                        verifiedBy: { select: { firstName: true, lastName: true } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
           orderBy: { createdAt: 'desc' },
         },
         referrals: {
@@ -1245,43 +1331,133 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
 router.post('/encounters/:id/investigations', requirePermission('opd.orders.create'), async (req, res, next) => {
   try {
     const validatedData = CreateInvestigationSchema.parse(req.body);
+    const tenantId = req.tenantId!;
 
     if (validatedData.items.some((item) => item.category === 'RADIOLOGY')) {
-      const radEnabled = await entitlementService.isModuleEnabled(req.tenantId!, 'radiology');
+      const radEnabled = await entitlementService.isModuleEnabled(tenantId, 'radiology');
       if (!radEnabled) {
         return next(AppError.moduleNotEnabled('radiology'));
       }
     }
 
     const encounter = await assertOpenEncounter(req, req.params.id);
+    const idempotencyKey =
+      validatedData.idempotencyKey ||
+      (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
 
-    const order = await req.prismaTenant.investigationOrder.create({
-      data: {
-        tenantId: req.tenantId!,
-        patientId: encounter.patientId,
-        encounterId: encounter.id,
-        doctorId: encounter.doctorId,
-        departmentId: encounter.departmentId,
-        priority: validatedData.priority,
-        status: 'ORDERED',
-        notes: validatedData.notes,
-        items: {
-          create: validatedData.items.map((item) => ({
-            testName: item.testName,
-            testCode: item.testCode,
-            category: item.category,
-            status: 'ORDERED',
+    const { order, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const replayOrderId = await findOrderIdempotencyReplay(tx, {
+        tenantId,
+        action: 'OPD_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+      });
+      if (replayOrderId) {
+        const existingOrder = await tx.investigationOrder.findFirst({
+          where: { id: replayOrderId, tenantId },
+          include: { items: true },
+        });
+        if (existingOrder) {
+          return { order: existingOrder, idempotentReplay: true };
+        }
+      }
+
+      const duplicateItem = await tx.investigationOrderItem.findFirst({
+        where: {
+          status: { in: ['ORDERED', 'SAMPLE_COLLECTED', 'SCHEDULED', 'IN_PROGRESS'] },
+          OR: validatedData.items.map((t) => ({
+            testName: { equals: t.testName, mode: 'insensitive' },
           })),
+          order: {
+            tenantId,
+            encounterId: encounter.id,
+            status: { notIn: ['CANCELLED', 'COMPLETED'] },
+          },
         },
-      },
-      include: {
-        items: true,
+        select: { orderId: true, testName: true },
+      });
+      assertRepeatAllowedOrReject(
+        validatedData.allowRepeat,
+        validatedData.repeatReason,
+        duplicateItem ? { orderId: duplicateItem.orderId, itemLabel: duplicateItem.testName } : null
+      );
+
+      const created = await tx.investigationOrder.create({
+        data: {
+          tenantId,
+          patientId: encounter.patientId,
+          encounterId: encounter.id,
+          doctorId: encounter.doctorId,
+          departmentId: encounter.departmentId,
+          priority: validatedData.priority,
+          status: 'ORDERED',
+          notes: validatedData.notes,
+          items: {
+            create: validatedData.items.map((item) => ({
+              testName: item.testName,
+              testCode: item.testCode,
+              category: item.category,
+              status: 'ORDERED',
+            })),
+          },
+        },
+        include: { items: true },
+      });
+
+      await recordOrderIdempotencyKey(tx, {
+        tenantId,
+        userId: req.user!.userId,
+        action: 'OPD_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+        orderId: created.id,
+      });
+
+      return { order: created, idempotentReplay: false };
+    });
+
+    res.status(idempotentReplay ? 200 : 201).json({
+      success: true,
+      data: order,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/opd/encounters/:id/admission-advice (IPD Admission Advice)
+router.post('/encounters/:id/admission-advice', requirePermission('opd.consultation.create'), async (req, res, next) => {
+  try {
+    const schema = z.object({
+      wardType: z.string().min(1).default('General Ward'),
+      priority: z.enum(['ROUTINE', 'URGENT', 'EMERGENCY']).default('ROUTINE'),
+      reason: z.string().min(1),
+      estimatedDays: z.number().int().min(1).max(365).optional(),
+      notes: z.string().optional(),
+    });
+    const data = schema.parse(req.body);
+    const encounter = await assertOpenEncounter(req, req.params.id);
+
+    const summary = [
+      `Ward: ${data.wardType}`,
+      `Priority: ${data.priority}`,
+      data.estimatedDays ? `Est. Stay: ${data.estimatedDays} day(s)` : null,
+      `Reason: ${data.reason}`,
+      data.notes ? `Notes: ${data.notes}` : null,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const note = await req.prismaTenant.encounterNote.create({
+      data: {
+        encounterId: encounter.id,
+        authorId: req.user!.userId,
+        noteType: 'ADMISSION_ADVICE',
+        content: summary,
       },
     });
 
     res.status(201).json({
       success: true,
-      data: order,
+      data: note,
     });
   } catch (error) {
     next(error);

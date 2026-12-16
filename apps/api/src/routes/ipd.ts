@@ -134,7 +134,10 @@ const NursingAssessmentSchema = z.object({
       pulse: z.number().min(0).max(300).optional(),
       temperature: z.number().min(25).max(45).optional(),
       consciousness: z
-        .enum(['ALERT', 'CONFUSION', 'VOICE', 'PAIN', 'UNRESPONSIVE'])
+        .preprocess(
+          (val) => (val === 'CVPU' ? 'CONFUSION' : val),
+          z.enum(['ALERT', 'CONFUSION', 'VOICE', 'PAIN', 'UNRESPONSIVE'])
+        )
         .optional(),
     })
     .optional(),

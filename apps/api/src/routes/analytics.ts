@@ -175,7 +175,7 @@ router.get('/my-day', async (req, res, next) => {
     const branchId = req.branchId || undefined;
 
     const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
-    if (process.env.NODE_ENV !== 'test') {
+    if (process.env.NODE_ENV !== 'test' && req.query.fresh !== '1') {
       const cached = getCachedAnalytics<any>(tenantId, cacheKey);
       if (cached) {
         return res.json({ success: true, data: cached });
@@ -282,7 +282,15 @@ router.get('/my-day', async (req, res, next) => {
             db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
           ])
         : Promise.resolve(null),
-      showPatients ? db.patient.count({ where: { createdAt: todayRange, mergedIntoPatientId: null, registrationSource: { not: 'PHARMACY_WALK_IN' } } }) : Promise.resolve(null),
+      showPatients
+        ? db.patient.count({
+            where: {
+              createdAt: todayRange,
+              mergedIntoPatientId: null,
+              OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+            },
+          })
+        : Promise.resolve(null),
       showIpd
         ? Promise.all([
             db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
@@ -298,7 +306,16 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showLab
         ? Promise.all([
-            db.labSample.count({ where: { status: 'PENDING' } }),
+            Promise.all([
+              db.labSample.count({ where: { status: 'PENDING' } }),
+              db.investigationOrderItem.count({
+                where: {
+                  category: 'LABORATORY',
+                  status: { in: ['ORDERED', 'PENDING'] },
+                  order: { tenantId },
+                },
+              }),
+            ]).then(([samplesPending, ordersPending]) => Math.max(samplesPending, ordersPending)),
             db.labSample.count({ where: { status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } } }),
             db.labResult.count({ where: { createdAt: todayRange } }).catch(() => 0),
           ])
@@ -726,13 +743,20 @@ router.get(
           : Promise.resolve([]),
         canSeePatients
           ? prisma.patient.count({
-              where: { tenantId, ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}) },
+              where: {
+                tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+                ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+              },
             })
           : Promise.resolve(0),
         canSeePatients
           ? prisma.patient.count({
               where: {
                 tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
                 ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
                 createdAt: dateRange,
               },
@@ -742,6 +766,8 @@ router.get(
           ? prisma.patient.count({
               where: {
                 tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
                 ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
                 createdAt: { gte: todayStart },
               },
@@ -751,6 +777,7 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
+                status: { not: 'CANCELLED' },
                 appointmentDate: dateRange,
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
@@ -762,6 +789,7 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
+                status: { not: 'CANCELLED' },
                 appointmentDate: { gte: todayStart, lt: new Date(todayStart.getTime() + 24 * 60 * 60 * 1000) },
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),

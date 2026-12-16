@@ -31,7 +31,7 @@ import {
 import { ColumnDef } from '@tanstack/react-table';
 import { schedulingApi, patientsApi, branchesApi, authApi, invalidateClientGetCache } from '@/lib/api';
 import { validateDateRange } from '@/lib/validation';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
@@ -252,18 +252,26 @@ function AppointmentsContent() {
   }, []);
 
   useEffect(() => {
-    if (preselectedPatientId) {
-      patientsApi
-        .get(preselectedPatientId)
-        .then((res) => {
-          if (res?.data) {
-            setSelectedPatient(res.data);
-            setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
-            setIsBookOpen(true);
-          }
-        })
-        .catch(() => {});
-    }
+    if (!preselectedPatientId) return;
+    let active = true;
+    setBookForm((prev) => ({ ...prev, patientId: preselectedPatientId }));
+    setIsBookOpen(true);
+    patientsApi
+      .get(preselectedPatientId)
+      .then((res) => {
+        if (!active) return;
+        if (res?.data) {
+          setSelectedPatient(res.data);
+          setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
+        }
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setModalError(err?.message || 'Could not load preselected patient details. You can search below.');
+      });
+    return () => {
+      active = false;
+    };
   }, [preselectedPatientId]);
 
   // Fetch available slots when booking modal is open and doctor/date changes
@@ -435,6 +443,9 @@ function AppointmentsContent() {
         window.history.replaceState(null, '', window.location.pathname);
       }
       setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       await loadAppointments();
     } catch (err: any) {
       setModalError(err.message || 'Booking failed. Please check slot availability.');
@@ -473,6 +484,9 @@ function AppointmentsContent() {
         setFeedback({ type: 'success', message: msg });
         showToast('Patient checked in', msg, 'success');
         invalidateClientGetCache('/scheduling');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('hms:refresh-badges'));
+        }
         await loadAppointments();
       } catch (err: any) {
         const msg = `Check-in failed: ${err?.message || 'Unable to check in patient'}`;
@@ -664,18 +678,12 @@ function AppointmentsContent() {
         cell: ({ row }) => (
           <div>
             <div className="font-semibold text-text tabular-nums">
-              {new Date(row.original.appointmentDate).toLocaleDateString('en-IN')}
+              {formatDateIN(row.original.appointmentDate)}
             </div>
             <div className="text-xs text-text-muted tabular-nums">
-              {new Date(row.original.startTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.startTime)}
               {' – '}
-              {new Date(row.original.endTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.endTime)}
             </div>
           </div>
         ),
@@ -1033,12 +1041,7 @@ function AppointmentsContent() {
             <div key={dateKey} className="bg-surface border border-border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <h3 className="font-semibold text-sm text-text">
-                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString('en-IN', {
-                    weekday: 'long',
-                    year: 'numeric',
-                    month: 'short',
-                    day: 'numeric',
-                  })}
+                  {formatDateIN(`${dateKey}T00:00:00Z`)}
                 </h3>
                 <Badge variant="neutral">{items.length} visits</Badge>
               </div>
@@ -1050,15 +1053,9 @@ function AppointmentsContent() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-text tabular-nums">
-                        {new Date(apt.startTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.startTime)}
                         {' – '}
-                        {new Date(apt.endTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.endTime)}
                       </span>
                       <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
                     </div>
@@ -1381,21 +1378,15 @@ function AppointmentsContent() {
               <div>
                 <div className="text-text-muted">Date</div>
                 <div className="font-semibold text-text">
-                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString('en-IN')}
+                  {formatDateIN(selectedAppointment.appointmentDate)}
                 </div>
               </div>
               <div>
                 <div className="text-text-muted">Time</div>
                 <div className="font-semibold text-text tabular-nums">
-                  {new Date(selectedAppointment.startTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  –{' '}
-                  {new Date(selectedAppointment.endTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {formatTimeIN(selectedAppointment.startTime)}
+                  {' – '}
+                  {formatTimeIN(selectedAppointment.endTime)}
                 </div>
               </div>
               <div>

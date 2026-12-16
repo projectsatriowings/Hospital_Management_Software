@@ -11,6 +11,7 @@ export interface NotificationPayload {
   message: string;
   channel: NotificationChannel;
   priority?: NotificationPriority;
+  deepLink?: string;
   metadata?: Record<string, any>;
 }
 
@@ -24,6 +25,7 @@ export interface InAppNotification {
   isRead: boolean;
   createdAt: string;
   readAt?: string;
+  deepLink?: string;
   metadata?: Record<string, any>;
 }
 
@@ -71,6 +73,7 @@ class NotificationService implements INotificationService {
         priority,
         isRead: false,
         createdAt: new Date().toISOString(),
+        deepLink: payload.deepLink || payload.metadata?.link || payload.metadata?.deepLink,
         metadata: payload.metadata,
       };
       this.inAppNotifications.set(id, record);

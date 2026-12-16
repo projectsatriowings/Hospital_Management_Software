@@ -58,11 +58,31 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
   try {
     const branchId = (req.query.branchId as string | undefined)?.trim();
     const departmentId = (req.query.departmentId as string | undefined)?.trim();
+    const search = (req.query.search as string | undefined)?.trim();
+    const sortBy = (req.query.sortBy as string | undefined)?.trim();
+    const sortOrder = (req.query.sortOrder as string | undefined)?.toLowerCase() === 'asc' ? 'asc' : 'desc';
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
     const where: any = {
       ...(branchId && branchId !== 'all' ? { staffRecord: { branchId } } : {}),
       ...(departmentId && departmentId !== 'all' ? { staffRecord: { departmentId } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { firstName: { contains: search, mode: 'insensitive' } },
+              { lastName: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
     };
+    const orderBy =
+      sortBy === 'name'
+        ? [{ firstName: sortOrder }, { lastName: sortOrder }]
+        : sortBy === 'email'
+        ? { email: sortOrder }
+        : sortBy === 'lastLoginAt'
+        ? { lastLoginAt: sortOrder }
+        : { createdAt: sortOrder };
 
     const [users, total] = await Promise.all([
       req.prismaTenant.user.findMany({
@@ -92,7 +112,7 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
             },
           },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy,
         skip,
         take: limit,
       }),
@@ -238,6 +258,10 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
         },
       });
     });
+
+    if (req.tenantId && (body.departmentId || isDoctor)) {
+      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    }
 
     await prisma.auditLog
       .create({
@@ -472,6 +496,7 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
     if (req.tenantId) {
       await invalidateTenantCache(req.tenantId, 'auth:me');
       await invalidateTenantCache(req.tenantId, 'masters:branches');
+      await invalidateTenantCache(req.tenantId, 'masters:departments');
     }
 
     await prisma.auditLog
