@@ -39,10 +39,15 @@ describe('Per-Tenant Integration Config, Encryption & Health Checks', () => {
     expect(byId.smtp.status).toBe('NOT_CONFIGURED');
     expect(byId.sms.status).toBe('NOT_CONFIGURED');
     expect(byId.razorpay.status).toBe('NOT_CONFIGURED');
-    expect(byId.pacs.status).toBe('NOT_CONFIGURED');
+    expect(byId.stripe.status).toBe('DEFERRED');
+    expect(byId.payu.status).toBe('DEFERRED');
+    expect(byId.pacs.status).toBe('DEFERRED');
+    expect(byId.analyser.status).toBe('DEFERRED');
     expect(byId.abdm.status).toBe('DEFERRED');
     expect(byId.fhir.status).toBe('ACTIVE');
     expect(byId.s3.status).toBe('LOCAL_FALLBACK');
+    expect(byId.smtp.testable).toBe(false);
+    expect(byId.abdm.testable).toBe(false);
   });
 
   it('saves encrypted config while preserving masked secrets and records health check timestamp', async () => {
@@ -87,6 +92,12 @@ describe('Per-Tenant Integration Config, Encryption & Health Checks', () => {
     const saved = decryptIntegrationSecrets(store.get('integration_config:razorpay')!);
     expect(saved.keyId).toBe('rzp_test_updated');
     expect(saved.keySecret).toBe('secret_xyz_1234');
+
+    // Configured without a passing health check -> CONFIGURED, never ACTIVE
+    const afterSave = await listTenantIntegrations(prismaTenant, 'tenant-1', 'hosp-1');
+    const rzpAfterSave = afterSave.find((i) => i.id === 'razorpay');
+    expect(rzpAfterSave?.status).toBe('CONFIGURED');
+    expect(rzpAfterSave?.testable).toBe(true);
 
     // Test FHIR built-in integration -> ACTIVE with lastCheckedAt
     const fhirTest = await testTenantIntegration(prismaTenant, 'tenant-1', 'fhir', 'hosp-1');

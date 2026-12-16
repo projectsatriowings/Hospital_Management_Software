@@ -4,9 +4,11 @@ import { authenticateToken, requirePermission, requireAnyPermission } from '../m
 import { AppError } from '../utils/errors';
 import { getHospitalProfile, invalidateHospitalProfileCache } from '../utils/hospitalProfile';
 import { invalidateHospitalTimeZoneCache } from '../utils/hospitalTime';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
 import { entitlementService } from '../services/entitlementService';
 import { prisma } from '@enterprise-hms/database';
+import { getSystemHealthSnapshot } from '../utils/systemHealth';
 import {
   validatePercentage,
   validateMoney,
@@ -125,6 +127,16 @@ function toValuesMap(rows: any[]) {
   }
   return values;
 }
+
+// GET /api/v1/settings/system-status — Live DB, Redis, queue, disk, uptime & build status for Tenant Admin
+router.get('/system-status', requireAnyPermission(['settings.read', 'settings.update']), async (req, res, next) => {
+  try {
+    const snapshot = await getSystemHealthSnapshot(req.tenantId!);
+    res.json({ success: true, data: snapshot });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // GET /api/v1/settings/hospital-profile - the hospital's name, address and contact details for
 // headers, printouts and patient messages. Any signed-in staff member may read it.
@@ -341,6 +353,9 @@ router.put('/', requirePermission('settings.update'), async (req, res, next) => 
     invalidateHospitalProfileCache(req.tenantId);
     invalidateHospitalTimeZoneCache();
     invalidateSetupReadinessCache(req.tenantId);
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'masters:branches');
+    }
 
     res.json({
       success: true,
@@ -363,6 +378,9 @@ router.put('/bulk', requirePermission('settings.update'), async (req, res, next)
     invalidateHospitalProfileCache(req.tenantId);
     invalidateHospitalTimeZoneCache();
     invalidateSetupReadinessCache(req.tenantId);
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'masters:branches');
+    }
 
     const rows = await listSettings(req, scope);
     res.json({ success: true, data: { scope, values: toValuesMap(rows) } });

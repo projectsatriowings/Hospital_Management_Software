@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
@@ -171,6 +172,15 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
           chiefComplaint: body.chiefComplaint,
           consciousness: 'ALERT',
           triageNurseId: userId,
+        },
+      });
+    } else if (body.chiefComplaint?.trim()) {
+      await req.prismaTenant.encounterNote.create({
+        data: {
+          encounterId: encounter.id,
+          authorId: userId,
+          noteType: 'CHIEF_COMPLAINT',
+          content: body.chiefComplaint.trim(),
         },
       });
     }
@@ -409,34 +419,43 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
   try {
     const tenantId = req.tenantId!;
     const now = new Date();
+    const { page, limit, skip } = parsePagination(req.query, 50, 100);
 
-    const encounters = await req.prismaTenant.encounter.findMany({
-      where: {
-        tenantId,
-        type: 'EMERGENCY',
-        status: { in: ['OPEN', 'IN_PROGRESS'] },
-        // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
-        admission: { is: null },
-      },
-      include: {
-        patient: {
-          select: {
-            id: true,
-            mrn: true,
-            firstName: true,
-            lastName: true,
-            gender: true,
-            dateOfBirth: true,
-            allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
-            alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+    const where = {
+      tenantId,
+      type: 'EMERGENCY',
+      status: { in: ['OPEN', 'IN_PROGRESS'] },
+      // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
+      admission: { is: null },
+    };
+
+    const [encounters, total] = await Promise.all([
+      req.prismaTenant.encounter.findMany({
+        where,
+        include: {
+          patient: {
+            select: {
+              id: true,
+              mrn: true,
+              firstName: true,
+              lastName: true,
+              gender: true,
+              dateOfBirth: true,
+              allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
+              alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+            },
           },
+          triageAssessment: true,
+          notes: { where: { noteType: 'CHIEF_COMPLAINT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { content: true } },
+          vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
+          doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
         },
-        triageAssessment: true,
-        vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
-        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-      },
-      orderBy: { startTime: 'asc' },
-    });
+        orderBy: { startTime: 'asc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.encounter.count({ where }),
+    ]);
 
     // Priority rank mapping: RED is highest urgency
     const priorityWeight: Record<string, number> = {
@@ -482,18 +501,38 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         const priority = triage?.priority || 'YELLOW';
         const waitMinutes = Math.floor((now.getTime() - new Date(enc.startTime).getTime()) / (1000 * 60));
         const latestVitals = enc.vitals[0] || null;
+        const thresholdByPriority: Record<string, number> = {
+          RED: 5,
+          ORANGE: 10,
+          YELLOW: 30,
+          GREEN: 60,
+          BLUE: 120,
+        };
+        const waitThresholdMinutes = thresholdByPriority[priority] ?? 30;
+        const waitBreached = waitMinutes > waitThresholdMinutes;
+        const escalationLevel =
+          waitMinutes >= waitThresholdMinutes * 2 || (priority === 'RED' && waitBreached)
+            ? 'CRITICAL'
+            : waitBreached
+              ? 'BREACHED'
+              : waitMinutes >= Math.floor(waitThresholdMinutes * 0.75)
+                ? 'WARNING'
+                : 'NORMAL';
 
         return {
           encounterId: enc.id,
           patient: enc.patient,
           priority,
           priorityRank: priorityWeight[priority] || 99,
-          chiefComplaint: triage?.chiefComplaint || 'Pending assessment',
+          chiefComplaint: triage?.chiefComplaint || enc.notes?.[0]?.content || 'Pending assessment',
           consciousness: triage?.consciousness || 'ALERT',
           painScore: triage?.painScore ?? null,
           arrivalMode: triage?.arrivalMode || 'WALK_IN',
           arrivalTime: enc.startTime,
           elapsedMinutes: waitMinutes,
+          waitThresholdMinutes,
+          waitBreached,
+          escalationLevel,
           attendingDoctor: enc.doctor?.user ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}` : null,
           latestVitals,
           status: enc.status,
@@ -512,12 +551,14 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           triaged: board.filter((p: any) => p.stage === 'TRIAGED').length,
           inTreatment: board.filter((p: any) => p.stage === 'IN_TREATMENT').length,
           awaitingAdmission: board.filter((p: any) => p.stage === 'AWAITING_ADMISSION').length,
+          breachedCount: board.filter((p: any) => p.waitBreached).length,
           red: board.filter((p: any) => p.priority === 'RED').length,
           orange: board.filter((p: any) => p.priority === 'ORANGE').length,
           yellow: board.filter((p: any) => p.priority === 'YELLOW').length,
           green: board.filter((p: any) => p.priority === 'GREEN').length,
           blue: board.filter((p: any) => p.priority === 'BLUE').length,
         },
+        pagination: buildPaginationMeta(page, limit, total),
       },
     });
   } catch (error) {

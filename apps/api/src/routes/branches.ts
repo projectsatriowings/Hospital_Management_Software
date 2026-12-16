@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, invalidateAuthCaches, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { CACHE_TTL, getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
 
 const router = Router();
 router.use(authenticateToken);
@@ -68,79 +69,85 @@ router.get('/allowed', async (req, res, next) => {
       req.user!.roles.includes('Hospital Admin') ||
       req.user!.permissions.includes('*');
 
-    let branches: any[] = [];
-    if (isSystemAdmin) {
-      branches = await req.prismaTenant.branch.findMany({
-        where: {
-          isActive: true,
-          ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
-          hospital: { tenantId: req.tenantId! },
-        },
-        include: { hospital: { select: { id: true, name: true } } },
-        orderBy: { name: 'asc' },
-      });
-    } else {
-      const [staffRecords, doctorRecords] = await Promise.all([
-        req.prismaTenant.staff.findMany({
-          where: { userId, isActive: true },
-          include: {
-            branch: {
-              include: { hospital: { select: { id: true, name: true } } },
+    const { data: allowedBranches } = await getOrSetTenantCache({
+      tenantId: req.tenantId!,
+      namespace: 'masters:branches',
+      key: `allowed:${userId}:${req.hospitalId || 'all'}:${isSystemAdmin ? 'admin' : 'user'}`,
+      ttlSeconds: CACHE_TTL.MASTERS_SECONDS,
+      loader: async () => {
+        let branches: any[] = [];
+        if (isSystemAdmin) {
+          branches = await req.prismaTenant.branch.findMany({
+            where: {
+              isActive: true,
+              ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}),
+              hospital: { tenantId: req.tenantId! },
             },
-          },
-        }),
-        req.prismaTenant.doctor.findMany({
-          where: { userId, isActive: true },
-          include: {
-            branch: {
-              include: { hospital: { select: { id: true, name: true } } },
-            },
-          },
-        }),
-      ]);
+            include: { hospital: { select: { id: true, name: true } } },
+            orderBy: { name: 'asc' },
+          });
+        } else {
+          const [staffRecords, doctorRecords] = await Promise.all([
+            req.prismaTenant.staff.findMany({
+              where: { userId, isActive: true },
+              include: {
+                branch: {
+                  include: { hospital: { select: { id: true, name: true } } },
+                },
+              },
+            }),
+            req.prismaTenant.doctor.findMany({
+              where: { userId, isActive: true },
+              include: {
+                branch: {
+                  include: { hospital: { select: { id: true, name: true } } },
+                },
+              },
+            }),
+          ]);
 
-      const branchMap = new Map<string, any>();
-      for (const s of staffRecords) {
-        if (s.branch && s.branch.isActive) {
-          branchMap.set(s.branch.id, s.branch);
+          const branchMap = new Map<string, any>();
+          for (const s of staffRecords) {
+            if (s.branch && s.branch.isActive) {
+              branchMap.set(s.branch.id, s.branch);
+            }
+          }
+          for (const d of doctorRecords) {
+            if (d.branch && d.branch.isActive) {
+              branchMap.set(d.branch.id, d.branch);
+            }
+          }
+          branches = Array.from(branchMap.values());
         }
-      }
-      for (const d of doctorRecords) {
-        if (d.branch && d.branch.isActive) {
-          branchMap.set(d.branch.id, d.branch);
-        }
-      }
-      branches = Array.from(branchMap.values());
-    }
 
-    // The "Display name" from Hospital Settings overrides the registered hospital name
-    const hospitalIds = Array.from(new Set(branches.map((b: any) => b.hospitalId).filter(Boolean)));
-    const nameRows = hospitalIds.length
-      ? await req.prismaTenant.hospitalSetting
-          .findMany({
-            where: { hospitalId: { in: hospitalIds }, key: 'hospital.displayName' },
-            select: { hospitalId: true, value: true },
-          })
-          .catch(() => [])
-      : [];
-    const displayNames = new Map<string, string>(
-      nameRows.filter((r: any) => r.value?.trim()).map((r: any) => [r.hospitalId, r.value.trim()])
-    );
+        const hospitalIds = Array.from(new Set(branches.map((b: any) => b.hospitalId).filter(Boolean)));
+        const nameRows = hospitalIds.length
+          ? await req.prismaTenant.hospitalSetting
+              .findMany({
+                where: { hospitalId: { in: hospitalIds }, key: 'hospital.displayName' },
+                select: { hospitalId: true, value: true },
+              })
+              .catch(() => [])
+          : [];
+        const displayNames = new Map<string, string>(
+          nameRows.filter((r: any) => r.value?.trim()).map((r: any) => [r.hospitalId, r.value.trim()])
+        );
 
-    res.json({
-      success: true,
-      data: branches.map((b: any) => {
-        const hospitalName = displayNames.get(b.hospitalId) || b.hospital?.name;
-        return {
-          id: b.id,
-          hospitalId: b.hospitalId,
-          hospitalName,
-          name: b.name,
-          code: b.code,
-          displayName: `${hospitalName ? hospitalName + ' - ' : ''}${b.name}`,
-        };
-      }),
+        return branches.map((b: any) => {
+          const hospitalName = displayNames.get(b.hospitalId) || b.hospital?.name;
+          return {
+            id: b.id,
+            hospitalId: b.hospitalId,
+            hospitalName,
+            name: b.name,
+            code: b.code,
+            displayName: `${hospitalName ? hospitalName + ' - ' : ''}${b.name}`,
+          };
+        });
+      },
     });
+
+    res.json({ success: true, data: allowedBranches });
   } catch (err) {
     next(err);
   }
@@ -172,10 +179,16 @@ router.post('/', requirePermission('settings.update'), async (req, res, next) =>
     const prefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'BR';
     const codeUpper = rawCode ? rawCode.toUpperCase() : `BR-${prefix}-${crypto.randomInt(100, 1000)}`;
     const existing = await prisma.branch.findFirst({
-      where: { hospitalId: hospital.id, code: codeUpper },
+      where: {
+        hospitalId: hospital.id,
+        OR: [
+          { code: codeUpper },
+          { name: { equals: body.name.trim(), mode: 'insensitive' } },
+        ],
+      },
     });
     if (existing) {
-      return next(AppError.conflict('A branch with this code already exists in this hospital'));
+      return next(AppError.conflict('A branch with this name or code already exists in this hospital'));
     }
 
     const created = await prisma.branch.create({
@@ -204,6 +217,8 @@ router.post('/', requirePermission('settings.update'), async (req, res, next) =>
         },
       })
       .catch(() => {});
+
+    await invalidateTenantCache(req.tenantId!, 'masters:branches');
 
     res.status(201).json({
       success: true,
@@ -249,6 +264,7 @@ router.put('/:id', requirePermission('settings.update'), async (req, res, next) 
       include: { hospital: { select: { id: true, name: true } } },
     });
     invalidateAuthCaches({ branchId: req.params.id });
+    await invalidateTenantCache(req.tenantId!, 'masters:branches');
 
     await prisma.auditLog
       .create({

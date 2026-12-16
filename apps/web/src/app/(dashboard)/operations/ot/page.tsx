@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
   const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
@@ -54,6 +54,7 @@ export default function OTDashboard() {
   const [directPriority, setDirectPriority] = useState<'ROUTINE' | 'URGENT' | 'EMERGENCY'>('ROUTINE');
   const [selectedOtId, setSelectedOtId] = useState('');
   const [surgeonUserId, setSurgeonUserId] = useState('');
+  const [anaesthetistUserId, setAnaesthetistUserId] = useState('');
   const [anaesthesiaType, setAnaesthesiaType] = useState('GENERAL');
   const [scheduleDate, setScheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [startTimeIst, setStartTimeIst] = useState('10:00');
@@ -95,6 +96,8 @@ export default function OTDashboard() {
 
   // Procedure Note Modal
   const [noteSchedule, setNoteSchedule] = useState<any>(null);
+  const [noteSubmitting, setNoteSubmitting] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
   const [noteForm, setNoteForm] = useState({
     preOpDiagnosis: '',
     postOpDiagnosis: '',
@@ -102,6 +105,33 @@ export default function OTDashboard() {
     procedureDetails: '',
     complications: 'None',
     bloodLoss: 50,
+  });
+
+  // Implants / Consumables Modal
+  const [implantSchedule, setImplantSchedule] = useState<any>(null);
+  const [implantForm, setImplantForm] = useState({
+    itemName: '',
+    serialNumber: '',
+    manufacturer: '',
+    quantity: 1,
+    cost: 0,
+  });
+  const [implantSubmitting, setImplantSubmitting] = useState(false);
+
+  // Separate Anaesthesia Record Modal
+  const [anaesthesiaSchedule, setAnaesthesiaSchedule] = useState<any>(null);
+  const [anaesthesiaSubmitting, setAnaesthesiaSubmitting] = useState(false);
+  const [anaesthesiaError, setAnaesthesiaError] = useState<string | null>(null);
+  const [anaesthesiaForm, setAnaesthesiaForm] = useState({
+    anaesthesiaType: 'GENERAL',
+    asaGrade: 'ASA I',
+    airwayManagement: '',
+    agentsUsed: '',
+    inductionTime: '',
+    extubationTime: '',
+    intraOpVitalsNotes: '',
+    recoveryStatus: 'STABLE_PACU',
+    complications: 'None',
   });
 
   const loadData = async () => {
@@ -218,6 +248,7 @@ export default function OTDashboard() {
             }),
         otId: selectedOtId,
         surgeonUserId: surgeonUserId || undefined,
+        anaesthetistUserId: anaesthetistUserId || undefined,
         anaesthesiaType,
         scheduledStart,
         scheduledEnd,
@@ -258,18 +289,40 @@ export default function OTDashboard() {
     }
   };
 
+  const canCreateOpNote = useMemo(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (!raw) return true;
+      const u = JSON.parse(raw);
+      const perms: string[] = Array.isArray(u?.permissions) ? u.permissions : [];
+      const roles: string[] = Array.isArray(u?.roles) ? u.roles : [];
+      if (perms.includes('*') || perms.includes('ot.notes.create') || perms.includes('ot.*')) return true;
+      return roles.includes('Doctor') || roles.includes('Super Admin') || roles.includes('System Administrator');
+    } catch {
+      return true;
+    }
+  }, []);
+
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (noteSubmitting || !noteSchedule) return;
+    setNoteSubmitting(true);
+    setNoteError(null);
     try {
       await otApi.addProcedureNote(noteSchedule.id, {
         ...noteForm,
-        bloodLoss: Number(noteForm.bloodLoss),
+        bloodLoss: Math.max(0, Math.round(Number(noteForm.bloodLoss) || 0)),
       });
       setNotice({ type: 'success', text: 'Surgical procedure note recorded' });
       setNoteSchedule(null);
       await loadData();
     } catch (err: any) {
-      setNotice({ type: 'error', text: err.message || 'Failed to save procedure note' });
+      const msg = err?.message || 'Failed to save procedure note';
+      setNoteError(msg);
+      setNotice({ type: 'error', text: msg });
+    } finally {
+      setNoteSubmitting(false);
     }
   };
 
@@ -442,13 +495,17 @@ export default function OTDashboard() {
                   const patient = s.request?.patient;
                   const startStr = formatIstTime(s.scheduledStart);
                   const endStr = formatIstTime(s.scheduledEnd);
+                  const durationMins = Math.max(
+                    0,
+                    Math.round((new Date(s.scheduledEnd).getTime() - new Date(s.scheduledStart).getTime()) / 60000)
+                  );
 
                   return (
                     <tr key={s.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-4 font-mono">
                         <strong className="text-text">{startStr} - {endStr} IST</strong>
                         <span className="text-[11px] text-text-muted block font-sans">
-                          {formatIstDate(s.scheduledStart)}
+                          {formatIstDate(s.scheduledStart)} · {durationMins} mins
                         </span>
                       </td>
                       <td className="px-5 py-4 font-semibold text-text">
@@ -516,18 +573,65 @@ export default function OTDashboard() {
                           <button
                             onClick={() => {
                               setNoteSchedule(s);
-                              setNoteForm({
-                                preOpDiagnosis: s.request?.diagnosis || '',
-                                postOpDiagnosis: s.request?.diagnosis || '',
-                                findings: '',
-                                procedureDetails: '',
-                                complications: 'None',
-                                bloodLoss: 50,
-                              });
+                              setNoteError(null);
+                              const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
+                              const cleanRequestDiag = (s.request?.diagnosis || '')
+                                .replace(/\s*\|\s*Anaesthesia:\s*[A-Z_]+/gi, '')
+                                .replace(/^Anaesthesia:\s*[A-Z_]+$/gi, '')
+                                .trim();
+                              if (existingNote) {
+                                setNoteForm({
+                                  preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
+                                  postOpDiagnosis: existingNote.postOpDiagnosis || cleanRequestDiag,
+                                  findings: existingNote.findings || '',
+                                  procedureDetails: existingNote.procedureDetails || '',
+                                  complications: existingNote.complications || 'None',
+                                  bloodLoss: Number(existingNote.bloodLoss) || 0,
+                                });
+                              } else {
+                                setNoteForm({
+                                  preOpDiagnosis: cleanRequestDiag,
+                                  postOpDiagnosis: cleanRequestDiag,
+                                  findings: '',
+                                  procedureDetails: '',
+                                  complications: 'None',
+                                  bloodLoss: 50,
+                                });
+                              }
                             }}
                             className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
                           >
                             Op Note
+                          </button>
+                          <button
+                            onClick={() => {
+                              const rec = s.anaesthesiaRecord;
+                              setAnaesthesiaError(null);
+                              setAnaesthesiaSchedule(s);
+                              setAnaesthesiaForm({
+                                anaesthesiaType: rec?.anaesthesiaType || 'GENERAL',
+                                asaGrade: rec?.asaGrade || 'ASA I',
+                                airwayManagement: rec?.airwayManagement || '',
+                                agentsUsed: rec?.agentsUsed || '',
+                                inductionTime: rec?.inductionTime || '',
+                                extubationTime: rec?.extubationTime || '',
+                                intraOpVitalsNotes: rec?.intraOpVitalsNotes || '',
+                                recoveryStatus: rec?.recoveryStatus || 'STABLE_PACU',
+                                complications: rec?.complications || 'None',
+                              });
+                            }}
+                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                          >
+                            {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setImplantSchedule(s);
+                              setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
+                            }}
+                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                          >
+                            Implants
                           </button>
                         </div>
                       </td>
@@ -686,11 +790,10 @@ export default function OTDashboard() {
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Date (IST) *</label>
-                  <input
-                    type="date"
+                  <DateInput
                     value={scheduleDate}
                     onChange={(e) => setScheduleDate(e.target.value)}
-                    className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    className="px-2.5 py-1.5 text-xs"
                     required
                   />
                 </div>
@@ -716,20 +819,37 @@ export default function OTDashboard() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Anaesthesia Type</label>
-                <Select
-                  value={anaesthesiaType}
-                  onChange={(e) => setAnaesthesiaType(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
-                >
-                  <option value="GENERAL">General Anaesthesia</option>
-                  <option value="SPINAL">Spinal Anaesthesia</option>
-                  <option value="EPIDURAL">Epidural Anaesthesia</option>
-                  <option value="REGIONAL">Regional Nerve Block</option>
-                  <option value="LOCAL">Local Anaesthesia</option>
-                  <option value="SEDATION">Monitored Anaesthesia Care / Sedation</option>
-                </Select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Anaesthetist</label>
+                  <Select
+                    value={anaesthetistUserId}
+                    onChange={(e) => setAnaesthetistUserId(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  >
+                    <option value="">-- Optional / Assign Later --</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.userId || d.user?.id || ''}>
+                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Anaesthesia Type</label>
+                  <Select
+                    value={anaesthesiaType}
+                    onChange={(e) => setAnaesthesiaType(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  >
+                    <option value="GENERAL">General Anaesthesia</option>
+                    <option value="SPINAL">Spinal Anaesthesia</option>
+                    <option value="EPIDURAL">Epidural Anaesthesia</option>
+                    <option value="REGIONAL">Regional Nerve Block</option>
+                    <option value="LOCAL">Local Anaesthesia</option>
+                    <option value="SEDATION">Monitored Anaesthesia Care / Sedation</option>
+                  </Select>
+                </div>
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-border">
@@ -875,6 +995,16 @@ export default function OTDashboard() {
             </div>
 
             <form onSubmit={handleSaveNote} className="space-y-3">
+              {!canCreateOpNote && (
+                <div className="p-2.5 rounded border border-warning-border bg-warning-bg text-warning-text text-xs">
+                  Read-only view: Recording or editing operative procedure notes requires a Doctor role (<code>ot.notes.create</code>).
+                </div>
+              )}
+              {noteError && (
+                <div className="p-2.5 rounded border border-critical-border bg-critical-bg text-critical-text text-xs">
+                  {noteError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Pre-op Diagnosis *</label>
@@ -946,16 +1076,18 @@ export default function OTDashboard() {
               <div className="flex justify-end gap-3 pt-3 border-t border-border">
                 <button
                   type="button"
-                  onClick={() => setNoteSchedule(null)}
-                  className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+                  onClick={() => { setNoteSchedule(null); setNoteError(null); }}
+                  disabled={noteSubmitting}
+                  className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold"
+                  disabled={noteSubmitting || !canCreateOpNote}
+                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
-                  Save Procedure Note
+                  {noteSubmitting ? 'Saving...' : 'Save Procedure Note'}
                 </button>
               </div>
             </form>
@@ -1134,6 +1266,274 @@ export default function OTDashboard() {
                   className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
                 >
                   {theatreSubmitting ? 'Saving...' : 'Create Theatre'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Implants / Consumables Modal */}
+      {implantSchedule && (
+        <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 border border-border">
+            <div className="border-b border-border pb-3 flex justify-between items-center">
+              <h3 className="text-base font-bold text-text">Record Implant / Consumable</h3>
+              <button onClick={() => setImplantSchedule(null)} className="text-text-muted font-bold">x</button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (implantSubmitting || !implantForm.itemName.trim()) return;
+                setImplantSubmitting(true);
+                try {
+                  await otApi.addImplant(implantSchedule.id, {
+                    patientId: implantSchedule.request?.patientId,
+                    implantName: implantForm.itemName.trim(),
+                    itemName: implantForm.itemName.trim(),
+                    serialNumber: implantForm.serialNumber.trim() || undefined,
+                    manufacturer: implantForm.manufacturer.trim() || undefined,
+                    quantity: Number(implantForm.quantity) || 1,
+                    cost: Number(implantForm.cost) || 0,
+                  });
+                  setImplantSchedule(null);
+                  setNotice({ type: 'success', text: 'Implant / consumable recorded.' });
+                  await loadData();
+                } catch (err: any) {
+                  setNotice({ type: 'error', text: err?.message || 'Failed to record implant' });
+                } finally {
+                  setImplantSubmitting(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Item Name *</label>
+                <input
+                  required
+                  className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                  value={implantForm.itemName}
+                  onChange={(e) => setImplantForm((p) => ({ ...p, itemName: e.target.value }))}
+                  placeholder="e.g. Titanium Plate / Mesh"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Serial / Lot No.</label>
+                  <input
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.serialNumber}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, serialNumber: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Manufacturer</label>
+                  <input
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.manufacturer}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, manufacturer: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Quantity</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.quantity}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, quantity: Number(e.target.value) || 1 }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Unit Cost (INR)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.cost}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, cost: Number(e.target.value) || 0 }))}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setImplantSchedule(null)}
+                  className="px-3 py-1.5 text-xs border border-border rounded-lg text-text"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={implantSubmitting}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
+                >
+                  {implantSubmitting ? 'Saving...' : 'Save Implant'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Separate Anaesthesia Record Modal */}
+      {anaesthesiaSchedule && (
+        <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4 border border-border max-h-[90vh] overflow-y-auto">
+            <div className="border-b border-border pb-3 flex justify-between items-center">
+              <div>
+                <h3 className="text-base font-bold text-text">Anaesthesia Record</h3>
+                <p className="text-xs text-text-muted">
+                  {anaesthesiaSchedule.request?.patient?.firstName} {anaesthesiaSchedule.request?.patient?.lastName} • {anaesthesiaSchedule.request?.procedureName}
+                </p>
+              </div>
+              <button onClick={() => setAnaesthesiaSchedule(null)} className="text-text-muted font-bold">x</button>
+            </div>
+            {anaesthesiaError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {anaesthesiaError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (anaesthesiaSubmitting || !anaesthesiaForm.agentsUsed.trim()) return;
+                setAnaesthesiaSubmitting(true);
+                setAnaesthesiaError(null);
+                try {
+                  await otApi.saveAnaesthesiaRecord(anaesthesiaSchedule.id, anaesthesiaForm);
+                  setAnaesthesiaSchedule(null);
+                  setNotice({ type: 'success', text: 'Anaesthesia record saved and audited.' });
+                  await loadData();
+                } catch (err: any) {
+                  setAnaesthesiaError(err?.message || 'Failed to save anaesthesia record');
+                } finally {
+                  setAnaesthesiaSubmitting(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Anaesthesia Type *</label>
+                  <select
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.anaesthesiaType}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, anaesthesiaType: e.target.value }))}
+                  >
+                    <option value="GENERAL">General Anaesthesia</option>
+                    <option value="SPINAL">Spinal</option>
+                    <option value="EPIDURAL">Epidural</option>
+                    <option value="REGIONAL">Regional Block</option>
+                    <option value="LOCAL">Local</option>
+                    <option value="SEDATION">Monitored Sedation</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">ASA Physical Status *</label>
+                  <select
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.asaGrade}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, asaGrade: e.target.value }))}
+                  >
+                    <option value="ASA I">ASA I</option>
+                    <option value="ASA II">ASA II</option>
+                    <option value="ASA III">ASA III</option>
+                    <option value="ASA IV">ASA IV</option>
+                    <option value="ASA V">ASA V</option>
+                    <option value="ASA E">ASA E (Emergency)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Agents / Drugs Administered *</label>
+                <input
+                  required
+                  className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                  value={anaesthesiaForm.agentsUsed}
+                  onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, agentsUsed: e.target.value }))}
+                  placeholder="e.g. Propofol 150mg, Fentanyl 100mcg, Sevoflurane"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Airway Management</label>
+                  <input
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.airwayManagement}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, airwayManagement: e.target.value }))}
+                    placeholder="e.g. ETT 7.5mm / LMA"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Recovery Status *</label>
+                  <select
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.recoveryStatus}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, recoveryStatus: e.target.value }))}
+                  >
+                    <option value="STABLE_PACU">Stable in PACU</option>
+                    <option value="ICU_TRANSFER">Transferred to ICU</option>
+                    <option value="WARD_READY">Ready for Ward</option>
+                    <option value="DELAYED_RECOVERY">Delayed Recovery</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Induction Time</label>
+                  <input
+                    type="time"
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.inductionTime}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, inductionTime: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Extubation / Reversal Time</label>
+                  <input
+                    type="time"
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={anaesthesiaForm.extubationTime}
+                    onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, extubationTime: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Intra-Op Vitals &amp; Monitoring Notes</label>
+                <textarea
+                  rows={2}
+                  className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                  value={anaesthesiaForm.intraOpVitalsNotes}
+                  onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, intraOpVitalsNotes: e.target.value }))}
+                  placeholder="BP, SpO2, EtCO2, fluid balance..."
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Anaesthesia Complications</label>
+                <input
+                  className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                  value={anaesthesiaForm.complications}
+                  onChange={(e) => setAnaesthesiaForm((p) => ({ ...p, complications: e.target.value }))}
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setAnaesthesiaSchedule(null)}
+                  className="px-3 py-1.5 text-xs border border-border rounded-lg text-text"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={anaesthesiaSubmitting}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
+                >
+                  {anaesthesiaSubmitting ? 'Saving...' : 'Save Anaesthesia Record'}
                 </button>
               </div>
             </form>

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -19,14 +20,19 @@ export default function OpdOverviewPage() {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState(false);
 
   const loadEncounters = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      setQueueError(false);
       const [encRes, queueRes] = await Promise.all([
         opdApi.getEncounters(statusFilter ? { status: statusFilter } : undefined),
-        schedulingApi.getQueue().catch(() => ({ data: [] })),
+        schedulingApi.getQueue().catch(() => {
+          setQueueError(true);
+          return { data: [] };
+        }),
       ]);
       setEncounters(Array.isArray(encRes?.data) ? encRes.data : []);
       const qList = Array.isArray(queueRes?.data) ? queueRes.data : [];
@@ -118,11 +124,15 @@ export default function OpdOverviewPage() {
 
       {error && <ErrorState title="OPD overview unavailable" message={error} onRetry={loadEncounters} />}
 
+      {!(error && encounters.length === 0) && (
+      <>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Checked-In / Waiting</div>
           {loading ? (
             <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : queueError ? (
+            <div className="text-2xl font-bold font-mono text-text-muted mt-1" title="Queue failed to load">—</div>
           ) : (
             <div className="text-2xl font-bold font-mono text-warning-text mt-1">{waitingQueue.length}</div>
           )}
@@ -169,7 +179,7 @@ export default function OpdOverviewPage() {
               <div key={item.id} className="p-4 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-subtle/40 text-xs">
                 <div className="flex items-center gap-3">
                   <span className="px-2.5 py-1 rounded-md bg-brand/10 text-brand font-mono font-bold">
-                    {item.tokenNumber}
+                    {item.queueNumber || item.tokenNumber || '—'}
                   </span>
                   <div>
                     <div className="font-semibold text-text">
@@ -248,7 +258,7 @@ export default function OpdOverviewPage() {
                     </td>
                     <td className="px-4 py-3">{enc.department?.name || 'OPD'}</td>
                     <td className="px-4 py-3 font-mono text-[11px]">
-                      {new Date(enc.startTime || enc.createdAt).toLocaleString()}
+                      {formatDateTimeIN(enc.startTime || enc.createdAt)}
                     </td>
                     <td className="px-4 py-3">
                       <Badge
@@ -273,6 +283,8 @@ export default function OpdOverviewPage() {
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

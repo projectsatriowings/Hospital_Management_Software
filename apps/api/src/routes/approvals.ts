@@ -5,6 +5,7 @@ import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireAnyPermission, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { applyBillDiscount } from '../utils/billDiscount';
+import { formatDateIN } from '../utils/hospitalTime';
 
 const router = Router();
 router.use(authenticateToken);
@@ -120,7 +121,7 @@ router.get(
           type: 'LEAVE_REQUEST',
           entityId: lv.id,
           reference: `${lv.employee?.user?.firstName || ''} ${lv.employee?.user?.lastName || ''}`.trim() || lv.employeeId,
-          title: `${lv.leaveType} Leave (${new Date(lv.startDate).toLocaleDateString()} - ${new Date(lv.endDate).toLocaleDateString()})`,
+          title: `${lv.leaveType} Leave (${formatDateIN(lv.startDate)} - ${formatDateIN(lv.endDate)})`,
           reason: lv.reason || lv.leaveType,
           requestedById: lv.employee?.userId || lv.employeeId,
           approvedById: lv.approvedById,
@@ -339,7 +340,7 @@ router.post(
         }
 
         if (type === 'DISCOUNT_ABOVE_25' || type === 'REFUND' || type === 'FINANCIAL_JOURNAL') {
-          const setting = await prisma.systemSetting.findFirst({
+          const setting = await tx.systemSetting.findFirst({
             where: { tenantId, key: `approval_req_${id}` },
           });
           if (!setting) throw AppError.notFound('Approval request not found');
@@ -388,7 +389,7 @@ router.post(
             decidedAt: new Date().toISOString(),
             comments: body.comments || null,
           };
-          await prisma.systemSetting.update({
+          await tx.systemSetting.update({
             where: { id: setting.id },
             data: { value: JSON.stringify(updatedRecord) },
           });

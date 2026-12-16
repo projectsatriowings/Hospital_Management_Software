@@ -141,6 +141,17 @@ export async function getExecutiveOverview(
   const prevWhere = buildDateWhere(filter.prevFrom, filter.prevTo);
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
   const deptFilter = filter.departmentId ? { departmentId: filter.departmentId } : {};
+  const patientScopeFilter =
+    filter.departmentId || filter.branchId
+      ? {
+          OR: [
+            { appointments: { some: { ...branchFilter, ...deptFilter } } },
+            { encounters: { some: { ...branchFilter, ...deptFilter } } },
+            { admissions: { some: { ...branchFilter, ...deptFilter } } },
+          ],
+        }
+      : {};
+  const billDeptFilter = filter.departmentId ? { encounter: { departmentId: filter.departmentId } } : {};
 
   const [
     totalPatients,
@@ -171,16 +182,36 @@ export async function getExecutiveOverview(
     completedOrders,
     deptEncounters,
   ] = await Promise.all([
-    prismaTenant.patient.count({ where: { tenantId } }),
     prismaTenant.patient.count({
-      where: { tenantId, ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }) },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+        ...patientScopeFilter,
+      },
     }),
     prismaTenant.patient.count({
-      where: { tenantId, ...(prevWhere ? { createdAt: prevWhere } : {}) },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+        ...patientScopeFilter,
+        ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }),
+      },
+    }),
+    prismaTenant.patient.count({
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+        ...patientScopeFilter,
+        ...(prevWhere ? { createdAt: prevWhere } : {}),
+      },
     }),
     prismaTenant.appointment.count({
       where: {
         tenantId,
+        status: { not: 'CANCELLED' },
         ...branchFilter,
         ...deptFilter,
         appointmentDate: dateWhere || { gte: todayStart },
@@ -216,21 +247,44 @@ export async function getExecutiveOverview(
         ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }),
       },
     }),
-    prismaTenant.bed.count({ where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } } }),
     prismaTenant.bed.count({
-      where: { status: 'OCCUPIED', ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
+    }),
+    prismaTenant.bed.count({
+      where: {
+        status: 'OCCUPIED',
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
     }),
     prismaTenant.bill.aggregate({
       where: {
         tenantId,
         status: { not: 'CANCELLED' },
         ...branchFilter,
+        ...billDeptFilter,
         ...(dateWhere ? { billDate: dateWhere } : {}),
       },
       _sum: { grossTotal: true, paidAmount: true, totalDiscount: true },
     }),
     prismaTenant.refund.aggregate({
-      where: { tenantId, status: 'COMPLETED', ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      where: {
+        tenantId,
+        status: 'COMPLETED',
+        ...(filter.branchId || filter.departmentId
+          ? { payment: { bill: { ...branchFilter, ...billDeptFilter } } }
+          : {}),
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+      },
       _sum: { amount: true },
     }),
     prismaTenant.payment.aggregate({
@@ -238,6 +292,9 @@ export async function getExecutiveOverview(
         tenantId,
         paymentType: 'ADVANCE',
         status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED'] },
+        ...(filter.branchId || filter.departmentId
+          ? { bill: { ...branchFilter, ...billDeptFilter } }
+          : {}),
         ...(dateWhere ? { paymentDate: dateWhere } : {}),
       },
       _sum: { amount: true },
@@ -257,7 +314,7 @@ export async function getExecutiveOverview(
     }),
     prismaTenant.purchaseRequest.count({ where: { tenantId, status: 'PENDING' } }),
     prismaTenant.purchaseOrder.count({ where: { tenantId, status: { in: ['ISSUED', 'PARTIALLY_RECEIVED'] } } }),
-    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE' } }),
+    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE', ...deptFilter } }),
     prismaTenant.attendance.count({
       where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
     }),
@@ -274,6 +331,7 @@ export async function getExecutiveOverview(
       where: {
         tenantId,
         ...branchFilter,
+        ...deptFilter,
         ...deptFilter,
         ...(dateWhere ? { queueDate: dateWhere } : {}),
       },
@@ -302,6 +360,7 @@ export async function getExecutiveOverview(
       where: {
         tenantId,
         ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { createdAt: dateWhere } : {}),
       },
       select: { departmentId: true },
@@ -457,6 +516,7 @@ export async function getFinancialAnalytics(
 ) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
+  const billDeptFilter = filter.departmentId ? { encounter: { departmentId: filter.departmentId } } : {};
 
   const [bills, payments, refunds, creditNoteSettings, claims, glLines] = await Promise.all([
     prismaTenant.bill.findMany({
@@ -464,6 +524,7 @@ export async function getFinancialAnalytics(
         tenantId,
         ...(dateWhere ? { billDate: dateWhere } : {}),
         ...branchFilter,
+        ...billDeptFilter,
       },
       select: {
         id: true,
@@ -491,12 +552,21 @@ export async function getFinancialAnalytics(
         tenantId,
         status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
         ...(dateWhere ? { paymentDate: dateWhere } : {}),
-        ...(filter.branchId ? { bill: { branchId: filter.branchId } } : {}),
+        ...(filter.branchId || filter.departmentId
+          ? { bill: { ...branchFilter, ...billDeptFilter } }
+          : {}),
       },
       select: { paymentMethod: true, paymentType: true, amount: true, paymentDate: true },
     }),
     prismaTenant.refund.findMany({
-      where: { tenantId, status: 'COMPLETED', ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      where: {
+        tenantId,
+        status: 'COMPLETED',
+        ...(filter.branchId || filter.departmentId
+          ? { payment: { bill: { ...branchFilter, ...billDeptFilter } } }
+          : {}),
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+      },
       select: { amount: true, refundMethod: true, createdAt: true },
     }),
     prismaTenant.systemSetting.findMany({
@@ -692,27 +762,49 @@ export async function getFinancialAnalytics(
 // ============================================================================
 export async function getPatientAnalytics(prismaTenant: any, tenantId: string, filter: AnalyticsFilter) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
+  const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
+  const deptFilter = filter.departmentId ? { departmentId: filter.departmentId } : {};
+  const patientScopeFilter =
+    filter.departmentId || filter.branchId
+      ? {
+          OR: [
+            { appointments: { some: { ...branchFilter, ...deptFilter } } },
+            { encounters: { some: { ...branchFilter, ...deptFilter } } },
+            { admissions: { some: { ...branchFilter, ...deptFilter } } },
+          ],
+        }
+      : {};
   const [patients, encounters, followUps, queueRows] = await Promise.all([
     prismaTenant.patient.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+        ...patientScopeFilter,
+      },
       select: { id: true, dateOfBirth: true, gender: true, createdAt: true },
     }),
     prismaTenant.encounter.findMany({
       where: {
         tenantId,
-        ...(filter.branchId ? { branchId: filter.branchId } : {}),
-        ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { createdAt: dateWhere } : {}),
       },
       select: { patientId: true, departmentId: true, createdAt: true },
     }),
     prismaTenant.followUp.findMany({
-      where: { encounter: { tenantId }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      where: {
+        encounter: { tenantId, ...branchFilter, ...deptFilter },
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+      },
       select: { status: true },
     }),
     prismaTenant.queue.findMany({
       where: {
         tenantId,
+        ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { queueDate: dateWhere } : {}),
       },
       select: { checkInTime: true, consultStartTime: true },
@@ -870,7 +962,13 @@ export async function getIpdAnalytics(prismaTenant: any, tenantId: string, filte
 
   const [beds, admissions, allAdmissionsForReadmission] = await Promise.all([
     prismaTenant.bed.findMany({
-      where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
       select: { status: true, ward: { select: { id: true, name: true, wardType: true } } },
     }),
     prismaTenant.admission.findMany({

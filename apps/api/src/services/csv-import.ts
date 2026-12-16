@@ -25,6 +25,32 @@ export interface ImportResult {
   message: string;
 }
 
+export const CANONICAL_BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
+
+const BLOOD_GROUP_ALIASES: Record<string, (typeof CANONICAL_BLOOD_GROUPS)[number]> = {
+  'A+': 'A+',
+  'A_POSITIVE': 'A+',
+  'A-': 'A-',
+  'A_NEGATIVE': 'A-',
+  'B+': 'B+',
+  'B_POSITIVE': 'B+',
+  'B-': 'B-',
+  'B_NEGATIVE': 'B-',
+  'AB+': 'AB+',
+  'AB_POSITIVE': 'AB+',
+  'AB-': 'AB-',
+  'AB_NEGATIVE': 'AB-',
+  'O+': 'O+',
+  'O_POSITIVE': 'O+',
+  'O-': 'O-',
+  'O_NEGATIVE': 'O-',
+};
+
+export function normalizeBloodGroup(raw: string): string {
+  const key = raw.trim().toUpperCase();
+  return BLOOD_GROUP_ALIASES[key] ?? key;
+}
+
 // Domain Zod Schemas
 export const PatientImportRowSchema = z.object({
   mrn: z.string().min(3, 'MRN must be at least 3 characters'),
@@ -34,7 +60,7 @@ export const PatientImportRowSchema = z.object({
   dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be YYYY-MM-DD'),
   mobile: z.string().min(7, 'Mobile must be at least 7 digits'),
   email: z.string().email('Invalid email address').optional().or(z.literal('')),
-  bloodGroup: z.enum(['A_POSITIVE', 'A_NEGATIVE', 'B_POSITIVE', 'B_NEGATIVE', 'AB_POSITIVE', 'AB_NEGATIVE', 'O_POSITIVE', 'O_NEGATIVE']).optional().or(z.literal('')),
+  bloodGroup: z.enum(CANONICAL_BLOOD_GROUPS).optional().or(z.literal('')),
 });
 
 export const ItemImportRowSchema = z.object({
@@ -172,8 +198,10 @@ export function parseCsv(text: string): { headers: string[]; rows: Record<string
     const rowObj: Record<string, string> = {};
     headers.forEach((hdr, idx) => {
       let val = values[idx] ?? '';
-      if ((hdr === 'gender' || hdr === 'bloodGroup') && val) {
+      if (hdr === 'gender' && val) {
         val = val.toUpperCase();
+      } else if (hdr === 'bloodGroup' && val) {
+        val = normalizeBloodGroup(val);
       }
       rowObj[hdr] = val;
     });
@@ -188,6 +216,8 @@ export class CsvImportService {
     const { rows } = parseCsv(csvContent);
     const errors: ValidationErrorItem[] = [];
     const validRecords: any[] = [];
+    const seenPrimaryKeys = new Set<string>();
+    const seenSecondaryKeys = new Set<string>();
 
     const schema = this.getSchemaForDomain(domain);
 
@@ -206,7 +236,47 @@ export class CsvImportService {
           });
         }
       } else {
-        validRecords.push(result.data);
+        const rec = result.data as any;
+        const primaryField =
+          domain === 'patients'
+            ? 'mrn'
+            : domain === 'items'
+            ? 'itemCode'
+            : domain === 'tariffs'
+            ? 'code'
+            : 'employeeCode';
+        const primaryVal = String(rec[primaryField] || '').trim().toUpperCase();
+        let isDup = false;
+        if (primaryVal && seenPrimaryKeys.has(primaryVal)) {
+          errors.push({
+            row: rowNumber,
+            field: primaryField,
+            value: String(rec[primaryField] ?? ''),
+            message: `Duplicate ${primaryField} "${rec[primaryField]}" in CSV`,
+          });
+          isDup = true;
+        } else if (primaryVal) {
+          seenPrimaryKeys.add(primaryVal);
+        }
+
+        if (domain === 'staff' && rec.email) {
+          const emailKey = String(rec.email).trim().toLowerCase();
+          if (seenSecondaryKeys.has(emailKey)) {
+            errors.push({
+              row: rowNumber,
+              field: 'email',
+              value: String(rec.email),
+              message: `Duplicate email "${rec.email}" in CSV`,
+            });
+            isDup = true;
+          } else {
+            seenSecondaryKeys.add(emailKey);
+          }
+        }
+
+        if (!isDup) {
+          validRecords.push(rec);
+        }
       }
     });
 
@@ -221,43 +291,51 @@ export class CsvImportService {
   }
 
   async commitImport(
-    prisma: any,
+    prismaClient: any,
     tenantId: string,
     hospitalId: string,
     domain: ImportDomain,
     records: any[]
   ): Promise<number> {
+    return prismaClient.$transaction(async (prisma: any) => {
     let count = 0;
 
     switch (domain) {
       case 'patients':
         for (const r of records) {
-          await prisma.patient.upsert({
-            where: {
-              mrn: r.mrn,
-            },
-            update: {
-              firstName: r.firstName,
-              lastName: r.lastName,
-              gender: r.gender,
-              dateOfBirth: new Date(r.dateOfBirth),
-              mobile: r.mobile,
-              email: r.email || null,
-              bloodGroup: r.bloodGroup || null,
-            },
-            create: {
-              tenantId,
-              hospitalId,
-              mrn: r.mrn,
-              firstName: r.firstName,
-              lastName: r.lastName,
-              gender: r.gender,
-              dateOfBirth: new Date(r.dateOfBirth),
-              mobile: r.mobile,
-              email: r.email || null,
-              bloodGroup: r.bloodGroup || null,
-            },
+          const existingPatient = await prisma.patient.findFirst({
+            where: { tenantId, mrn: r.mrn },
+            select: { id: true },
           });
+          if (existingPatient) {
+            await prisma.patient.update({
+              where: { id: existingPatient.id },
+              data: {
+                firstName: r.firstName,
+                lastName: r.lastName,
+                gender: r.gender,
+                dateOfBirth: new Date(r.dateOfBirth),
+                mobile: r.mobile,
+                email: r.email || null,
+                bloodGroup: r.bloodGroup || null,
+              },
+            });
+          } else {
+            await prisma.patient.create({
+              data: {
+                tenantId,
+                hospitalId,
+                mrn: r.mrn,
+                firstName: r.firstName,
+                lastName: r.lastName,
+                gender: r.gender,
+                dateOfBirth: new Date(r.dateOfBirth),
+                mobile: r.mobile,
+                email: r.email || null,
+                bloodGroup: r.bloodGroup || null,
+              },
+            });
+          }
           count++;
         }
         break;
@@ -378,6 +456,7 @@ export class CsvImportService {
     }
 
     return count;
+    });
   }
 
   private getSchemaForDomain(domain: ImportDomain): z.ZodObject<any> {

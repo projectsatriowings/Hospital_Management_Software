@@ -172,6 +172,16 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'telemedicine.update',
 ];
 
+/**
+ * Standard Role Permission Matrix (authoritative source):
+ * - Doctor: Admit (`ipd.admissions.create`), Rounds (`ipd.rounds.create`), Prescribe MAR (`ipd.medication.create`),
+ *   Discharge Summary Draft/Submit/Approve/Finalize (`ipd.admissions.edit`, `ipd.rounds.create`).
+ * - Nurse: Read IPD/Rounds/MAR (`ipd.admissions.read`, `ipd.rounds.read`, `ipd.medication.read`),
+ *   Nursing Station/Administer MAR (`ipd.nursing.*`), Draft Discharge Summary (`ipd.nursing.create`);
+ *   NO Admit, NO Prescribe MAR, NO Submit/Approve/Finalize Discharge.
+ * - Hospital Admin: Administrative & Read-only clinical supervision (`ipd.admissions.read`, `ipd.nursing.read`,
+ *   `ipd.rounds.read`, `ipd.admissions.create`); NO clinical write/discharge drafting or approval.
+ */
 export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   'Super Admin': ALL_PERMISSION_KEYS,
   // Hospital Admin is administrative only: no prescribing, dispensing, result entry or
@@ -304,6 +314,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'radiology.worklist.read',
     'radiology.perform',
     'radiology.report.create',
+    'radiology.report.verify',
     'radiology.orders.create',
     'dashboard.view',
   ],

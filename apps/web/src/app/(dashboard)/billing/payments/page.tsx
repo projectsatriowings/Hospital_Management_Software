@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { CreditCard, Download, RefreshCw, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { Button, Badge, Input, Dialog, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function PaymentsList() {
@@ -132,7 +133,7 @@ export default function PaymentsList() {
                 <tr key={p.id} className="hover:bg-surface-subtle/60 transition-colors">
                   <td className="px-5 py-3.5">
                     <span className="font-bold font-mono text-text">{p.receiptNumber}</span>
-                    <div className="text-xs text-text-muted">{new Date(p.paymentDate).toLocaleString()}</div>
+                    <div className="text-xs text-text-muted">{formatDateTimeIN(p.paymentDate)}</div>
                   </td>
                   <td className="px-5 py-3.5 font-semibold text-text">
                     {p.patient ? `${p.patient.firstName} ${p.patient.lastName}` : 'Walk-in'}
@@ -178,7 +179,13 @@ export default function PaymentsList() {
                     )}
                     <button
                       type="button"
-                      onClick={() => billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`)}
+                      onClick={async () => {
+                        try {
+                          await billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`);
+                        } catch (err: any) {
+                          setFeedback({ type: 'error', text: err?.message || 'Failed to download receipt PDF' });
+                        }
+                      }}
                       className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />

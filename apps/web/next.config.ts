@@ -23,7 +23,12 @@ function resolveAppVersion(): string {
 }
 
 function resolveGitCommit(): string {
-  const fromEnv = process.env.NEXT_PUBLIC_BUILD_COMMIT || process.env.BUILD_COMMIT || process.env.GIT_COMMIT_SHA;
+  const fromEnv =
+    process.env.NEXT_PUBLIC_BUILD_COMMIT ||
+    process.env.NEXT_PUBLIC_BUILD_VERSION ||
+    process.env.APP_BUILD_VERSION ||
+    process.env.BUILD_COMMIT ||
+    process.env.GIT_COMMIT_SHA;
   if (fromEnv && fromEnv.trim()) return fromEnv.trim().slice(0, 12);
   try {
     return execSync('git rev-parse --short HEAD', {
@@ -44,6 +49,9 @@ const buildDate = process.env.NEXT_PUBLIC_BUILD_DATE || process.env.BUILD_DATE |
 const nextConfig: NextConfig = {
   compress: true,
   ...(process.env.NEXT_PUBLIC_CDN_URL ? { assetPrefix: process.env.NEXT_PUBLIC_CDN_URL } : {}),
+  experimental: {
+    optimizePackageImports: ['lucide-react', '@tanstack/react-table', 'motion'],
+  },
   transpilePackages: ['motion', 'motion-dom', 'framer-motion', '@enterprise-hms/ui'],
   env: {
     NEXT_PUBLIC_APP_VERSION: buildVersion,

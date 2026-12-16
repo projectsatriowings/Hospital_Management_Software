@@ -54,6 +54,12 @@ export default function LoginPage() {
   const [demoOptions, setDemoOptions] = useState<DemoOption[]>([]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('reason') === 'session_expired') {
+        setErrorMessage('Your session has expired. Please sign in again to continue.');
+      }
+    }
     authApi
       .getDemoStatus()
       .then((res: any) => {

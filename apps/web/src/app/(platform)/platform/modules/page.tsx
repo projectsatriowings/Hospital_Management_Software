@@ -27,7 +27,11 @@ export default function PlatformModulesPage() {
       const list = custRes.data || [];
       setCustomers(list);
       setModules(modRes.data?.modules || []);
-      if (selectedTenantId && !list.some((c: any) => c.tenantId === selectedTenantId)) {
+      if (customerSearch.trim() && list.length === 1) {
+        setSelectedTenantId(list[0].tenantId);
+        setEnabledMods(list[0].enabledModules || ['foundation']);
+        setSavedMsg(null);
+      } else if (selectedTenantId && !list.some((c: any) => c.tenantId === selectedTenantId)) {
         setSelectedTenantId('');
         setEnabledMods([]);
         setSavedMsg(null);

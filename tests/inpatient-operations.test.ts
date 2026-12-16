@@ -1496,4 +1496,91 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       });
     }
   });
+
+  it('Admit with GW bed in one transaction -> visible in registry, Bed Board, Nursing, Discharge Ready; bed conflict rolls back', async () => {
+    const wardRes = await request(app)
+      .post('/api/v1/ipd/wards')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'QA General Ward', code: `GW-${Date.now().toString().slice(-4)}`, wardType: 'GENERAL' });
+    expect(wardRes.status).toBe(201);
+    const wardId = wardRes.body.data.id;
+
+    const bedRes = await request(app)
+      .post('/api/v1/ipd/beds')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ wardId, bedNumber: `GW-${Date.now().toString().slice(-4)}`, bedType: 'REGULAR' });
+    expect(bedRes.status).toBe(201);
+    const gwBedId = bedRes.body.data.id;
+
+    const admitRes = await request(app)
+      .post('/api/v1/ipd/admissions')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        bedId: gwBedId,
+        admissionType: 'PLANNED',
+        admissionSource: 'OPD',
+        reason: 'QA bed-visibility verification',
+      });
+    expect(admitRes.status).toBe(201);
+    const adm = admitRes.body.data;
+    expect(adm.id).toBeTruthy();
+    expect(adm.admissionNumber).toBeTruthy();
+    expect(adm.status).toBe('ADMITTED');
+    expect(adm.bedAllocations?.[0]?.status).toBe('ACTIVE');
+    expect(adm.bedAllocations?.[0]?.bed?.id).toBe(gwBedId);
+
+    // Audit log recorded
+    const audit = await prisma.auditLog.findFirst({
+      where: { tenantId, action: 'IPD_ADMISSION_CREATED', entityId: adm.id },
+    });
+    expect(audit).toBeTruthy();
+
+    // Admissions list returns created admission + active bed (no Prisma validation error)
+    const listRes = await request(app)
+      .get('/api/v1/ipd/admissions')
+      .set('Authorization', `Bearer ${token}`);
+    expect(listRes.status).toBe(200);
+    const listed = (listRes.body.data || []).find((a: any) => a.id === adm.id);
+    expect(listed).toBeTruthy();
+    expect(listed.status).toBe('ADMITTED');
+    expect(listed.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed?.id).toBe(gwBedId);
+
+    // Bed Board reflects occupied bed & non-zero occupancyRate
+    const boardRes = await request(app)
+      .get('/api/v1/ipd/bed-board')
+      .set('Authorization', `Bearer ${token}`);
+    expect(boardRes.status).toBe(200);
+    expect(boardRes.body.data.occupiedBeds).toBeGreaterThanOrEqual(1);
+    expect(boardRes.body.data.occupancyRate).toBe(boardRes.body.data.metrics.occupancyRatePercent);
+    expect(boardRes.body.data.occupancyRate).toBeGreaterThan(0);
+
+    // Nursing worklist & Discharge Ready both include the admitted patient
+    const nursingRes = await request(app)
+      .get('/api/v1/ipd/nursing-worklist')
+      .set('Authorization', `Bearer ${token}`);
+    expect(nursingRes.status).toBe(200);
+    expect((nursingRes.body.data || []).some((a: any) => a.id === adm.id)).toBe(true);
+
+    const dischargeRes = await request(app)
+      .get('/api/v1/discharge-summaries')
+      .set('Authorization', `Bearer ${token}`);
+    expect(dischargeRes.status).toBe(200);
+    expect((dischargeRes.body.data?.items || []).some((row: any) => row.admissionId === adm.id)).toBe(true);
+
+    // Conflicting bed admission rolls back cleanly without creating an orphan admission
+    const countBefore = await prisma.admission.count({ where: { tenantId } });
+    const conflictRes = await request(app)
+      .post('/api/v1/ipd/admissions')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        bedId: gwBedId,
+        admissionType: 'PLANNED',
+        admissionSource: 'DIRECT',
+      });
+    expect(conflictRes.status).toBe(409);
+    const countAfter = await prisma.admission.count({ where: { tenantId } });
+    expect(countAfter).toBe(countBefore);
+  }, 90000);
 });

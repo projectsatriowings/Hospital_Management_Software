@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { ambulanceApi, patientsApi, encountersApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
@@ -228,6 +229,15 @@ export default function AmbulanceDashboard() {
 
       {/* TAB 1: FLEET LIST */}
       {activeTab === 'fleet' && (
+        loading ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            Loading ambulance fleet...
+          </div>
+        ) : ambulances.length === 0 ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            No ambulances registered in the fleet yet.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {ambulances.map((amb) => {
             const isAvail = amb.status === 'AVAILABLE';
@@ -299,6 +309,7 @@ export default function AmbulanceDashboard() {
             );
           })}
         </div>
+        )
       )}
 
       {/* TAB 2: TRIPS LOG */}
@@ -351,7 +362,7 @@ export default function AmbulanceDashboard() {
                       {tr.patient ? `${tr.patient.firstName} ${tr.patient.lastName}` : 'Direct Call / Unregistered'}
                     </td>
                     <td className="px-5 py-4 font-mono text-text-muted">
-                      {new Date(tr.dispatchTime).toLocaleString()}
+                      {formatDateTimeIN(tr.dispatchTime)}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${ tr.status ==='COMPLETED'

@@ -13,6 +13,9 @@ import { requestIdMiddleware } from './middleware/requestId';
 import { timingMiddleware } from './middleware/timing';
 import { getTrustedOrigins } from './utils/sessionCookies';
 import { getBuildInfo, checkRedisStatus } from './utils/buildInfo';
+import { checkDiskUsage, getMemoryHealth, uptimeWatchdog } from './utils/systemHealth';
+import { apiRateLimiter } from './middleware/rateLimit';
+import { workerQueue } from './services/worker';
 import { errorHandler } from './middleware/errorHandler';
 import authRoutes from './routes/auth';
 import tenantRoutes from './routes/tenants';
@@ -70,6 +73,26 @@ if (fs.existsSync(rootEnv)) {
 
 const env = getEnv();
 getJwtSecret();
+
+function resolveBuildVersion(): string {
+  if (process.env.APP_BUILD_VERSION) return process.env.APP_BUILD_VERSION;
+  try {
+    const gitHead = path.resolve(__dirname, '../../../.git/HEAD');
+    if (fs.existsSync(gitHead)) {
+      const head = fs.readFileSync(gitHead, 'utf8').trim();
+      if (head.startsWith('ref: ')) {
+        const refPath = path.resolve(__dirname, '../../../.git', head.slice(5));
+        if (fs.existsSync(refPath)) return fs.readFileSync(refPath, 'utf8').trim().slice(0, 7);
+      }
+      return head.slice(0, 7);
+    }
+  } catch {
+    // ignore
+  }
+  return '1.0.0';
+}
+
+export const BUILD_VERSION = resolveBuildVersion();
 if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
   console.error(
     '⚠️  SECURITY: PLATFORM_LICENSE_PUBLIC_KEY is not set. Licenses are verified with the key embedded ' +
@@ -91,9 +114,10 @@ app.use('/api/v1/billing/payments/webhook', express.raw({ type: 'application/jso
 app.use(express.json({ limit: '10mb' }));
 app.use(requestIdMiddleware);
 app.use(timingMiddleware);
+app.use('/api/v1', (req, res, next) => (req.path === '/health' ? next() : apiRateLimiter(req, res, next)));
 
 // Liveness & infrastructure health check
-app.get('/health', async (req, res) => {
+const healthHandler = async (req: express.Request, res: express.Response) => {
   const build = getBuildInfo();
   let database: 'connected' | 'disconnected' = 'disconnected';
   try {
@@ -110,7 +134,17 @@ app.get('/health', async (req, res) => {
         ? 'not_configured'
         : 'disconnected';
 
-  const status = database === 'connected' ? 'ok' : 'degraded';
+  const disk = checkDiskUsage();
+  const memory = getMemoryHealth();
+  const healthy = database === 'connected' && disk.status !== 'critical';
+  const status = healthy ? (disk.status === 'warning' ? 'warning' : 'ok') : 'degraded';
+
+  void uptimeWatchdog.evaluate({
+    healthy: database === 'connected',
+    reason: database === 'disconnected' ? 'database disconnected' : undefined,
+    diskUsedPercent: disk.usedPercent,
+  });
+
   res.status(database === 'connected' ? 200 : 503).json({
     status,
     service: 'enterprise-hms-api',
@@ -120,10 +154,16 @@ app.get('/health', async (req, res) => {
     displayVersion: build.displayVersion,
     database,
     redis,
+    queue: workerQueue.isSimulator() ? 'in_memory_fallback' : 'bullmq_redis',
+    disk,
+    memory,
+    uptimeSeconds: memory.uptimeSeconds,
     timestamp: new Date().toISOString(),
     requestId: req.id,
   });
-});
+};
+app.get('/health', healthHandler);
+app.get('/api/v1/health', healthHandler);
 
 // Readiness check
 app.get('/ready', async (req, res) => {
@@ -226,8 +266,23 @@ if (process.env.NODE_ENV !== 'test' && process.env.API_NO_LISTEN !== 'true') {
   ensurePermissionCatalog(prisma).catch((err) =>
     console.error('Permission catalog sync failed:', err?.message || err)
   );
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log('\n🚀 Enterprise HMS API is running!');
     console.log(`👉 API Server: http://localhost:${PORT}`);
   });
+  // Keep-alive longer than Nginx default (60s) to prevent 502/ECONNRESET under load
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down API server cleanly...`);
+    server.close(async () => {
+      await prisma.$disconnect().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

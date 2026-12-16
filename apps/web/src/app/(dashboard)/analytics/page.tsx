@@ -5,6 +5,7 @@ import {
   Button,
   Badge,
   Skeleton,
+  DateInput,
   ErrorState,
   Select,
 } from '@enterprise-hms/ui';
@@ -97,6 +98,15 @@ export default function AnalyticsDashboardPage() {
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    branchesApi
+      .getAllowedBranches()
+      .then((r) => {
+        if (Array.isArray(r?.data)) setBranches(r.data);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
@@ -109,13 +119,6 @@ export default function AnalyticsDashboardPage() {
       };
 
       const tasks: Promise<any>[] = [];
-      if (branches.length === 0) {
-        tasks.push(
-          branchesApi.getAllowedBranches().then((r) => {
-            if (Array.isArray(r?.data)) setBranches(r.data);
-          }).catch(() => {})
-        );
-      }
       tasks.push(
         departmentsApi
           .getDepartments({ ...(branchId ? { branchId } : {}) })
@@ -132,7 +135,13 @@ export default function AnalyticsDashboardPage() {
           analyticsApi.getExecutive(filterParams).then((r) => {
             setExecutive(r.data);
           }),
-          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+          analyticsApi
+            .getTrends(14, {
+              ...(branchId ? { branchId } : {}),
+              ...(departmentId ? { departmentId } : {}),
+            })
+            .then((r) => setTrends(r.data || []))
+            .catch(() => {})
         );
       } else if (activeTab === 'financial') {
         tasks.push(
@@ -147,7 +156,9 @@ export default function AnalyticsDashboardPage() {
         );
       } else if (activeTab === 'diagnostics') {
         tasks.push(
-          analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data))
+          analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data)),
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {}),
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {})
         );
       } else if (activeTab === 'operations') {
         tasks.push(
@@ -158,7 +169,13 @@ export default function AnalyticsDashboardPage() {
       } else if (activeTab === 'forecasts') {
         tasks.push(
           analyticsApi.getForecasts(14, 7).then((r) => setForecasts(r.data)),
-          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+          analyticsApi
+            .getTrends(14, {
+              ...(branchId ? { branchId } : {}),
+              ...(departmentId ? { departmentId } : {}),
+            })
+            .then((r) => setTrends(r.data || []))
+            .catch(() => {})
         );
       } else if (activeTab === 'builder') {
         tasks.push(
@@ -177,7 +194,7 @@ export default function AnalyticsDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity, branches.length]);
+  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity]);
 
   useEffect(() => {
     loadData();
@@ -413,27 +430,26 @@ export default function AnalyticsDashboardPage() {
       <div className="bg-card border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">From Date</label>
-          <input
-            type="date"
+          <DateInput
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           />
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">To Date</label>
-          <input
-            type="date"
+          <DateInput
             value={toDate}
             onChange={(e) => setToDate(e.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           />
         </div>
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">Branch</label>
           <select
             value={branchId}
-            onChange={(e) => setBranchId(e.target.value)}
+            onChange={(e) => {
+              setBranchId(e.target.value);
+              setDepartmentId('');
+            }}
             aria-label="Filter analytics by branch"
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
           >
@@ -472,6 +488,34 @@ export default function AnalyticsDashboardPage() {
         </div>
       </div>
 
+      {(branchId || departmentId) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-brand/30 bg-brand/5 text-xs text-text">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-brand">Active Filter:</span>
+            {branchId && (
+              <Badge variant="outline">
+                Branch: {branches.find((b) => b.id === branchId)?.name || branchId}
+              </Badge>
+            )}
+            {departmentId && (
+              <Badge variant="outline">
+                Department: {departments.find((d) => d.id === departmentId)?.name || departmentId}
+              </Badge>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setBranchId('');
+              setDepartmentId('');
+            }}
+            className="text-brand font-semibold hover:underline"
+          >
+            Clear Filters
+          </button>
+        </div>
+      )}
+
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-border pb-3">
         {[
@@ -498,9 +542,33 @@ export default function AnalyticsDashboardPage() {
         ))}
       </div>
 
+      {loading && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+        </div>
+      )}
+
       {/* TAB 1: EXECUTIVE OVERVIEW */}
-      {activeTab === 'executive' && (
+      {!loading && activeTab === 'executive' && (
         <div className="space-y-6">
+          {departmentId &&
+            (hosp.totalRegisteredPatients ?? 0) === 0 &&
+            (hosp.appointmentsCount ?? 0) === 0 &&
+            (hosp.completedConsultations ?? 0) === 0 &&
+            (hosp.currentAdmissions ?? 0) === 0 &&
+            (finOv.totalBilledRevenue ?? 0) === 0 &&
+            (finOv.totalCollectedRevenue ?? 0) === 0 && (
+              <div className="p-3 rounded-xl border border-border bg-surface-subtle text-xs text-text-muted">
+                No activity recorded for{' '}
+                <strong className="text-text">
+                  {departments.find((d) => d.id === departmentId)?.name || 'selected department'}
+                </strong>{' '}
+                in the selected date range. Showing 0 across department KPIs.
+              </div>
+            )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
@@ -530,10 +598,10 @@ export default function AnalyticsDashboardPage() {
                 <IndianRupee className="w-4 h-4 text-primary" />
               </div>
               <div className="text-2xl font-bold text-foreground mt-2">
-                ₹{(finOv.totalCollectedRevenue ?? 0).toLocaleString()}
+                ₹{Number(finOv.totalCollectedRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
-                Billed: ₹{(finOv.totalBilledRevenue ?? 0).toLocaleString()} | Net: ₹{(finOv.netCollections ?? 0).toLocaleString()}
+                Billed: ₹{Number(finOv.totalBilledRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | Net: ₹{Number(finOv.netCollections ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
@@ -602,16 +670,21 @@ export default function AnalyticsDashboardPage() {
       )}
 
       {/* TAB 2: FINANCIAL & BILLING */}
-      {activeTab === 'financial' && financial && (
+      {!loading && activeTab === 'financial' && !financial && (
+        <div className="bg-card border border-border rounded-xl p-8 text-center text-sm text-muted-foreground">
+          No financial analytics data available for the selected filters.
+        </div>
+      )}
+      {!loading && activeTab === 'financial' && financial && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Total Billed Revenue</div>
-              <div className="text-xl font-bold text-foreground mt-1">₹{financial.summary.billedRevenue.toLocaleString()}</div>
+              <div className="text-xl font-bold text-foreground mt-1">₹{Number(financial.summary.billedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Collected Revenue</div>
-              <div className="text-xl font-bold text-primary mt-1">₹{financial.summary.collectedRevenue.toLocaleString()}</div>
+              <div className="text-xl font-bold text-primary mt-1">₹{Number(financial.summary.collectedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Net Collections (Less Refunds)</div>
@@ -792,8 +865,8 @@ export default function AnalyticsDashboardPage() {
                     <tr key={t.date} className="border-b border-border/40">
                       <td className="py-2 pr-4">{t.date}</td>
                       <td className="py-2 pr-4">{t.encounters}</td>
-                      <td className="py-2 pr-4">₹{Number(t.billed).toLocaleString()}</td>
-                      <td className="py-2">₹{Number(t.collected).toLocaleString()}</td>
+                      <td className="py-2 pr-4">₹{Number(t.billed).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td className="py-2">₹{Number(t.collected).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     </tr>
                   ))}
                 </tbody>

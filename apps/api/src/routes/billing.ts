@@ -8,7 +8,7 @@ import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
-import { roundMoney, calculateLineTotal, computeBillTotals } from '../utils/money';
+import { roundMoney, calculateLineTotal, computeBillTotals, toPaise, fromPaise } from '../utils/money';
 import {
   DISCOUNT_APPROVAL_THRESHOLD_PERCENT,
   applyBillDiscount,
@@ -17,6 +17,8 @@ import {
 } from '../utils/billDiscount';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import {
   getPaymentGateway,
   getRazorpayKeyId,
@@ -334,15 +336,20 @@ router.get('/tariffs', requirePermission('billing.tariffs.read'), async (req, re
     const tenantId = req.tenantId!;
     const { category } = req.query;
 
-    const tariffs = await req.prismaTenant.tariff.findMany({
-      where: { tenantId, isActive: true },
-      include: {
-        items: {
-          include: { chargeMaster: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const tariffs = await getOrSetCache<any[]>(
+      tenantCacheKey(tenantId, 'tariffs', 'active'),
+      900,
+      () =>
+        req.prismaTenant.tariff.findMany({
+          where: { tenantId, isActive: true },
+          include: {
+            items: {
+              include: { chargeMaster: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+    );
 
     let result = tariffs;
     if (category) {
@@ -464,9 +471,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     }
     if (real(billType)) where.billType = String(billType);
 
-    const take = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
-    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const skip = (pageNum - 1) * take;
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 50);
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -488,7 +493,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     res.json({
       success: true,
       data: bills.map(withOutstanding),
-      pagination: { total, page: pageNum, limit: take },
+      pagination: buildPaginationMeta(pageNum, take, total),
     });
   } catch (error) {
     next(error);
@@ -572,18 +577,26 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
     const itemsToCreate: any[] = [];
     for (const i of body.items || []) {
       let chargeMasterId = defaultCharge.id;
+      let defaultTaxRate = 0;
       if (i.chargeMasterId) {
         const cm = await req.prismaTenant.chargeMaster.findFirst({
           where: { id: i.chargeMasterId, tenantId },
-          select: { id: true },
+          select: { id: true, taxRate: true },
         });
         if (!cm) throw AppError.notFound('ChargeMaster item not found in your organization');
         chargeMasterId = cm.id;
+        defaultTaxRate = Number(cm.taxRate || 0);
       }
 
       const price = roundMoney(i.unitPrice ?? i.rate ?? 0);
       const discount = roundMoney(i.discountAmount || 0);
-      const tax = roundMoney(i.taxAmount || 0);
+      const taxableBase = Math.max(0, roundMoney(price * i.quantity - discount));
+      const tax =
+        i.taxAmount !== undefined
+          ? roundMoney(i.taxAmount)
+          : defaultTaxRate > 0
+          ? roundMoney((taxableBase * defaultTaxRate) / 100)
+          : 0;
       const lineTotal = calculateLineTotal(i.quantity, price, discount, tax);
 
       itemsToCreate.push({
@@ -1395,17 +1408,18 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
         throw AppError.badRequest('Patient has no available advance balance', 'INSUFFICIENT_ADVANCE');
       }
 
-      const applyAmount = body.amount
-        ? roundMoney(body.amount)
-        : roundMoney(Math.min(availableAdvance, outstanding));
+      const applyPaise = body.amount
+        ? toPaise(body.amount)
+        : Math.min(toPaise(availableAdvance), toPaise(outstanding));
+      const applyAmount = fromPaise(applyPaise);
 
-      if (applyAmount > availableAdvance + 0.001) {
+      if (applyPaise > toPaise(availableAdvance)) {
         throw AppError.badRequest(
           `Requested advance (${applyAmount.toFixed(2)}) exceeds available balance (${availableAdvance.toFixed(2)})`,
           'INSUFFICIENT_ADVANCE'
         );
       }
-      if (applyAmount > outstanding + 0.001) {
+      if (applyPaise > toPaise(outstanding)) {
         throw AppError.badRequest(
           `Requested advance (${applyAmount.toFixed(2)}) exceeds bill balance (${outstanding.toFixed(2)})`,
           'OVERPAYMENT_NOT_ALLOWED'
@@ -1427,22 +1441,28 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
         },
       });
 
-      const newPaid = roundMoney((bill.paidAmount || 0) + applyAmount);
-      const rawBal = roundMoney(bill.grossTotal - newPaid);
-      const newBalance = rawBal <= 0.009 ? 0 : rawBal;
-      const newStatus = newBalance === 0 ? 'PAID' : 'PARTIALLY_PAID';
+      const newPaidPaise = toPaise(bill.paidAmount || 0) + applyPaise;
+      const newBalancePaise = Math.max(0, toPaise(bill.grossTotal) - newPaidPaise);
+      const newPaid = fromPaise(newPaidPaise);
+      const newBalance = fromPaise(newBalancePaise);
+      const newStatus = newBalancePaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
 
-      const updatedBill = await tx.bill.update({
-        where: { id: bill.id },
+      const billClaim = await tx.bill.updateMany({
+        where: { id: bill.id, paidAmount: bill.paidAmount, grossTotal: bill.grossTotal },
         data: {
           paidAmount: newPaid,
           outstandingAmount: newBalance,
           status: newStatus,
-          patientPayable: Math.max(
-            0,
-            roundMoney(bill.grossTotal - newPaid - (bill.payerExpected || 0))
+          patientPayable: fromPaise(
+            Math.max(0, newBalancePaise - toPaise(bill.payerExpected || 0))
           ),
         },
+      });
+      if (billClaim.count === 0) {
+        throw AppError.conflict('Bill balance changed concurrently; please retry applying advance');
+      }
+      const updatedBill = await tx.bill.findFirst({
+        where: { id: bill.id },
         include: { items: true, patient: true },
       });
 
@@ -2326,10 +2346,10 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
     const userId = req.user!.userId;
     const body = AllocatePaymentSchema.parse(req.body);
 
-    const allocSum = roundMoney(body.allocations.reduce((s, a) => s + a.amount, 0));
-    if (Math.abs(allocSum - roundMoney(body.amount)) > 0.01) {
+    const allocSumPaise = body.allocations.reduce((s, a) => s + toPaise(a.amount), 0);
+    if (allocSumPaise !== toPaise(body.amount)) {
       throw AppError.badRequest(
-        `Sum of bill allocations (${allocSum.toFixed(2)}) must match total payment amount (${body.amount.toFixed(2)})`,
+        `Sum of bill allocations (${fromPaise(allocSumPaise).toFixed(2)}) must match total payment amount (${body.amount.toFixed(2)})`,
         'ALLOCATION_MISMATCH'
       );
     }
@@ -2371,10 +2391,12 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
           throw AppError.badRequest(`Cannot allocate payment to cancelled bill ${bill.billNumber}`);
         }
 
-        const currentOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - (bill.paidAmount || 0)));
-        if (alloc.amount > currentOutstanding + 0.01) {
+        const currentOutstandingPaise = Math.max(0, toPaise(bill.grossTotal || 0) - toPaise(bill.paidAmount || 0));
+        const allocPaise = toPaise(alloc.amount);
+        if (allocPaise > currentOutstandingPaise) {
           throw AppError.badRequest(
-            `Allocation (${alloc.amount.toFixed(2)}) exceeds outstanding (${currentOutstanding.toFixed(2)}) on bill ${bill.billNumber}`
+            `Allocation (${alloc.amount.toFixed(2)}) exceeds outstanding (${fromPaise(currentOutstandingPaise).toFixed(2)}) on bill ${bill.billNumber}`,
+            'OVERPAYMENT_NOT_ALLOWED'
           );
         }
 
@@ -2386,7 +2408,7 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
             patientId: body.patientId,
             receiptNumber,
             paymentMethod: body.paymentMethod,
-            amount: roundMoney(alloc.amount),
+            amount: fromPaise(allocPaise),
             transactionRef: body.transactionRef || null,
             status: 'SUCCESS',
             paymentType: body.paymentMethod === 'ADVANCE' ? 'ADVANCE_APPLICATION' : 'BILL_PAYMENT',
@@ -2394,19 +2416,22 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
           },
         });
 
-        const newPaid = roundMoney((bill.paidAmount || 0) + alloc.amount);
-        const newOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - newPaid));
-        const nextStatus = newOutstanding <= 0.009 ? 'PAID' : 'PARTIALLY_PAID';
+        const newPaidPaise = toPaise(bill.paidAmount || 0) + allocPaise;
+        const newOutstandingPaise = Math.max(0, toPaise(bill.grossTotal || 0) - newPaidPaise);
+        const nextStatus = newOutstandingPaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
 
-        await tx.bill.update({
-          where: { id: bill.id },
+        const allocClaim = await tx.bill.updateMany({
+          where: { id: bill.id, paidAmount: bill.paidAmount, grossTotal: bill.grossTotal },
           data: {
-            paidAmount: newPaid,
-            outstandingAmount: newOutstanding,
-            patientPayable: Math.max(0, roundMoney(newOutstanding - (bill.payerExpected || 0))),
+            paidAmount: fromPaise(newPaidPaise),
+            outstandingAmount: fromPaise(newOutstandingPaise),
+            patientPayable: fromPaise(Math.max(0, newOutstandingPaise - toPaise(bill.payerExpected || 0))),
             status: nextStatus,
           },
         });
+        if (allocClaim.count === 0) {
+          throw AppError.conflict(`Bill ${bill.billNumber} balance changed concurrently; please retry`);
+        }
 
         payments.push(payment);
       }

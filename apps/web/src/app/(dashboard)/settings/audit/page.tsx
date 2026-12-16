@@ -4,28 +4,54 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ClipboardList, RefreshCw, Search } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Input, Skeleton } from '@enterprise-hms/ui';
 import { settingsApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 
 export default function HospitalAuditLogsPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [actionFilter, setActionFilter] = useState('');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<{ page: number; totalPages: number; total: number }>({
+    page: 1,
+    totalPages: 1,
+    total: 0,
+  });
+
+  const reqSeqRef = React.useRef(0);
 
   const loadLogs = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
-      const res = await settingsApi.getAuditLogs({ search: search.trim() || undefined, limit: 100 });
+      const res = await settingsApi.getAuditLogs({
+        search: search.trim() || undefined,
+        action: actionFilter.trim() || undefined,
+        sortOrder,
+        page,
+        limit: 50,
+      });
+      if (seq !== reqSeqRef.current) return;
       setLogs(Array.isArray(res?.data) ? res.data : []);
+      if (res?.pagination) {
+        setPagination(res.pagination);
+      }
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setError(err?.message || 'Failed to load audit logs.');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [search]);
+  }, [search, actionFilter, sortOrder, page]);
 
   useEffect(() => {
-    loadLogs();
+    const timer = setTimeout(() => {
+      void loadLogs();
+    }, 250);
+    return () => clearTimeout(timer);
   }, [loadLogs]);
 
   return (
@@ -52,10 +78,34 @@ export default function HospitalAuditLogsPage() {
           <Input
             placeholder="Filter by action, entity, or record ID..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             className="pl-9"
           />
         </div>
+        <Input
+          placeholder="Action filter (e.g. LOGIN, CREATED)..."
+          value={actionFilter}
+          onChange={(e) => {
+            setActionFilter(e.target.value);
+            setPage(1);
+          }}
+          className="sm:w-56"
+        />
+        <select
+          aria-label="Sort audit logs"
+          value={sortOrder}
+          onChange={(e) => {
+            setSortOrder(e.target.value as 'desc' | 'asc');
+            setPage(1);
+          }}
+          className="px-3 py-2 rounded-lg border border-border bg-surface text-xs text-text"
+        >
+          <option value="desc">Newest first</option>
+          <option value="asc">Oldest first</option>
+        </select>
       </div>
 
       {error ? (
@@ -87,7 +137,7 @@ export default function HospitalAuditLogsPage() {
               {logs.map((log) => (
                 <tr key={log.id} className="hover:bg-surface-subtle/50">
                   <td className="px-4 py-3 text-text-muted whitespace-nowrap">
-                    {new Date(log.createdAt).toLocaleString('en-IN')}
+                    {formatDateTimeIN(log.createdAt)}
                   </td>
                   <td className="px-4 py-3 font-medium text-text">{log.actorName}</td>
                   <td className="px-4 py-3">
@@ -101,6 +151,31 @@ export default function HospitalAuditLogsPage() {
               ))}
             </tbody>
           </table>
+          {pagination.totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-border bg-surface-subtle/30 flex items-center justify-between text-xs text-text-muted">
+              <span>
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} events)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= pagination.totalPages || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

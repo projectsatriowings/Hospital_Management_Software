@@ -5,16 +5,10 @@ import { useParams } from 'next/navigation';
 import { Button, Badge, Skeleton } from '@enterprise-hms/ui';
 import { Video, CheckCircle2, AlertTriangle, Clock, Stethoscope } from 'lucide-react';
 import { telemedicineApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 
 function formatDateTime(value?: string) {
-  if (!value) return '-';
-  return new Date(value).toLocaleString(undefined, {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeIN(value, '-');
 }
 
 export default function PatientJoinPage() {

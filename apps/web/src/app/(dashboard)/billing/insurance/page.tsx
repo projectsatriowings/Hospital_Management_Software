@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Plus, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 import { insuranceApi, billingApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 import { Button, Badge, Dialog, Input, Select, Skeleton, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function InsuranceDashboard() {
@@ -29,6 +30,32 @@ export default function InsuranceDashboard() {
   const [isSubmittingClaim, setIsSubmittingClaim] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const canSettleClaims = React.useMemo(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (!raw) return true;
+      const u = JSON.parse(raw);
+      const perms: string[] = Array.isArray(u?.permissions) ? u.permissions : [];
+      const roles: string[] = Array.isArray(u?.roles) ? u.roles : [];
+      if (
+        perms.includes('*') ||
+        perms.includes('insurance.claims.settle') ||
+        perms.includes('insurance.*')
+      ) {
+        return true;
+      }
+      return (
+        roles.includes('Hospital Admin') ||
+        roles.includes('Billing Clerk') ||
+        roles.includes('Super Admin') ||
+        roles.includes('System Administrator')
+      );
+    } catch {
+      return true;
+    }
+  }, []);
 
   // Settle Claim Modal
   const [isSettleOpen, setIsSettleOpen] = useState(false);
@@ -97,7 +124,18 @@ export default function InsuranceDashboard() {
 
   const handleOpenSettle = (claim: any) => {
     setActiveClaim(claim);
-    setSettleAmount(String(claim.approvedAmount ?? 0));
+    const alreadySettled = (claim.settlements || []).reduce(
+      (sum: number, s: any) => sum + (s.amount || 0),
+      0
+    );
+    const cap = claim.approvedAmount && claim.approvedAmount > 0 ? claim.approvedAmount : claim.claimedAmount || 0;
+    const remainingCap = Math.max(0, cap - alreadySettled);
+    const billUnpaid =
+      claim.bill != null
+        ? Math.max(0, (claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0))
+        : remainingCap;
+    const defaultAmt = Math.min(remainingCap, billUnpaid);
+    setSettleAmount(defaultAmt.toFixed(2));
     setDeductAmount('0');
     setSettleRef(`SETTLE-${Date.now().toString().slice(-6)}`);
     setIsSettleOpen(true);
@@ -105,19 +143,21 @@ export default function InsuranceDashboard() {
 
   const handleProcessSettle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeClaim) return;
+    if (!activeClaim || isSubmittingSettle) return;
 
     setIsSubmittingSettle(true);
+    setFeedback(null);
     try {
       await insuranceApi.settleClaim(activeClaim.id, {
-        approvedAmount: parseFloat(settleAmount),
+        settledAmount: parseFloat(settleAmount),
         deductionAmount: parseFloat(deductAmount) || 0,
         transactionRef: settleRef || undefined,
       });
       setIsSettleOpen(false);
-      loadData();
+      setFeedback({ type: 'success', message: `Claim ${activeClaim.claimNumber} settled successfully.` });
+      await loadData();
     } catch (err: any) {
-      alert(err.message || 'Settlement failed');
+      setFeedback({ type: 'error', message: err.message || 'Settlement failed' });
     } finally {
       setIsSubmittingSettle(false);
     }
@@ -215,7 +255,7 @@ export default function InsuranceDashboard() {
                 <tr key={c.id} className="hover:bg-surface-subtle/60 transition-colors">
                   <td className="px-5 py-3.5">
                     <span className="font-bold font-mono text-text">{c.claimNumber}</span>
-                    <div className="text-xs text-text-muted">{new Date(c.submissionDate).toLocaleDateString()}</div>
+                    <div className="text-xs text-text-muted">{formatDateIN(c.submissionDate)}</div>
                   </td>
                   <td className="px-5 py-3.5 font-semibold text-text">
                     {c.bill?.patient?.firstName} {c.bill?.patient?.lastName}
@@ -236,13 +276,13 @@ export default function InsuranceDashboard() {
                       variant={
                         c.status === 'SETTLED'
                           ? 'stable'
-                          : c.status === 'APPROVED' || c.status === 'PARTIALLY_APPROVED'
+                          : c.status === 'APPROVED' || c.status === 'PARTIALLY_APPROVED' || c.status === 'PARTIALLY_SETTLED'
                           ? 'info'
                           : 'warning'
                       }
                       size="sm"
                     >
-                      {c.status}
+                      {c.status.replace(/_/g, ' ')}
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
@@ -253,8 +293,13 @@ export default function InsuranceDashboard() {
                         onClick={() => {
                           setActiveClaim(c);
                           setAdjStatus('APPROVED');
-                          setAdjApproved(String(c.claimedAmount));
-                          setAdjResp('0');
+                          const billUnpaid =
+                            c.bill != null
+                              ? Math.max(0, (c.bill.grossTotal || 0) - (c.bill.paidAmount || 0))
+                              : c.claimedAmount;
+                          const defaultApproved = Math.min(c.claimedAmount || 0, billUnpaid || 0);
+                          setAdjApproved(defaultApproved.toFixed(2));
+                          setAdjResp(Math.max(0, (billUnpaid || 0) - defaultApproved).toFixed(2));
                           setAdjRemarks('');
                           setIsAdjOpen(true);
                         }}
@@ -262,7 +307,7 @@ export default function InsuranceDashboard() {
                         Adjudicate
                       </Button>
                     )}
-                    {['APPROVED', 'PARTIALLY_APPROVED'].includes(c.status) && (
+                    {canSettleClaims && ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) && (
                       <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
                         Settle
                       </Button>

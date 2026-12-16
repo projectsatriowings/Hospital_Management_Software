@@ -51,6 +51,34 @@ export function todayInTimeZone(timeZone: string, now: Date = new Date()): strin
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
+/** Format a Date/ISO value as dd/MM/yyyy in `Asia/Kolkata` (IST). */
+export function formatDateIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  return d.toLocaleDateString('en-GB', {
+    timeZone: DEFAULT_HOSPITAL_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+/** Format a Date/ISO value as dd/MM/yyyy, hh:mm am/pm IST. */
+export function formatDateTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const datePart = formatDateIN(d, fallback);
+  const timePart = d.toLocaleTimeString('en-IN', {
+    timeZone: DEFAULT_HOSPITAL_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart}, ${timePart} IST`;
+}
+
 const tzCache = new Map<string, { tz: string; expiresAt: number }>();
 const TZ_CACHE_TTL_MS = 60_000;
 

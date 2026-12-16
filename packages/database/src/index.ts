@@ -9,10 +9,24 @@ function getPooledDatabaseUrl(): string | undefined {
   if (!raw) return undefined;
   try {
     const parsed = new URL(raw);
+    let changed = false;
     if (parsed.hostname.includes('-pooler.') && !parsed.searchParams.has('pgbouncer')) {
       parsed.searchParams.set('pgbouncer', 'true');
-      return parsed.toString();
+      changed = true;
     }
+    if (!parsed.searchParams.has('connect_timeout')) {
+      parsed.searchParams.set('connect_timeout', '10');
+      changed = true;
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', '15');
+      changed = true;
+    }
+    if (!parsed.searchParams.has('connection_limit')) {
+      parsed.searchParams.set('connection_limit', process.env.DB_CONNECTION_LIMIT || '10');
+      changed = true;
+    }
+    return changed ? parsed.toString() : raw;
   } catch {
     // Fall back to raw DATABASE_URL if not a standard URL
   }
@@ -20,6 +34,8 @@ function getPooledDatabaseUrl(): string | undefined {
 }
 
 const resolvedDbUrl = getPooledDatabaseUrl();
+
+const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 200);
 
 export const prisma =
   globalForPrisma.prisma ??
@@ -32,14 +48,27 @@ export const prisma =
     log:
       process.env.NODE_ENV === 'development'
         ? [
-            { level: 'query', emit: 'stdout' },
+            { level: 'query', emit: 'event' },
             { level: 'warn', emit: 'stdout' },
             { level: 'error', emit: 'event' },
           ]
-        : [{ level: 'error', emit: 'event' }],
+        : [
+            { level: 'query', emit: 'event' },
+            { level: 'error', emit: 'event' },
+          ],
   });
 
 if (!globalForPrisma.prisma) {
+  (prisma as any).$on('query', (e: { duration?: number; query?: string }) => {
+    const duration = Number(e?.duration || 0);
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      (duration >= SLOW_QUERY_THRESHOLD_MS || process.env.LOG_ALL_QUERIES === 'true')
+    ) {
+      const compactQuery = String(e?.query || '').replace(/\s+/g, ' ').slice(0, 180);
+      console.warn(`[DB-SLOW-QUERY] ${duration}ms | ${compactQuery}`);
+    }
+  });
   (prisma as any).$on('error', (e: { message?: string }) => {
     const msg = e?.message ?? '';
     // Neon serverless Postgres closes idle pooled sockets; Prisma reconnects transparently.

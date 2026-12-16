@@ -2,8 +2,8 @@
 
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
   const [loading, setLoading] = useState(true);
@@ -33,7 +33,7 @@ export default function BloodBankDashboard() {
   const [donationVolume, setDonationVolume] = useState(450);
 
   // Crossmatch State
-  const [checkPatientGroup, setCheckPatientGroup] = useState('');
+  const [checkPatientGroup, setCheckPatientGroup] = useState('A+');
   const [checkComponentId, setCheckComponentId] = useState('');
   const [crossmatchResult, setCrossmatchResult] = useState<any>(null);
 
@@ -43,10 +43,12 @@ export default function BloodBankDashboard() {
   const [patients, setPatients] = useState<any[]>([]);
   const [issuePatientId, setIssuePatientId] = useState('');
   const [issueSubmitting, setIssueSubmitting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [sumRes, donRes, collRes, compRes, issRes] = await Promise.all([
         bloodBankApi.getInventorySummary(),
         bloodBankApi.getDonors(),
@@ -57,10 +59,11 @@ export default function BloodBankDashboard() {
       setSummary(sumRes.data || null);
       setDonors(donRes.data || []);
       setDonations(collRes.data || []);
-      setComponents(compRes.data || []);
+      const nowMs = Date.now();
+      setComponents((compRes.data || []).filter((c: any) => !c.expiryDate || new Date(c.expiryDate).getTime() > nowMs));
       setIssues(issRes.data || []);
     } catch (err: any) {
-      console.error('Failed to load blood bank data', err);
+      setLoadError(err?.message || 'Failed to load blood bank data');
     } finally {
       setLoading(false);
     }
@@ -336,7 +339,7 @@ export default function BloodBankDashboard() {
                         <td className="px-5 py-3 font-extrabold text-critical-text">{c.bloodGroup}</td>
                         <td className="px-5 py-3 font-medium text-text">{c.componentType}</td>
                         <td className="px-5 py-3 text-text-muted">
-                          {new Date(c.expiryDate).toLocaleDateString()}
+                          {formatDateIN(c.expiryDate)}
                         </td>
                         <td className="px-5 py-3">
                           <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-stable-bg text-stable-text">
@@ -394,7 +397,7 @@ export default function BloodBankDashboard() {
                 <option value="">-- Choose Unit --</option>
                 {components.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.unitId} ({c.bloodGroup} • {c.componentType} • Exp: {new Date(c.expiryDate).toLocaleDateString()})
+                    {c.unitId} ({c.bloodGroup} • {c.componentType} • Exp: {formatDateIN(c.expiryDate)})
                   </option>
                 ))}
               </Select>
@@ -522,7 +525,7 @@ export default function BloodBankDashboard() {
                     <td className="px-5 py-3 font-medium text-text">{don.donor?.firstName} {don.donor?.lastName}</td>
                     <td className="px-5 py-3 font-extrabold text-critical-text">{don.donor?.bloodGroup}</td>
                     <td className="px-5 py-3 text-text font-semibold">{don.volume} ml</td>
-                    <td className="px-5 py-3 text-text-muted">{new Date(don.donationDate).toLocaleString()}</td>
+                    <td className="px-5 py-3 text-text-muted">{formatDateTimeIN(don.donationDate)}</td>
                     <td className="px-5 py-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-info-bg text-info-text">
                         {don.status}
@@ -567,7 +570,7 @@ export default function BloodBankDashboard() {
                 issues.map((iss) => (
                   <tr key={iss.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-3 text-text-muted font-mono">
-                      {new Date(iss.issueDate).toLocaleString()}
+                      {formatDateTimeIN(iss.issueDate)}
                     </td>
                     <td className="px-5 py-3 font-mono font-semibold text-text">
                       {iss.component?.unitId}
@@ -662,15 +665,14 @@ export default function BloodBankDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Date of Birth <span className="text-critical-text">*</span></label>
-                  <input
-                    type="date"
+                  <DateInput
                     max={new Date().toISOString().slice(0, 10)}
                     value={donorForm.dateOfBirth}
                     onChange={(e) => {
                       setDonorForm({ ...donorForm, dateOfBirth: e.target.value });
                       if (donorErrors.dateOfBirth) setDonorErrors((prev) => ({ ...prev, dateOfBirth: undefined }));
                     }}
-                    className={`w-full px-3 py-1.5 border rounded text-xs ${donorErrors.dateOfBirth ? 'border-critical' : 'border-border'}`}
+                    className={`px-3 py-1.5 text-xs ${donorErrors.dateOfBirth ? 'border-critical' : ''}`}
                     required
                   />
                   {donorErrors.dateOfBirth && <p className="mt-1 text-[11px] text-critical-text">{donorErrors.dateOfBirth}</p>}

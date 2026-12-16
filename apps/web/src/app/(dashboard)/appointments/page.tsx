@@ -29,9 +29,10 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi, authApi, invalidateClientGetCache } from '@/lib/api';
+import { schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { validateDateRange } from '@/lib/validation';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
@@ -122,11 +123,12 @@ function AppointmentsContent() {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Permissions
-  const [canCreate, setCanCreate] = useState(true);
-  const [canUpdate, setCanUpdate] = useState(true);
-  const [canCheckIn, setCanCheckIn] = useState(true);
-  const [canManageSchedules, setCanManageSchedules] = useState(false);
+  // Permissions (hydrated synchronously from session and refreshed from /auth/me)
+  const { can } = usePermissions();
+  const canCreate = can('scheduling.appointments.create');
+  const canUpdate = can('scheduling.appointments.update');
+  const canCheckIn = can('scheduling.queue.manage');
+  const canManageSchedules = can('scheduling.schedules.manage');
   const [isAvailabilityOpen, setIsAvailabilityOpen] = useState(false);
   const [slotMessage, setSlotMessage] = useState<string | null>(null);
   const [mastersLoaded, setMastersLoaded] = useState(false);
@@ -137,6 +139,15 @@ function AppointmentsContent() {
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchFilter(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   // Modals
   const [isBookOpen, setIsBookOpen] = useState(false);
@@ -210,18 +221,6 @@ function AppointmentsContent() {
   }, []);
 
   useEffect(() => {
-    authApi
-      .getMe()
-      .then((res: any) => {
-        const perms: string[] = res?.data?.permissions || [];
-        const roles: string[] = res?.data?.roles || [];
-        setCanCreate(hasPerm(perms, roles, 'scheduling.appointments.create'));
-        setCanUpdate(hasPerm(perms, roles, 'scheduling.appointments.update'));
-        setCanCheckIn(hasPerm(perms, roles, 'scheduling.queue.manage'));
-        setCanManageSchedules(hasPerm(perms, roles, 'scheduling.schedules.manage'));
-      })
-      .catch(() => {});
-
     async function loadMasters() {
       try {
         const [docsRes, deptsRes, branchesRes] = await Promise.all([
@@ -253,18 +252,26 @@ function AppointmentsContent() {
   }, []);
 
   useEffect(() => {
-    if (preselectedPatientId) {
-      patientsApi
-        .get(preselectedPatientId)
-        .then((res) => {
-          if (res?.data) {
-            setSelectedPatient(res.data);
-            setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
-            setIsBookOpen(true);
-          }
-        })
-        .catch(() => {});
-    }
+    if (!preselectedPatientId) return;
+    let active = true;
+    setBookForm((prev) => ({ ...prev, patientId: preselectedPatientId }));
+    setIsBookOpen(true);
+    patientsApi
+      .get(preselectedPatientId)
+      .then((res) => {
+        if (!active) return;
+        if (res?.data) {
+          setSelectedPatient(res.data);
+          setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
+        }
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setModalError(err?.message || 'Could not load preselected patient details. You can search below.');
+      });
+    return () => {
+      active = false;
+    };
   }, [preselectedPatientId]);
 
   // Fetch available slots when booking modal is open and doctor/date changes
@@ -349,6 +356,7 @@ function AppointmentsContent() {
         status: statusFilter || undefined,
         doctorId: doctorFilter || undefined,
         branchId: branchFilter || undefined,
+        search: searchFilter || undefined,
       });
       if (seq !== loadSeqRef.current) return;
       setAppointments(res.data || []);
@@ -360,7 +368,7 @@ function AppointmentsContent() {
         setLoading(false);
       }
     }
-  }, [dateFilter, statusFilter, doctorFilter, branchFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, branchFilter, searchFilter]);
 
   useEffect(() => {
     loadAppointments();
@@ -417,7 +425,7 @@ function AppointmentsContent() {
 
     try {
       setIsSubmitting(true);
-      await schedulingApi.bookAppointment({
+      const bookRes = await schedulingApi.bookAppointment({
         patientId,
         doctorId: bookForm.doctorId,
         departmentId: bookForm.departmentId,
@@ -429,6 +437,11 @@ function AppointmentsContent() {
         reason: bookForm.reason.trim() || undefined,
       });
 
+      const createdAppt = bookRes?.data;
+      if (createdAppt?.id) {
+        setAppointments((prev) => [createdAppt, ...prev.filter((a) => a.id !== createdAppt.id)]);
+      }
+
       setIsBookOpen(false);
       setSelectedPatient(null);
       setBookForm((prev) => ({ ...prev, patientId: '', reason: '' }));
@@ -436,7 +449,12 @@ function AppointmentsContent() {
         window.history.replaceState(null, '', window.location.pathname);
       }
       setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
-      await loadAppointments();
+      showToast('Appointment booked', 'Appointment booked successfully.', 'success');
+      invalidateClientGetCache('/scheduling');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
+      void loadAppointments();
     } catch (err: any) {
       setModalError(err.message || 'Booking failed. Please check slot availability.');
     } finally {
@@ -474,6 +492,9 @@ function AppointmentsContent() {
         setFeedback({ type: 'success', message: msg });
         showToast('Patient checked in', msg, 'success');
         invalidateClientGetCache('/scheduling');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('hms:refresh-badges'));
+        }
         await loadAppointments();
       } catch (err: any) {
         const msg = `Check-in failed: ${err?.message || 'Unable to check in patient'}`;
@@ -505,13 +526,16 @@ function AppointmentsContent() {
         setConfirmingId(apt.id);
         const res = await schedulingApi.confirmAppointment(apt.id);
         const token = res.data?.queue?.queueNumber;
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === apt.id ? { ...a, status: res.data?.appointment?.status || 'CONFIRMED' } : a))
+        );
         setFeedback({
           type: 'success',
           message: token
             ? `Confirmed ${apt.patient?.firstName || 'patient'}! Token: ${token}`
             : `Confirmed ${apt.patient?.firstName || 'patient'}!`,
         });
-        await loadAppointments();
+        void loadAppointments();
       } catch (err: any) {
         setFeedback({ type: 'error', message: `Confirmation failed: ${err.message}` });
       } finally {
@@ -660,18 +684,12 @@ function AppointmentsContent() {
         cell: ({ row }) => (
           <div>
             <div className="font-semibold text-text tabular-nums">
-              {new Date(row.original.appointmentDate).toLocaleDateString('en-IN')}
+              {formatDateIN(row.original.appointmentDate)}
             </div>
             <div className="text-xs text-text-muted tabular-nums">
-              {new Date(row.original.startTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.startTime)}
               {' – '}
-              {new Date(row.original.endTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.endTime)}
             </div>
           </div>
         ),
@@ -860,19 +878,20 @@ function AppointmentsContent() {
               Doctor Availability
             </Button>
           )}
-          {canCreate && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setModalError(null);
-                setIsBookOpen(true);
-              }}
-            >
-              <Calendar className="w-4 h-4 mr-1.5" />
-              Book Appointment
-            </Button>
-          )}
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!canCreate}
+            title={!canCreate ? 'Restricted: Only Receptionist or Doctor roles can book appointments' : undefined}
+            onClick={() => {
+              if (!canCreate) return;
+              setModalError(null);
+              setIsBookOpen(true);
+            }}
+          >
+            <Calendar className="w-4 h-4 mr-1.5" />
+            Book Appointment
+          </Button>
         </div>
       </div>
 
@@ -935,7 +954,14 @@ function AppointmentsContent() {
       )}
 
       {/* Filter Bar */}
-      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+        <Input
+          label="Search"
+          type="text"
+          placeholder="Name, MRN, phone, doctor..."
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+        />
         <Input
           label="Date"
           type="date"
@@ -1030,12 +1056,7 @@ function AppointmentsContent() {
             <div key={dateKey} className="bg-surface border border-border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <h3 className="font-semibold text-sm text-text">
-                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString('en-IN', {
-                    weekday: 'long',
-                    year: 'numeric',
-                    month: 'short',
-                    day: 'numeric',
-                  })}
+                  {formatDateIN(`${dateKey}T00:00:00Z`)}
                 </h3>
                 <Badge variant="neutral">{items.length} visits</Badge>
               </div>
@@ -1047,15 +1068,9 @@ function AppointmentsContent() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-text tabular-nums">
-                        {new Date(apt.startTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.startTime)}
                         {' – '}
-                        {new Date(apt.endTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.endTime)}
                       </span>
                       <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
                     </div>
@@ -1167,10 +1182,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}
@@ -1301,10 +1313,7 @@ function AppointmentsContent() {
                           : 'bg-surface border-border text-text hover:bg-surface-subtle'
                       }`}
                     >
-                      {new Date(slot.startTime).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatTimeIN(slot.startTime)}
                     </button>
                   );
                 })}
@@ -1378,21 +1387,15 @@ function AppointmentsContent() {
               <div>
                 <div className="text-text-muted">Date</div>
                 <div className="font-semibold text-text">
-                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString('en-IN')}
+                  {formatDateIN(selectedAppointment.appointmentDate)}
                 </div>
               </div>
               <div>
                 <div className="text-text-muted">Time</div>
                 <div className="font-semibold text-text tabular-nums">
-                  {new Date(selectedAppointment.startTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  –{' '}
-                  {new Date(selectedAppointment.endTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {formatTimeIN(selectedAppointment.startTime)}
+                  {' – '}
+                  {formatTimeIN(selectedAppointment.endTime)}
                 </div>
               </div>
               <div>
@@ -1470,10 +1473,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}
@@ -1508,10 +1508,7 @@ function AppointmentsContent() {
                         : 'bg-surface border-border text-text hover:bg-surface-subtle'
                     }`}
                   >
-                    {new Date(slot.startTime).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    {formatTimeIN(slot.startTime)}
                   </button>
                 );
               })}
@@ -1585,10 +1582,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}

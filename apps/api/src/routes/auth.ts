@@ -12,6 +12,7 @@ import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { resolveUserRolesAndPermissions } from '../utils/standardRoles';
 import { authenticateToken, invalidateAuthCaches } from '../middleware/auth';
+import { getOrSetTenantCache } from '../utils/tenantCache';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
@@ -154,22 +155,25 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     );
 
     const refreshToken = authService.generateRefreshToken();
-    await authService.createSession(user.id, refreshToken);
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    const enabledModules = await entitlementService.getTenantModules(user.tenantId);
-
-    await authService.logSecurityEvent(
-      user.tenantId,
-      'auth.login.success',
-      user.id,
-      req.ip,
-      req.headers['user-agent'] as string
-    );
+    const [, enabledModules] = await Promise.all([
+      authService.createSession(user.id, refreshToken),
+      entitlementService.getTenantModules(user.tenantId),
+      prisma.user
+        .update({
+          where: { id: user.id },
+          data: { lastLoginAt: new Date() },
+        })
+        .catch(() => {}),
+      authService
+        .logSecurityEvent(
+          user.tenantId,
+          'auth.login.success',
+          user.id,
+          req.ip,
+          req.headers['user-agent'] as string
+        )
+        .catch(() => {}),
+    ]);
 
     setSessionCookies(res, accessToken, refreshToken);
     const transportMode = resolveAuthTransportMode(req);
@@ -331,30 +335,37 @@ router.post('/logout', async (req, res, next) => {
 // GET /api/v1/auth/me
 router.get('/me', authenticateToken, async (req, res, next) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: req.user!.userId },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        tenantId: true,
-        tenant: {
-          select: { name: true, code: true, organizationType: true },
-        },
-        staffRecord: {
+    const { data: user } = await getOrSetTenantCache({
+      tenantId: req.tenantId!,
+      namespace: 'auth:me',
+      key: req.user!.userId,
+      ttlSeconds: 60,
+      loader: async () =>
+        prisma.user.findUnique({
+          where: { id: req.user!.userId },
           select: {
-            branchId: true,
-            branch: { select: { hospitalId: true } },
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            tenantId: true,
+            tenant: {
+              select: { name: true, code: true, organizationType: true },
+            },
+            staffRecord: {
+              select: {
+                branchId: true,
+                branch: { select: { hospitalId: true } },
+              },
+            },
+            doctorRecord: {
+              select: {
+                branchId: true,
+                branch: { select: { hospitalId: true } },
+              },
+            },
           },
-        },
-        doctorRecord: {
-          select: {
-            branchId: true,
-            branch: { select: { hospitalId: true } },
-          },
-        },
-      },
+        }),
     });
 
     if (!user) {

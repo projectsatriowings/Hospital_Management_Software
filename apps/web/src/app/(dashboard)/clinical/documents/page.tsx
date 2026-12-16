@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   FileText,
@@ -387,7 +388,7 @@ export default function MedicalDocumentsPage() {
                     <td className="px-4 py-3">{doc.documentType}</td>
                     <td className="px-4 py-3 font-mono">{doc.admissionId || doc.visitId || '—'}</td>
                     <td className="px-4 py-3">{doc.uploadedByName || '—'}</td>
-                    <td className="px-4 py-3">{new Date(doc.createdAt).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">{formatDateIN(doc.createdAt)}</td>
                     <td className="px-4 py-3">
                       <Badge variant={doc.status === 'ACTIVE' ? 'stable' : 'neutral'} size="sm">
                         {doc.status}
@@ -641,7 +642,7 @@ export default function MedicalDocumentsPage() {
                 {historyData.versions.map((v) => (
                   <div key={v.id} className="p-2 border border-border rounded flex justify-between">
                     <span><strong>v{v.versionNumber}</strong> — {v.fileName} ({v.changeNotes || 'Uploaded'})</span>
-                    <span className="text-text-muted">{new Date(v.createdAt).toLocaleString()}</span>
+                    <span className="text-text-muted">{formatDateTimeIN(v.createdAt)}</span>
                   </div>
                 ))}
               </div>
@@ -653,7 +654,7 @@ export default function MedicalDocumentsPage() {
                 {historyData.auditLogs.map((a) => (
                   <div key={a.id} className="p-2 border border-border rounded flex justify-between">
                     <span><strong>{a.action}</strong> by {a.actorName || a.actorId} {a.details ? `(${a.details})` : ''}</span>
-                    <span className="text-text-muted">{new Date(a.createdAt).toLocaleString()}</span>
+                    <span className="text-text-muted">{formatDateTimeIN(a.createdAt)}</span>
                   </div>
                 ))}
               </div>

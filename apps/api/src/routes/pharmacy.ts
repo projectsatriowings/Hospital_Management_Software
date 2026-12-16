@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
+import { formatDateIN } from '../utils/hospitalTime';
 
 const router = Router();
 
@@ -39,6 +40,8 @@ const WalkInPosSchema = z.object({
   locationId: z.string().min(1, 'Location ID is required'),
   items: z.array(DispenseItemSchema).min(1, 'At least one item must be dispensed'),
   paymentMethod: z.enum(['CASH', 'CARD', 'UPI']).default('CASH'),
+  discountAmount: z.number().min(0).optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
 });
 
 const ReturnMedicationSchema = z.object({
@@ -415,7 +418,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
         if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
           throw AppError.badRequest(
-            `Batch ${targetBatch.batchNumber} expired on ${new Date(targetBatch.expiryDate).toLocaleDateString()}`
+            `Batch ${targetBatch.batchNumber} expired on ${formatDateIN(targetBatch.expiryDate)}`
           );
         }
 
@@ -589,7 +592,9 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       return {
         dispensing,
         patientId,
-        totalAmount,
+        subtotal: totalAmount,
+        taxAmount: totalTaxAmount,
+        totalAmount: roundMoney(totalAmount + totalTaxAmount),
         items: dispensedItemDetails,
         charge: chargeResult,
         idempotentReplay: false,
@@ -604,6 +609,8 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       data: {
         dispensingId: outcome.dispensing.id,
         patientId: outcome.patientId,
+        subtotal: outcome.subtotal,
+        taxAmount: outcome.taxAmount,
         totalAmount: outcome.totalAmount,
         status: outcome.dispensing.status,
         items: outcome.items,
@@ -630,6 +637,23 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
     }
 
     const body = WalkInPosSchema.parse(req.body);
+    const rawIdemKey = req.headers['idempotency-key'];
+    const idempotencyKey = typeof rawIdemKey === 'string' && rawIdemKey.trim() ? rawIdemKey.trim() : null;
+
+    if (idempotencyKey) {
+      const prior = await req.prismaTenant.auditLog.findFirst({
+        where: { tenantId, action: 'POS_IDEMPOTENCY', entityId: idempotencyKey },
+        orderBy: { createdAt: 'desc' },
+      });
+      const cached = prior?.after as any;
+      if (cached?.dispensingId) {
+        return res.status(200).json({
+          success: true,
+          message: 'Walk-in POS sale already recorded (idempotent replay)',
+          data: { ...cached, idempotentReplay: true },
+        });
+      }
+    }
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
       const location = await tx.inventoryLocation.findFirst({
@@ -774,11 +798,32 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         }));
       const gstPercent = Math.max(0, Math.min(100, Number(gstSetting?.value || 0) || 0));
 
+      const discountAmount =
+        body.discountPercent !== undefined && body.discountPercent > 0
+          ? roundMoney((totalAmount * body.discountPercent) / 100)
+          : roundMoney(body.discountAmount || 0);
+      if (discountAmount > totalAmount) {
+        throw AppError.badRequest('POS discount cannot exceed sale subtotal');
+      }
+      const netSubtotal = Math.max(0, roundMoney(totalAmount - discountAmount));
+
       let billId: string | undefined;
       let charge: any = null;
       let totalTaxAmount = 0;
-      for (const it of itemsProcessed) {
-        const lineTax = gstPercent > 0 ? roundMoney((it.totalPrice * gstPercent) / 100) : 0;
+      let remainingDiscount = discountAmount;
+      for (let idx = 0; idx < itemsProcessed.length; idx++) {
+        const it = itemsProcessed[idx];
+        const itemDiscount =
+          remainingDiscount <= 0
+            ? 0
+            : idx === itemsProcessed.length - 1
+            ? roundMoney(Math.min(it.totalPrice, remainingDiscount))
+            : totalAmount > 0
+            ? roundMoney(Math.min(it.totalPrice, (it.totalPrice / totalAmount) * discountAmount))
+            : 0;
+        remainingDiscount = Math.max(0, roundMoney(remainingDiscount - itemDiscount));
+        const taxableLine = Math.max(0, roundMoney(it.totalPrice - itemDiscount));
+        const lineTax = gstPercent > 0 ? roundMoney((taxableLine * gstPercent) / 100) : 0;
         totalTaxAmount = roundMoney(totalTaxAmount + lineTax);
         charge = await chargeCaptureService.postCharge(
           {
@@ -790,6 +835,7 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
             description: it.productName,
             quantity: it.quantity,
             unitPrice: it.unitPrice,
+            discountAmount: itemDiscount,
             taxAmount: lineTax,
             sourceModule: 'PHARMACY',
             sourceReferenceId: `${dispensing.id}:${it.productId}:${it.batchId}`,
@@ -800,8 +846,8 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         if (charge.billId) billId = charge.billId;
       }
 
-      const grandTotal = roundMoney(totalAmount + totalTaxAmount);
-      if (totalTaxAmount > 0) {
+      const grandTotal = roundMoney(netSubtotal + totalTaxAmount);
+      if (totalTaxAmount > 0 || discountAmount > 0) {
         await tx.pharmacyDispensing.update({
           where: { id: dispensing.id },
           data: { totalAmount: grandTotal },
@@ -848,41 +894,47 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         });
       }
 
-      return {
-        dispensing,
-        itemsProcessed,
+      const receiptNumber =
+        paymentRecord?.receiptNumber ||
+        `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+
+      const responsePayload = {
+        receiptNumber,
+        paymentId: paymentRecord?.id || null,
+        billId: charge?.billId || null,
+        dispensingId: dispensing.id,
+        customerName: body.customerName,
+        paymentMethod: body.paymentMethod,
         subtotal: totalAmount,
+        discountAmount,
         gstPercent,
         taxAmount: totalTaxAmount,
         totalAmount: grandTotal,
-        charge,
-        patientId,
-        paymentRecord,
+        grandTotal,
+        receiptMode: charge?.receiptMode || 'RECEIPT',
+        isBilled: Boolean(charge?.isBilled),
+        items: itemsProcessed,
       };
-    }, { timeout: 20000 });
 
-    const receiptNumber =
-      result.paymentRecord?.receiptNumber ||
-      `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+      if (idempotencyKey) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'POS_IDEMPOTENCY',
+            entity: 'PharmacyDispensing',
+            entityId: idempotencyKey,
+            after: responsePayload,
+          },
+        });
+      }
+
+      return responsePayload;
+    }, { timeout: 20000 });
 
     res.status(201).json({
       success: true,
-      data: {
-        receiptNumber,
-        paymentId: result.paymentRecord?.id || null,
-        billId: result.charge?.billId || null,
-        dispensingId: result.dispensing.id,
-        customerName: body.customerName,
-        paymentMethod: body.paymentMethod,
-        subtotal: result.subtotal,
-        gstPercent: result.gstPercent,
-        taxAmount: result.taxAmount,
-        totalAmount: result.totalAmount,
-        grandTotal: result.totalAmount,
-        receiptMode: result.charge?.receiptMode || 'RECEIPT',
-        isBilled: Boolean(result.charge?.isBilled),
-        items: result.itemsProcessed,
-      },
+      data: result,
     });
   } catch (error) {
     next(error);
@@ -1057,10 +1109,15 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       }
 
       if (returnCreditAmount > 0) {
+        const refCandidates = [
+          dispensing.id,
+          ...dispensing.items.map((di: any) => di.id),
+          ...dispensing.items.map((di: any) => `${dispensing.id}:${di.productId}:${di.batchId}`),
+        ];
         const linkedItem = await tx.billItem.findFirst({
           where: {
             sourceModule: 'PHARMACY',
-            sourceRefId: dispensing.id,
+            sourceRefId: { in: refCandidates },
             bill: { tenantId, status: { not: 'CANCELLED' } },
           },
           include: { bill: true },

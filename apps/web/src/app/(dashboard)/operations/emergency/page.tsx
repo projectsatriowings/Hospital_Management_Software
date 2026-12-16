@@ -15,6 +15,7 @@ import {
 import {
   Activity,
   AlertOctagon,
+  AlertTriangle,
   Clock,
   UserPlus,
   ShieldAlert,
@@ -44,6 +45,9 @@ interface ErBoardPatient {
   arrivalMode: string;
   arrivalTime: string;
   elapsedMinutes: number;
+  waitThresholdMinutes?: number;
+  waitBreached?: boolean;
+  escalationLevel?: 'CRITICAL' | 'BREACHED' | 'WARNING' | 'NORMAL';
   attendingDoctor: string | null;
   latestVitals?: {
     bloodPressure?: string;
@@ -65,13 +69,19 @@ const ER_STAGES = [
 export default function EmergencyDashboard() {
   const [boardData, setBoardData] = useState<{
     patients: ErBoardPatient[];
-    counts: { total: number; red: number; orange: number; yellow: number; green: number; blue: number };
+    counts: { total: number; red: number; orange: number; yellow: number; green: number; blue: number; breachedCount?: number };
   }>({
     patients: [],
-    counts: { total: 0, red: 0, orange: 0, yellow: 0, green: 0, blue: 0 },
+    counts: { total: 0, red: 0, orange: 0, yellow: 0, green: 0, blue: 0, breachedCount: 0 },
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   // Fast-register Modal
   const [isFastRegOpen, setIsFastRegOpen] = useState(false);
@@ -266,6 +276,7 @@ export default function EmergencyDashboard() {
       </div>
 
       {/* Triage Acuity Stat Cards */}
+      {!(error && boardData.patients.length === 0) && (
       <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
         <div className="bg-critical-bg border border-critical-border p-4 rounded-xl">
           <div className="flex items-center space-x-1.5 text-critical-text text-xs font-semibold uppercase">
@@ -354,6 +365,28 @@ export default function EmergencyDashboard() {
           <span className="text-xs text-text-muted">In ER</span>
         </div>
       </div>
+      )}
+
+      {/* ER Wait Escalation Alert Banner */}
+      {(() => {
+        const breached = boardData.patients.filter((p) => {
+          const mins = p.arrivalTime ? Math.max(0, Math.floor((nowMs - new Date(p.arrivalTime).getTime()) / 60_000)) : p.elapsedMinutes;
+          const threshold = p.waitThresholdMinutes ?? ({ RED: 5, ORANGE: 10, YELLOW: 30, GREEN: 60, BLUE: 120 }[p.priority] ?? 30);
+          return p.waitBreached || mins > threshold;
+        });
+        if (breached.length === 0) return null;
+        return (
+          <div role="alert" className="p-3.5 rounded-xl bg-critical-bg border border-critical-border text-critical-text flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Wait Time Escalation:</strong> {breached.length} active ER patient{breached.length === 1 ? '' : 's'} exceeded triage wait threshold.
+              </span>
+            </div>
+            <Badge variant="critical" size="sm">{breached.length} Breached</Badge>
+          </div>
+        );
+      })()}
 
       {/* Main Board Content */}
       {loading && boardData.patients.length === 0 ? (
@@ -387,8 +420,24 @@ export default function EmergencyDashboard() {
                 </header>
                 <div className="p-3 space-y-3 flex-1">
                   {cards.length === 0 && <p className="text-xs text-text-muted italic text-center py-6">No patients</p>}
-                  {cards.map((p) => (
-                    <article key={p.encounterId} className="rounded-lg border border-border p-3 space-y-2 bg-surface">
+                  {cards.map((p) => {
+                    const liveElapsed = p.arrivalTime
+                      ? Math.max(p.elapsedMinutes, Math.floor((nowMs - new Date(p.arrivalTime).getTime()) / 60_000))
+                      : p.elapsedMinutes;
+                    const threshold = p.waitThresholdMinutes ?? ({ RED: 5, ORANGE: 10, YELLOW: 30, GREEN: 60, BLUE: 120 }[p.priority] ?? 30);
+                    const isBreached = p.waitBreached || liveElapsed > threshold;
+                    const isWarning = !isBreached && liveElapsed >= Math.floor(threshold * 0.75);
+                    return (
+                    <article
+                      key={p.encounterId}
+                      className={`rounded-lg border p-3 space-y-2 ${
+                        isBreached
+                          ? 'border-critical-border bg-critical-bg/40'
+                          : isWarning
+                            ? 'border-warning-border bg-warning-bg/30'
+                            : 'border-border bg-surface'
+                      }`}
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-semibold text-sm text-text truncate">
@@ -415,10 +464,13 @@ export default function EmergencyDashboard() {
                         {p.latestVitals?.pulseRate && <span>HR {p.latestVitals.pulseRate} </span>}
                         {p.latestVitals?.oxygenSaturation && <span>SpO2 {p.latestVitals.oxygenSaturation}%</span>}
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-text-muted">
-                        <span className="flex items-center">
-                          <Clock className="w-3 h-3 mr-1" />
-                          {p.elapsedMinutes}m
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-text-muted">
+                        <span className={`flex items-center gap-1 font-mono ${isBreached ? 'text-critical-text font-bold' : isWarning ? 'text-warning-text font-semibold' : ''}`}>
+                          <Clock className="w-3 h-3" />
+                          {liveElapsed}m / {threshold}m
+                          {isBreached && (
+                            <Badge variant="critical" size="sm">ESCALATED</Badge>
+                          )}
                         </span>
                         <span className="truncate">{p.attendingDoctor || 'Unassigned'}</span>
                       </div>
@@ -429,12 +481,20 @@ export default function EmergencyDashboard() {
                             size="sm"
                             onClick={() => {
                               setSelectedEncounterId(p.encounterId);
+                              const bpParts = (p.latestVitals?.bloodPressure || '').split('/');
+                              const sys = bpParts[0]?.trim() || '';
+                              const dia = bpParts[1]?.trim() || '';
                               setTriageForm((prev) => ({
                                 ...prev,
                                 priority: p.priority,
                                 chiefComplaint: p.chiefComplaint === 'Pending assessment' ? '' : p.chiefComplaint,
                                 consciousness: p.consciousness as any,
-                                painScore: p.painScore ? String(p.painScore) : '0',
+                                painScore: p.painScore != null ? String(p.painScore) : '0',
+                                systolic: sys,
+                                diastolic: dia,
+                                heartRate: p.latestVitals?.pulseRate != null ? String(p.latestVitals.pulseRate) : '',
+                                oxygenSaturation: p.latestVitals?.oxygenSaturation != null ? String(p.latestVitals.oxygenSaturation) : '',
+                                temperature: p.latestVitals?.temperature != null ? String(p.latestVitals.temperature) : '',
                               }));
                               setIsTriageOpen(true);
                             }}
@@ -459,7 +519,8 @@ export default function EmergencyDashboard() {
                         )}
                       </div>
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             );

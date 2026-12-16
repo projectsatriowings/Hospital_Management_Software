@@ -6,6 +6,7 @@ import { entitlementService } from '../services/entitlementService';
 import { roundMoney } from '../utils/money';
 import { AppError } from '../utils/errors';
 import { resolveHospitalTimeZone, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
+import { getOrSetCache, tenantCacheKey } from '../services/cacheService';
 import {
   parseAnalyticsFilter,
   getCachedAnalytics,
@@ -69,6 +70,95 @@ function getTimeZoneDayStart(now: Date, timeZone: string): Date {
   }
 }
 
+// GET /api/v1/analytics/dashboard/summary
+// Fast single-roundtrip indexed COUNT/aggregate summary cached 45s per tenant/hospital/branch.
+router.get('/dashboard/summary', requirePermission('dashboard.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || undefined;
+    const branchId = req.branchId || undefined;
+    const db = req.prismaTenant as any;
+
+    const summary = await getOrSetCache(
+      tenantCacheKey(tenantId, 'dashboard', 'summary', hospitalId, branchId),
+      45,
+      async () => {
+        const tz = await resolveHospitalTimeZone(db, tenantId);
+        const dayStart = getTimeZoneDayStart(new Date(), tz);
+        const todayStr = todayInTimeZone(tz);
+        const branchScope = branchId ? { branchId } : hospitalId ? { branch: { hospitalId } } : {};
+
+        const [
+          totalPatients,
+          appointmentsToday,
+          waitingQueue,
+          activeAdmissions,
+          pendingLabOrders,
+          pendingRadiologyStudies,
+          revenueToday,
+        ] = await Promise.all([
+          db.patient.count({ where: { mergedIntoPatientId: null, ...(hospitalId ? { hospitalId } : {}) } }),
+          db.appointment.count({
+            where: {
+              ...branchScope,
+              appointmentDate: { gte: dayStart },
+              status: { notIn: ['CANCELLED'] },
+            },
+          }),
+          db.queue.count({
+            where: {
+              ...branchScope,
+              queueDate: new Date(`${todayStr}T00:00:00.000Z`),
+              status: { in: ['WAITING', 'CALLED'] },
+            },
+          }),
+          db.admission.count({
+            where: {
+              ...branchScope,
+              status: 'ADMITTED',
+            },
+          }),
+          db.investigationOrderItem.count({
+            where: {
+              category: 'LABORATORY',
+              status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] },
+              order: { tenantId },
+            },
+          }),
+          db.radiologyStudy.count({
+            where: {
+              tenantId,
+              status: { in: ['ORDERED', 'SCHEDULED', 'PERFORMED'] },
+            },
+          }),
+          db.payment.aggregate({
+            where: {
+              tenantId,
+              paymentDate: { gte: dayStart },
+            },
+            _sum: { amount: true },
+          }),
+        ]);
+
+        return {
+          totalPatients,
+          appointmentsToday,
+          waitingQueue,
+          activeAdmissions,
+          pendingLabOrders,
+          pendingRadiologyStudies,
+          revenueToday: roundMoney(Number(revenueToday?._sum?.amount || 0)),
+          generatedAt: new Date().toISOString(),
+        };
+      }
+    );
+
+    res.json({ success: true, data: summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // GET /api/v1/analytics/my-day
 // Role-aware "my work today" dashboard for every hospital login (doctor, nurse, reception,
 // pharmacy, lab, radiology, billing). Only returns sections the user has both the module and
@@ -85,7 +175,7 @@ router.get('/my-day', async (req, res, next) => {
     const branchId = req.branchId || undefined;
 
     const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
-    if (process.env.NODE_ENV !== 'test') {
+    if (process.env.NODE_ENV !== 'test' && req.query.fresh !== '1') {
       const cached = getCachedAnalytics<any>(tenantId, cacheKey);
       if (cached) {
         return res.json({ success: true, data: cached });
@@ -192,7 +282,15 @@ router.get('/my-day', async (req, res, next) => {
             db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
           ])
         : Promise.resolve(null),
-      showPatients ? db.patient.count({ where: { createdAt: todayRange, mergedIntoPatientId: null, registrationSource: { not: 'PHARMACY_WALK_IN' } } }) : Promise.resolve(null),
+      showPatients
+        ? db.patient.count({
+            where: {
+              createdAt: todayRange,
+              mergedIntoPatientId: null,
+              OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+            },
+          })
+        : Promise.resolve(null),
       showIpd
         ? Promise.all([
             db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
@@ -208,7 +306,16 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showLab
         ? Promise.all([
-            db.labSample.count({ where: { status: 'PENDING' } }),
+            Promise.all([
+              db.labSample.count({ where: { status: 'PENDING' } }),
+              db.investigationOrderItem.count({
+                where: {
+                  category: 'LABORATORY',
+                  status: { in: ['ORDERED', 'PENDING'] },
+                  order: { tenantId },
+                },
+              }),
+            ]).then(([samplesPending, ordersPending]) => Math.max(samplesPending, ordersPending)),
             db.labSample.count({ where: { status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } } }),
             db.labResult.count({ where: { createdAt: todayRange } }).catch(() => 0),
           ])
@@ -636,13 +743,20 @@ router.get(
           : Promise.resolve([]),
         canSeePatients
           ? prisma.patient.count({
-              where: { tenantId, ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}) },
+              where: {
+                tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+                ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+              },
             })
           : Promise.resolve(0),
         canSeePatients
           ? prisma.patient.count({
               where: {
                 tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
                 ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
                 createdAt: dateRange,
               },
@@ -652,6 +766,8 @@ router.get(
           ? prisma.patient.count({
               where: {
                 tenantId,
+                mergedIntoPatientId: null,
+                mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
                 ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
                 createdAt: { gte: todayStart },
               },
@@ -661,6 +777,7 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
+                status: { not: 'CANCELLED' },
                 appointmentDate: dateRange,
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
@@ -672,6 +789,7 @@ router.get(
           ? prisma.appointment.count({
               where: {
                 tenantId,
+                status: { not: 'CANCELLED' },
                 appointmentDate: { gte: todayStart, lt: new Date(todayStart.getTime() + 24 * 60 * 60 * 1000) },
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
@@ -1352,7 +1470,7 @@ router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) 
     const occupancyRate = totalBeds > 0 ? Number(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
 
     const activeAdmissions = await req.prismaTenant.admission.count({
-      where: { tenantId, status: 'ADMITTED' },
+      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
     });
 
     const today = new Date();
@@ -1620,18 +1738,32 @@ router.get('/trends', requirePermission('analytics.view'), async (req, res, next
   try {
     const tenantId = req.tenantId!;
     const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 90);
+    const branchId = typeof req.query.branchId === 'string' && req.query.branchId.trim() ? req.query.branchId.trim() : undefined;
+    const departmentId = typeof req.query.departmentId === 'string' && req.query.departmentId.trim() ? req.query.departmentId.trim() : undefined;
     const startDate = new Date();
     startDate.setUTCDate(startDate.getUTCDate() - days + 1);
     startDate.setUTCHours(0, 0, 0, 0);
 
+    const branchFilter = branchId ? { branchId } : {};
+    const deptFilter = departmentId ? { departmentId } : {};
+    const billDeptFilter = departmentId ? { encounter: { departmentId } } : {};
+
     const [encounters, bills, payments] = await Promise.all([
-      req.prismaTenant.encounter.findMany({ where: { tenantId, createdAt: { gte: startDate } }, select: { createdAt: true } }),
+      req.prismaTenant.encounter.findMany({
+        where: { tenantId, ...branchFilter, ...deptFilter, createdAt: { gte: startDate } },
+        select: { createdAt: true },
+      }),
       req.prismaTenant.bill.findMany({
-        where: { tenantId, status: { not: 'CANCELLED' }, billDate: { gte: startDate } },
+        where: { tenantId, status: { not: 'CANCELLED' }, ...branchFilter, ...billDeptFilter, billDate: { gte: startDate } },
         select: { billDate: true, grossTotal: true },
       }),
       req.prismaTenant.payment.findMany({
-        where: { tenantId, status: 'SUCCESS', paymentDate: { gte: startDate } },
+        where: {
+          tenantId,
+          status: 'SUCCESS',
+          ...(branchId || departmentId ? { bill: { ...branchFilter, ...billDeptFilter } } : {}),
+          paymentDate: { gte: startDate },
+        },
         select: { paymentDate: true, amount: true },
       }),
     ]);

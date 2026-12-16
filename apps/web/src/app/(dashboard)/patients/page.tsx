@@ -7,6 +7,7 @@ import {
   DataTable,
   Button,
   Input,
+  DateInput,
   Select,
   Badge,
   Dialog,
@@ -932,7 +933,11 @@ export default function PatientsDirectoryPage() {
                 label="First Name *"
                 placeholder="e.g. Ananya"
                 value={formData.firstName}
-                onChange={(e) => setFormData({ ...formData, firstName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, firstName: val });
+                  if (/\d/.test(val)) markTouched('firstName');
+                }}
                 onBlur={() => markTouched('firstName')}
               />
               <FieldError msg={showErr('firstName')} />
@@ -943,7 +948,11 @@ export default function PatientsDirectoryPage() {
                 label="Last Name *"
                 placeholder="e.g. Krishnan"
                 value={formData.lastName}
-                onChange={(e) => setFormData({ ...formData, lastName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, lastName: val });
+                  if (/\d/.test(val)) markTouched('lastName');
+                }}
                 onBlur={() => markTouched('lastName')}
               />
               <FieldError msg={showErr('lastName')} />
@@ -966,14 +975,12 @@ export default function PatientsDirectoryPage() {
               </div>
               {dobMode === 'dob' ? (
                 <>
-                  <input
+                  <DateInput
                     data-field="dateOfBirth"
-                    type="date"
                     max={new Date().toISOString().slice(0, 10)}
                     value={formData.dateOfBirth}
                     onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })}
                     onBlur={() => markTouched('dateOfBirth')}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
                   />
                   {resolvedAge !== null && (
                     <p className="text-[11px] text-text-muted mt-0.5">Calculated age: {resolvedAge} yrs</p>

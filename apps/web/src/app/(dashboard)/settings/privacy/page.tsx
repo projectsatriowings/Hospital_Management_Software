@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { privacyApi } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 
 type TabKey = 'notice' | 'requests' | 'retention' | 'audit';
 
@@ -530,7 +531,7 @@ export default function HospitalPrivacyPage() {
                   >
                     <div>
                       <span className="font-semibold text-text">v{item.version}</span> &mdash; {item.title}
-                      <p className="text-text-muted">Published: {new Date(item.publishedAt).toLocaleDateString()}</p>
+                      <p className="text-text-muted">Published: {formatDateIN(item.publishedAt)}</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <Badge variant={item.isActive ? 'stable' : item.archivedAt ? 'neutral' : 'outline'}>
@@ -574,7 +575,7 @@ export default function HospitalPrivacyPage() {
               </div>
               <p className="text-xs text-text-muted">
                 Export ID: <span className="font-mono">{exportInfo.exportId}</span> &bull; Expires:{' '}
-                {new Date(exportInfo.expiresAt).toLocaleString()}
+                {formatDateTimeIN(exportInfo.expiresAt)}
               </p>
             </div>
           )}
@@ -665,7 +666,7 @@ export default function HospitalPrivacyPage() {
                       </Badge>
                     </div>
                     <span className="text-xs text-text-muted">
-                      SLA ({r.slaDays}d) Due: {new Date(r.dueAt).toLocaleDateString()}
+                      SLA ({r.slaDays}d) Due: {formatDateIN(r.dueAt)}
                     </span>
                   </div>
                   <p className="text-sm text-text">
@@ -815,7 +816,7 @@ export default function HospitalPrivacyPage() {
                     <span className="font-semibold text-text">{log.action}</span>
                     <p className="text-text-muted">{log.entity}</p>
                   </div>
-                  <span className="text-text-muted shrink-0">{new Date(log.createdAt).toLocaleString()}</span>
+                  <span className="text-text-muted shrink-0">{formatDateTimeIN(log.createdAt)}</span>
                 </div>
               ))
             )}
@@ -933,7 +934,7 @@ export default function HospitalPrivacyPage() {
                   Last Delivery:{' '}
                   <span className="font-semibold text-text">
                     {webhookStatus?.lastDeliveryStatus
-                      ? `${webhookStatus.lastDeliveryStatus} (${new Date(webhookStatus.lastDeliveryAt).toLocaleString()})`
+                      ? `${webhookStatus.lastDeliveryStatus} (${formatDateTimeIN(webhookStatus.lastDeliveryAt)})`
                       : 'None recorded'}
                   </span>
                 </div>
@@ -946,7 +947,7 @@ export default function HospitalPrivacyPage() {
                         <Badge variant={d.status === 'SENT' ? 'stable' : 'warning'} size="sm">{d.status}</Badge>
                         <span className="font-mono text-text">{d.event}</span>
                       </div>
-                      <span className="text-text-muted">{new Date(d.deliveredAt).toLocaleString()}</span>
+                      <span className="text-text-muted">{formatDateTimeIN(d.deliveredAt)}</span>
                     </div>
                   ))}
                 </div>

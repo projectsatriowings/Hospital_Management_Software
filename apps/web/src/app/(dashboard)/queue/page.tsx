@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -27,7 +28,7 @@ import {
   AlertTriangle,
   Undo2,
 } from 'lucide-react';
-import { schedulingApi, opdApi, authApi } from '@/lib/api';
+import { schedulingApi, opdApi, authApi, invalidateClientGetCache } from '@/lib/api';
 
 function hasPerm(perms: string[], roles: string[], target: string): boolean {
   if (
@@ -67,7 +68,7 @@ function buildFallbackBoard(items: any[]) {
 
 function formatTime(iso?: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return formatTimeIN(iso);
 }
 
 export default function QueueBoardPage() {
@@ -159,8 +160,8 @@ export default function QueueBoardPage() {
       setUpdatingId(id);
       const res = await schedulingApi.updateQueueStatus(id, status);
       const updatedItem = res?.data;
-      setQueueItems((prev) =>
-        prev.map((q) =>
+      setQueueItems((prev) => {
+        const nextItems = prev.map((q) =>
           q.id === id
             ? {
                 ...q,
@@ -168,40 +169,51 @@ export default function QueueBoardPage() {
                 status,
               }
             : q
-        )
-      );
+        );
+        setDisplayBoard(buildFallbackBoard(nextItems));
+        return nextItems;
+      });
       setUpdatingId(null);
-      setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
+      const statusLabel = status.replace('_', ' ');
+      setFeedback({ type: 'success', message: `Queue token updated to ${statusLabel}.` });
+      showToast('Queue updated', `Queue token updated to ${statusLabel}.`, 'success');
+      invalidateClientGetCache('/scheduling');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadQueue();
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
+      showToast('Queue update failed', err?.message || 'Please retry.', 'error');
     } finally {
       setUpdatingId(null);
     }
   };
 
   // Start Consult: mark IN_CONSULTATION, open/create the encounter, go to consult screen
+  const startConsultForItem = async (item: any) => {
+    if (item.status !== 'IN_CONSULTATION') {
+      await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+    }
+    const res = await opdApi.startEncounter({
+      patientId: item.patientId,
+      doctorId: item.doctorId,
+      branchId: item.branchId,
+      departmentId: item.departmentId,
+      appointmentId: item.appointmentId || undefined,
+      type: 'OPD',
+    });
+    if (res.data?.id) {
+      router.push(`/opd/consultation/${res.data.id}`);
+      return;
+    }
+    await loadQueue();
+  };
+
   const handleStartConsult = async (item: any) => {
     if (updatingId) return;
     setFeedback(null);
     try {
       setUpdatingId(item.id);
-      if (item.status !== 'IN_CONSULTATION') {
-        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
-      }
-      const res = await opdApi.startEncounter({
-        patientId: item.patientId,
-        doctorId: item.doctorId,
-        branchId: item.branchId,
-        departmentId: item.departmentId,
-        appointmentId: item.appointmentId || undefined,
-        type: 'OPD',
-      });
-      if (res.data?.id) {
-        router.push(`/opd/consultation/${res.data.id}`);
-        return;
-      }
-      await loadQueue();
+      await startConsultForItem(item);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
       await loadQueue();
@@ -237,6 +249,7 @@ export default function QueueBoardPage() {
         departmentId: item.departmentId,
         appointmentId: item.appointmentId,
         type: 'OPD',
+        triageOnly: true,
       });
       if (created?.data?.id) {
         router.push(`/opd/consultation/${created.data.id}`);
@@ -270,7 +283,7 @@ export default function QueueBoardPage() {
         router.push(`/opd/consultation/${open.id}`);
         return;
       }
-      await handleStartConsult(item);
+      await startConsultForItem(item);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Open consultation failed: ${err.message}` });
     } finally {
@@ -450,6 +463,7 @@ export default function QueueBoardPage() {
             { value: '', label: 'All Statuses' },
             { value: 'WAITING', label: 'Waiting' },
             { value: 'CALLED', label: 'Called' },
+            { value: 'SKIPPED', label: 'Skipped' },
             { value: 'IN_CONSULTATION', label: 'In Consultation' },
             { value: 'COMPLETED', label: 'Completed' },
             { value: 'CANCELLED', label: 'Cancelled' },
@@ -613,6 +627,15 @@ export default function QueueBoardPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
                                 title="Cancel Token"
                                 disabled={anyBusy}
                                 onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
@@ -645,6 +668,30 @@ export default function QueueBoardPage() {
                             </Button>
                           )}
 
+                          {canManageQueue && item.status === 'SKIPPED' && (
+                            <>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                isLoading={isRowBusy}
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'WAITING')}
+                              >
+                                <Undo2 className="w-3.5 h-3.5 mr-1" />
+                                Waiting
+                              </Button>
+                            </>
+                          )}
+
                           {canManageQueue && item.status === 'CALLED' && (
                             <>
                               {canConsult && (
@@ -674,12 +721,31 @@ export default function QueueBoardPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
+                                title="Recall Patient"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
                                 title="Return to Waiting"
                                 disabled={anyBusy}
                                 onClick={() => handleUpdateStatus(item.id, 'WAITING')}
                               >
                                 <Undo2 className="w-3.5 h-3.5 mr-1" />
                                 Waiting
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
                               </Button>
                               <Button
                                 variant="ghost"

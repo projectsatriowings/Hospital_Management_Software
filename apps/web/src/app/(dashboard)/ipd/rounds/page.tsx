@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
@@ -193,7 +194,7 @@ export default function DoctorRoundsPage() {
                         {adm.reason || 'General inpatient care'}
                       </td>
                       <td className="px-6 py-4 text-xs text-text-muted font-mono">
-                        {new Date(adm.admissionDate).toLocaleDateString()}
+                        {formatDateIN(adm.admissionDate)}
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
                         <button

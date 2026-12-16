@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -157,7 +158,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'admissions', label: 'Admissions', route: '/ipd/admissions', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.admissions.create'] },
       { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'] },
       { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
-      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create', 'ipd.admissions.read'] },
+      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create'] },
       { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
       { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read'] },
       { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },
@@ -227,6 +228,7 @@ interface RouteAccessRule {
 const EXTRA_ROUTE_RULES: RouteAccessRule[] = [
   { prefix: '/opd/consultation', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
   { prefix: '/opd', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
+  { prefix: '/ipd/icu', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
   { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'] },
   { prefix: '/queue/display', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'] },
 ];
@@ -293,6 +295,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [palettePatients, setPalettePatients] = useState<any[]>([]);
+  const [isPaletteSearching, setIsPaletteSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dropdown States
@@ -316,6 +319,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     emergency: 0,
     criticalAlerts: 0,
   });
+  const [inAppNotifs, setInAppNotifs] = useState<any[]>([]);
 
   // Active hospital branch state
   const [allowedBranches, setAllowedBranches] = useState<Array<{ id: string; name: string; displayName: string }>>([]);
@@ -552,7 +556,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     let isMounted = true;
     async function fetchBadges() {
       try {
-        const res = await platformServiceApi.getSidebarBadges();
+        const [res, notifRes] = await Promise.all([
+          platformServiceApi.getSidebarBadges(),
+          platformServiceApi.getNotifications().catch(() => null),
+        ]);
         if (res?.data && isMounted) {
           setBadges({
             queue: Number(res.data.queue) || 0,
@@ -561,13 +568,21 @@ export function AppShell({ children }: { children: ReactNode }) {
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
           });
         }
+        if (Array.isArray(notifRes?.data) && isMounted) {
+          setInAppNotifs(notifRes.data);
+        }
       } catch {}
     }
 
     fetchBadges();
+    const handleRefreshBadges = () => {
+      void fetchBadges();
+    };
+    window.addEventListener('hms:refresh-badges', handleRefreshBadges);
     const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
     return () => {
       isMounted = false;
+      window.removeEventListener('hms:refresh-badges', handleRefreshBadges);
       clearInterval(interval);
     };
   }, []);
@@ -886,22 +901,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isCommandPaletteOpen || !canReadPatients) {
       setPalettePatients([]);
+      setIsPaletteSearching(false);
       return;
     }
     const q = paletteQuery.trim();
-    if (q.length < 3) {
+    if (q.length < 2) {
       setPalettePatients([]);
+      setIsPaletteSearching(false);
       return;
     }
     let cancelled = false;
+    setIsPaletteSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await patientsApi.list({ q, limit: 5 });
+        const res = await patientsApi.list({ q, limit: 8 });
         if (!cancelled) setPalettePatients(Array.isArray(res?.data) ? res.data : []);
       } catch {
         if (!cancelled) setPalettePatients([]);
+      } finally {
+        if (!cancelled) setIsPaletteSearching(false);
       }
-    }, 200);
+    }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -961,7 +981,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       });
     }
     return items;
-  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser]);
+  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser, palettePatients]);
 
   // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
   const breadcrumbs = useMemo(() => {
@@ -1135,12 +1155,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label="Select hospital branch"
                 className="w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md bg-surface-subtle hover:bg-surface-raised border border-border text-xs text-text transition-colors focus-visible:ring-2 focus-visible:ring-brand"
               >
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
                   {!branchReady ? (
                     <span className="h-3.5 w-28 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
                   ) : (
-                    <span className="truncate text-[11px] font-medium">{resolvedBranchLabel}</span>
+                    <span className="truncate text-[11px] font-medium" title={resolvedBranchLabel}>{resolvedBranchLabel}</span>
                   )}
                 </div>
                 <ChevronDown className="w-3 h-3 text-text-muted shrink-0" aria-hidden="true" />
@@ -1183,9 +1203,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                         // Trigger immediate badges update and page refresh
                         window.location.reload();
                       }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      title={branch.displayName}
                     >
-                      <span className="truncate text-[11px]">{branch.displayName}</span>
+                      <span className="truncate text-[11px] min-w-0 flex-1">{branch.displayName}</span>
                       {selectedBranch.id === branch.id && (
                         <Check className="w-3 h-3 text-brand" aria-hidden="true" />
                       )}
@@ -1685,30 +1706,43 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setIsNotificationsOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsNotificationsOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      platformServiceApi
+                        .getNotifications()
+                        .then((r) => {
+                          if (Array.isArray(r?.data)) setInAppNotifs(r.data);
+                        })
+                        .catch(() => {});
+                    }
+                    return next;
+                  });
+                }}
                 aria-expanded={isNotificationsOpen}
-                aria-label={`View clinical alerts (${badges.criticalAlerts} alerts)`}
+                aria-label={`View clinical alerts (${badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length} alerts)`}
                 className="relative p-2 rounded-md text-text-muted hover:text-text hover:bg-surface-subtle transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
-                {badges.criticalAlerts > 0 && (
-                  <motion.span
-                    variants={clinicalAlertPulseVariants}
-                    initial="initial"
-                    animate="pulse"
-                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-critical ring-2 ring-surface"
-                  />
+                {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                    {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length}
+                  </span>
                 )}
               </button>
 
               {isNotificationsOpen && (() => {
+                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead);
                 const totalNotifs =
                   badges.criticalAlerts +
                   badges.emergency +
                   badges.lab +
-                  badges.queue;
+                  badges.queue +
+                  unreadNotifs.length;
+                const hasAnyItems = totalNotifs > 0 || inAppNotifs.length > 0;
                 return (
-                <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
@@ -1719,7 +1753,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     </Badge>
                   </div>
                   <div className="space-y-1.5 text-xs">
-                    {totalNotifs === 0 ? (
+                    {!hasAnyItems ? (
                       <div className="p-3 text-center text-text-muted text-xs">
                         All queues and clinical alerts are clear.
                       </div>
@@ -1768,6 +1802,55 @@ export function AppShell({ children }: { children: ReactNode }) {
                             <div className="text-[11px] text-text-muted">Open Live Queue Board</div>
                           </Link>
                         )}
+                        {inAppNotifs.slice(0, 6).map((n) => {
+                          const targetHref = n.deepLink || n.metadata?.link || '/dashboard';
+                          return (
+                            <div
+                              key={n.id}
+                              className={`p-2 rounded border ${
+                                n.isRead ? 'bg-surface border-border text-text-muted' : 'bg-info-bg/50 border-info-border text-text'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <Link
+                                  href={targetHref}
+                                  onClick={() => {
+                                    setIsNotificationsOpen(false);
+                                    if (!n.isRead) {
+                                      void platformServiceApi.markNotificationRead(n.id).catch(() => {});
+                                      setInAppNotifs((prev) =>
+                                        prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                      );
+                                    }
+                                  }}
+                                  className="font-semibold hover:underline flex-1"
+                                >
+                                  {n.title}
+                                </Link>
+                                {!n.isRead && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await platformServiceApi.markNotificationRead(n.id);
+                                        setInAppNotifs((prev) =>
+                                          prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                        );
+                                      } catch {}
+                                    }}
+                                    className="text-[10px] text-brand hover:underline shrink-0"
+                                  >
+                                    Mark read
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
+                              <div className="text-[10px] opacity-75 mt-0.5">
+                                {formatDateTimeIN(n.createdAt)} IST
+                              </div>
+                            </div>
+                          );
+                        })}
                       </>
                     )}
                   </div>
@@ -1928,6 +2011,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </motion.div>
         </main>
+        <footer className="px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+          <span>Atriowings Enterprise HMS</span>
+          <span>Build v{process.env.NEXT_PUBLIC_BUILD_VERSION || '1.0.0'}</span>
+        </footer>
       </div>
 
       {/* Global Command Palette (Ctrl+K) */}
@@ -1936,6 +2023,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         onClose={() => setIsCommandPaletteOpen(false)}
         items={commandItems}
         onQueryChange={setPaletteQuery}
+        isSearching={isPaletteSearching}
         placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
     </div>

@@ -14,6 +14,7 @@ export interface PostChargeInput {
   description: string;
   quantity: number;
   unitPrice: number;
+  discountAmount?: number;
   taxAmount?: number;
   sourceModule: 'PHARMACY' | 'EMERGENCY' | 'OPD' | 'LAB' | 'RADIOLOGY' | 'IPD';
   sourceReferenceId?: string;
@@ -200,8 +201,9 @@ export class ChargeCaptureService {
     const safeQty = Math.max(1, Math.trunc(input.quantity));
     const safeUnitPrice = Math.max(0, roundMoney(input.unitPrice));
     const baseAmount = roundMoney(safeQty * safeUnitPrice);
+    const safeDiscount = Math.min(baseAmount, Math.max(0, roundMoney(input.discountAmount || 0)));
     const safeTax = Math.max(0, roundMoney(input.taxAmount || 0));
-    const totalAmount = roundMoney(baseAmount + safeTax);
+    const totalAmount = Math.max(0, roundMoney(baseAmount - safeDiscount + safeTax));
 
     if (!isBillingEnabled) {
       await this.fallbackPort.postCharge({
@@ -288,6 +290,7 @@ export class ChargeCaptureService {
         serviceName: input.description,
         quantity: safeQty,
         unitPrice: safeUnitPrice,
+        discountAmount: safeDiscount,
         taxAmount: safeTax,
         lineTotal: totalAmount,
         sourceModule: input.sourceModule,
@@ -296,6 +299,7 @@ export class ChargeCaptureService {
     });
 
     const newSubTotal = roundMoney((bill.subTotal || 0) + baseAmount);
+    const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + safeDiscount);
     const newTotalTax = roundMoney((bill.totalTax || 0) + safeTax);
     const newGrossTotal = roundMoney((bill.grossTotal || 0) + totalAmount);
     const newOutstanding = Math.max(0, roundMoney(newGrossTotal - (bill.paidAmount || 0)));
@@ -308,6 +312,7 @@ export class ChargeCaptureService {
       where: { id: bill.id },
       data: {
         subTotal: newSubTotal,
+        totalDiscount: newTotalDiscount,
         totalTax: newTotalTax,
         grossTotal: newGrossTotal,
         patientPayable: newPatientPayable,

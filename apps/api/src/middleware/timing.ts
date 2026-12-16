@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { recordSlowOperation } from '../utils/systemHealth';
 
 const SLOW_API_THRESHOLD_MS = Number(process.env.SLOW_API_THRESHOLD_MS || 300);
 
@@ -12,6 +13,7 @@ export function timingMiddleware(req: Request, res: Response, next: NextFunction
   const origEnd = res.end.bind(res);
   res.end = ((...args: any[]) => {
     const durationMs = Number(process.hrtime.bigint() - startNs) / 1_000_000;
+    recordSlowOperation(durationMs, `${req.method} ${req.originalUrl}`);
     if (!res.headersSent) {
       res.setHeader('X-Response-Time', `${durationMs.toFixed(1)}ms`);
     }

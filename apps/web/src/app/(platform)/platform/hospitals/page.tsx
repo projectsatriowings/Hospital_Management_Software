@@ -782,7 +782,7 @@ export default function PlatformHospitalsPage() {
                 try {
                   setResettingPassword(true);
                   const res = await platformAdminApi.resetCustomerUserPassword(
-                    detailCustomer.tenant.id,
+                    detailCustomer.tenantId,
                     resetUserTarget.id,
                     resetPassword
                   );
@@ -1028,108 +1028,6 @@ export default function PlatformHospitalsPage() {
                 Save Entitlements
               </Button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reset User Password Modal */}
-      {resetUserTarget && detailCustomer && (
-        <div className="fixed inset-0 bg-overlay z-[60] flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-text">Reset User Password</h2>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {resetUserTarget.firstName} {resetUserTarget.lastName} ({resetUserTarget.email})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setResetUserTarget(null)}
-                className="p-1 text-text-muted hover:text-text cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {resetPasswordError && (
-              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
-                {resetPasswordError}
-              </div>
-            )}
-            {resetPasswordSuccess && (
-              <div className="p-2.5 rounded-lg bg-stable-bg border border-stable-border text-xs text-stable-text">
-                {resetPasswordSuccess}
-              </div>
-            )}
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setResetPasswordError(null);
-                setResetPasswordSuccess(null);
-                if (resetPassword.length < 8) {
-                  setResetPasswordError('Password must be at least 8 characters.');
-                  return;
-                }
-                if (resetPassword !== resetPasswordConfirm) {
-                  setResetPasswordError('Passwords do not match.');
-                  return;
-                }
-                try {
-                  setResettingPassword(true);
-                  const res = await platformAdminApi.resetCustomerUserPassword(
-                    detailCustomer.tenant.id,
-                    resetUserTarget.id,
-                    resetPassword
-                  );
-                  setResetPasswordSuccess(res?.message || 'Password reset successfully.');
-                  setResetPassword('');
-                  setResetPasswordConfirm('');
-                } catch (err: any) {
-                  setResetPasswordError(err?.message || 'Failed to reset password.');
-                } finally {
-                  setResettingPassword(false);
-                }
-              }}
-              className="space-y-3"
-            >
-              <div className="relative">
-                <Input
-                  label="New Temporary Password *"
-                  type={showResetPassword ? 'text' : 'password'}
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowResetPassword((p) => !p)}
-                  aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-[30px] text-text-muted hover:text-text cursor-pointer"
-                >
-                  {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <Input
-                label="Confirm New Password *"
-                type={showResetPassword ? 'text' : 'password'}
-                value={resetPasswordConfirm}
-                onChange={(e) => setResetPasswordConfirm(e.target.value)}
-                placeholder="Re-enter password"
-                required
-              />
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)}>
-                  Close
-                </Button>
-                <Button type="submit" variant="primary" isLoading={resettingPassword}>
-                  Reset Password
-                </Button>
-              </div>
-            </form>
           </div>
         </div>
       )}

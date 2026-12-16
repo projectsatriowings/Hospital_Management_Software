@@ -20,6 +20,15 @@ export default function BedBoardPage() {
   const [isWardOpen, setIsWardOpen] = useState(false);
   const [isBedOpen, setIsBedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [transferTarget, setTransferTarget] = useState<{
+    admissionId: string;
+    patientName: string;
+    currentBedNumber: string;
+    wardName: string;
+  } | null>(null);
+  const [transferBedId, setTransferBedId] = useState('');
+  const [transferReason, setTransferReason] = useState('');
+  const [transferring, setTransferring] = useState(false);
   const [wardForm, setWardForm] = useState({ name: '', code: '', wardType: 'GENERAL', capacity: '10', floor: '' });
   const [bedForm, setBedForm] = useState({ wardId: '', bedNumber: '', bedType: 'REGULAR', dailyRate: '1500' });
 
@@ -311,12 +320,34 @@ export default function BedBoardPage() {
                                   </span>
                                 )}
                                 {bed.admissionId && (
-                                  <Link
-                                    href={`/ipd/chart/${bed.admissionId}`}
-                                    className="text-[11px] font-semibold text-info hover:underline block mt-1"
-                                  >
-                                    Chart & MAR →
-                                  </Link>
+                                  <div className="flex items-center justify-between gap-2 mt-1">
+                                    <Link
+                                      href={`/ipd/chart/${bed.admissionId}`}
+                                      className="text-[11px] font-semibold text-info hover:underline"
+                                    >
+                                      Chart & MAR →
+                                    </Link>
+                                    {canEditAdmission && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActionError('');
+                                          setActionSuccess('');
+                                          setTransferBedId('');
+                                          setTransferReason('');
+                                          setTransferTarget({
+                                            admissionId: bed.admissionId,
+                                            patientName: bed.patientName || 'Patient',
+                                            currentBedNumber: bed.bedNumber,
+                                            wardName: w.wardName,
+                                          });
+                                        }}
+                                        className="text-[11px] font-semibold text-brand hover:underline"
+                                      >
+                                        Transfer
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             ) : (
@@ -477,6 +508,74 @@ export default function BedBoardPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setIsBedOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Create Bed'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Transfer Bed Modal */}
+      <Dialog
+        isOpen={Boolean(transferTarget)}
+        onClose={() => setTransferTarget(null)}
+        title="Transfer Patient Bed"
+        description={
+          transferTarget
+            ? `Move ${transferTarget.patientName} from ${transferTarget.wardName} / ${transferTarget.currentBedNumber} to an available bed.`
+            : ''
+        }
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!transferTarget || !transferBedId || transferring) return;
+            try {
+              setTransferring(true);
+              setActionError('');
+              setActionSuccess('');
+              await ipdApi.transfer(transferTarget.admissionId, {
+                toBedId: transferBedId,
+                reason: transferReason.trim() || undefined,
+              });
+              setTransferTarget(null);
+              setActionSuccess('Patient bed transferred successfully');
+              await loadBoard();
+            } catch (err: any) {
+              setActionError(err?.message || 'Failed to transfer bed');
+            } finally {
+              setTransferring(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <Select
+            label="Target Available Bed *"
+            value={transferBedId}
+            onChange={(e) => setTransferBedId(e.target.value)}
+            options={[
+              { value: '', label: 'Select an available bed...' },
+              ...wards.flatMap((w: any) =>
+                (w.beds || [])
+                  .filter((b: any) => b.status === 'AVAILABLE')
+                  .map((b: any) => ({
+                    value: b.bedId,
+                    label: `${w.wardName} — ${b.bedNumber} (${b.bedType})`,
+                  }))
+              ),
+            ]}
+            required
+          />
+          <Input
+            label="Transfer Reason"
+            value={transferReason}
+            onChange={(e) => setTransferReason(e.target.value)}
+            placeholder="e.g. Step-down to General Ward, ICU escalation..."
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setTransferTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={transferring || !transferBedId}>
+              {transferring ? 'Transferring...' : 'Confirm Transfer'}
+            </Button>
           </div>
         </form>
       </Dialog>

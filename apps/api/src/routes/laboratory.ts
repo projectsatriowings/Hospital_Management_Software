@@ -486,7 +486,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
     const { status, search, priority, page = '1', limit = '10' } = req.query;
 
     const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const limitNum = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 10));
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(limit), 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {
@@ -532,6 +532,18 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
             include: {
               patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+            },
+          },
+          service: {
+            include: {
+              panels: {
+                include: {
+                  parameter: {
+                    include: { ranges: true },
+                  },
+                },
+                orderBy: { displayOrder: 'asc' },
+              },
             },
           },
           labSample: {
@@ -1256,7 +1268,7 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
 
-    const updatedSample = await req.prismaTenant.$transaction(async (tx: any) => {
+    const txResult = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
         include: { orderItem: { include: { order: { include: { items: true } } } }, results: true },
@@ -1267,7 +1279,7 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       }
 
       if (sample.status === 'VERIFIED') {
-        throw AppError.badRequest('Sample is already verified', 'INVALID_STATUS_TRANSITION');
+        return { sample, alreadyVerified: true };
       }
 
       if (sample.status === 'CANCELLED' || sample.status === 'REJECTED') {
@@ -1325,8 +1337,20 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
         });
       }
 
-      return verifiedSample;
+      return { sample: verifiedSample, alreadyVerified: false };
     });
+
+    const updatedSample = txResult.sample;
+    if (txResult.alreadyVerified) {
+      const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
+      return res.json({
+        success: true,
+        alreadyVerified: true,
+        message: 'Laboratory investigation was already validated and authorized',
+        data: updatedSample,
+        publicReportToken,
+      });
+    }
 
     try {
       const ordDoc = await req.prismaTenant.labSample.findFirst({

@@ -1,9 +1,10 @@
 'use client';
 
+import { formatDateTimeIN, formatDateIN } from '@/lib/dateFormat';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Clock, FileText, Plus, Save } from 'lucide-react';
 import { doctorSelfApi } from '@/lib/api';
-import { Button, Input } from '@enterprise-hms/ui';
+import { Button, DateInput, Input } from '@enterprise-hms/ui';
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const ORDERED_DAYS = [1, 2, 3, 4, 5, 6, 0]; // Monday -> Sunday
@@ -283,7 +284,7 @@ export default function DoctorSchedulePage() {
               />
               {!isEditing && lastUpdated && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-success-bg text-success-text border border-success-border">
-                  ✓ Saved • Last updated: {new Date(lastUpdated).toLocaleString()}
+                  ✓ Saved • Last updated: {formatDateTimeIN(lastUpdated)}
                 </span>
               )}
             </div>
@@ -512,8 +513,8 @@ export default function DoctorSchedulePage() {
                       : `${Math.max(1, Math.round((endMs - startMs) / 86400000) + 1)} day(s)`;
                     return (
                       <tr key={l.id}>
-                        <td className="py-2 font-medium text-text">{new Date(l.startDate).toLocaleDateString()}</td>
-                        <td className="py-2 font-medium text-text">{new Date(l.endDate).toLocaleDateString()}</td>
+                        <td className="py-2 font-medium text-text">{formatDateIN(l.startDate)}</td>
+                        <td className="py-2 font-medium text-text">{formatDateIN(l.endDate)}</td>
                         <td className="py-2">{isHalf ? 'Half Day' : 'Full Day'}</td>
                         <td className="py-2">{sessionLabel}</td>
                         <td className="py-2">{totalDays}</td>
@@ -665,8 +666,8 @@ export default function DoctorSchedulePage() {
                 ))}
                 {reportFilter === 'custom' && (
                   <>
-                    <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="rounded border border-border px-2 py-1" />
-                    <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="rounded border border-border px-2 py-1" />
+                    <DateInput value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="w-36 px-2 py-1 text-xs" />
+                    <DateInput value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="w-36 px-2 py-1 text-xs" />
                   </>
                 )}
               </div>
@@ -685,10 +686,10 @@ export default function DoctorSchedulePage() {
                 <tbody className="divide-y divide-border">
                   {filteredLeaves.map((l) => (
                     <tr key={l.id}>
-                      <td className="py-2 font-medium text-text">{new Date(l.startDate).toLocaleDateString()}</td>
+                      <td className="py-2 font-medium text-text">{formatDateIN(l.startDate)}</td>
                       <td className="py-2">{l.leaveType}</td>
                       <td className="py-2 text-text-muted">{l.reason}</td>
-                      <td className="py-2 text-text-muted">{new Date(l.createdAt).toLocaleDateString()}</td>
+                      <td className="py-2 text-text-muted">{formatDateIN(l.createdAt)}</td>
                       <td className="py-2 font-semibold">{l.status}</td>
                     </tr>
                   ))}

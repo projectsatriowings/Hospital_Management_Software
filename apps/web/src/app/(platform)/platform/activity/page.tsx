@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Activity, RefreshCw } from 'lucide-react';
 import { Button, Badge, ErrorState } from '@enterprise-hms/ui';
@@ -104,8 +105,7 @@ export default function PlatformActivityPage() {
           className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
         >
           <option value="">All Types</option>
-          <option value="CustomerTenant">Customer / Onboarding</option>
-          <option value="License">License</option>
+          <option value="CustomerTenant">Customer / Onboarding / License</option>
           <option value="Branch">Branch</option>
           <option value="Hospital">Hospital</option>
         </select>
@@ -143,7 +143,7 @@ export default function PlatformActivityPage() {
               logs.map((l) => (
                 <tr key={l.id} className="hover:bg-surface-subtle/50">
                   <td className="px-4 py-3 text-text-muted whitespace-nowrap">
-                    {new Date(l.createdAt).toLocaleString()}
+                    {formatDateTimeIN(l.createdAt)}
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant="outline" size="sm" className="font-mono">

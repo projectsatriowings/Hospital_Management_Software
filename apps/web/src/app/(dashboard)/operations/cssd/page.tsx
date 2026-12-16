@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { cssdApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
@@ -224,10 +225,10 @@ export default function CSSDDashboard() {
                       <span className="text-text-muted text-[11px]">{cyc.method}</span>
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {new Date(cyc.startTime).toLocaleString()}
+                      {formatDateTimeIN(cyc.startTime)}
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {cyc.endTime ? new Date(cyc.endTime).toLocaleString() : 'In Progress...'}
+                      {cyc.endTime ? formatDateTimeIN(cyc.endTime) : 'In Progress...'}
                     </td>
                     <td className="px-5 py-4 text-text font-medium">
                       {cyc.operator?.name || 'CSSD Technician'}

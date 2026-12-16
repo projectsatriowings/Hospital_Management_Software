@@ -18,8 +18,9 @@ import {
   UserCheck,
   Clock,
 } from 'lucide-react';
-import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
+import { Button, Badge, DateInput, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
+import { formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
@@ -312,7 +313,7 @@ function HospitalOverviewDashboard({
             <span>Live database-backed hospital operations across authorized branches and modules.</span>
             {lastUpdated && (
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-text-muted">
-                <Clock className="w-3 h-3" /> Updated {new Date(lastUpdated).toLocaleTimeString()}
+                <Clock className="w-3 h-3" /> Updated {formatTimeIN(lastUpdated)}
               </span>
             )}
           </p>
@@ -333,19 +334,17 @@ function HospitalOverviewDashboard({
 
           {datePreset === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customFrom}
                 onChange={(e) => setCustomFrom(e.target.value)}
                 aria-label="Custom start date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 px-2 py-1 text-xs"
               />
-              <input
-                type="date"
+              <DateInput
                 value={customTo}
                 onChange={(e) => setCustomTo(e.target.value)}
                 aria-label="Custom end date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 px-2 py-1 text-xs"
               />
             </div>
           )}
@@ -410,6 +409,8 @@ function HospitalOverviewDashboard({
 
       {error && <ErrorState title="Dashboard data unavailable" message={error} onRetry={() => loadData(true)} />}
 
+      {!(error && !data) && (
+      <>
       {warnings.length > 0 && (
         <div className="rounded-xl border border-warning-border bg-warning-bg px-4 py-3 flex items-center justify-between gap-3 text-xs text-warning-text">
           <div className="flex items-center gap-2">
@@ -793,7 +794,7 @@ function HospitalOverviewDashboard({
                       {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
                     </div>
                     <span className="text-[11px] font-mono text-text-muted shrink-0">
-                      {new Date(item.createdAt).toLocaleString()}
+                      {formatDateTimeIN(item.createdAt)}
                     </span>
                   </div>
                 ))
@@ -801,6 +802,8 @@ function HospitalOverviewDashboard({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

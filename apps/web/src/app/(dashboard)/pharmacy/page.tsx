@@ -26,6 +26,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi, settingsApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 export default function PharmacyDashboard() {
@@ -77,18 +78,24 @@ export default function PharmacyDashboard() {
     }, 5000);
   }, []);
 
+  const canInventoryView = can('inventory.view');
+  const canReadSettings = can('settings.update') || can('settings.read');
+
   const loadData = useCallback(async () => {
+    if (!permsReady) return;
     try {
       setLoading(true);
       setError(null);
       const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes, tenantSettingsRes] = await Promise.all([
         pharmacyApi.getDispensings().catch(() => ({ data: [] })),
         pharmacyApi.getQueue().catch(() => ({ data: [] })),
-        inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } })),
-        inventoryApi.listItems().catch(() => ({ data: [] })),
-        inventoryApi.listLocations().catch(() => ({ data: [] })),
-        settingsApi.getSettings('hospital').catch(() => ({ data: [] })),
-        settingsApi.getSettings('system').catch(() => ({ data: [] })),
+        canInventoryView
+          ? inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } }))
+          : Promise.resolve({ data: { lowStock: [], expiringBatches: [] } }),
+        canInventoryView ? inventoryApi.listItems().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canInventoryView ? inventoryApi.listLocations().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadSettings ? settingsApi.getSettings('hospital').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadSettings ? settingsApi.getSettings('system').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       ]);
 
       setDispensings(dispRes.data || []);
@@ -114,7 +121,7 @@ export default function PharmacyDashboard() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [permsReady, canInventoryView, canReadSettings]);
 
   useEffect(() => {
     loadData();
@@ -382,7 +389,7 @@ export default function PharmacyDashboard() {
                   <div className="text-xs text-text-muted mt-1">
                     {disp.items?.length || 0} item(s) dispensed by{' '}
                     {disp.dispensedBy ? `${disp.dispensedBy.firstName} ${disp.dispensedBy.lastName}` : 'Pharmacist'}
-                    {' '}&bull; {new Date(disp.createdAt).toLocaleString()}
+                    {' '}&bull; {formatDateTimeIN(disp.createdAt)}
                   </div>
                 </div>
 

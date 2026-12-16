@@ -2,7 +2,7 @@ import { AppError } from './errors';
 
 export interface OrderIdempotencyCheckInput {
   tenantId: string;
-  action: 'LAB_ORDER_IDEMPOTENCY' | 'RADIOLOGY_ORDER_IDEMPOTENCY';
+  action: 'LAB_ORDER_IDEMPOTENCY' | 'RADIOLOGY_ORDER_IDEMPOTENCY' | 'OPD_ORDER_IDEMPOTENCY';
   idempotencyKey?: string;
 }
 

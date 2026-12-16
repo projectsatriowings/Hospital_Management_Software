@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Search,
@@ -17,6 +17,7 @@ import {
 import { dischargeSummaryApi } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { usePermissions } from '@/lib/permissions';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
@@ -98,6 +99,7 @@ export default function DischargeSummaryPage() {
   const [items, setItems] = useState<any[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [finalizingId, setFinalizingId] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const pushToast = useCallback((variant: ToastVariant, title: string, description?: string) => {
     const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
@@ -128,6 +130,7 @@ export default function DischargeSummaryPage() {
   const [amendReason, setAmendReason] = useState('');
 
   const fetchList = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -137,18 +140,25 @@ export default function DischargeSummaryPage() {
         fromDate: fromDate || undefined,
         toDate: toDate || undefined,
       });
+      if (seq !== fetchSeqRef.current) return;
       setCounts(res.data?.counts || { all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
       setItems(res.data?.items || []);
     } catch (err: any) {
+      if (seq !== fetchSeqRef.current) return;
       setError(err?.message || 'Failed to load discharge summaries');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [category, search, fromDate, toDate]);
 
   useEffect(() => {
-    fetchList();
-  }, [fetchList]);
+    const timer = setTimeout(() => {
+      void fetchList();
+    }, search.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchList, search]);
 
   const openEditor = async (admissionId: string) => {
     setError(null);
@@ -242,7 +252,15 @@ export default function DischargeSummaryPage() {
     }
   };
 
+  const { can } = usePermissions();
+  const canSaveDraft = can('ipd.admissions.edit') || can('ipd.rounds.create') || can('ipd.nursing.create');
+  const canApproveOrFinalize = can('ipd.admissions.edit') || can('ipd.rounds.create');
+
   const handleSaveDraft = async () => {
+    if (!canSaveDraft) {
+      setError('You do not have permission to edit discharge summaries.');
+      return;
+    }
     setError(null);
     const errs: {
       dischargeDate?: string;
@@ -472,7 +490,7 @@ export default function DischargeSummaryPage() {
                   : 'bg-surface text-text border-border hover:bg-surface-subtle'
               }`}
             >
-              {c.label} ({count})
+              {c.label} ({loading && items.length === 0 ? '...' : error ? '—' : count})
             </button>
           );
         })}
@@ -496,10 +514,12 @@ export default function DischargeSummaryPage() {
       {/* Patient Table */}
       {loading && items.length === 0 ? (
         <div className="bg-surface border border-border rounded-xl p-6 text-sm text-text-muted">Loading discharge summaries...</div>
+      ) : error && items.length === 0 ? (
+        <ErrorState title="Failed to Load Discharge Records" message={error} onRetry={fetchList} />
       ) : items.length === 0 ? (
         <EmptyState
           title="No Discharge Records Found"
-          description="No inpatient admissions match the selected status or filters."
+          description={search.trim() ? `No inpatient admissions match "${search.trim()}".` : 'No inpatient admissions match the selected status or filters.'}
         />
       ) : (
         <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">
@@ -544,29 +564,36 @@ export default function DischargeSummaryPage() {
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-1.5 flex-wrap">
                         {!row.summary ? (
-                          <Button size="sm" onClick={() => openEditor(row.admissionId)}>
-                            <Plus className="w-3.5 h-3.5 mr-1" />
-                            Create Summary
-                          </Button>
+                          canSaveDraft ? (
+                            <Button size="sm" onClick={() => openEditor(row.admissionId)}>
+                              <Plus className="w-3.5 h-3.5 mr-1" />
+                              Create Summary
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" onClick={() => openEditor(row.admissionId)}>
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              View
+                            </Button>
+                          )
                         ) : (
                           <>
                             <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)}>
                               <Eye className="w-3.5 h-3.5 mr-1" />
                               Preview
                             </Button>
-                            {!row.summary.isLocked && (
+                            {!row.summary.isLocked && canSaveDraft && (
                               <Button size="sm" variant="secondary" onClick={() => openEditor(row.admissionId)}>
                                 <Edit3 className="w-3.5 h-3.5 mr-1" />
                                 Edit Draft
                               </Button>
                             )}
-                            {row.summary.status === 'DRAFT' && (
+                            {row.summary.status === 'DRAFT' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleSubmitForApproval(row.summary.id)}>
                                 <Send className="w-3.5 h-3.5 mr-1" />
                                 Submit
                               </Button>
                             )}
-                            {row.summary.status === 'PENDING_APPROVAL' && (
+                            {row.summary.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleApprove(row.summary.id)}>
                                 <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
                                 Approve
@@ -578,10 +605,19 @@ export default function DischargeSummaryPage() {
                                   <Download className="w-3.5 h-3.5 mr-1" />
                                   PDF
                                 </Button>
-                                {row.admissionStatus !== 'DISCHARGED' && (
+                                {row.admissionStatus !== 'DISCHARGED' && canApproveOrFinalize && (
                                   <Button
                                     size="sm"
-                                    disabled={finalizingId === row.summary.id}
+                                    disabled={
+                                      finalizingId === row.summary.id ||
+                                      !row.summary.finalDiagnosis?.trim() ||
+                                      !row.summary.hospitalCourse?.trim()
+                                    }
+                                    title={
+                                      !row.summary.finalDiagnosis?.trim() || !row.summary.hospitalCourse?.trim()
+                                        ? 'Save a valid Final Diagnosis and Hospital Course before finalizing discharge'
+                                        : undefined
+                                    }
                                     onClick={() => handleFinalizeDischarge(row.summary.id)}
                                   >
                                     {finalizingId === row.summary.id ? 'Finalizing...' : 'Finalize Discharge'}
@@ -609,8 +645,13 @@ export default function DischargeSummaryPage() {
       >
         <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1 text-xs">
           {error && (
-            <div className="p-2.5 rounded-lg bg-danger-bg border border-danger-border text-danger-text text-xs">
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
               {error}
+            </div>
+          )}
+          {!canSaveDraft && !form.isLocked && (
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-text-muted text-xs">
+              Read-only view: only clinicians (Doctors / Nurses) can draft or edit clinical discharge summaries.
             </div>
           )}
           {/* A. Patient & Admission Details */}
@@ -831,15 +872,15 @@ export default function DischargeSummaryPage() {
           {/* Footer Actions */}
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="outline" onClick={() => setEditorOpen(false)}>Close</Button>
-            {!form.isLocked && (
+            {!form.isLocked && canSaveDraft && (
               <>
                 <Button variant="secondary" onClick={handleSaveDraft} disabled={saving}>
                   {saving ? 'Saving...' : 'Save Draft'}
                 </Button>
-                {form.id && form.status === 'DRAFT' && (
+                {form.id && form.status === 'DRAFT' && canApproveOrFinalize && (
                   <Button onClick={() => handleSubmitForApproval(form.id)}>Submit for Approval</Button>
                 )}
-                {form.id && form.status === 'PENDING_APPROVAL' && (
+                {form.id && form.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                   <Button onClick={() => handleApprove(form.id)}>Approve & Finalize</Button>
                 )}
               </>
@@ -861,7 +902,14 @@ export default function DischargeSummaryPage() {
                 <p className="text-xs font-semibold text-brand uppercase tracking-wider">
                   {hospitalProfile?.name || 'Hospital'}
                 </p>
-                <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
+                {(hospitalProfile?.address || hospitalProfile?.phone || hospitalProfile?.email) && (
+                  <p className="text-[11px] text-text-muted">
+                    {[hospitalProfile?.address, hospitalProfile?.phone ? `Tel: ${hospitalProfile.phone}` : null, hospitalProfile?.email]
+                      .filter(Boolean)
+                      .join(' | ')}
+                  </p>
+                )}
+                <h2 className="text-lg font-bold uppercase mt-1">Hospital Discharge Summary</h2>
                 <p className="text-[11px] text-text-muted">
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
                 </p>
@@ -931,6 +979,17 @@ export default function DischargeSummaryPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+              {previewRow.billingSummary && (
+                <div className="bg-surface-subtle p-3 rounded border border-border text-[11px]">
+                  <strong>Final Bill &amp; Dues Summary:</strong>
+                  <p className="mt-0.5">
+                    {previewRow.billingSummary.billNumbers?.length > 0
+                      ? `Invoices: ${previewRow.billingSummary.billNumbers.join(', ')} | `
+                      : ''}
+                    Total Billed: ₹{(previewRow.billingSummary.totalBilled || 0).toFixed(2)} | Paid: ₹{(previewRow.billingSummary.totalPaid || 0).toFixed(2)} | Outstanding Due: ₹{(previewRow.billingSummary.outstandingDue || 0).toFixed(2)}
+                  </p>
                 </div>
               )}
               <div className="pt-4 border-t flex justify-between text-[11px]">

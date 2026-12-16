@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, Plus, Pencil, Trash2, ArrowLeft, RefreshCw } from 'lucide-react';
 import { laboratoryApi } from '@/lib/api';
-import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, Skeleton, ErrorState } from '@enterprise-hms/ui';
 
 type ParamRow = {
   name: string;
@@ -30,6 +30,7 @@ export default function LabCatalogPage() {
   const [categories, setCategories] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
@@ -41,6 +42,7 @@ export default function LabCatalogPage() {
 
   const loadData = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [cRes, sRes] = await Promise.all([
         laboratoryApi.getCatalogCategories(),
@@ -48,8 +50,8 @@ export default function LabCatalogPage() {
       ]);
       if (cRes.data) setCategories(cRes.data);
       if (sRes.data) setServices(sRes.data);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to load laboratory catalog');
     } finally {
       setLoading(false);
     }
@@ -219,7 +221,17 @@ export default function LabCatalogPage() {
       </div>
 
       {loading ? (
-        <div className="p-8 text-center text-sm text-text-muted">Loading catalog...</div>
+        <div className="space-y-4">
+          {[1, 2].map((i) => (
+            <div key={i} className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-3">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-14 w-full" />
+              <Skeleton className="h-14 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : loadError ? (
+        <ErrorState title="Failed to load catalog" message={loadError} onRetry={loadData} />
       ) : services.length === 0 ? (
         <div className="p-8 text-center text-sm text-text-muted bg-surface border border-border rounded-xl">
           No tests in the catalog yet. Click &ldquo;Add Test&rdquo; to create the first one.

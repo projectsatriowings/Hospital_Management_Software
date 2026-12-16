@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { dietaryApi, patientsApi, encountersApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
@@ -322,7 +323,7 @@ export default function DietaryDashboard() {
                 orders.map((o) => (
                   <tr key={o.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-3 text-text-muted font-mono">
-                      {new Date(o.startDate || o.createdAt).toLocaleDateString()}
+                      {formatDateIN(o.startDate || o.createdAt)}
                     </td>
                     <td className="px-5 py-3 font-semibold text-text">
                       {o.patient?.firstName} {o.patient?.lastName}

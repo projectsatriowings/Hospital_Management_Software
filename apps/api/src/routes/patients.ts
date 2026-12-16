@@ -5,6 +5,7 @@ import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
+import { parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import {
   personNameSchema,
@@ -302,13 +303,16 @@ router.use(requireModule('patients'));
 // GET /api/v1/patients/duplicates (duplicate detection by name + DOB + mobile)
 router.get('/duplicates', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const { firstName, lastName, mobile, dateOfBirth } = req.query as Record<string, string>;
+    const { firstName, lastName, mobile, dateOfBirth, mrn } = req.query as Record<string, string>;
 
-    if (!firstName && !lastName && !mobile) {
+    if (!firstName && !lastName && !mobile && !mrn) {
       return res.json({ success: true, data: [], hasDuplicates: false });
     }
 
     const conditions: any[] = [];
+    if (mrn && mrn.trim()) {
+      conditions.push({ mrn: { equals: mrn.trim(), mode: 'insensitive' } });
+    }
     if (mobile) {
       conditions.push({ mobile });
     }
@@ -355,9 +359,7 @@ router.get('/duplicates', requirePermission('patients.read'), async (req, res, n
 // GET /api/v1/patients (Master Patient Index with search, filter, pagination)
 router.get('/', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10) || 20));
-    const skip = (page - 1) * limit;
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
     const q = (req.query.q as string)?.trim();
     const gender = req.query.gender as string;
     const status = req.query.status as string;
@@ -398,9 +400,26 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: {
-          allergies: { where: { status: 'ACTIVE' } },
-          alerts: { where: { isActive: true } },
+        select: {
+          id: true,
+          tenantId: true,
+          hospitalId: true,
+          mrn: true,
+          firstName: true,
+          middleName: true,
+          lastName: true,
+          dateOfBirth: true,
+          gender: true,
+          bloodGroup: true,
+          allergyStatus: true,
+          mobile: true,
+          email: true,
+          city: true,
+          status: true,
+          registrationDate: true,
+          createdAt: true,
+          allergies: { where: { status: 'ACTIVE' }, select: { id: true, allergen: true, severity: true } },
+          alerts: { where: { isActive: true }, select: { id: true, alertType: true, severity: true, description: true } },
         },
       }),
       req.prismaTenant.patient.count({ where }),

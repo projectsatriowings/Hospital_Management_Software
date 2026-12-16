@@ -116,7 +116,10 @@ export default function HospitalSettingsPage() {
     try {
       const [meRes, settingsRes, modulesRes, hospRes] = await Promise.all([
         authApi.getMe().catch(() => null),
-        settingsApi.getSettings('hospital').catch(() => null),
+        settingsApi.getSettings('hospital').catch((err: any) => {
+          setError(err?.message || 'Failed to load hospital settings');
+          return null;
+        }),
         enterpriseApi.getModules().catch(() => null),
         hospitalsApi.getCurrent().catch(() => null),
       ]);
@@ -169,8 +172,16 @@ export default function HospitalSettingsPage() {
     loadAll();
   }, []);
 
-  const set = (key: string, value: string) =>
+  useEffect(() => {
+    if (!savedSection) return;
+    const timer = setTimeout(() => setSavedSection(null), 4000);
+    return () => clearTimeout(timer);
+  }, [savedSection]);
+
+  const set = (key: string, value: string) => {
+    if (savedSection) setSavedSection(null);
     setValues((prev) => ({ ...prev, [key]: value }));
+  };
 
   const profilePhoneErr = values['hospital.phone']
     ? validateIndianMobile(values['hospital.phone'], 'Hospital phone')

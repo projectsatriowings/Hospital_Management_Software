@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   BookOpen,
@@ -18,7 +19,7 @@ import {
   ArrowDownLeft,
 } from 'lucide-react';
 import { financeApi } from '@/lib/api';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function GeneralLedgerPage() {
   const [activeTab, setActiveTab] = useState<'journals' | 'accounts' | 'trialBalance' | 'aging'>('journals');
@@ -378,7 +379,7 @@ export default function GeneralLedgerPage() {
                   journals.map((jrn) => (
                     <tr key={jrn.id} className="hover:bg-surface-subtle/80 align-top">
                       <td className="px-6 py-4 font-mono font-bold text-text">{jrn.referenceNumber}</td>
-                      <td className="px-6 py-4">{new Date(jrn.entryDate).toLocaleDateString()}</td>
+                      <td className="px-6 py-4">{formatDateIN(jrn.entryDate)}</td>
                       <td className="px-6 py-4 font-medium text-text max-w-xs">{jrn.description}</td>
                       <td className="px-6 py-4">
                         <div className="space-y-1 font-mono text-xs">
@@ -667,12 +668,10 @@ export default function GeneralLedgerPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-semibold text-text">Entry Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={journalForm.entryDate}
                     onChange={(e) => setJournalForm({ ...journalForm, entryDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-ring"
                   />
                 </div>
                 <div>

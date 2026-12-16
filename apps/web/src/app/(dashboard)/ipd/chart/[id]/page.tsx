@@ -1,17 +1,22 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
+import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
-import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
+import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
+import { calculateNews2 } from '@enterprise-hms/types';
 
 export default function IpdChartPage() {
   const { can } = usePermissions();
   const canPrescribeMar = can('ipd.medication.create');
   const canAdministerMar = can('ipd.nursing.administer');
+  const canManageDischarge = can('ipd.admissions.edit');
+  const canRecordRounds = can('ipd.rounds.create');
+  const canRecordNursing = can('ipd.nursing.create');
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
@@ -27,6 +32,9 @@ export default function IpdChartPage() {
   const [marRecords, setMarRecords] = useState<any[]>([]);
   const [dischargeSummary, setDischargeSummary] = useState<any>(null);
   const [billingClearance, setBillingClearance] = useState<any>(null);
+  const isSummarySavedAndValid = Boolean(
+    dischargeSummary?.finalDiagnosis?.trim() && dischargeSummary?.hospitalCourse?.trim()
+  );
 
   // Forms / Action States
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -50,6 +58,8 @@ export default function IpdChartPage() {
     timeVerificationChecked: false,
   });
   const [marNotes, setMarNotes] = useState('');
+  const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'WITHHELD'>('GIVEN');
+  const [marReason, setMarReason] = useState('');
   const [marSubmitting, setMarSubmitting] = useState(false);
 
   // New Assessment Form
@@ -65,11 +75,12 @@ export default function IpdChartPage() {
     notes: '',
     respiratoryRate: '',
     spo2: '',
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
     bpSystolic: '',
     bpDiastolic: '',
     pulse: '',
     temperature: '',
-    consciousness: 'ALERT' as 'ALERT' | 'CVPU',
+    consciousness: 'ALERT' as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
     onOxygen: false,
   });
 
@@ -111,6 +122,8 @@ export default function IpdChartPage() {
     followUpPlan: '',
   });
   const [discharging, setDischarging] = useState(false);
+  const [confirmDischargeOpen, setConfirmDischargeOpen] = useState(false);
+  const dischargeLockRef = useRef(false);
 
   // Care Plans state
   const [canManageCarePlans, setCanManageCarePlans] = useState(true);
@@ -185,30 +198,43 @@ export default function IpdChartPage() {
     loadAllData();
   }, [params.id]);
 
-  // Handle MAR 5-Rights Administration
+  // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!marChecks.patientVerificationChecked ||
-        !marChecks.medicationVerificationChecked ||
-        !marChecks.doseVerificationChecked ||
-        !marChecks.routeVerificationChecked ||
-        !marChecks.timeVerificationChecked) {
-      const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+    if (marStatus === 'GIVEN') {
+      if (!marChecks.patientVerificationChecked ||
+          !marChecks.medicationVerificationChecked ||
+          !marChecks.doseVerificationChecked ||
+          !marChecks.routeVerificationChecked ||
+          !marChecks.timeVerificationChecked) {
+        const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Verification Incomplete', errorMsg, 'error');
+        return;
+      }
+    } else if (!marReason.trim()) {
+      const errorMsg = `Please provide a reason when marking a dose as ${marStatus}`;
       setMsg({ type: 'error', text: errorMsg });
-      showToast('Verification Incomplete', errorMsg, 'error');
+      showToast('Reason Required', errorMsg, 'error');
       return;
     }
 
     try {
       setMarSubmitting(true);
       await ipdApi.administerMar(administerOrder.id, {
-        ...marChecks,
+        status: marStatus,
+        ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
         notes: marNotes,
       });
-      const successMsg = `Dose administered and signed for ${administerOrder.medicationName}`;
+      const successMsg =
+        marStatus === 'GIVEN'
+          ? `Dose administered and signed for ${administerOrder.medicationName}`
+          : `Dose marked ${marStatus} for ${administerOrder.medicationName}`;
       setMsg({ type: 'success', text: successMsg });
-      showToast('Medication Administered', successMsg, 'success');
+      showToast(marStatus === 'GIVEN' ? 'Medication Administered' : `Dose ${marStatus}`, successMsg, 'success');
       setAdministerOrder(null);
+      setMarStatus('GIVEN');
+      setMarReason('');
       setMarChecks({
         patientVerificationChecked: false,
         medicationVerificationChecked: false,
@@ -232,13 +258,14 @@ export default function IpdChartPage() {
     e.preventDefault();
     try {
       const vitalsPayload: Record<string, any> = {};
-      if (assessmentForm.respiratoryRate) vitalsPayload.respiratoryRate = Number(assessmentForm.respiratoryRate);
+      if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);
       if (assessmentForm.spo2) vitalsPayload.spo2 = Number(assessmentForm.spo2);
       if (assessmentForm.bpSystolic) vitalsPayload.bpSystolic = Number(assessmentForm.bpSystolic);
       if (assessmentForm.bpDiastolic) vitalsPayload.bpDiastolic = Number(assessmentForm.bpDiastolic);
       if (assessmentForm.pulse) vitalsPayload.pulse = Number(assessmentForm.pulse);
       if (assessmentForm.temperature) vitalsPayload.temperature = Number(assessmentForm.temperature);
       if (Object.keys(vitalsPayload).length > 0) {
+        vitalsPayload.spo2Scale = assessmentForm.spo2Scale;
         vitalsPayload.consciousness = assessmentForm.consciousness;
         vitalsPayload.onOxygen = assessmentForm.onOxygen;
       }
@@ -390,7 +417,7 @@ export default function IpdChartPage() {
   // Save Discharge Summary
   const handleSaveSummary = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingSummary) return;
+    if (!canManageDischarge || isSubmittingSummary) return;
     try {
       setIsSubmittingSummary(true);
       await ipdApi.saveDischargeSummary(id, summaryForm);
@@ -405,17 +432,22 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
-    if (!confirm('Are you sure you want to discharge this patient? This will release the bed and schedule housekeeping terminal cleaning.')) {
-      return;
-    }
+    if (!canManageDischarge || !isSummarySavedAndValid || discharging || dischargeLockRef.current) return;
+    dischargeLockRef.current = true;
     try {
       setDischarging(true);
       const res = await ipdApi.dischargePatient(id);
-      setMsg({ type: 'success', text: res.message || 'Patient discharged successfully' });
+      setConfirmDischargeOpen(false);
+      const successText = res.message || 'Patient discharged and bed released successfully';
+      setMsg({ type: 'success', text: successText });
+      showToast('Patient Discharged', successText, 'success');
       await loadAllData();
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Discharge failed' });
+      const errText = err?.message || 'Discharge failed';
+      setMsg({ type: 'error', text: errText });
+      showToast('Discharge Blocked', errText, 'error');
     } finally {
+      dischargeLockRef.current = false;
       setDischarging(false);
     }
   };
@@ -514,7 +546,7 @@ export default function IpdChartPage() {
             <div>
               <p className="text-text-muted font-medium">Admitted Date</p>
               <p className="font-semibold text-text mt-0.5">
-                {new Date(admission.admissionDate).toLocaleDateString()}
+                {formatDateIN(admission.admissionDate)}
               </p>
             </div>
             <div>
@@ -528,7 +560,7 @@ export default function IpdChartPage() {
       </div>
 
       {/* Clinical Tab Bar */}
-      <div className="flex border-b border-border gap-1 overflow-x-auto text-sm font-medium">
+      <div className="flex flex-wrap border-b border-border gap-1 text-sm font-medium">
         <button
           onClick={() => setActiveTab('mar')}
           className={`px-4 py-2.5 border-b-2 whitespace-nowrap transition-colors ${ activeTab ==='mar'
@@ -647,11 +679,26 @@ export default function IpdChartPage() {
                           <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
                             {givenCount} doses given
                           </span>
-                          {admins.length > 0 && (
-                            <span className="text-text-muted block mt-1">
-                              Last: {new Date(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
-                            </span>
-                          )}
+                          {(() => {
+                            const givenAdmins = admins.filter((a: any) => a.actualTime || a.status === 'GIVEN');
+                            const lastGiven = givenAdmins[givenAdmins.length - 1];
+                            const nextPending = admins.find((a: any) => a.status === 'PENDING' || a.status === 'SCHEDULED');
+                            if (lastGiven) {
+                              return (
+                                <span className="text-text-muted block mt-1">
+                                  Last: {formatTimeIN(lastGiven.actualTime || lastGiven.scheduledTime)}
+                                </span>
+                              );
+                            }
+                            if (nextPending?.scheduledTime) {
+                              return (
+                                <span className="text-text-muted block mt-1">
+                                  Next: {formatTimeIN(nextPending.scheduledTime)}
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                         </td>
                         <td className="px-5 py-4 text-right">
                           {canAdministerMar ? (
@@ -715,7 +762,7 @@ export default function IpdChartPage() {
                         Shift Assessment
                       </span>
                       <span className="text-xs text-text-muted block">
-                        {new Date(a.recordedAt || a.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        {formatDateTimeIN(a.recordedAt || a.createdAt)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -740,6 +787,22 @@ export default function IpdChartPage() {
                     <div><span className="text-text-muted">Fall Risk:</span> {a.fallRisk || 'Low'}</div>
                     <div><span className="text-text-muted">Mental:</span> {a.mentalStatus || 'Alert'}</div>
                   </div>
+                  {a.news2Components && typeof a.news2Components === 'object' && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                      {Object.entries(a.news2Components).map(([k, v]: [string, any]) => (
+                        <span
+                          key={k}
+                          className={`px-1.5 py-0.5 rounded border font-mono ${
+                            Number(v) === 3
+                              ? 'bg-critical-bg border-critical-border text-critical-text font-bold'
+                              : 'bg-surface-subtle border-border text-text-muted'
+                          }`}
+                        >
+                          {k}: {v}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {a.notes && (
                     <p className="text-xs text-text-muted pt-2 border-t border-border italic">
@@ -762,8 +825,10 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Total Intake: {totalIntake} ml • Total Output: {totalOutput} ml • Net: {netFluid} ml</p>
             </div>
             <button
-              onClick={() => setShowIoModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordNursing && setShowIoModal(true)}
+              disabled={!canRecordNursing}
+              title={!canRecordNursing ? 'Restricted: Nursing or clinical role required to log intake/output' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Log Intake / Output
             </button>
@@ -792,7 +857,7 @@ export default function IpdChartPage() {
                   intakeOutput.map((io) => (
                     <tr key={io.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-3 text-text-muted font-mono">
-                        {new Date(io.recordTime || io.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatTimeIN(io.recordTime || io.createdAt)}
                       </td>
                       <td className="px-5 py-3 font-semibold">
                         <span className={io.type === 'INTAKE' ? 'text-stable-text' : 'text-info-text'}>
@@ -821,8 +886,10 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Clinical progress notes, assessments, and daily care plans.</p>
             </div>
             <button
-              onClick={() => setShowRoundModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordRounds && setShowRoundModal(true)}
+              disabled={!canRecordRounds}
+              title={!canRecordRounds ? 'Restricted: Only attending Doctors can document clinical round notes' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Document Round Note
             </button>
@@ -842,7 +909,7 @@ export default function IpdChartPage() {
                         Daily Inpatient Round
                       </span>
                       <span className="text-xs text-text-muted block">
-                        Documented: {new Date(r.roundDate || r.createdAt).toLocaleString()}
+                        Documented: {formatDateTimeIN(r.roundDate || r.createdAt)}
                       </span>
                     </div>
                     <span className="text-xs font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded">
@@ -886,15 +953,23 @@ export default function IpdChartPage() {
                 <p className="text-xs text-text-muted">Document final diagnosis, hospital course, and discharge instructions.</p>
               </div>
 
+              {!canManageDischarge && (
+                <div className="p-3 rounded-lg border border-info-border bg-info-bg/40 text-info-text text-xs">
+                  View-only mode: Only the attending Doctor can save the clinical discharge summary or
+                  confirm patient discharge. Nurses can document shifts in Nursing &amp; MAR.
+                </div>
+              )}
+
               <form onSubmit={handleSaveSummary} className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Final Diagnosis *</label>
                   <input
                     type="text"
                     value={summaryForm.finalDiagnosis}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, finalDiagnosis: e.target.value })}
                     placeholder="e.g. Acute appendicitis post laparoscopic appendectomy"
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -904,9 +979,10 @@ export default function IpdChartPage() {
                   <textarea
                     rows={4}
                     value={summaryForm.hospitalCourse}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, hospitalCourse: e.target.value })}
                     placeholder="Brief summary of inpatient stay, procedures performed, response to therapy..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -916,8 +992,9 @@ export default function IpdChartPage() {
                     <label className="block text-xs font-medium text-text mb-1">Condition on Discharge</label>
                     <Select
                       value={summaryForm.dischargeCondition}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, dischargeCondition: e.target.value })}
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface disabled:opacity-60"
                     >
                       <option value="STABLE">Stable / Improved</option>
                       <option value="RECOVERED">Fully Recovered</option>
@@ -930,9 +1007,10 @@ export default function IpdChartPage() {
                     <input
                       type="text"
                       value={summaryForm.followUpPlan}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, followUpPlan: e.target.value })}
                       placeholder="e.g. OPD review in 7 days for suture removal"
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                     />
                   </div>
                 </div>
@@ -942,18 +1020,29 @@ export default function IpdChartPage() {
                   <textarea
                     rows={2}
                     value={summaryForm.medications}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, medications: e.target.value })}
                     placeholder="Prescription on discharge..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                   />
                 </div>
 
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-                >
-                  Save Discharge Summary
-                </button>
+                {canManageDischarge ? (
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSummary}
+                    className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50"
+                  >
+                    {isSubmittingSummary ? 'Saving...' : 'Save Discharge Summary'}
+                  </button>
+                ) : (
+                  <span
+                    title="Only the attending Doctor (ipd.admissions.edit) can save the clinical discharge summary"
+                    className="inline-block text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg"
+                  >
+                    Doctor signature required to save discharge summary
+                  </span>
+                )}
               </form>
             </div>
 
@@ -986,14 +1075,35 @@ export default function IpdChartPage() {
                   </div>
                 </div>
 
-                {admission.status === 'ADMITTED' ? (
-                  <button
-                    onClick={handleFinalDischarge}
-                    disabled={discharging}
-                    className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
-                  >
-                    {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
-                  </button>
+                {admission.status !== 'DISCHARGED' && admission.status !== 'CANCELLED' ? (
+                  canManageDischarge ? (
+                    <div className="space-y-1.5">
+                      <button
+                        onClick={() => setConfirmDischargeOpen(true)}
+                        disabled={discharging || !isSummarySavedAndValid}
+                        title={
+                          !isSummarySavedAndValid
+                            ? 'Save a valid Discharge Summary (Final Diagnosis and Hospital Course) before confirming discharge'
+                            : undefined
+                        }
+                        className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
+                      >
+                        {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
+                      </button>
+                      {!isSummarySavedAndValid && (
+                        <p className="text-[11px] text-warning-text text-center">
+                          Save a valid Discharge Summary (Final Diagnosis &amp; Hospital Course) to enable confirmation.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      title="Only a Doctor (ipd.admissions.edit) can confirm patient discharge"
+                      className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center border border-border"
+                    >
+                      Discharge confirmation restricted to attending Doctor.
+                    </div>
+                  )
                 ) : (
                   <div className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center font-medium">
                     Patient has been discharged from inpatient care.
@@ -1055,7 +1165,7 @@ export default function IpdChartPage() {
                       </span>
                       {plan.targetDate && (
                         <p className="text-text-muted">
-                          Target: {new Date(plan.targetDate).toLocaleDateString()}
+                          Target: {formatDateIN(plan.targetDate)}
                         </p>
                       )}
                     </div>
@@ -1140,11 +1250,10 @@ export default function IpdChartPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-text mb-1">Target Date (Optional)</label>
-            <input
-              type="date"
+            <DateInput
               value={carePlanForm.targetDate}
               onChange={(e) => setCarePlanForm({ ...carePlanForm, targetDate: e.target.value })}
-              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              className="text-xs"
             />
           </div>
           <div className="space-y-2 border-t border-border pt-2">
@@ -1230,6 +1339,20 @@ export default function IpdChartPage() {
             </div>
 
             <form onSubmit={handleAdministerMed} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
+                <Select
+                  value={marStatus}
+                  onChange={(e) => setMarStatus(e.target.value as 'GIVEN' | 'MISSED' | 'WITHHELD')}
+                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                >
+                  <option value="GIVEN">Administer Dose (GIVEN)</option>
+                  <option value="MISSED">Skipped / Patient Refused (MISSED)</option>
+                  <option value="WITHHELD">Clinically Held (WITHHELD)</option>
+                </Select>
+              </div>
+
+              {marStatus === 'GIVEN' ? (
               <div className="space-y-2 border border-border rounded-lg p-3 bg-surface-subtle">
                 <label className="flex items-center gap-2.5 text-xs font-medium text-text cursor-pointer">
                   <input
@@ -1281,6 +1404,19 @@ export default function IpdChartPage() {
                   <span>5. <strong>Right Time:</strong> Scheduled interval verified ({administerOrder.frequency})</span>
                 </label>
               </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Reason for {marStatus} *</label>
+                  <input
+                    type="text"
+                    value={marReason}
+                    onChange={(e) => setMarReason(e.target.value)}
+                    placeholder="e.g. Patient NPO / Refused / BP low..."
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                    required
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Administration Notes (Optional)</label>
@@ -1494,11 +1630,32 @@ export default function IpdChartPage() {
                     <label className="block text-[11px] text-text-muted mb-0.5">Consciousness (AVPU)</label>
                     <Select
                       value={assessmentForm.consciousness}
-                      onChange={(e) => setAssessmentForm({ ...assessmentForm, consciousness: e.target.value as 'ALERT' | 'CVPU' })}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          consciousness: e.target.value as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
+                        })
+                      }
                       className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
                     >
                       <option value="ALERT">Alert (A)</option>
-                      <option value="CVPU">New Confusion / V / P / U</option>
+                      <option value="CONFUSION">New Confusion (C)</option>
+                      <option value="VOICE">Responds to Voice (V)</option>
+                      <option value="PAIN">Responds to Pain (P)</option>
+                      <option value="UNRESPONSIVE">Unresponsive (U)</option>
+                    </Select>
+                    <Select
+                      value={assessmentForm.spo2Scale}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface mt-1.5"
+                    >
+                      <option value="SCALE_1">SpO2 Scale 1 (Standard)</option>
+                      <option value="SCALE_2">SpO2 Scale 2 (Hypercapnic)</option>
                     </Select>
                   </div>
                   <label className="flex items-center gap-2 text-xs text-text pt-4 cursor-pointer">
@@ -1507,9 +1664,45 @@ export default function IpdChartPage() {
                       checked={assessmentForm.onOxygen}
                       onChange={(e) => setAssessmentForm({ ...assessmentForm, onOxygen: e.target.checked })}
                     />
-                    On Supplemental O2
+                    On Supplemental O2 (+2)
                   </label>
                 </div>
+                {(() => {
+                  const hasAny =
+                    assessmentForm.respiratoryRate ||
+                    assessmentForm.spo2 ||
+                    assessmentForm.bpSystolic ||
+                    assessmentForm.pulse ||
+                    assessmentForm.temperature;
+                  if (!hasAny) return null;
+                  const preview = calculateNews2({
+                    respRate: assessmentForm.respiratoryRate ? Number(assessmentForm.respiratoryRate) : undefined,
+                    spo2: assessmentForm.spo2 ? Number(assessmentForm.spo2) : undefined,
+                    spo2Scale: assessmentForm.spo2Scale,
+                    onOxygen: assessmentForm.onOxygen,
+                    bpSystolic: assessmentForm.bpSystolic ? Number(assessmentForm.bpSystolic) : undefined,
+                    pulse: assessmentForm.pulse ? Number(assessmentForm.pulse) : undefined,
+                    temperature: assessmentForm.temperature ? Number(assessmentForm.temperature) : undefined,
+                    consciousness: assessmentForm.consciousness,
+                  });
+                  return (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs ${
+                        preview.risk === 'HIGH'
+                          ? 'bg-critical-bg border-critical-border text-critical-text'
+                          : preview.risk === 'MEDIUM'
+                            ? 'bg-warning-bg border-warning-border text-warning-text'
+                            : 'bg-stable-bg border-stable-border text-stable-text'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        Live NEWS2 Preview: {preview.score} ({preview.risk}
+                        {preview.redFlag ? ' • RED FLAG' : ''})
+                      </div>
+                      <div className="text-[11px] mt-0.5">{preview.escalationAlert}</div>
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>
@@ -1662,6 +1855,40 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Confirm Discharge Dialog */}
+      <Dialog
+        isOpen={confirmDischargeOpen}
+        onClose={() => !discharging && setConfirmDischargeOpen(false)}
+        title="Confirm Patient Discharge"
+        description="This will finalize the admission as DISCHARGED, release the assigned bed, and create a terminal cleaning task."
+      >
+        <div className="space-y-4">
+          {!billingClearance?.cleared && (
+            <div className="p-3 rounded-lg border border-warning-border bg-warning-bg text-warning-text text-xs">
+              Note: Billing clearance is currently pending. Discharge will be blocked if unpaid inpatient invoices exist.
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setConfirmDischargeOpen(false)}
+              disabled={discharging}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleFinalDischarge}
+              disabled={discharging}
+              className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Toast Notification Container (Top-Right) */}
       <ToastContainer

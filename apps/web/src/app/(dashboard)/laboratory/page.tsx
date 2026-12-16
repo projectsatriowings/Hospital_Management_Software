@@ -1,14 +1,20 @@
 'use client';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
 import { laboratoryApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
 import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function LaboratoryDashboard() {
+  const { can, ready: permsReady } = usePermissions();
+  const canReadSamples = can('laboratory.samples.read');
+  const canReadWorklist = can('laboratory.worklist.read');
+  const canReadResults = can('laboratory.results.verify') || can('laboratory.results.create');
   const [samples, setSamples] = useState<any[]>([]);
   const [worklist, setWorklist] = useState<any[]>([]);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
@@ -27,9 +33,9 @@ export default function LaboratoryDashboard() {
     setError(null);
     try {
       const [sRes, wRes, cRes] = await Promise.all([
-        laboratoryApi.getSamples(),
-        laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })),
-        laboratoryApi.getCriticalResults().catch(() => ({ data: [] })),
+        canReadSamples ? laboratoryApi.getSamples() : Promise.resolve({ data: [] }),
+        canReadWorklist ? laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadResults ? laboratoryApi.getCriticalResults().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       ]);
       if (sRes.data) setSamples(sRes.data);
       if (wRes.data) setWorklist(wRes.data);
@@ -42,8 +48,10 @@ export default function LaboratoryDashboard() {
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    if (permsReady) {
+      loadData();
+    }
+  }, [permsReady, canReadSamples, canReadWorklist, canReadResults]);
 
   const handleOpenAck = (crit: any) => {
     setActiveCritical(crit);
@@ -130,12 +138,14 @@ export default function LaboratoryDashboard() {
       </div>
 
       {error && (
-        <div className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm">
-          {error}
+        <div role="alert" className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={loadData}>Retry</Button>
         </div>
       )}
 
       {/* KPI Cards */}
+      {!(error && samples.length === 0) && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <div className="flex items-center justify-between">
@@ -185,6 +195,7 @@ export default function LaboratoryDashboard() {
           )}
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Critical Alerts Banner Board */}
@@ -214,7 +225,7 @@ export default function LaboratoryDashboard() {
                   </div>
                   <div className="text-xs text-critical-text font-medium mt-0.5">{c.resultValue || c.criticalMessage}</div>
                   <div className="text-xs text-text-muted mt-1 font-mono">
-                    {c.sampleBarcode ? `${c.sampleBarcode} • ` : ''}{new Date(c.createdAt).toLocaleTimeString()}
+                    {c.sampleBarcode ? `${c.sampleBarcode} • ` : ''}{formatTimeIN(c.createdAt)}
                   </div>
                 </div>
 

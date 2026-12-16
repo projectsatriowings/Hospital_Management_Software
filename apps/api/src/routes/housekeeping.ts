@@ -56,7 +56,7 @@ router.post('/tasks', requirePermission('housekeeping.tasks.create'), async (req
     const tenantId = req.tenantId!;
     const data = CreateTaskSchema.parse(req.body);
 
-    let branchId = data.branchId;
+    let branchId = data.branchId || req.branchId;
     if (!branchId) {
       const b = await req.prismaTenant.branch.findFirst();
       branchId = b?.id;

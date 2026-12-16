@@ -6,6 +6,7 @@ import {
   Button,
   Badge,
   Skeleton,
+  DateInput,
   ErrorState,
   EmptyState,
 } from '@enterprise-hms/ui';
@@ -22,6 +23,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { telemedicineApi, schedulingApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 const STATUS_VARIANT: Record<string, string> = {
@@ -34,14 +36,7 @@ const STATUS_VARIANT: Record<string, string> = {
 };
 
 function formatDateTime(value?: string) {
-  if (!value) return '-';
-  const d = new Date(value);
-  return d.toLocaleString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeIN(value, '-');
 }
 
 export default function TelemedicinePage() {
@@ -54,6 +49,10 @@ export default function TelemedicinePage() {
   const [selectedAppointment, setSelectedAppointment] = useState('');
   const [activeSession, setActiveSession] = useState<any>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [videoConfigured, setVideoConfigured] = useState<boolean>(true);
+  const [rescheduleTarget, setRescheduleTarget] = useState<any | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleStart, setRescheduleStart] = useState('10:00');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -77,6 +76,9 @@ export default function TelemedicinePage() {
       );
       setSessions(sessionList);
       setAppointments(eligibleAppointments);
+      if (typeof sRes?.meta?.videoConfigured === 'boolean') {
+        setVideoConfigured(sRes.meta.videoConfigured);
+      }
     } catch (err: any) {
       if (!background) setError(err.message || 'Failed to load telemedicine sessions');
     } finally {
@@ -180,6 +182,12 @@ export default function TelemedicinePage() {
       {actionError && (
         <div className="p-3 rounded-xl bg-critical-bg text-critical-text border border-critical-border text-sm">
           {actionError}
+        </div>
+      )}
+
+      {!videoConfigured && (
+        <div className="p-3 rounded-xl bg-warning-bg text-warning-text border border-warning-border text-xs">
+          Dedicated video gateway keys are <strong>Not Configured</strong> (<code className="font-mono">TELEMEDICINE_VIDEO_BASE_URL</code> unset). Sessions use built-in Jitsi Meet fallback links.
         </div>
       )}
 
@@ -349,24 +357,44 @@ export default function TelemedicinePage() {
                     </>
                   )}
 
-                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING' || s.status === 'NO_SHOW') && (
                     <>
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => runAction(() => telemedicineApi.markNoShow(s.id))}
+                        onClick={() => {
+                          setRescheduleTarget(s);
+                          setRescheduleDate(
+                            s.appointment?.appointmentDate
+                              ? String(s.appointment.appointmentDate).slice(0, 10)
+                              : new Date().toISOString().slice(0, 10)
+                          );
+                          setRescheduleStart('10:00');
+                        }}
                       >
-                        <UserX className="w-3.5 h-3.5 mr-1" />
-                        No-show
+                        <Clock className="w-3.5 h-3.5 mr-1" />
+                        Reschedule
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => runAction(() => telemedicineApi.cancelSession(s.id))}
-                      >
-                        <VideoOff className="w-3.5 h-3.5 mr-1" />
-                        Cancel
-                      </Button>
+                      {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => runAction(() => telemedicineApi.markNoShow(s.id))}
+                          >
+                            <UserX className="w-3.5 h-3.5 mr-1" />
+                            No-show
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => runAction(() => telemedicineApi.cancelSession(s.id))}
+                          >
+                            <VideoOff className="w-3.5 h-3.5 mr-1" />
+                            Cancel
+                          </Button>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -376,6 +404,50 @@ export default function TelemedicinePage() {
                   Waiting for the patient to open the link and give consent. The Start
                   button enables automatically after consent.
                 </p>
+              )}
+              {rescheduleTarget?.id === s.id && (
+                <div className="pt-3 border-t border-border flex flex-wrap items-end gap-2 text-xs">
+                  <div>
+                    <label className="block text-text-muted mb-1">New Date</label>
+                    <DateInput
+                      value={rescheduleDate}
+                      onChange={(e) => setRescheduleDate(e.target.value)}
+                      className="px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-text-muted mb-1">Start Time (IST)</label>
+                    <input
+                      type="time"
+                      value={rescheduleStart}
+                      onChange={(e) => setRescheduleStart(e.target.value)}
+                      className="px-2.5 py-1.5 rounded border border-border bg-surface text-text"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      if (!rescheduleDate || !rescheduleStart) return;
+                      const startIso = `${rescheduleDate}T${rescheduleStart}:00+05:30`;
+                      const endMs = new Date(startIso).getTime() + 30 * 60 * 1000;
+                      const endIso = new Date(endMs).toISOString();
+                      void runAction(async () => {
+                        await telemedicineApi.rescheduleSession(s.id, {
+                          appointmentDate: `${rescheduleDate}T00:00:00.000Z`,
+                          startTime: new Date(startIso).toISOString(),
+                          endTime: endIso,
+                        });
+                        setRescheduleTarget(null);
+                      });
+                    }}
+                  >
+                    Confirm Reschedule
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRescheduleTarget(null)}>
+                    Cancel
+                  </Button>
+                </div>
               )}
             </div>
           ))

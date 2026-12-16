@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   FileText,
   RotateCcw,
+  Download,
 } from 'lucide-react';
 import { platformApi } from '@/lib/api';
 
@@ -149,9 +150,40 @@ export default function CsvImportPage() {
         <textarea
           rows={8}
           value={csvContent}
-          onChange={(e) => setCsvContent(e.target.value)}
+          onChange={(e) => {
+            setCsvContent(e.target.value);
+            setReport(null);
+            setConfirmCommit(false);
+          }}
           className="w-full font-mono text-xs p-3 border border-border rounded-lg bg-surface-subtle/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
         />
+        {domain === 'patients' && (
+          <p className="text-xs text-text-muted">
+            Valid values — <span className="font-medium text-text">gender</span>: MALE, FEMALE, OTHER ·{' '}
+            <span className="font-medium text-text">dateOfBirth</span>: YYYY-MM-DD ·{' '}
+            <span className="font-medium text-text">bloodGroup</span>: A+, A-, B+, B-, AB+, AB-, O+, O- (also accepts A_POSITIVE, B_POSITIVE, etc.)
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-surface-subtle hover:bg-surface-raised text-xs font-medium text-text cursor-pointer">
+            <span>Upload .csv file</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const text = await file.text();
+                setCsvContent(text);
+                setReport(null);
+                setConfirmCommit(false);
+              }}
+            />
+          </label>
+          <span className="text-xs text-text-muted">or paste CSV rows below</span>
+        </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
           <div className="space-y-2">
@@ -213,10 +245,35 @@ export default function CsvImportPage() {
           <div className="p-4 space-y-4">
             {report.errors.length > 0 ? (
               <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-critical-text uppercase flex items-center gap-1">
-                  <AlertTriangle className="w-4 h-4" />
-                  Validation Discrepancies ({report.errors.length})
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-critical-text uppercase flex items-center gap-1">
+                    <AlertTriangle className="w-4 h-4" />
+                    Validation Discrepancies ({report.errors.length})
+                  </h4>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const header = 'row,field,value,message';
+                      const lines = report.errors.map((err: any) =>
+                        [err.row, err.field, err.value ?? '', err.message]
+                          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+                          .join(',')
+                      );
+                      const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `import-errors-${domain}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" />
+                    Download Error Report
+                  </Button>
+                </div>
                 <div className="border border-critical-border rounded-lg overflow-hidden">
                   <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs text-text-muted">
@@ -241,6 +298,11 @@ export default function CsvImportPage() {
                   </table>
                   </div>
                 </div>
+              </div>
+            ) : report.totalRows === 0 || report.validRows === 0 ? (
+              <div className="p-3 bg-warning-bg border border-warning-border text-warning-text text-xs rounded-lg flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+                No data rows found in CSV (header-only or empty). Add at least 1 data row and run Dry-Run Validate before committing.
               </div>
             ) : (
               <div className="p-3 bg-stable-bg text-stable-text text-xs rounded-lg flex items-center gap-2">
