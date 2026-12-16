@@ -15,6 +15,8 @@ export default function IpdChartPage() {
   const canPrescribeMar = can('ipd.medication.create');
   const canAdministerMar = can('ipd.nursing.administer');
   const canManageDischarge = can('ipd.admissions.edit');
+  const canRecordRounds = can('ipd.rounds.create');
+  const canRecordNursing = can('ipd.nursing.create');
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
@@ -823,8 +825,10 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Total Intake: {totalIntake} ml • Total Output: {totalOutput} ml • Net: {netFluid} ml</p>
             </div>
             <button
-              onClick={() => setShowIoModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordNursing && setShowIoModal(true)}
+              disabled={!canRecordNursing}
+              title={!canRecordNursing ? 'Restricted: Nursing or clinical role required to log intake/output' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Log Intake / Output
             </button>
@@ -882,8 +886,10 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Clinical progress notes, assessments, and daily care plans.</p>
             </div>
             <button
-              onClick={() => setShowRoundModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordRounds && setShowRoundModal(true)}
+              disabled={!canRecordRounds}
+              title={!canRecordRounds ? 'Restricted: Only attending Doctors can document clinical round notes' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Document Round Note
             </button>

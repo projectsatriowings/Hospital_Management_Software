@@ -463,7 +463,7 @@ export const patientsApi = {
 
     const fullUrl = fileUrl.startsWith('http')
       ? fileUrl
-      : (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') + fileUrl.replace(/^\/api\/v1/, '');
+      : API_BASE + (fileUrl.startsWith('/api/v1') ? fileUrl.replace(/^\/api\/v1/, '') : fileUrl.startsWith('/') ? fileUrl : '/' + fileUrl);
 
     const res = await fetch(fullUrl, {
       method: 'GET',
@@ -1755,6 +1755,10 @@ export const otApi = {
     request('/ot/schedules/' + scheduleId + '/notes', { method: 'POST', body: JSON.stringify(data) }),
   addImplant: async (scheduleId: string, data: any) =>
     request('/ot/schedules/' + scheduleId + '/implants', { method: 'POST', body: JSON.stringify(data) }),
+  getAnaesthesiaRecord: async (scheduleId: string) =>
+    request('/ot/schedules/' + scheduleId + '/anaesthesia'),
+  saveAnaesthesiaRecord: async (scheduleId: string, data: any) =>
+    request('/ot/schedules/' + scheduleId + '/anaesthesia', { method: 'POST', body: JSON.stringify(data) }),
 };
 
 // ==========================================

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 import { chargeCaptureService } from '../services/chargeCaptureService';
@@ -89,12 +89,32 @@ const CreateProcedureNoteSchema = z.object({
   bloodLoss: z.number().int().min(0).optional(),
 });
 
-const CreateImplantRecordSchema = z.object({
-  patientId: z.string().min(1, 'Patient ID is required'),
-  implantName: z.string().min(1, 'Implant name is required'),
-  manufacturer: z.string().optional(),
-  serialNumber: z.string().optional(),
-  lotNumber: z.string().optional(),
+const CreateImplantRecordSchema = z
+  .object({
+    patientId: z.string().optional(),
+    implantName: z.string().optional(),
+    itemName: z.string().optional(),
+    manufacturer: z.string().optional(),
+    serialNumber: z.string().optional(),
+    lotNumber: z.string().optional(),
+    quantity: z.number().int().positive().optional(),
+    cost: z.number().min(0).optional(),
+  })
+  .refine((d) => Boolean((d.implantName || d.itemName || '').trim()), {
+    message: 'Implant name is required',
+    path: ['implantName'],
+  });
+
+const AnaesthesiaRecordSchema = z.object({
+  anaesthesiaType: z.enum(['GENERAL', 'SPINAL', 'EPIDURAL', 'REGIONAL', 'LOCAL', 'SEDATION']),
+  asaGrade: z.enum(['ASA I', 'ASA II', 'ASA III', 'ASA IV', 'ASA V', 'ASA E']).default('ASA I'),
+  airwayManagement: z.string().optional(),
+  agentsUsed: z.string().min(1, 'Anaesthetic agents / drugs used are required'),
+  inductionTime: z.string().optional(),
+  extubationTime: z.string().optional(),
+  intraOpVitalsNotes: z.string().optional(),
+  recoveryStatus: z.enum(['STABLE_PACU', 'ICU_TRANSFER', 'WARD_READY', 'DELAYED_RECOVERY']).default('STABLE_PACU'),
+  complications: z.string().optional(),
 });
 
 // =========================================================================
@@ -306,6 +326,7 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
           include: { user: { select: { id: true, firstName: true, lastName: true } } },
         },
         notes: {
+          orderBy: { createdAt: 'desc' },
           include: { author: { include: { user: { select: { id: true, firstName: true, lastName: true } } } } },
         },
         implants: true,
@@ -313,7 +334,29 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
       orderBy: { scheduledStart: 'asc' },
     });
 
-    res.json({ success: true, data: schedules });
+    const anaesthesiaKeys = schedules.map((s: any) => `ot_anaesthesia_${s.id}`);
+    const anaesthesiaSettings = anaesthesiaKeys.length
+      ? await req.prismaTenant.systemSetting.findMany({
+          where: { tenantId: req.tenantId!, key: { in: anaesthesiaKeys } },
+        })
+      : [];
+    const anaesthesiaMap = new Map(
+      anaesthesiaSettings.map((st: any) => {
+        try {
+          return [st.key.replace('ot_anaesthesia_', ''), JSON.parse(st.value)];
+        } catch {
+          return [st.key.replace('ot_anaesthesia_', ''), null];
+        }
+      })
+    );
+
+    res.json({
+      success: true,
+      data: schedules.map((s: any) => ({
+        ...s,
+        anaesthesiaRecord: anaesthesiaMap.get(s.id) || null,
+      })),
+    });
   } catch (error) {
     next(error);
   }
@@ -427,9 +470,7 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
         throw AppError.badRequest('At least one active doctor profile is required to create a surgery request');
       }
 
-      const diagText = [data.diagnosis?.trim(), data.anaesthesiaType ? `Anaesthesia: ${data.anaesthesiaType}` : '']
-        .filter(Boolean)
-        .join(' | ');
+      const diagText = data.diagnosis?.trim() || undefined;
 
       const createdReq = await req.prismaTenant.surgeryRequest.create({
         data: {
@@ -438,7 +479,7 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
           encounterId: activeEncounter.id,
           requestedById: doctor.id,
           procedureName: data.procedureName.trim(),
-          diagnosis: diagText || undefined,
+          diagnosis: diagText,
           priority: data.priority || 'ROUTINE',
           preferredDate: start,
           status: 'SCHEDULED',
@@ -449,23 +490,6 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
 
     if (!targetRequestId) {
       throw AppError.badRequest('Surgery request ID is required');
-    }
-
-    // If anaesthesiaType provided for an existing request, append to diagnosis if not already noted
-    if (data.requestId && data.anaesthesiaType) {
-      const existingReq = await req.prismaTenant.surgeryRequest.findUnique({
-        where: { id: data.requestId },
-        select: { diagnosis: true },
-      });
-      if (existingReq && !(existingReq.diagnosis || '').includes('Anaesthesia:')) {
-        const nextDiag = [existingReq.diagnosis, `Anaesthesia: ${data.anaesthesiaType}`]
-          .filter(Boolean)
-          .join(' | ');
-        await req.prismaTenant.surgeryRequest.update({
-          where: { id: data.requestId },
-          data: { diagnosis: nextDiag },
-        });
-      }
     }
 
     // Create schedule & transition request to SCHEDULED
@@ -765,23 +789,56 @@ router.post('/schedules/:id/notes', requirePermission('ot.notes.create'), async 
       throw AppError.badRequest('Doctor identity required for procedure note');
     }
 
-    const note = await req.prismaTenant.oTProcedureNote.create({
+    const existingNote = await req.prismaTenant.oTProcedureNote.findFirst({
+      where: { scheduleId: req.params.id },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const noteData = {
+      authorId,
+      preOpDiagnosis: data.preOpDiagnosis,
+      postOpDiagnosis: data.postOpDiagnosis,
+      findings: data.findings,
+      procedureDetails: data.procedureDetails,
+      complications: data.complications,
+      bloodLoss: data.bloodLoss || 0,
+    };
+
+    const note = existingNote
+      ? await req.prismaTenant.oTProcedureNote.update({
+          where: { id: existingNote.id },
+          data: noteData,
+          include: {
+            author: { include: { user: { select: { id: true, firstName: true, lastName: true } } } },
+          },
+        })
+      : await req.prismaTenant.oTProcedureNote.create({
+          data: {
+            scheduleId: req.params.id,
+            ...noteData,
+          },
+          include: {
+            author: { include: { user: { select: { id: true, firstName: true, lastName: true } } } },
+          },
+        });
+
+    await req.prismaTenant.auditLog.create({
       data: {
-        scheduleId: req.params.id,
-        authorId,
-        preOpDiagnosis: data.preOpDiagnosis,
-        postOpDiagnosis: data.postOpDiagnosis,
-        findings: data.findings,
-        procedureDetails: data.procedureDetails,
-        complications: data.complications,
-        bloodLoss: data.bloodLoss || 0,
-      },
-      include: {
-        author: { include: { user: { select: { id: true, firstName: true, lastName: true } } } },
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: existingNote ? 'OT_PROCEDURE_NOTE_UPDATED' : 'OT_PROCEDURE_NOTE_CREATED',
+        entityType: 'OTProcedureNote',
+        entityId: note.id,
+        details: {
+          scheduleId: req.params.id,
+          authorId,
+          preOpDiagnosis: data.preOpDiagnosis,
+          postOpDiagnosis: data.postOpDiagnosis,
+        },
       },
     });
 
-    res.status(201).json({ success: true, data: note });
+    res.status(existingNote ? 200 : 201).json({ success: true, data: note });
   } catch (error) {
     next(error);
   }
@@ -791,21 +848,123 @@ router.post('/schedules/:id/notes', requirePermission('ot.notes.create'), async 
 router.post('/schedules/:id/implants', requirePermission('ot.implants.create'), async (req, res, next) => {
   try {
     const data = CreateImplantRecordSchema.parse(req.body);
+    const schedule = await req.prismaTenant.surgerySchedule.findFirst({
+      where: { id: req.params.id },
+      include: { request: { select: { patientId: true } } },
+    });
+    if (!schedule) {
+      throw AppError.notFound('Surgery schedule not found');
+    }
+    const resolvedPatientId = data.patientId || schedule.request?.patientId;
+    if (!resolvedPatientId) {
+      throw AppError.badRequest('Patient ID is required for implant record');
+    }
+    const resolvedImplantName = (data.implantName || data.itemName || '').trim();
     const implant = await req.prismaTenant.implantRecord.create({
       data: {
         scheduleId: req.params.id,
-        patientId: data.patientId,
-        implantName: data.implantName,
-        manufacturer: data.manufacturer,
-        serialNumber: data.serialNumber,
-        lotNumber: data.lotNumber,
+        patientId: resolvedPatientId,
+        implantName: resolvedImplantName,
+        manufacturer: data.manufacturer || undefined,
+        serialNumber: data.serialNumber || undefined,
+        lotNumber: data.lotNumber || undefined,
       },
       include: {
         patient: true,
       },
     });
 
-    res.status(201).json({ success: true, data: implant });
+    await req.prismaTenant.auditLog.create({
+      data: {
+        userId: req.user?.userId,
+        action: 'OT_IMPLANT_RECORDED',
+        entity: 'ImplantRecord',
+        entityId: implant.id,
+        after: {
+          scheduleId: req.params.id,
+          patientId: resolvedPatientId,
+          implantName: resolvedImplantName,
+          quantity: data.quantity ?? 1,
+          cost: data.cost ?? 0,
+        },
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
+    });
+
+    res.status(201).json({
+      success: true,
+      data: {
+        ...implant,
+        quantity: data.quantity ?? 1,
+        cost: data.cost ?? 0,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/ot/schedules/:id/anaesthesia
+router.get('/schedules/:id/anaesthesia', requirePermission('ot.schedules.read'), async (req, res, next) => {
+  try {
+    const setting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId: req.tenantId!, key: `ot_anaesthesia_${req.params.id}` },
+    });
+    res.json({ success: true, data: setting ? JSON.parse(setting.value) : null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/ot/schedules/:id/anaesthesia
+router.post('/schedules/:id/anaesthesia', requireAnyPermission(['ot.notes.create', 'ot.schedules.update']), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const data = AnaesthesiaRecordSchema.parse(req.body);
+    const schedule = await req.prismaTenant.surgerySchedule.findFirst({
+      where: { id: req.params.id },
+      include: { request: { select: { patientId: true } } },
+    });
+    if (!schedule) {
+      throw AppError.notFound('Surgery schedule not found');
+    }
+
+    const record = {
+      scheduleId: schedule.id,
+      patientId: schedule.request?.patientId || null,
+      ...data,
+      recordedById: req.user?.userId || null,
+      recordedAt: new Date().toISOString(),
+    };
+    const key = `ot_anaesthesia_${schedule.id}`;
+    const existing = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key },
+    });
+    if (existing) {
+      await req.prismaTenant.systemSetting.update({
+        where: { id: existing.id },
+        data: { value: JSON.stringify(record) },
+      });
+    } else {
+      await req.prismaTenant.systemSetting.create({
+        data: { tenantId, key, value: JSON.stringify(record), scope: 'hospital' },
+      });
+    }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        userId: req.user?.userId,
+        action: 'OT_ANAESTHESIA_RECORDED',
+        entity: 'SurgerySchedule',
+        entityId: schedule.id,
+        after: record,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
+    });
+
+    res.status(201).json({ success: true, data: record });
   } catch (error) {
     next(error);
   }

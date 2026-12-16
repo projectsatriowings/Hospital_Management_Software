@@ -247,9 +247,24 @@ export async function getExecutiveOverview(
         ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }),
       },
     }),
-    prismaTenant.bed.count({ where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } } }),
     prismaTenant.bed.count({
-      where: { status: 'OCCUPIED', ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
+    }),
+    prismaTenant.bed.count({
+      where: {
+        status: 'OCCUPIED',
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
     }),
     prismaTenant.bill.aggregate({
       where: {
@@ -947,7 +962,13 @@ export async function getIpdAnalytics(prismaTenant: any, tenantId: string, filte
 
   const [beds, admissions, allAdmissionsForReadmission] = await Promise.all([
     prismaTenant.bed.findMany({
-      where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
       select: { status: true, ward: { select: { id: true, name: true, wardType: true } } },
     }),
     prismaTenant.admission.findMany({

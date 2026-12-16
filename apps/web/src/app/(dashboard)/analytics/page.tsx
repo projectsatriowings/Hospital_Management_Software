@@ -598,10 +598,10 @@ export default function AnalyticsDashboardPage() {
                 <IndianRupee className="w-4 h-4 text-primary" />
               </div>
               <div className="text-2xl font-bold text-foreground mt-2">
-                ₹{(finOv.totalCollectedRevenue ?? 0).toLocaleString()}
+                ₹{Number(finOv.totalCollectedRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
-                Billed: ₹{(finOv.totalBilledRevenue ?? 0).toLocaleString()} | Net: ₹{(finOv.netCollections ?? 0).toLocaleString()}
+                Billed: ₹{Number(finOv.totalBilledRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | Net: ₹{Number(finOv.netCollections ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
@@ -680,11 +680,11 @@ export default function AnalyticsDashboardPage() {
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Total Billed Revenue</div>
-              <div className="text-xl font-bold text-foreground mt-1">₹{financial.summary.billedRevenue.toLocaleString()}</div>
+              <div className="text-xl font-bold text-foreground mt-1">₹{Number(financial.summary.billedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Collected Revenue</div>
-              <div className="text-xl font-bold text-primary mt-1">₹{financial.summary.collectedRevenue.toLocaleString()}</div>
+              <div className="text-xl font-bold text-primary mt-1">₹{Number(financial.summary.collectedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Net Collections (Less Refunds)</div>
@@ -865,8 +865,8 @@ export default function AnalyticsDashboardPage() {
                     <tr key={t.date} className="border-b border-border/40">
                       <td className="py-2 pr-4">{t.date}</td>
                       <td className="py-2 pr-4">{t.encounters}</td>
-                      <td className="py-2 pr-4">₹{Number(t.billed).toLocaleString()}</td>
-                      <td className="py-2">₹{Number(t.collected).toLocaleString()}</td>
+                      <td className="py-2 pr-4">₹{Number(t.billed).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                      <td className="py-2">₹{Number(t.collected).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     </tr>
                   ))}
                 </tbody>

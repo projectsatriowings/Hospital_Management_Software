@@ -295,6 +295,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [palettePatients, setPalettePatients] = useState<any[]>([]);
+  const [isPaletteSearching, setIsPaletteSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dropdown States
@@ -900,22 +901,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isCommandPaletteOpen || !canReadPatients) {
       setPalettePatients([]);
+      setIsPaletteSearching(false);
       return;
     }
     const q = paletteQuery.trim();
-    if (q.length < 3) {
+    if (q.length < 2) {
       setPalettePatients([]);
+      setIsPaletteSearching(false);
       return;
     }
     let cancelled = false;
+    setIsPaletteSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await patientsApi.list({ q, limit: 5 });
+        const res = await patientsApi.list({ q, limit: 8 });
         if (!cancelled) setPalettePatients(Array.isArray(res?.data) ? res.data : []);
       } catch {
         if (!cancelled) setPalettePatients([]);
+      } finally {
+        if (!cancelled) setIsPaletteSearching(false);
       }
-    }, 200);
+    }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -1715,17 +1721,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                   });
                 }}
                 aria-expanded={isNotificationsOpen}
-                aria-label={`View clinical alerts (${badges.criticalAlerts + inAppNotifs.filter((n) => !n.isRead).length} alerts)`}
+                aria-label={`View clinical alerts (${badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length} alerts)`}
                 className="relative p-2 rounded-md text-text-muted hover:text-text hover:bg-surface-subtle transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
-                {(badges.criticalAlerts > 0 || inAppNotifs.some((n) => !n.isRead)) && (
-                  <motion.span
-                    variants={clinicalAlertPulseVariants}
-                    initial="initial"
-                    animate="pulse"
-                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-critical ring-2 ring-surface"
-                  />
+                {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                    {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length}
+                  </span>
                 )}
               </button>
 
@@ -1739,7 +1742,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   unreadNotifs.length;
                 const hasAnyItems = totalNotifs > 0 || inAppNotifs.length > 0;
                 return (
-                <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
@@ -2020,6 +2023,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         onClose={() => setIsCommandPaletteOpen(false)}
         items={commandItems}
         onQueryChange={setPaletteQuery}
+        isSearching={isPaletteSearching}
         placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
     </div>

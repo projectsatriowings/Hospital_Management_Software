@@ -62,7 +62,10 @@ const CreateAdmissionSchema = z.object({
   departmentId: z.string().optional(),
   admittingDocId: z.string().optional(),
   attendingDocId: z.string().optional(),
-  bedId: z.string().optional(),
+  bedId: z
+    .string()
+    .optional()
+    .transform((v) => (v && v.trim() ? v.trim() : undefined)),
   expectedDischargeDate: z.string().optional(),
   branchId: z.string().optional(),
   hospitalId: z.string().optional(),
@@ -566,7 +569,24 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
           data: { status: 'OCCUPIED' },
         });
         if (claimed.count === 0) {
-          throw AppError.conflict(`Bed ${targetBed.bedNumber} is no longer available`, 'BED_CONFLICT');
+          const alternatives = await tx.bed.findMany({
+            where: {
+              status: 'AVAILABLE',
+              id: { not: body.bedId },
+              ward: { tenantId, ...(branchId ? { branchId } : {}) },
+            },
+            include: { ward: { select: { name: true } } },
+            orderBy: { bedNumber: 'asc' },
+            take: 5,
+          });
+          const altText =
+            alternatives.length > 0
+              ? `Available alternatives: ${alternatives.map((b: any) => `${b.bedNumber} (${b.ward?.name || 'Ward'})`).join(', ')}.`
+              : 'No other available beds in this branch.';
+          throw AppError.conflict(
+            `Bed ${targetBed.bedNumber} is no longer available (${targetBed.status}). ${altText}`,
+            'BED_CONFLICT'
+          );
         }
       }
 
@@ -696,6 +716,7 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
           hospitalId: true,
           branchId: true,
           patientId: true,
+          encounterId: true,
           departmentId: true,
           admittingDocId: true,
           attendingDocId: true,

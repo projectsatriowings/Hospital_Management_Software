@@ -29,7 +29,8 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi, authApi, invalidateClientGetCache } from '@/lib/api';
+import { schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { validateDateRange } from '@/lib/validation';
 import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
@@ -122,11 +123,12 @@ function AppointmentsContent() {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  // Permissions
-  const [canCreate, setCanCreate] = useState(true);
-  const [canUpdate, setCanUpdate] = useState(true);
-  const [canCheckIn, setCanCheckIn] = useState(true);
-  const [canManageSchedules, setCanManageSchedules] = useState(false);
+  // Permissions (hydrated synchronously from session and refreshed from /auth/me)
+  const { can } = usePermissions();
+  const canCreate = can('scheduling.appointments.create');
+  const canUpdate = can('scheduling.appointments.update');
+  const canCheckIn = can('scheduling.queue.manage');
+  const canManageSchedules = can('scheduling.schedules.manage');
   const [isAvailabilityOpen, setIsAvailabilityOpen] = useState(false);
   const [slotMessage, setSlotMessage] = useState<string | null>(null);
   const [mastersLoaded, setMastersLoaded] = useState(false);
@@ -218,18 +220,6 @@ function AppointmentsContent() {
   }, []);
 
   useEffect(() => {
-    authApi
-      .getMe()
-      .then((res: any) => {
-        const perms: string[] = res?.data?.permissions || [];
-        const roles: string[] = res?.data?.roles || [];
-        setCanCreate(hasPerm(perms, roles, 'scheduling.appointments.create'));
-        setCanUpdate(hasPerm(perms, roles, 'scheduling.appointments.update'));
-        setCanCheckIn(hasPerm(perms, roles, 'scheduling.queue.manage'));
-        setCanManageSchedules(hasPerm(perms, roles, 'scheduling.schedules.manage'));
-      })
-      .catch(() => {});
-
     async function loadMasters() {
       try {
         const [docsRes, deptsRes, branchesRes] = await Promise.all([
@@ -463,7 +453,7 @@ function AppointmentsContent() {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
-      await loadAppointments();
+      void loadAppointments();
     } catch (err: any) {
       setModalError(err.message || 'Booking failed. Please check slot availability.');
     } finally {
@@ -540,13 +530,16 @@ function AppointmentsContent() {
         setConfirmingId(apt.id);
         const res = await schedulingApi.confirmAppointment(apt.id);
         const token = res.data?.queue?.queueNumber;
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === apt.id ? { ...a, status: res.data?.appointment?.status || 'CONFIRMED' } : a))
+        );
         setFeedback({
           type: 'success',
           message: token
             ? `Confirmed ${apt.patient?.firstName || 'patient'}! Token: ${token}`
             : `Confirmed ${apt.patient?.firstName || 'patient'}!`,
         });
-        await loadAppointments();
+        void loadAppointments();
       } catch (err: any) {
         setFeedback({ type: 'error', message: `Confirmation failed: ${err.message}` });
       } finally {
@@ -888,19 +881,20 @@ function AppointmentsContent() {
               Doctor Availability
             </Button>
           )}
-          {canCreate && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setModalError(null);
-                setIsBookOpen(true);
-              }}
-            >
-              <Calendar className="w-4 h-4 mr-1.5" />
-              Book Appointment
-            </Button>
-          )}
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!canCreate}
+            title={!canCreate ? 'Restricted: Only Receptionist or Doctor roles can book appointments' : undefined}
+            onClick={() => {
+              if (!canCreate) return;
+              setModalError(null);
+              setIsBookOpen(true);
+            }}
+          >
+            <Calendar className="w-4 h-4 mr-1.5" />
+            Book Appointment
+          </Button>
         </div>
       </div>
 
