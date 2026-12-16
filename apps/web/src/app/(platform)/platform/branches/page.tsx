@@ -99,16 +99,14 @@ export default function PlatformBranchesPage() {
       setBranches(brRes.data || []);
       const custs = custRes.data || [];
       setCustomers(custs);
-      if (targetTenantId && !custs.some((c: any) => c.tenantId === targetTenantId)) {
-        setTargetTenantId('');
-      }
+      setTargetTenantId((prev) => (prev && !custs.some((c: any) => c.tenantId === prev) ? '' : prev));
     } catch (err: any) {
       if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load branches');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [filterTenantId, customerSearch, targetTenantId]);
+  }, [filterTenantId, customerSearch]);
 
   useEffect(() => {
     const t = setTimeout(load, 300);

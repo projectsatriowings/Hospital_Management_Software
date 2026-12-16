@@ -250,13 +250,13 @@ export default function InsuranceDashboard() {
                       variant={
                         c.status === 'SETTLED'
                           ? 'stable'
-                          : c.status === 'APPROVED' || c.status === 'PARTIALLY_APPROVED'
+                          : c.status === 'APPROVED' || c.status === 'PARTIALLY_APPROVED' || c.status === 'PARTIALLY_SETTLED'
                           ? 'info'
                           : 'warning'
                       }
                       size="sm"
                     >
-                      {c.status}
+                      {c.status.replace(/_/g, ' ')}
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
@@ -281,7 +281,7 @@ export default function InsuranceDashboard() {
                         Adjudicate
                       </Button>
                     )}
-                    {['APPROVED', 'PARTIALLY_APPROVED'].includes(c.status) && (
+                    {['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) && (
                       <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
                         Settle
                       </Button>

@@ -96,6 +96,8 @@ export default function OTDashboard() {
 
   // Procedure Note Modal
   const [noteSchedule, setNoteSchedule] = useState<any>(null);
+  const [noteSubmitting, setNoteSubmitting] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
   const [noteForm, setNoteForm] = useState({
     preOpDiagnosis: '',
     postOpDiagnosis: '',
@@ -104,6 +106,17 @@ export default function OTDashboard() {
     complications: 'None',
     bloodLoss: 50,
   });
+
+  // Implants / Consumables Modal
+  const [implantSchedule, setImplantSchedule] = useState<any>(null);
+  const [implantForm, setImplantForm] = useState({
+    itemName: '',
+    serialNumber: '',
+    manufacturer: '',
+    quantity: 1,
+    cost: 0,
+  });
+  const [implantSubmitting, setImplantSubmitting] = useState(false);
 
   const loadData = async () => {
     try {
@@ -262,16 +275,23 @@ export default function OTDashboard() {
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (noteSubmitting || !noteSchedule) return;
+    setNoteSubmitting(true);
+    setNoteError(null);
     try {
       await otApi.addProcedureNote(noteSchedule.id, {
         ...noteForm,
-        bloodLoss: Number(noteForm.bloodLoss),
+        bloodLoss: Math.max(0, Math.round(Number(noteForm.bloodLoss) || 0)),
       });
       setNotice({ type: 'success', text: 'Surgical procedure note recorded' });
       setNoteSchedule(null);
       await loadData();
     } catch (err: any) {
-      setNotice({ type: 'error', text: err.message || 'Failed to save procedure note' });
+      const msg = err?.message || 'Failed to save procedure note';
+      setNoteError(msg);
+      setNotice({ type: 'error', text: msg });
+    } finally {
+      setNoteSubmitting(false);
     }
   };
 
@@ -534,6 +554,15 @@ export default function OTDashboard() {
                             className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
                           >
                             Op Note
+                          </button>
+                          <button
+                            onClick={() => {
+                              setImplantSchedule(s);
+                              setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
+                            }}
+                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                          >
+                            Implants
                           </button>
                         </div>
                       </td>
@@ -898,6 +927,11 @@ export default function OTDashboard() {
             </div>
 
             <form onSubmit={handleSaveNote} className="space-y-3">
+              {noteError && (
+                <div className="p-2.5 rounded border border-critical-border bg-critical-bg text-critical-text text-xs">
+                  {noteError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Pre-op Diagnosis *</label>
@@ -969,16 +1003,18 @@ export default function OTDashboard() {
               <div className="flex justify-end gap-3 pt-3 border-t border-border">
                 <button
                   type="button"
-                  onClick={() => setNoteSchedule(null)}
-                  className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+                  onClick={() => { setNoteSchedule(null); setNoteError(null); }}
+                  disabled={noteSubmitting}
+                  className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold"
+                  disabled={noteSubmitting}
+                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
-                  Save Procedure Note
+                  {noteSubmitting ? 'Saving...' : 'Save Procedure Note'}
                 </button>
               </div>
             </form>
@@ -1157,6 +1193,104 @@ export default function OTDashboard() {
                   className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
                 >
                   {theatreSubmitting ? 'Saving...' : 'Create Theatre'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Implants / Consumables Modal */}
+      {implantSchedule && (
+        <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 border border-border">
+            <div className="border-b border-border pb-3 flex justify-between items-center">
+              <h3 className="text-base font-bold text-text">Record Implant / Consumable</h3>
+              <button onClick={() => setImplantSchedule(null)} className="text-text-muted font-bold">x</button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (implantSubmitting || !implantForm.itemName.trim()) return;
+                setImplantSubmitting(true);
+                try {
+                  await otApi.addImplant(implantSchedule.id, implantForm);
+                  setImplantSchedule(null);
+                  setNotice({ type: 'success', text: 'Implant / consumable recorded.' });
+                  await loadData();
+                } catch (err: any) {
+                  setNotice({ type: 'error', text: err?.message || 'Failed to record implant' });
+                } finally {
+                  setImplantSubmitting(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-text mb-1">Item Name *</label>
+                <input
+                  required
+                  className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                  value={implantForm.itemName}
+                  onChange={(e) => setImplantForm((p) => ({ ...p, itemName: e.target.value }))}
+                  placeholder="e.g. Titanium Plate / Mesh"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Serial / Lot No.</label>
+                  <input
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.serialNumber}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, serialNumber: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Manufacturer</label>
+                  <input
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.manufacturer}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, manufacturer: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Quantity</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.quantity}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, quantity: Number(e.target.value) || 1 }))}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-text mb-1">Unit Cost (INR)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    className="w-full border border-border rounded-lg px-3 py-2 text-xs bg-surface text-text"
+                    value={implantForm.cost}
+                    onChange={(e) => setImplantForm((p) => ({ ...p, cost: Number(e.target.value) || 0 }))}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setImplantSchedule(null)}
+                  className="px-3 py-1.5 text-xs border border-border rounded-lg text-text"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={implantSubmitting}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
+                >
+                  {implantSubmitting ? 'Saving...' : 'Save Implant'}
                 </button>
               </div>
             </form>

@@ -157,6 +157,26 @@ export default function CsvImportPage() {
           className="w-full font-mono text-xs p-3 border border-border rounded-lg bg-surface-subtle/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
         />
 
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-surface-subtle hover:bg-surface-raised text-xs font-medium text-text cursor-pointer">
+            <span>Upload .csv file</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const text = await file.text();
+                setCsvContent(text);
+                setReport(null);
+                setConfirmCommit(false);
+              }}
+            />
+          </label>
+          <span className="text-xs text-text-muted">or paste CSV rows below</span>
+        </div>
+
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
           <div className="space-y-2">
             <p className="text-xs text-text-muted">

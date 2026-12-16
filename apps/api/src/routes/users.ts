@@ -62,19 +62,36 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
     const sortBy = (req.query.sortBy as string | undefined)?.trim();
     const sortOrder = (req.query.sortOrder as string | undefined)?.toLowerCase() === 'asc' ? 'asc' : 'desc';
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
-    const where: any = {
-      ...(branchId && branchId !== 'all' ? { staffRecord: { branchId } } : {}),
-      ...(departmentId && departmentId !== 'all' ? { staffRecord: { departmentId } } : {}),
-      ...(search
-        ? {
-            OR: [
-              { firstName: { contains: search, mode: 'insensitive' } },
-              { lastName: { contains: search, mode: 'insensitive' } },
-              { email: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
+    const andClauses: any[] = [];
+    if (branchId && branchId !== 'all') {
+      andClauses.push({
+        OR: [{ staffRecord: { branchId } }, { doctorRecord: { branchId } }],
+      });
+    }
+    if (departmentId && departmentId !== 'all') {
+      andClauses.push({
+        OR: [{ staffRecord: { departmentId } }, { doctorRecord: { departmentId } }],
+      });
+    }
+    if (req.hospitalId) {
+      andClauses.push({
+        OR: [
+          { staffRecord: { branch: { hospitalId: req.hospitalId } } },
+          { doctorRecord: { branch: { hospitalId: req.hospitalId } } },
+          { AND: [{ staffRecord: null }, { doctorRecord: null }] },
+        ],
+      });
+    }
+    if (search) {
+      andClauses.push({
+        OR: [
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { lastName: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+        ],
+      });
+    }
+    const where: any = andClauses.length > 0 ? { AND: andClauses } : {};
     const orderBy =
       sortBy === 'name'
         ? [{ firstName: sortOrder }, { lastName: sortOrder }]
@@ -119,17 +136,9 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
       req.prismaTenant.user.count({ where }),
     ]);
 
-    const scopedUsers = req.hospitalId
-      ? users.filter((u: any) => {
-          const userHospitalId =
-            u.staffRecord?.branch?.hospitalId || u.doctorRecord?.branch?.hospitalId;
-          return !userHospitalId || userHospitalId === req.hospitalId;
-        })
-      : users;
-
     res.json({
       success: true,
-      data: scopedUsers.map(mapUser),
+      data: users.map(mapUser),
       pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {

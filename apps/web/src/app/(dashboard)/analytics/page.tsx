@@ -97,6 +97,15 @@ export default function AnalyticsDashboardPage() {
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    branchesApi
+      .getAllowedBranches()
+      .then((r) => {
+        if (Array.isArray(r?.data)) setBranches(r.data);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
@@ -109,13 +118,6 @@ export default function AnalyticsDashboardPage() {
       };
 
       const tasks: Promise<any>[] = [];
-      if (branches.length === 0) {
-        tasks.push(
-          branchesApi.getAllowedBranches().then((r) => {
-            if (Array.isArray(r?.data)) setBranches(r.data);
-          }).catch(() => {})
-        );
-      }
       tasks.push(
         departmentsApi
           .getDepartments({ ...(branchId ? { branchId } : {}) })
@@ -179,7 +181,7 @@ export default function AnalyticsDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity, branches.length]);
+  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity]);
 
   useEffect(() => {
     loadData();

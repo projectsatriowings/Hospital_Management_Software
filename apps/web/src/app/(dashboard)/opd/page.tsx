@@ -19,14 +19,19 @@ export default function OpdOverviewPage() {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState(false);
 
   const loadEncounters = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      setQueueError(false);
       const [encRes, queueRes] = await Promise.all([
         opdApi.getEncounters(statusFilter ? { status: statusFilter } : undefined),
-        schedulingApi.getQueue().catch(() => ({ data: [] })),
+        schedulingApi.getQueue().catch(() => {
+          setQueueError(true);
+          return { data: [] };
+        }),
       ]);
       setEncounters(Array.isArray(encRes?.data) ? encRes.data : []);
       const qList = Array.isArray(queueRes?.data) ? queueRes.data : [];
@@ -125,6 +130,8 @@ export default function OpdOverviewPage() {
           <div className="text-xs text-text-muted">Checked-In / Waiting</div>
           {loading ? (
             <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : queueError ? (
+            <div className="text-2xl font-bold font-mono text-text-muted mt-1" title="Queue failed to load">—</div>
           ) : (
             <div className="text-2xl font-bold font-mono text-warning-text mt-1">{waitingQueue.length}</div>
           )}

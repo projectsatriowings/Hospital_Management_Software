@@ -369,15 +369,16 @@ export default function ConsultationWorkspacePage({
 
   const handlePrintSummary = async () => {
     if (printingSummary) return;
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (!win) {
+      setFeedback({ type: 'error', message: 'Popup blocked. Please allow popups to print.' });
+      return;
+    }
+    win.document.write('<p style="font-family:Arial,sans-serif;padding:24px;">Loading prescription &amp; summary...</p>');
     setPrintingSummary(true);
     try {
       const res = await opdApi.getPrintSummary(encounterId);
       const r: any = (res as any)?.printableReport || res?.data || {};
-      const win = window.open('', '_blank', 'width=900,height=700');
-      if (!win) {
-        setFeedback({ type: 'error', message: 'Popup blocked. Please allow popups to print.' });
-        return;
-      }
       const rxRows = (r.prescriptions || [])
         .flatMap((p: any) => p.items || [])
         .map(

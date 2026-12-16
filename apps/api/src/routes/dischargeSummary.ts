@@ -672,7 +672,21 @@ router.post(
 
       const currentAdm = await req.prismaTenant.admission.findFirst({
         where: { id: summary.admissionId, tenantId: req.tenantId! },
-        select: { id: true, status: true, admissionDate: true, encounterId: true },
+        select: {
+          id: true,
+          status: true,
+          admissionDate: true,
+          encounterId: true,
+          branchId: true,
+          encounter: {
+            select: {
+              bills: {
+                where: { status: { not: 'CANCELLED' } },
+                select: { id: true, billNumber: true, outstandingAmount: true },
+              },
+            },
+          },
+        },
       });
       if (!currentAdm) throw AppError.notFound('Admission not found');
       if (currentAdm.status === 'DISCHARGED') {
@@ -695,36 +709,61 @@ router.post(
         );
       }
 
+      const unpaidBills = (currentAdm.encounter?.bills || []).filter(
+        (b: any) => Number(b.outstandingAmount || 0) > 0.01
+      );
+      if (unpaidBills.length > 0) {
+        throw AppError.badRequest(
+          `Billing clearance required before discharge. Unpaid invoice(s): ${unpaidBills.map((b: any) => b.billNumber).join(', ')}`,
+          'BILLING_CLEARANCE_REQUIRED'
+        );
+      }
+
       const now = new Date();
-      const updatedAdm = await req.prismaTenant.admission.update({
-        where: { id: summary.admissionId },
-        data: { status: 'DISCHARGED', actualDischargeDate: summary.dischargeDate || now },
-        select: { id: true, encounterId: true },
-      });
-      if (updatedAdm?.encounterId) {
-        await req.prismaTenant.encounter.update({
-          where: { id: updatedAdm.encounterId },
-          data: { status: 'COMPLETED', endTime: now },
+      await req.prismaTenant.$transaction(async (tx: any) => {
+        const admClaim = await tx.admission.updateMany({
+          where: { id: summary.admissionId, status: { not: 'DISCHARGED' } },
+          data: { status: 'DISCHARGED', actualDischargeDate: summary.dischargeDate || now },
         });
-      }
+        if (admClaim.count === 0) {
+          throw AppError.conflict('Patient admission status changed concurrently');
+        }
+        if (currentAdm.encounterId) {
+          await tx.encounter.update({
+            where: { id: currentAdm.encounterId },
+            data: { status: 'COMPLETED', endTime: now },
+          });
+        }
 
-      const activeAllocs = await req.prismaTenant.bedAllocation.findMany({
-        where: { admissionId: summary.admissionId, endTime: null },
-      });
-      for (const alloc of activeAllocs) {
-        await req.prismaTenant.bedAllocation.update({
-          where: { id: alloc.id },
-          data: { endTime: now, status: 'RELEASED' },
+        const activeAllocs = await tx.bedAllocation.findMany({
+          where: { admissionId: summary.admissionId, endTime: null },
         });
-        await req.prismaTenant.bed.update({
-          where: { id: alloc.bedId },
-          data: { status: 'CLEANING' },
-        });
-      }
+        for (const alloc of activeAllocs) {
+          await tx.bedAllocation.update({
+            where: { id: alloc.id },
+            data: { endTime: now, status: 'RELEASED', releasedById: req.user!.userId },
+          });
+          await tx.bed.update({
+            where: { id: alloc.bedId },
+            data: { status: 'CLEANING' },
+          });
+          await tx.housekeepingTask.create({
+            data: {
+              tenantId: req.tenantId!,
+              branchId: currentAdm.branchId,
+              locationRef: alloc.bedId,
+              locationType: 'WARD',
+              taskType: 'TERMINAL',
+              priority: 'HIGH',
+              status: 'REQUESTED',
+            },
+          });
+        }
 
-      await req.prismaTenant.dischargePlan.updateMany({
-        where: { admissionId: summary.admissionId },
-        data: { status: 'COMPLETED' },
+        await tx.dischargePlan.updateMany({
+          where: { admissionId: summary.admissionId },
+          data: { status: 'COMPLETED' },
+        });
       });
 
       res.json({ success: true, message: 'Patient discharged and bed released' });
@@ -786,6 +825,8 @@ export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any)
       doc.text(`• ${m.medicineName} — ${m.dosage}, ${m.frequency}, ${m.route}, for ${m.duration}${m.instructions ? ` (${m.instructions})` : ''}`);
     }
     doc.moveDown(0.4);
+  } else if (summary.medications) {
+    section('Discharge Medications', summary.medications);
   }
 
   if (summary.instructions) {
@@ -798,6 +839,8 @@ export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any)
       'Follow-Up Plan',
       `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
     );
+  } else if (summary.followUpPlan) {
+    section('Follow-Up Plan', summary.followUpPlan);
   }
 
   const encBills = summary.admission?.encounter?.bills || [];

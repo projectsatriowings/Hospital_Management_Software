@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
@@ -117,6 +118,7 @@ export default function IpdChartPage() {
     followUpPlan: '',
   });
   const [discharging, setDischarging] = useState(false);
+  const [confirmDischargeOpen, setConfirmDischargeOpen] = useState(false);
 
   // Care Plans state
   const [canManageCarePlans, setCanManageCarePlans] = useState(true);
@@ -424,17 +426,19 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
-    if (!canManageDischarge || !isSummarySavedAndValid) return;
-    if (!confirm('Are you sure you want to discharge this patient? This will release the bed and schedule housekeeping terminal cleaning.')) {
-      return;
-    }
+    if (!canManageDischarge || !isSummarySavedAndValid || discharging) return;
     try {
       setDischarging(true);
       const res = await ipdApi.dischargePatient(id);
-      setMsg({ type: 'success', text: res.message || 'Patient discharged successfully' });
+      setConfirmDischargeOpen(false);
+      const successText = res.message || 'Patient discharged and bed released successfully';
+      setMsg({ type: 'success', text: successText });
+      showToast('Patient Discharged', successText, 'success');
       await loadAllData();
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Discharge failed' });
+      const errText = err?.message || 'Discharge failed';
+      setMsg({ type: 'error', text: errText });
+      showToast('Discharge Blocked', errText, 'error');
     } finally {
       setDischarging(false);
     }
@@ -534,7 +538,7 @@ export default function IpdChartPage() {
             <div>
               <p className="text-text-muted font-medium">Admitted Date</p>
               <p className="font-semibold text-text mt-0.5">
-                {new Date(admission.admissionDate).toLocaleDateString()}
+                {formatDateIN(admission.admissionDate)}
               </p>
             </div>
             <div>
@@ -548,7 +552,7 @@ export default function IpdChartPage() {
       </div>
 
       {/* Clinical Tab Bar */}
-      <div className="flex border-b border-border gap-1 overflow-x-auto text-sm font-medium">
+      <div className="flex flex-wrap border-b border-border gap-1 text-sm font-medium">
         <button
           onClick={() => setActiveTab('mar')}
           className={`px-4 py-2.5 border-b-2 whitespace-nowrap transition-colors ${ activeTab ==='mar'
@@ -1032,7 +1036,7 @@ export default function IpdChartPage() {
                   canManageDischarge ? (
                     <div className="space-y-1.5">
                       <button
-                        onClick={handleFinalDischarge}
+                        onClick={() => setConfirmDischargeOpen(true)}
                         disabled={discharging || !isSummarySavedAndValid}
                         title={
                           !isSummarySavedAndValid
@@ -1760,6 +1764,40 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Confirm Discharge Dialog */}
+      <Dialog
+        isOpen={confirmDischargeOpen}
+        onClose={() => !discharging && setConfirmDischargeOpen(false)}
+        title="Confirm Patient Discharge"
+        description="This will finalize the admission as DISCHARGED, release the assigned bed, and create a terminal cleaning task."
+      >
+        <div className="space-y-4">
+          {!billingClearance?.cleared && (
+            <div className="p-3 rounded-lg border border-warning-border bg-warning-bg text-warning-text text-xs">
+              Note: Billing clearance is currently pending. Discharge will be blocked if unpaid inpatient invoices exist.
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setConfirmDischargeOpen(false)}
+              disabled={discharging}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleFinalDischarge}
+              disabled={discharging}
+              className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Toast Notification Container (Top-Right) */}
       <ToastContainer

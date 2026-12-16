@@ -36,3 +36,13 @@ export function formatDateTimeIN(value: Date | string | number | null | undefine
   if (!d) return fallback;
   return `${formatDateIN(d)}, ${formatTimeIN(d)}`;
 }
+
+/** Humanize raw enum/status codes (e.g. IN_CONSULTATION -> In Consultation). */
+export function formatStatusLabel(status?: string | null, fallback = '—'): string {
+  if (!status) return fallback;
+  return String(status)
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}

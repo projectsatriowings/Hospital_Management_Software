@@ -1745,8 +1745,10 @@ router.get('/queue/display', async (req, res, next) => {
         ? req.branchId
         : undefined;
     const today = await hospitalQueueDate(req, effectiveBranchId);
+    const endOfDay = new Date(today);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
-    const where: any = { queueDate: today };
+    const where: any = { queueDate: { gte: today, lte: endOfDay } };
     if (effectiveBranchId) where.branchId = effectiveBranchId;
 
     const [calling, waiting, completed] = await Promise.all([
@@ -1757,7 +1759,7 @@ router.get('/queue/display', async (req, res, next) => {
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
           department: { select: { name: true } },
         },
-        orderBy: { calledTime: 'desc' },
+        orderBy: [{ calledTime: { sort: 'desc', nulls: 'last' } }, { checkInTime: 'desc' }],
         take: 5,
       }),
       req.prismaTenant.queue.findMany({

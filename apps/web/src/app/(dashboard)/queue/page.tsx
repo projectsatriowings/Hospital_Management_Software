@@ -188,27 +188,31 @@ export default function QueueBoardPage() {
   };
 
   // Start Consult: mark IN_CONSULTATION, open/create the encounter, go to consult screen
+  const startConsultForItem = async (item: any) => {
+    if (item.status !== 'IN_CONSULTATION') {
+      await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+    }
+    const res = await opdApi.startEncounter({
+      patientId: item.patientId,
+      doctorId: item.doctorId,
+      branchId: item.branchId,
+      departmentId: item.departmentId,
+      appointmentId: item.appointmentId || undefined,
+      type: 'OPD',
+    });
+    if (res.data?.id) {
+      router.push(`/opd/consultation/${res.data.id}`);
+      return;
+    }
+    await loadQueue();
+  };
+
   const handleStartConsult = async (item: any) => {
     if (updatingId) return;
     setFeedback(null);
     try {
       setUpdatingId(item.id);
-      if (item.status !== 'IN_CONSULTATION') {
-        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
-      }
-      const res = await opdApi.startEncounter({
-        patientId: item.patientId,
-        doctorId: item.doctorId,
-        branchId: item.branchId,
-        departmentId: item.departmentId,
-        appointmentId: item.appointmentId || undefined,
-        type: 'OPD',
-      });
-      if (res.data?.id) {
-        router.push(`/opd/consultation/${res.data.id}`);
-        return;
-      }
-      await loadQueue();
+      await startConsultForItem(item);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
       await loadQueue();
@@ -278,7 +282,7 @@ export default function QueueBoardPage() {
         router.push(`/opd/consultation/${open.id}`);
         return;
       }
-      await handleStartConsult(item);
+      await startConsultForItem(item);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Open consultation failed: ${err.message}` });
     } finally {
@@ -732,15 +736,6 @@ export default function QueueBoardPage() {
                               >
                                 <Undo2 className="w-3.5 h-3.5 mr-1" />
                                 Waiting
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Skip Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
-                              >
-                                Skip
                               </Button>
                               <Button
                                 variant="ghost"

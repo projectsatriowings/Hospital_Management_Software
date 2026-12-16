@@ -355,7 +355,7 @@ export const moneySchema = (label = 'Amount') =>
   z.coerce
     .number({ invalid_type_error: `${label} must be a valid number` })
     .refine((v) => Number.isFinite(v) && v >= 0, { message: `${label} must be 0 or greater` })
-    .refine((v) => Math.round(v * 100) === v * 100, {
+    .refine((v) => Math.abs(Math.round((v + Number.EPSILON) * 100) - v * 100) < 1e-6, {
       message: `${label} can have at most 2 decimal places`,
     });
 
