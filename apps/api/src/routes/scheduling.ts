@@ -5,9 +5,6 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
-import { buildPaginationMeta, parsePagination } from '../utils/pagination';
-import { invalidateTenantCache } from '../utils/tenantCache';
-import { notificationService } from '../services/notifications';
 
 const router = Router();
 
@@ -375,23 +372,15 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
     }
 
     const doctor = await findScopedDoctor(req, doctorId);
+    const timeZone = await resolveHospitalTimeZone(req, doctor.branchId);
     const dayOfWeek = new Date(`${date}T00:00:00.000Z`).getUTCDay();
 
-    const [timeZone, initialSessions, defaultOpd, doctorEmp] = await Promise.all([
-      resolveHospitalTimeZone(req, doctor.branchId),
-      req.prismaTenant.doctorSchedule.findMany({
-        where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
-        orderBy: { startTime: 'asc' },
-      }),
-      getDefaultOpdHours(req),
-      doctor.userId
-        ? req.prismaTenant.employee.findFirst({
-            where: { tenantId: req.tenantId!, userId: doctor.userId },
-            select: { id: true },
-          })
-        : Promise.resolve(null),
-    ]);
+    let sessions = await req.prismaTenant.doctorSchedule.findMany({
+      where: { doctorId, branchId: doctor.branchId, dayOfWeek, isActive: true },
+      orderBy: { startTime: 'asc' },
+    });
 
+    const defaultOpd = await getDefaultOpdHours(req);
     if (defaultOpd.leaveDates.includes(date)) {
       return res.json({
         success: true,
@@ -401,7 +390,6 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
       });
     }
 
-    let sessions = initialSessions;
     // A doctor with sessions on other days is off today; one with no schedule at all
     // gets the hospital's default OPD hours.
     let usingDefaultHours = false;
@@ -424,44 +412,48 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
     const dayStart = zonedWallTimeToUtc(date, '00:00', timeZone);
     const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
 
-    // Block slots if the doctor has an APPROVED leave covering this date, and load appointments in parallel
+    // Block slots if the doctor has an APPROVED leave covering this date
     let blockedLeaveType: string | null = null;
-    const [approvedLeave, existingAppointments] = await Promise.all([
-      doctorEmp
-        ? req.prismaTenant.leaveRequest.findFirst({
-            where: {
-              employeeId: doctorEmp.id,
-              status: 'APPROVED',
-              startDate: { lte: dayEnd },
-              endDate: { gte: dayStart },
-            },
-            select: { id: true, leaveType: true },
-          })
-        : Promise.resolve(null),
-      req.prismaTenant.appointment.findMany({
+    const doctorEmp = doctor.userId
+      ? await req.prismaTenant.employee.findFirst({
+          where: { tenantId: req.tenantId!, userId: doctor.userId },
+          select: { id: true },
+        })
+      : null;
+    if (doctorEmp) {
+      const approvedLeave = await req.prismaTenant.leaveRequest.findFirst({
         where: {
-          doctorId,
-          startTime: { gte: dayStart, lt: dayEnd },
-          status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
+          employeeId: doctorEmp.id,
+          status: 'APPROVED',
+          startDate: { lte: dayEnd },
+          endDate: { gte: dayStart },
         },
-        select: { id: true, startTime: true, endTime: true },
-      }),
-    ]);
-
-    if (approvedLeave) {
-      if (
-        approvedLeave.leaveType !== 'HALF_DAY_MORNING' &&
-        approvedLeave.leaveType !== 'HALF_DAY_AFTERNOON'
-      ) {
-        return res.json({
-          success: true,
-          data: [],
-          message: 'Doctor is on approved leave on this date',
-          timeZone,
-        });
+        select: { id: true, leaveType: true },
+      });
+      if (approvedLeave) {
+        if (
+          approvedLeave.leaveType !== 'HALF_DAY_MORNING' &&
+          approvedLeave.leaveType !== 'HALF_DAY_AFTERNOON'
+        ) {
+          return res.json({
+            success: true,
+            data: [],
+            message: 'Doctor is on approved leave on this date',
+            timeZone,
+          });
+        }
+        blockedLeaveType = approvedLeave.leaveType;
       }
-      blockedLeaveType = approvedLeave.leaveType;
     }
+
+    const existingAppointments = await req.prismaTenant.appointment.findMany({
+      where: {
+        doctorId,
+        startTime: { gte: dayStart, lt: dayEnd },
+        status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
+      },
+      select: { id: true, startTime: true, endTime: true },
+    });
 
     const nowMs = Date.now();
     const slots: Array<{
@@ -604,7 +596,7 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
-    const { doctorId, patientId, branchId, date, status, type, search } = req.query as Record<string, string>;
+    const { doctorId, patientId, branchId, date, status, type } = req.query as Record<string, string>;
     const where: any = {};
 
     if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
@@ -612,34 +604,6 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     if (branchId && branchId !== 'undefined') where.branchId = branchId;
     if (status && status !== 'undefined') where.status = status;
     if (type && type !== 'undefined') where.type = type;
-
-    if (search && search !== 'undefined' && search.trim()) {
-      const q = search.trim();
-      where.OR = [
-        {
-          patient: {
-            OR: [
-              { firstName: { contains: q, mode: 'insensitive' } },
-              { lastName: { contains: q, mode: 'insensitive' } },
-              { mrn: { contains: q, mode: 'insensitive' } },
-              { mobile: { contains: q, mode: 'insensitive' } },
-            ],
-          },
-        },
-        {
-          doctor: {
-            user: {
-              OR: [
-                { firstName: { contains: q, mode: 'insensitive' } },
-                { lastName: { contains: q, mode: 'insensitive' } },
-              ],
-            },
-          },
-        },
-        { reason: { contains: q, mode: 'insensitive' } },
-        { department: { name: { contains: q, mode: 'insensitive' } } },
-      ];
-    }
 
     const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase());
     const isDoctorOnly =
@@ -670,14 +634,15 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
       where.appointmentDate = { gte: startOfDay, lte: endOfDay };
     }
 
-    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const pageNum = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(req.query.limit || '30'), 10) || 30));
+    const skip = (pageNum - 1) * limitNum;
 
     const [appointments, total] = await Promise.all([
       req.prismaTenant.appointment.findMany({
         where,
         select: {
           id: true,
-          tenantId: true,
           patientId: true,
           doctorId: true,
           departmentId: true,
@@ -687,12 +652,8 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
           endTime: true,
           type: true,
           status: true,
-          reason: true,
           notes: true,
-          createdAt: true,
-          patient: {
-            select: { id: true, mrn: true, firstName: true, lastName: true, mobile: true, gender: true },
-          },
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, mobile: true, gender: true } },
           doctor: {
             select: {
               id: true,
@@ -705,9 +666,9 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
           queues: { select: { id: true, queueNumber: true, status: true }, take: 1 },
           telemedicineSession: { select: { id: true, status: true } },
         },
-        orderBy: [{ appointmentDate: 'desc' }, { createdAt: 'desc' }],
+        orderBy: { appointmentDate: 'desc' },
         skip,
-        take: limit,
+        take: limitNum,
       }),
       req.prismaTenant.appointment.count({ where }),
     ]);
@@ -715,8 +676,12 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     res.json({
       success: true,
       data: appointments,
-      pagination: buildPaginationMeta(page, limit, total),
-      meta: buildPaginationMeta(page, limit, total),
+      meta: {
+        page: pageNum,
+        limit: limitNum,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limitNum)),
+      },
     });
   } catch (error) {
     next(error);
@@ -772,7 +737,7 @@ async function assertSlotBookable(
     where: {
       ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
       doctorId,
-      status: { notIn: ['CANCELLED', 'NO_SHOW', 'REJECTED'] },
+      status: { notIn: ['CANCELLED', 'NO_SHOW'] },
       startTime: { lt: slotEnd },
       endTime: { gt: slotStart },
     },
@@ -911,31 +876,6 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
       },
     });
 
-    const whenIst = new Date(appointment.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
-    const doctorLabel = appointment.doctor?.user
-      ? `Dr. ${appointment.doctor.user.firstName} ${appointment.doctor.user.lastName}`
-      : 'Doctor';
-    void notificationService.dispatch({
-      tenantId: req.tenantId!,
-      recipientId: appointment.patientId,
-      channel: 'IN_APP',
-      title: 'Appointment Scheduled',
-      message: `Your ${appointment.type} appointment with ${doctorLabel} is scheduled for ${whenIst} IST.`,
-      deepLink: '/portal',
-      metadata: { link: '/portal', appointmentId: appointment.id },
-    });
-    if (appointment.doctor?.userId) {
-      void notificationService.dispatch({
-        tenantId: req.tenantId!,
-        recipientId: appointment.doctor.userId,
-        channel: 'IN_APP',
-        title: 'New Appointment Booked',
-        message: `${appointment.patient?.firstName || 'Patient'} ${appointment.patient?.lastName || ''} booked for ${whenIst} IST.`,
-        deepLink: '/appointments',
-        metadata: { link: '/appointments', appointmentId: appointment.id },
-      });
-    }
-
     res.status(201).json({
       success: true,
       data: appointment,
@@ -993,23 +933,70 @@ const handleReschedule = async (req: any, res: any, next: any) => {
       excludeAppointmentId: existing.id,
     });
 
-    const updated = await req.prismaTenant.appointment.update({
-      where: { id: req.params.id },
-      data: {
-        appointmentDate: new Date(dateKey),
-        startTime: slotStart,
-        endTime: slotEnd,
-        status: 'SCHEDULED',
-        notes: reason ? `Rescheduled: ${reason}. ${existing.notes || ''}` : existing.notes,
-      },
-      include: {
-        patient: true,
-        doctor: { include: { user: true } },
-        department: true,
-      },
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      existing.department?.name,
+      existing.doctor?.user?.firstName,
+      existing.doctor?.user?.lastName
+    );
+    const queueDate = new Date(dateKey);
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const appt = await tx.appointment.update({
+        where: { id: req.params.id },
+        data: {
+          appointmentDate: queueDate,
+          startTime: slotStart,
+          endTime: slotEnd,
+          status: 'RESCHEDULED',
+          notes: reason ? `Rescheduled: ${reason}. ${existing.notes || ''}` : existing.notes,
+        },
+        include: {
+          patient: true,
+          doctor: { include: { user: true } },
+          department: true,
+        },
+      });
+
+      let queueEntry = await tx.queue.findFirst({
+        where: { appointmentId: appt.id, queueDate },
+      });
+
+      if (!queueEntry) {
+        const existingQueue = await tx.queue.findMany({
+          where: {
+            branchId: appt.branchId,
+            doctorId: appt.doctorId,
+            queueDate,
+          },
+          select: { queueNumber: true },
+        });
+        const existingTokens = new Set(existingQueue.map((q: any) => q.queueNumber));
+        let nextNum = 1;
+        let tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+        while (existingTokens.has(tokenNumber)) {
+          nextNum++;
+          tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+        }
+
+        queueEntry = await tx.queue.create({
+          data: {
+            tenantId: req.tenantId!,
+            branchId: appt.branchId,
+            departmentId: appt.departmentId,
+            doctorId: appt.doctorId,
+            patientId: appt.patientId,
+            appointmentId: appt.id,
+            queueNumber: tokenNumber,
+            queueDate,
+            priority: 'REGULAR',
+            status: 'WAITING',
+          },
+        });
+      }
+
+      return { ...appt, queue: queueEntry };
     });
 
-    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1042,7 +1029,6 @@ const handleCancel = async (req: any, res: any, next: any) => {
       },
     });
 
-    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1055,6 +1041,12 @@ router.put('/appointments/:id/cancel', requirePermission('scheduling.appointment
 router.post('/appointments/:id/cancel', requirePermission('scheduling.appointments.update'), handleCancel);
 
 // POST /api/v1/scheduling/appointments/:id/check-in (Check-in patient to OPD Queue)
+function buildDoctorDeptTokenPrefix(deptName?: string | null, firstName?: string | null, lastName?: string | null): string {
+  const dept = String(deptName || 'G').replace(/[^A-Za-z]/g, '').slice(0, 1).toUpperCase() || 'G';
+  const doc = String(firstName || lastName || 'DR').replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'X');
+  return `${dept}${doc}-`;
+}
+
 // GET /api/v1/scheduling/appointments/:id/availability
 router.get('/appointments/:id/availability', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
@@ -1085,7 +1077,7 @@ router.get('/appointments/:id/availability', requirePermission('scheduling.appoi
       const approvedLeave = await prisma.leaveRequest.findFirst({
         where: {
           employeeId: emp.id,
-          status: 'APPROVED',
+          status: { in: ['APPROVED', 'AMENDMENT_PENDING', 'CANCELLATION_REQUESTED'] },
           startDate: { lte: appointment.endTime },
           endDate: { gte: appointment.startTime },
         },
@@ -1141,7 +1133,7 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
   try {
     const appointment = await req.prismaTenant.appointment.findFirst({
       where: { id: req.params.id },
-      include: { doctor: true, patient: true, branch: true, department: true },
+      include: { doctor: { include: { user: true } }, patient: true, branch: true, department: true },
     });
     if (!appointment) throw AppError.notFound('Appointment not found');
     if (appointment.status === 'CONFIRMED') {
@@ -1175,7 +1167,11 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
       }
     }
 
-    const tokenPrefix = await getTokenPrefix(req);
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      appointment.department?.name,
+      appointment.doctor?.user?.firstName,
+      appointment.doctor?.user?.lastName
+    );
     const queueDate = await hospitalQueueDate(req, appointment.branchId);
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
@@ -1306,26 +1302,9 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       throw AppError.conflict('Patient is already checked in for this appointment');
     }
 
-    const [checkInTz, existingForAppt, tokenPrefix] = await Promise.all([
-      resolveHospitalTimeZone(req, appointment.branchId),
-      req.prismaTenant.queue.findFirst({ where: { appointmentId: appointment.id } }),
-      getTokenPrefix(req),
-    ]);
-    const todayKey = todayInTimeZone(checkInTz);
-    const apptDateKey = new Intl.DateTimeFormat('en-CA', {
-      timeZone: checkInTz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date(appointment.appointmentDate));
-    if (apptDateKey > todayKey) {
-      const [y, m, d] = apptDateKey.split('-');
-      throw AppError.badRequest(
-        `Cannot check in before the scheduled appointment date (${d}/${m}/${y}). Same-day early check-in is allowed.`,
-        'FUTURE_CHECKIN_NOT_ALLOWED'
-      );
-    }
-
+    const existingForAppt = await req.prismaTenant.queue.findFirst({
+      where: { appointmentId: appointment.id },
+    });
     if (existingForAppt) {
       const [updatedAppt, updatedQueue] = await req.prismaTenant.$transaction([
         req.prismaTenant.appointment.update({
@@ -1339,7 +1318,6 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
           include: { patient: true, doctor: { include: { user: true } }, department: true },
         }),
       ]);
-      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       return res.json({
         success: true,
         message: `Patient checked in with token ${updatedQueue.queueNumber}`,
@@ -1351,7 +1329,12 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       });
     }
 
-    const today = new Date(`${todayKey}T00:00:00.000Z`);
+    const today = await hospitalQueueDate(req, appointment.branchId);
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      appointment.department?.name,
+      appointment.doctor?.user?.firstName,
+      appointment.doctor?.user?.lastName
+    );
 
     const { created: queueEntry, updatedAppointment } = await req.prismaTenant.$transaction(async (tx: any) => {
       // Compute next token number for this doctor and branch today
@@ -1402,7 +1385,6 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       return { created, updatedAppointment };
     });
 
-    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.status(200).json({
       success: true,
       message: `Patient checked in with token ${queueEntry.queueNumber}`,
@@ -1670,9 +1652,8 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
     if (!existing) throw AppError.notFound('Queue entry not found');
 
     const ALLOWED_QUEUE_TRANSITIONS: Record<string, string[]> = {
-      WAITING: ['CALLED', 'SKIPPED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
-      CALLED: ['CALLED', 'IN_CONSULTATION', 'COMPLETED', 'SKIPPED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
-      SKIPPED: ['CALLED', 'WAITING', 'CANCELLED', 'NO_SHOW'],
+      WAITING: ['CALLED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
+      CALLED: ['IN_CONSULTATION', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
       IN_CONSULTATION: ['COMPLETED', 'CANCELLED'],
       COMPLETED: [],
       CANCELLED: [],
@@ -1730,7 +1711,6 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
       return q;
     });
 
-    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1744,18 +1724,10 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
 router.get('/queue/display', async (req, res, next) => {
   try {
     const { branchId } = req.query as Record<string, string>;
-    const effectiveBranchId =
-      branchId && branchId !== 'undefined' && branchId !== 'all'
-        ? branchId
-        : req.branchId && req.branchId !== 'all'
-        ? req.branchId
-        : undefined;
-    const today = await hospitalQueueDate(req, effectiveBranchId);
-    const endOfDay = new Date(today);
-    endOfDay.setUTCHours(23, 59, 59, 999);
+    const today = await hospitalQueueDate(req, branchId);
 
-    const where: any = { queueDate: { gte: today, lte: endOfDay } };
-    if (effectiveBranchId) where.branchId = effectiveBranchId;
+    const where: any = { queueDate: today };
+    if (branchId) where.branchId = branchId;
 
     const [calling, waiting, completed] = await Promise.all([
       req.prismaTenant.queue.findMany({
@@ -1765,7 +1737,7 @@ router.get('/queue/display', async (req, res, next) => {
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
           department: { select: { name: true } },
         },
-        orderBy: [{ calledTime: { sort: 'desc', nulls: 'last' } }, { checkInTime: 'desc' }],
+        orderBy: { calledTime: 'desc' },
         take: 5,
       }),
       req.prismaTenant.queue.findMany({
@@ -1794,9 +1766,9 @@ router.get('/queue/display', async (req, res, next) => {
     const boardData = {
       nowCalling: calling.map((c: any) => ({
         token: c.queueNumber,
-        patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
-        doctorName: c.doctor?.user ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}` : 'Doctor',
-        room: c.department?.name || 'OPD',
+        patientName: `${c.patient.firstName} ${c.patient.lastName.slice(0, 1)}.`,
+        doctorName: `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}`,
+        room: c.department.name,
         status: c.status,
         calledAt: c.calledTime,
       })),

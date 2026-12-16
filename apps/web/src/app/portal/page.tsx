@@ -1,6 +1,5 @@
 'use client';
 
-import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
@@ -395,15 +394,21 @@ export default function PatientPortalPage() {
       return;
     }
 
-    const startIso = bookForm.selectedStartTime;
-    const endIso = bookForm.selectedEndTime;
+    let startIso = bookForm.selectedStartTime;
+    let endIso = bookForm.selectedEndTime;
     if (!startIso || !endIso) {
-      setError(
-        portalSlots.length > 0
-          ? 'Please select an available time slot.'
-          : 'No available slots on the selected date. Please choose another date or doctor.'
-      );
-      return;
+      if (portalSlots.length > 0) {
+        setError('Please select an available time slot.');
+        return;
+      }
+      const start = new Date(`${bookForm.appointmentDate}T${bookForm.startClock}:00`);
+      const end = new Date(`${bookForm.appointmentDate}T${bookForm.endClock}:00`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) {
+        setError('Please select a valid appointment slot.');
+        return;
+      }
+      startIso = start.toISOString();
+      endIso = end.toISOString();
     }
 
     setBookingBusy(true);
@@ -494,21 +499,6 @@ export default function PatientPortalPage() {
     setPassword('');
     setShowPassword(false);
   }, [mode, tenantCode]);
-
-  // Clear sensitive session/password state if restored from browser Back/Forward cache (bfcache) after sign-out
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted && !sessionStorage.getItem('hms_portal_token')) {
-        setPortalToken(null);
-        setDashboard(null);
-        setPassword('');
-        setShowPassword(false);
-      }
-    };
-    window.addEventListener('pageshow', onPageShow);
-    return () => window.removeEventListener('pageshow', onPageShow);
-  }, []);
 
   if (restoring) {
     return (
@@ -958,8 +948,8 @@ export default function PatientPortalPage() {
                         <div key={a.id} className="p-3 rounded-lg border border-border bg-surface-subtle text-xs flex items-center justify-between gap-2">
                           <div>
                             <div className="font-semibold text-text">
-                              {formatDateIN(a.appointmentDate)} ·{' '}
-                              {a.startTime ? formatTimeIN(a.startTime) : ''}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
+                              {a.startTime ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : ''}
                             </div>
                             <div className="text-text-muted">
                               {a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor'} · {a.department?.name || 'General'}
@@ -1031,7 +1021,7 @@ export default function PatientPortalPage() {
                   <div>
                     <span className="text-text-muted">Date of Birth</span>
                     <div className="font-semibold text-text mt-0.5">
-                      {patient.dateOfBirth ? formatDateIN(patient.dateOfBirth) : 'N/A'}
+                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A'}
                     </div>
                   </div>
                   <div>
@@ -1185,7 +1175,12 @@ export default function PatientPortalPage() {
                         <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto p-1 border border-border rounded-lg">
                           {portalSlots.map((slot) => {
                             const selected = bookForm.selectedStartTime === slot.startTime;
-                            const label = formatTimeIN(slot.startTime);
+                            const label = new Date(slot.startTime).toLocaleTimeString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            });
                             return (
                               <button
                                 key={slot.startTime}
@@ -1257,9 +1252,9 @@ export default function PatientPortalPage() {
                           <div className="font-semibold text-text flex items-center gap-2">
                             <Clock className="w-3.5 h-3.5 text-brand" />
                             <span>
-                              {formatDateIN(a.appointmentDate)} ·{' '}
+                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
                               {a.startTime
-                                ? formatTimeIN(a.startTime)
+                                ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
                                 : ''}
                             </span>
                             {a.doctor?.user && (
@@ -1273,14 +1268,21 @@ export default function PatientPortalPage() {
                             {a.reason ? ` · ${a.reason}` : ''}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="shrink-0 flex items-center justify-end gap-2.5 min-w-[220px]">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20 whitespace-nowrap">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge
                             variant={
-                              a.status === 'CANCELLED'
+                              a.status === 'CANCELLED' || a.status === 'REJECTED'
                                 ? 'critical'
-                                : a.status === 'SCHEDULED' || a.status === 'CHECKED_IN'
-                                  ? 'stable'
-                                  : 'neutral'
+                                : a.status === 'CONFIRMED' || a.status === 'ARRIVED' || a.status === 'COMPLETED'
+                                ? 'success'
+                                : a.status === 'REQUESTED' || a.status === 'RESCHEDULE_REQUESTED'
+                                ? 'warning'
+                                : 'info'
                             }
                             size="sm"
                           >
@@ -1324,7 +1326,7 @@ export default function PatientPortalPage() {
                         <div key={enc.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="font-semibold text-text">
-                              {formatDateIN(enc.startTime)} · {enc.type}
+                              {new Date(enc.startTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · {enc.type}
                               {enc.doctor?.user
                                 ? ` — Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
                                 : ''}
@@ -1379,7 +1381,7 @@ export default function PatientPortalPage() {
                       <div key={fu.id} className="border border-border rounded-lg p-3 text-xs flex justify-between items-center gap-2">
                         <div>
                           <div className="font-semibold text-text">
-                            {formatDateIN(fu.followUpDate)}
+                            {new Date(fu.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                             {fu.doctor?.user ? ` — Dr. ${fu.doctor.user.firstName} ${fu.doctor.user.lastName}` : ''}
                           </div>
                           {fu.reason && <div className="text-text-muted">{fu.reason}</div>}
@@ -1411,7 +1413,7 @@ export default function PatientPortalPage() {
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-text">
                               {adm.admissionNumber} · Admitted{' '}
-                              {formatDateIN(adm.admissionDate)}
+                              {new Date(adm.admissionDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                               {activeBed ? ` · ${activeBed.ward?.name || ''} ${activeBed.bedNumber}` : ''}
                             </span>
                             <Badge variant={adm.status === 'DISCHARGED' ? 'stable' : 'info'} size="sm">
@@ -1419,102 +1421,21 @@ export default function PatientPortalPage() {
                             </Badge>
                           </div>
                           {ds && (
-                            <div className="bg-surface-subtle rounded-md p-3 space-y-1.5 border border-border">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-text">
-                                  Discharge Summary ({ds.summaryNumber || ds.status})
-                                </span>
-                                <div className="flex items-center gap-2">
-                                  {adm.hospital?.name && (
-                                    <span className="text-[11px] text-text-muted">{adm.hospital.name}</span>
-                                  )}
-                                  {portalToken && ds.id && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={async () => {
-                                        try {
-                                          const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-                                          const res = await fetch(`${base}/patient-portal/me/discharge-summaries/${ds.id}/pdf`, {
-                                            headers: { Authorization: `Bearer ${portalToken}` },
-                                          });
-                                          if (!res.ok) throw new Error('Failed to download discharge PDF');
-                                          const blob = await res.blob();
-                                          const url = URL.createObjectURL(blob);
-                                          const a = document.createElement('a');
-                                          a.href = url;
-                                          a.download = `Discharge-Summary-${adm.admissionNumber || ds.id}.pdf`;
-                                          a.click();
-                                          URL.revokeObjectURL(url);
-                                        } catch (err: any) {
-                                          setError(err?.message || 'Failed to download discharge PDF');
-                                        }
-                                      }}
-                                    >
-                                      Download PDF
-                                    </Button>
-                                  )}
-                                </div>
+                            <div className="bg-surface-subtle rounded-md p-2.5 space-y-1 border border-border">
+                              <div className="font-semibold text-text">
+                                Discharge Summary ({ds.summaryNumber || ds.status})
                               </div>
-                              {(ds.dischargeDate || adm.actualDischargeDate) && (
-                                <div>
-                                  <span className="text-text-muted">Discharged (IST):</span>{' '}
-                                  {formatDateTimeIN(ds.dischargeDate || adm.actualDischargeDate)}
-                                </div>
-                              )}
-                              {ds.dischargeCondition && (
-                                <div><span className="text-text-muted">Condition at Discharge:</span> {ds.dischargeCondition}</div>
-                              )}
-                              {ds.knownAllergies && (
-                                <div><span className="text-text-muted">Known Allergies:</span> {ds.knownAllergies}</div>
-                              )}
                               {ds.finalDiagnosis && (
                                 <div><span className="text-text-muted">Final Diagnosis:</span> {ds.finalDiagnosis}</div>
                               )}
                               {ds.hospitalCourse && (
                                 <div><span className="text-text-muted">Hospital Course:</span> {ds.hospitalCourse}</div>
                               )}
-                              {Array.isArray(ds.medicationItems) && ds.medicationItems.length > 0 ? (
-                                <div>
-                                  <span className="text-text-muted">Discharge Medications:</span>
-                                  <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
-                                    {ds.medicationItems.map((m: any) => (
-                                      <li key={m.id}>
-                                        {m.medicineName} — {m.dosage}, {m.frequency}, {m.route} ({m.duration})
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              ) : ds.medications ? (
+                              {ds.medications && (
                                 <div><span className="text-text-muted">Discharge Medications:</span> {ds.medications}</div>
-                              ) : null}
-                              {ds.followUp ? (
-                                <div>
-                                  <span className="text-text-muted">Follow-Up Plan:</span>{' '}
-                                  {ds.followUp.followUpDate
-                                    ? formatDateIN(ds.followUp.followUpDate)
-                                    : 'As advised'}
-                                  {ds.followUp.doctorName ? ` — ${ds.followUp.doctorName}` : ''}
-                                  {ds.followUp.instructions ? ` (${ds.followUp.instructions})` : ''}
-                                </div>
-                              ) : ds.followUpPlan ? (
-                                <div><span className="text-text-muted">Follow-Up Plan:</span> {ds.followUpPlan}</div>
-                              ) : null}
-                              {adm.billingSummary && (
-                                <div>
-                                  <span className="text-text-muted">Final Bill &amp; Dues:</span>{' '}
-                                  Total ₹{(adm.billingSummary.totalBilled || 0).toFixed(2)} · Paid ₹
-                                  {(adm.billingSummary.totalPaid || 0).toFixed(2)} · Due ₹
-                                  {(adm.billingSummary.outstandingDue || 0).toFixed(2)}
-                                </div>
                               )}
-                              {(ds.doctorSignature || adm.attendingDoctor?.user) && (
-                                <div className="pt-1 border-t border-border/60 text-[11px] text-text-muted">
-                                  Authorized:{' '}
-                                  {ds.doctorSignature ||
-                                    `Dr. ${adm.attendingDoctor?.user?.firstName || ''} ${adm.attendingDoctor?.user?.lastName || ''}`.trim()}
-                                  {ds.doctorRegNumber ? ` (Reg: ${ds.doctorRegNumber})` : ''}
-                                </div>
+                              {ds.followUpPlan && (
+                                <div><span className="text-text-muted">Follow-Up Plan:</span> {ds.followUpPlan}</div>
                               )}
                             </div>
                           )}
@@ -1539,7 +1460,7 @@ export default function PatientPortalPage() {
                       <div key={rx.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-text">
-                            {formatDateIN(rx.createdAt)}
+                            {new Date(rx.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                             {rx.doctor?.user
                               ? ` — Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`
                               : ''}
@@ -1616,7 +1537,7 @@ export default function PatientPortalPage() {
                             <span>Verified by: {l.verifiedByName || 'Pathologist'}</span>
                             <span>
                               {l.verifiedAt
-                                ? formatDateTimeIN(l.verifiedAt)
+                                ? new Date(l.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
                                 : ''}
                             </span>
                           </div>
@@ -1647,7 +1568,7 @@ export default function PatientPortalPage() {
                               <div className="text-[11px] text-text-muted">
                                 {rad.hospitalName ? `${rad.hospitalName} · ` : ''}
                                 {rad.report?.reportedAt
-                                  ? formatDateTimeIN(rad.report.reportedAt)
+                                  ? new Date(rad.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
                                   : ''}
                               </div>
                             )}
@@ -1704,12 +1625,17 @@ export default function PatientPortalPage() {
                         <div>
                           <div className="font-mono font-semibold text-text">{b.billNumber}</div>
                           <div className="text-text-muted">
-                            {formatDateIN(b.billDate)} · Total: ₹
+                            {new Date(b.billDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · Total: ₹
                             {Number(b.grossTotal || 0).toFixed(2)} · Paid: ₹
                             {Number(b.paidAmount || 0).toFixed(2)}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge variant={b.status === 'PAID' ? 'stable' : 'warning'} size="sm">
                             {b.status}
                           </Badge>
@@ -1742,10 +1668,15 @@ export default function PatientPortalPage() {
                             {c.purpose || c.consentType || 'Data Consent'}
                           </div>
                           <div className="text-text-muted">
-                            Granted: {formatDateIN(c.grantedAt)}
+                            Granted: {new Date(c.grantedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge variant={c.status === 'WITHDRAWN' ? 'neutral' : 'stable'} size="sm">
                             {c.status}
                           </Badge>
@@ -1788,54 +1719,6 @@ export default function PatientPortalPage() {
                   </Button>
                 </div>
               </form>
-            </div>
-          )}
-          {/* Notifications */}
-          {Array.isArray(dashboard.notifications) && (
-            <div className="bg-surface border border-border rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between text-sm font-bold text-text">
-                <span>Notifications ({dashboard.notifications.filter((n: any) => !n.isRead).length} unread)</span>
-              </div>
-              {dashboard.notifications.length === 0 ? (
-                <p className="text-xs text-text-muted">No notifications yet.</p>
-              ) : (
-                <div className="space-y-2">
-                  {dashboard.notifications.slice(0, 10).map((n: any) => (
-                    <div
-                      key={n.id}
-                      className={`text-xs border rounded-lg p-3 flex items-start justify-between gap-2 ${
-                        n.isRead ? 'border-border bg-surface' : 'border-info-border bg-info-bg/40'
-                      }`}
-                    >
-                      <div className="space-y-0.5">
-                        <div className="font-semibold text-text">{n.title}</div>
-                        <div className="text-text-muted">{n.message}</div>
-                        <div className="text-[11px] text-text-muted">
-                          {formatDateTimeIN(n.createdAt)} IST
-                        </div>
-                      </div>
-                      {!n.isRead && portalToken && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={async () => {
-                            try {
-                              const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-                              await fetch(`${base}/patient-portal/me/notifications/${n.id}/read`, {
-                                method: 'PUT',
-                                headers: { Authorization: `Bearer ${portalToken}` },
-                              });
-                              await loadDashboard(portalToken);
-                            } catch {}
-                          }}
-                        >
-                          Mark read
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </main>

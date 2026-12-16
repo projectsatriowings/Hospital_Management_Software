@@ -561,6 +561,28 @@ export const doctorSelfApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  editMyLeave: async (
+    id: string,
+    data: { fromDate: string; toDate: string; leaveType: string; reason: string }
+  ) =>
+    request(`/doctors/me/leaves/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  amendMyLeave: async (
+    id: string,
+    data: { fromDate: string; toDate: string; leaveType: string; reason: string; amendmentReason: string }
+  ) =>
+    request(`/doctors/me/leaves/${id}/amend`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  cancelMyLeave: async (id: string, reason?: string) =>
+    request(`/doctors/me/leaves/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason || '' }),
+    }),
+  getMyLeaveHistory: async (id: string) => request(`/doctors/me/leaves/${id}/history`),
 };
 
 export const schedulingApi = {
