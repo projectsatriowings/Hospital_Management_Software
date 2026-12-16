@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
-import { Select, Button, Dialog, Textarea, Input, Skeleton } from '@enterprise-hms/ui';
+import { Select, Button, Dialog, Textarea, Input, Skeleton, ToastContainer } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
@@ -24,6 +25,17 @@ export default function NursingStationPage() {
   const [vitals, setVitals] = useState({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
   const [news2Result, setNews2Result] = useState<any>(null);
   const [submittingVitals, setSubmittingVitals] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const vitalsSubmitLockRef = useRef(false);
+  const vitalsIdempotencyKeyRef = useRef<string>('');
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   const loadData = async () => {
     try {
@@ -91,15 +103,23 @@ export default function NursingStationPage() {
     setSelectedAdmForVitals(adm);
     setVitals({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
     setNews2Result(null);
+    vitalsSubmitLockRef.current = false;
+    vitalsIdempotencyKeyRef.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `news2-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setVitalsModalOpen(true);
   };
 
   const handleSaveVitals = async () => {
-    if (!selectedAdmForVitals) return;
+    if (!selectedAdmForVitals || vitalsSubmitLockRef.current || submittingVitals) return;
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+    vitalsSubmitLockRef.current = true;
     try {
       setSubmittingVitals(true);
       const res = await ipdApi.createNursingAssessment(selectedAdmForVitals.id, {
+        idempotencyKey: vitalsIdempotencyKeyRef.current,
+        recordedAt: new Date().toISOString(),
         vitals: {
           respRate: num(vitals.respRate),
           spo2: num(vitals.spo2),
@@ -111,12 +131,25 @@ export default function NursingStationPage() {
           consciousness: vitals.consciousness,
         },
       });
-      setNews2Result(res.data?.news2 || null);
-      void loadData();
-      void loadData();
+      const savedNews2 = res.data?.news2 || null;
+      setNews2Result(savedNews2);
+      setVitalsModalOpen(false);
+      await loadData();
+      showToast(
+        'NEWS2 assessment saved',
+        savedNews2
+          ? `NEWS2 Score ${savedNews2.score} (${savedNews2.risk} risk) recorded.`
+          : 'Vitals recorded successfully.',
+        savedNews2?.risk === 'HIGH' ? 'warning' : 'success'
+      );
     } catch (err: any) {
-      alert(err.message || 'Failed to save vitals');
+      showToast(
+        'Failed to save NEWS2 assessment',
+        err?.message || 'Unable to save vitals. Your entered values were preserved so you can retry.',
+        'error'
+      );
     } finally {
+      vitalsSubmitLockRef.current = false;
       setSubmittingVitals(false);
     }
   };
@@ -453,15 +486,22 @@ export default function NursingStationPage() {
           )}
 
           <div className="flex justify-end gap-3 pt-4 border-t border-border mt-6">
-            <Button variant="outline" onClick={() => setVitalsModalOpen(false)}>
+            <Button variant="outline" onClick={() => setVitalsModalOpen(false)} disabled={submittingVitals}>
               Close
             </Button>
-            <Button onClick={handleSaveVitals} disabled={submittingVitals}>
-              {submittingVitals ? 'Calculating...' : 'Save & Calculate NEWS2'}
+            <Button onClick={handleSaveVitals} disabled={submittingVitals} isLoading={submittingVitals}>
+              {submittingVitals ? 'Saving NEWS2...' : 'Save & Calculate NEWS2'}
             </Button>
           </div>
         </div>
       </Dialog>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
     </div>
   );
 }

@@ -36,6 +36,8 @@ interface ModuleDef {
   name: string;
   kind: string;
   description: string;
+  status?: 'ENABLED' | 'DEFERRED' | 'COMING_SOON';
+  statusReason?: string;
   /** Module ids this module needs (from the module catalog). */
   requires?: string[];
 }
@@ -1171,30 +1173,41 @@ export default function OnboardingWizardPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[380px] overflow-y-auto pr-1">
                 {catalog.map((m) => {
                   const isFoundation = m.id === 'foundation';
-                  const isChecked = resolvedModules.all.includes(m.id);
-                  const isAuto = resolvedModules.autoAdded.includes(m.id);
+                  const isDeferred = m.status === 'DEFERRED' || m.status === 'COMING_SOON';
+                  const isChecked = !isDeferred && resolvedModules.all.includes(m.id);
+                  const isAuto = !isDeferred && resolvedModules.autoAdded.includes(m.id);
                   return (
                     <label
                       key={m.id}
-                      className={`p-3 rounded-lg border text-xs cursor-pointer transition-colors flex items-start gap-2.5 ${
-                        isChecked
-                          ? 'border-brand bg-brand/5'
-                          : 'border-border bg-surface-subtle hover:border-brand/50'
+                      className={`p-3 rounded-lg border text-xs transition-colors flex items-start gap-2.5 ${
+                        isDeferred
+                          ? 'border-border bg-surface-subtle opacity-75 cursor-not-allowed'
+                          : isChecked
+                          ? 'border-brand bg-brand/5 cursor-pointer'
+                          : 'border-border bg-surface-subtle hover:border-brand/50 cursor-pointer'
                       }`}
                     >
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        disabled={isFoundation}
+                        disabled={isFoundation || isDeferred}
                         onChange={() => toggleModule(m.id)}
                         className="mt-0.5"
                       />
                       <div className="min-w-0">
-                        <div className="font-semibold text-text flex items-center gap-1.5">
+                        <div className="font-semibold text-text flex flex-wrap items-center gap-1.5">
                           <span>{m.name}</span>
+                          {isDeferred && (
+                            <Badge variant="warning" size="sm">
+                              {m.status === 'DEFERRED' ? 'Deferred' : 'Coming Soon'}
+                            </Badge>
+                          )}
                           {isAuto && <Badge variant="neutral" size="sm">Needed</Badge>}
                         </div>
                         <p className="text-[11px] text-text-muted mt-0.5 line-clamp-3">{m.description}</p>
+                        {isDeferred && m.statusReason && (
+                          <div className="text-[10px] text-warning-text mt-1">{m.statusReason}</div>
+                        )}
                         {(m.requires || []).filter((r) => r !== 'foundation').length > 0 && (
                           <div className="text-[10px] text-text-muted mt-1">
                             Needs: {(m.requires || []).filter((r) => r !== 'foundation').map((r) => moduleName(r)).join(', ')}

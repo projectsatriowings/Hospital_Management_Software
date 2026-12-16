@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import { execSync } from 'child_process';
 import dotenv from 'dotenv';
 import type { NextConfig } from "next";
 
@@ -8,34 +9,55 @@ if (fs.existsSync(rootEnv)) {
   dotenv.config({ path: rootEnv });
 }
 
-function resolveBuildVersion(): string {
-  if (process.env.NEXT_PUBLIC_BUILD_VERSION) return process.env.NEXT_PUBLIC_BUILD_VERSION;
-  if (process.env.APP_BUILD_VERSION) return process.env.APP_BUILD_VERSION;
+function resolveAppVersion(): string {
   try {
-    const gitHead = path.resolve(__dirname, '../../.git/HEAD');
-    if (fs.existsSync(gitHead)) {
-      const head = fs.readFileSync(gitHead, 'utf8').trim();
-      if (head.startsWith('ref: ')) {
-        const refPath = path.resolve(__dirname, '../../.git', head.slice(5));
-        if (fs.existsSync(refPath)) return fs.readFileSync(refPath, 'utf8').trim().slice(0, 7);
-      }
-      return head.slice(0, 7);
+    const rootPkgPath = path.resolve(__dirname, '../../package.json');
+    if (fs.existsSync(rootPkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(rootPkgPath, 'utf8'));
+      if (pkg?.version) return String(pkg.version);
     }
   } catch {
-    // ignore
+    // Fallback below
   }
   return '1.0.0';
 }
 
+function resolveGitCommit(): string {
+  const fromEnv =
+    process.env.NEXT_PUBLIC_BUILD_COMMIT ||
+    process.env.NEXT_PUBLIC_BUILD_VERSION ||
+    process.env.APP_BUILD_VERSION ||
+    process.env.BUILD_COMMIT ||
+    process.env.GIT_COMMIT_SHA;
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim().slice(0, 12);
+  try {
+    return execSync('git rev-parse --short HEAD', {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    })
+      .toString('utf8')
+      .trim();
+  } catch {
+    return 'dev';
+  }
+}
+
+const buildVersion = process.env.NEXT_PUBLIC_APP_VERSION || resolveAppVersion();
+const buildCommit = resolveGitCommit();
+const buildDate = process.env.NEXT_PUBLIC_BUILD_DATE || process.env.BUILD_DATE || new Date().toISOString();
+
 const nextConfig: NextConfig = {
   compress: true,
-  env: {
-    NEXT_PUBLIC_BUILD_VERSION: resolveBuildVersion(),
-  },
+  ...(process.env.NEXT_PUBLIC_CDN_URL ? { assetPrefix: process.env.NEXT_PUBLIC_CDN_URL } : {}),
   experimental: {
     optimizePackageImports: ['lucide-react', '@tanstack/react-table', 'motion'],
   },
   transpilePackages: ['motion', 'motion-dom', 'framer-motion', '@enterprise-hms/ui'],
+  env: {
+    NEXT_PUBLIC_APP_VERSION: buildVersion,
+    NEXT_PUBLIC_BUILD_COMMIT: buildCommit,
+    NEXT_PUBLIC_BUILD_DATE: buildDate,
+  },
   devIndicators: {
     position: 'bottom-right',
   },

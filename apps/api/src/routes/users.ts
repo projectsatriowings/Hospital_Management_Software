@@ -180,6 +180,10 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       }
     }
 
+    if (isDoctor && !body.departmentId) {
+      throw AppError.badRequest('Department is required when creating a doctor', 'DEPARTMENT_REQUIRED');
+    }
+
     const passwordHash = await authService.hashPassword(body.password);
     const created = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({

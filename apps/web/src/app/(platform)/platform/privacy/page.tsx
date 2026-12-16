@@ -23,8 +23,19 @@ interface PrivacyOverview {
   openIncidentsCount: number;
   overdueIncidentsCount?: number;
   activeDpaCount: number;
+  totalCustomersCount?: number;
   pendingDpaCount?: number;
   subprocessorsCount: number;
+  webhookStatus?: {
+    configured: boolean;
+    providerName: string;
+    endpointMasked?: string | null;
+    signatureEnabled: boolean;
+    lastDeliveryAt?: string | null;
+    lastDeliveryStatus?: string | null;
+    lastError?: string | null;
+    recentDeliveries?: any[];
+  };
   deliveryChannels?: {
     webhookConfigured: boolean;
     emailConfigured: boolean;
@@ -137,6 +148,26 @@ export default function PlatformPrivacyPage() {
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 5000);
+  };
+
+  const [testingPing, setTestingPing] = useState(false);
+
+  const handleTestWebhookPing = async () => {
+    setTestingPing(true);
+    try {
+      const res = await platformAdminApi.testWebhookPing();
+      const entry = res?.data;
+      if (entry?.status === 'SENT') {
+        showToast(`Webhook test ping delivered (HTTP ${entry.httpStatus || 200}, ${entry.signed ? 'HMAC signed' : 'unsigned'})`);
+      } else {
+        setError(entry?.error || 'Webhook test ping failed');
+      }
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message || 'Webhook test ping failed');
+    } finally {
+      setTestingPing(false);
+    }
   };
 
   const loadAll = async () => {
@@ -403,8 +434,8 @@ export default function PlatformPrivacyPage() {
               },
               {
                 label: 'Active Customer DPAs',
-                value: overview.activeDpaCount,
-                sub: overview.pendingDpaCount ? `${overview.pendingDpaCount} pending execution` : undefined,
+                value: `${overview.activeDpaCount}/${overview.totalCustomersCount ?? overview.activeDpaCount + (overview.pendingDpaCount || 0)}`,
+                sub: overview.pendingDpaCount ? `${overview.pendingDpaCount} pending execution` : '100% coverage',
               },
               { label: 'Active Subprocessors', value: overview.subprocessorsCount },
             ].map((stat) => (
@@ -415,6 +446,75 @@ export default function PlatformPrivacyPage() {
               </div>
             ))}
           </div>
+
+          {overview.webhookStatus && (
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-text">DPDP Webhook Delivery &amp; Signature Status</h3>
+                  <p className="text-xs text-text-muted">
+                    {overview.webhookStatus.endpointMasked
+                      ? `Endpoint: ${overview.webhookStatus.endpointMasked}`
+                      : 'No DPDP_INCIDENT_WEBHOOK_URL / DPDP_WEBHOOK_URL configured'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={overview.webhookStatus.configured ? 'stable' : 'warning'} size="sm">
+                    {overview.webhookStatus.configured ? 'Configured' : 'Not Configured'}
+                  </Badge>
+                  <Badge variant={overview.webhookStatus.signatureEnabled ? 'stable' : 'neutral'} size="sm">
+                    {overview.webhookStatus.signatureEnabled ? 'HMAC-SHA256 Signed' : 'Unsigned'}
+                  </Badge>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    isLoading={testingPing}
+                    onClick={handleTestWebhookPing}
+                  >
+                    Send Test Ping
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-surface-subtle p-3 rounded-lg border border-border">
+                <div>
+                  <span className="text-text-muted">Last Delivery Status:</span>{' '}
+                  <span className="font-semibold text-text">{overview.webhookStatus.lastDeliveryStatus || 'None yet'}</span>
+                </div>
+                <div>
+                  <span className="text-text-muted">Last Delivery Time:</span>{' '}
+                  <span className="font-semibold text-text">
+                    {overview.webhookStatus.lastDeliveryAt
+                      ? new Date(overview.webhookStatus.lastDeliveryAt).toLocaleString()
+                      : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-text-muted">Last Error:</span>{' '}
+                  <span className="font-semibold text-text">{overview.webhookStatus.lastError || 'None'}</span>
+                </div>
+              </div>
+
+              {Array.isArray(overview.webhookStatus.recentDeliveries) && overview.webhookStatus.recentDeliveries.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">Recent Delivery Log</div>
+                  <div className="divide-y divide-border border border-border rounded-lg max-h-44 overflow-y-auto text-xs">
+                    {overview.webhookStatus.recentDeliveries.map((d: any) => (
+                      <div key={d.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge variant={d.status === 'SENT' ? 'stable' : 'warning'} size="sm">{d.status}</Badge>
+                          <span className="font-mono text-text">{d.event}</span>
+                          {d.httpStatus && <span className="text-text-muted">HTTP {d.httpStatus}</span>}
+                          <span className="text-text-muted">({d.attempts} attempt{d.attempts === 1 ? '' : 's'})</span>
+                        </div>
+                        <span className="text-text-muted">{new Date(d.deliveredAt).toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

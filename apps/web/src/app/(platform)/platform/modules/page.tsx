@@ -46,6 +46,7 @@ export default function PlatformModulesPage() {
     const visit = (id: string, isAuto: boolean) => {
       if (all.has(id)) return;
       const mod = byId.get(id);
+      if (mod && (mod.status === 'DEFERRED' || mod.status === 'COMING_SOON')) return;
       if (mod) {
         for (const dep of mod.requires || []) visit(dep, true);
       }
@@ -184,18 +185,33 @@ export default function PlatformModulesPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
           {modules.map((m) => {
-            const checked = resolvedPreview.all.includes(m.id);
-            const isAuto = resolvedPreview.autoAdded.includes(m.id);
+            const isDeferred = m.status === 'DEFERRED' || m.status === 'COMING_SOON';
+            const checked = !isDeferred && resolvedPreview.all.includes(m.id);
+            const isAuto = !isDeferred && resolvedPreview.autoAdded.includes(m.id);
+            const statusLabel =
+              m.status === 'DEFERRED'
+                ? 'Deferred'
+                : m.status === 'COMING_SOON'
+                ? 'Coming Soon'
+                : m.id === 'foundation'
+                ? 'Core (Always On)'
+                : checked
+                ? 'Enabled'
+                : 'Available';
             return (
               <label
                 key={m.id}
-                className={`p-3 rounded-lg border text-xs cursor-pointer flex items-start gap-2.5 ${
-                  checked ? 'border-brand bg-brand/5' : 'border-border bg-surface-subtle'
+                className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                  isDeferred
+                    ? 'border-border bg-surface-subtle opacity-75 cursor-not-allowed'
+                    : checked
+                    ? 'border-brand bg-brand/5 cursor-pointer'
+                    : 'border-border bg-surface-subtle cursor-pointer'
                 }`}
               >
                 <input
                   type="checkbox"
-                  disabled={!selectedCustomer || m.id === 'foundation'}
+                  disabled={!selectedCustomer || m.id === 'foundation' || isDeferred}
                   checked={selectedCustomer ? checked : false}
                   onChange={() =>
                     setEnabledMods((prev) =>
@@ -205,12 +221,27 @@ export default function PlatformModulesPage() {
                   className="mt-0.5"
                 />
                 <div className="min-w-0">
-                  <div className="font-semibold text-text flex items-center gap-1.5">
+                  <div className="font-semibold text-text flex flex-wrap items-center gap-1.5">
                     <Boxes className="w-3.5 h-3.5 text-brand shrink-0" />
                     <span>{m.name}</span>
+                    <Badge
+                      variant={
+                        m.status === 'DEFERRED' || m.status === 'COMING_SOON'
+                          ? 'warning'
+                          : checked
+                          ? 'stable'
+                          : 'neutral'
+                      }
+                      size="sm"
+                    >
+                      {statusLabel}
+                    </Badge>
                     {isAuto && <Badge variant="neutral" size="sm">Needed</Badge>}
                   </div>
                   <p className="text-[11px] text-text-muted mt-0.5">{m.description}</p>
+                  {isDeferred && m.statusReason && (
+                    <p className="text-[10px] text-warning-text mt-1">{m.statusReason}</p>
+                  )}
                   {(m.requires || []).filter((r: string) => r !== 'foundation').length > 0 && (
                     <Badge variant="outline" size="sm" className="mt-1">
                       Needs:{' '}

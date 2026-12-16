@@ -1,5 +1,7 @@
 export type ModuleKind = 'foundation' | 'clinical' | 'diagnostic' | 'support' | 'business' | 'platform';
 
+export type ModuleCatalogStatus = 'ENABLED' | 'DEFERRED' | 'COMING_SOON';
+
 export interface PermissionDef {
   code: string;
   name: string;
@@ -22,6 +24,8 @@ export interface ModuleManifest {
   name: string;
   description: string;
   kind: ModuleKind;
+  status?: ModuleCatalogStatus;
+  statusReason?: string;
   requires: string[];
   integratesWith: string[];
   permissions: PermissionDef[];

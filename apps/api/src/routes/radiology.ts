@@ -157,10 +157,13 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
             select: {
               id: true,
               testName: true,
+              testCode: true,
               order: {
                 select: {
                   id: true,
                   priority: true,
+                  notes: true,
+                  patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
                   doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
                 },
               },

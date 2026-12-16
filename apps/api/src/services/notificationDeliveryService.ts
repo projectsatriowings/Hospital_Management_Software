@@ -1,4 +1,86 @@
+import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
+
+export function getWebhookSigningSecret(): string | null {
+  const s = (process.env.DPDP_WEBHOOK_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
+  return s || null;
+}
+
+export function signWebhookPayload(rawBody: string, timestamp: string, secret: string): string {
+  const hmac = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+  return `sha256=${hmac}`;
+}
+
+export function verifyWebhookSignature(
+  rawBody: string,
+  timestamp: string,
+  signatureHeader: string,
+  secret: string
+): boolean {
+  const expected = signWebhookPayload(rawBody, timestamp, secret);
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signatureHeader || '');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function maskWebhookUrl(url?: string): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    const pathPart = u.pathname.length > 10 ? `${u.pathname.slice(0, 8)}...` : u.pathname;
+    return `${u.origin}${pathPart}`;
+  } catch {
+    return 'Configured (custom endpoint)';
+  }
+}
+
+async function postJsonWithBackoff(
+  url: string,
+  payload: Record<string, unknown>,
+  maxAttempts = 3
+): Promise<{ status: number; requestId: string; attempts: number; signed: boolean }> {
+  const rawBody = JSON.stringify(payload);
+  const signingSecret = getWebhookSigningSecret();
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-HMS-Timestamp': timestamp,
+      'X-HMS-Attempt': String(attempt),
+    };
+    if (signingSecret) {
+      headers['X-HMS-Signature'] = signWebhookPayload(rawBody, timestamp, signingSecret);
+    }
+
+    try {
+      const resp = await fetch(url, { method: 'POST', headers, body: rawBody });
+      if (resp.ok) {
+        return {
+          status: resp.status,
+          requestId: resp.headers.get('x-request-id') || `DEL-${Date.now()}`,
+          attempts: attempt,
+          signed: Boolean(signingSecret),
+        };
+      }
+      lastError = new Error(`Delivery provider returned HTTP ${resp.status}`);
+      // Do not retry client 4xx errors
+      if (resp.status >= 400 && resp.status < 500) {
+        throw lastError;
+      }
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err : new Error('Delivery failed');
+      if (lastError.message.includes('HTTP 4')) throw lastError;
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+    }
+  }
+
+  throw lastError || new Error('Webhook delivery failed after retries');
+}
 
 export interface NotificationDispatchInput {
   incidentId: string;
@@ -130,28 +212,27 @@ async function attemptDelivery(
     if (!provider.webhookUrl) {
       throw new Error(`Provider ${provider.providerName} transport requires webhook URL or SMTP mailer.`);
     }
-    const resp = await fetch(provider.webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        incidentId: incident.id,
-        incidentNumber: incident.incidentNumber,
-        severity: incident.severity,
-        title: incident.title,
-        recipientCategory: existing?.recipientCategory,
-        recipientTarget: existing?.recipientTarget,
-        detectedAt: incident.detectedAt,
-        dpbNotificationDueAt: incident.dpbNotificationDueAt,
-      }),
+    const result = await postJsonWithBackoff(provider.webhookUrl, {
+      event: 'DPDP_INCIDENT_NOTIFICATION',
+      incidentId: incident.id,
+      incidentNumber: incident.incidentNumber,
+      severity: incident.severity,
+      title: incident.title,
+      recipientCategory: existing?.recipientCategory,
+      recipientTarget: existing?.recipientTarget,
+      detectedAt: incident.detectedAt,
+      dpbNotificationDueAt: incident.dpbNotificationDueAt,
     });
 
-    if (!resp.ok) {
-      throw new Error(`Delivery provider returned HTTP ${resp.status}`);
-    }
-
     const now = new Date();
-    const providerRef = resp.headers.get('x-request-id') || `DEL-${Date.now()}`;
-    history.push({ attempt: Math.max(attemptNum, 1), at: now.toISOString(), status: 'SENT', providerRef });
+    const providerRef = result.requestId;
+    history.push({
+      attempt: Math.max(attemptNum, result.attempts),
+      at: now.toISOString(),
+      status: 'SENT',
+      providerRef,
+      signed: result.signed,
+    });
 
     const updated = await prisma.incidentNotification.update({
       where: { id: notificationId },
@@ -160,7 +241,7 @@ async function attemptDelivery(
         deliveredAt: now,
         providerReference: providerRef,
         failureReason: null,
-        attemptCount: Math.max(attemptNum, 1),
+        attemptCount: Math.max(attemptNum, result.attempts),
         retryHistory: history,
       },
     });
@@ -202,4 +283,156 @@ async function attemptDelivery(
       },
     });
   }
+}
+
+export interface DpdpDeliveryLogEntry {
+  id: string;
+  event: string;
+  status: 'SENT' | 'FAILED' | 'NOT_CONFIGURED';
+  httpStatus?: number;
+  attempts: number;
+  signed: boolean;
+  deliveredAt: string;
+  providerReference?: string;
+  error?: string;
+}
+
+export async function getDpdpWebhookStatus(tenantId?: string) {
+  const provider = resolveConfiguredProvider('WEBHOOK');
+  const signatureEnabled = Boolean(getWebhookSigningSecret());
+
+  const [notifications, pingSettings] = await Promise.all([
+    prisma.incidentNotification.findMany({
+      where: tenantId ? { tenantId } : undefined,
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      select: {
+        id: true,
+        deliveryChannel: true,
+        deliveryStatus: true,
+        deliveredAt: true,
+        createdAt: true,
+        attemptCount: true,
+        failureReason: true,
+        providerReference: true,
+      },
+    }),
+    prisma.systemSetting.findMany({
+      where: {
+        key: 'dpdp_webhook_delivery_log',
+        ...(tenantId ? { tenantId } : {}),
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 5,
+    }),
+  ]);
+
+  const pingEntries: DpdpDeliveryLogEntry[] = [];
+  for (const s of pingSettings) {
+    try {
+      const parsed = JSON.parse(s.value);
+      if (Array.isArray(parsed)) pingEntries.push(...parsed);
+    } catch {}
+  }
+
+  const incidentEntries: DpdpDeliveryLogEntry[] = notifications.map((n) => ({
+    id: n.id,
+    event: `INCIDENT_${n.deliveryChannel}`,
+    status: (n.deliveryStatus as any) || 'FAILED',
+    attempts: n.attemptCount || 1,
+    signed: signatureEnabled,
+    deliveredAt: (n.deliveredAt || n.createdAt).toISOString(),
+    providerReference: n.providerReference || undefined,
+    error: n.failureReason || undefined,
+  }));
+
+  const recentDeliveries = [...pingEntries, ...incidentEntries]
+    .sort((a, b) => new Date(b.deliveredAt).getTime() - new Date(a.deliveredAt).getTime())
+    .slice(0, 10);
+
+  const latest = recentDeliveries[0] || null;
+  return {
+    configured: provider.configured,
+    providerName: provider.providerName,
+    endpointMasked: maskWebhookUrl(provider.webhookUrl),
+    signatureEnabled,
+    lastDeliveryAt: latest?.deliveredAt || null,
+    lastDeliveryStatus: latest?.status || null,
+    lastError: latest?.error || null,
+    recentDeliveries,
+  };
+}
+
+export async function sendDpdpWebhookTestPing(tenantId: string, triggeredByUserId?: string) {
+  const provider = resolveConfiguredProvider('WEBHOOK');
+  const now = new Date().toISOString();
+  let entry: DpdpDeliveryLogEntry;
+
+  if (!provider.configured || !provider.webhookUrl) {
+    entry = {
+      id: `PING-${Date.now()}`,
+      event: 'DPDP_TEST_PING',
+      status: 'NOT_CONFIGURED',
+      attempts: 0,
+      signed: false,
+      deliveredAt: now,
+      error: 'DPDP_INCIDENT_WEBHOOK_URL / DPDP_WEBHOOK_URL is not configured in the API environment.',
+    };
+  } else {
+    try {
+      const res = await postJsonWithBackoff(provider.webhookUrl, {
+        event: 'DPDP_TEST_PING',
+        tenantId,
+        triggeredByUserId: triggeredByUserId || null,
+        timestamp: now,
+        message: 'Enterprise HMS DPDP webhook verification ping',
+      });
+      entry = {
+        id: `PING-${Date.now()}`,
+        event: 'DPDP_TEST_PING',
+        status: 'SENT',
+        httpStatus: res.status,
+        attempts: res.attempts,
+        signed: res.signed,
+        deliveredAt: now,
+        providerReference: res.requestId,
+      };
+    } catch (err: unknown) {
+      entry = {
+        id: `PING-${Date.now()}`,
+        event: 'DPDP_TEST_PING',
+        status: 'FAILED',
+        attempts: 3,
+        signed: Boolean(getWebhookSigningSecret()),
+        deliveredAt: now,
+        error: err instanceof Error ? err.message : 'Test ping failed',
+      };
+    }
+  }
+
+  // Persist last 10 test pings in SystemSetting for audit/history
+  const existing = await prisma.systemSetting.findFirst({
+    where: { tenantId, key: 'dpdp_webhook_delivery_log' },
+  });
+  let logs: DpdpDeliveryLogEntry[] = [];
+  if (existing?.value) {
+    try {
+      const parsed = JSON.parse(existing.value);
+      if (Array.isArray(parsed)) logs = parsed;
+    } catch {}
+  }
+  logs = [entry, ...logs].slice(0, 10);
+
+  if (existing) {
+    await prisma.systemSetting.update({
+      where: { id: existing.id },
+      data: { value: JSON.stringify(logs) },
+    });
+  } else {
+    await prisma.systemSetting.create({
+      data: { tenantId, key: 'dpdp_webhook_delivery_log', value: JSON.stringify(logs) },
+    });
+  }
+
+  return entry;
 }

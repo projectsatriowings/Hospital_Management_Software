@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -13,7 +13,9 @@ import {
   EmptyState,
   ErrorState,
   TableSkeletonRows,
+  ToastContainer,
 } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   Calendar,
   Clock,
@@ -27,7 +29,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi, authApi } from '@/lib/api';
+import { schedulingApi, patientsApi, branchesApi, authApi, invalidateClientGetCache } from '@/lib/api';
 import { validateDateRange } from '@/lib/validation';
 import { formatDateIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
@@ -67,6 +69,11 @@ interface AppointmentRecord {
   branch?: {
     name: string;
   };
+  queues?: Array<{
+    id: string;
+    queueNumber: string;
+    status: string;
+  }>;
 }
 
 interface SlotItem {
@@ -143,7 +150,7 @@ function AppointmentsContent() {
   const [doctorsList, setDoctorsList] = useState<
     Array<{ id: string; name: string; departmentId?: string; branchId?: string }>
   >([]);
-  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string }>>([]);
+  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; code?: string; branchId?: string }>>([]);
   const [branchesList, setBranchesList] = useState<Array<{ id: string; displayName: string }>>([]);
 
   // Slots for booking & rescheduling
@@ -180,6 +187,17 @@ function AppointmentsContent() {
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const checkInLockRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [doctorLeaves, setDoctorLeaves] = useState<any[]>([]);
 
@@ -215,10 +233,14 @@ function AppointmentsContent() {
         if (branchesRes?.data) setBranchesList(branchesRes.data);
 
         const firstDoc = docsRes?.data?.[0];
+        const depts: Array<{ id: string; name: string; code?: string; branchId?: string }> = deptsRes?.data || [];
+        const genMed =
+          depts.find((d) => String(d.code || '').toUpperCase() === 'GEN') ||
+          depts.find((d) => String(d.name || '').toLowerCase().includes('general medicine'));
         setBookForm((prev) => ({
           ...prev,
           doctorId: prev.doctorId || firstDoc?.id || '',
-          departmentId: prev.departmentId || firstDoc?.departmentId || deptsRes?.data?.[0]?.id || '',
+          departmentId: prev.departmentId || firstDoc?.departmentId || genMed?.id || depts[0]?.id || '',
           branchId: prev.branchId || firstDoc?.branchId || branchesRes?.data?.[0]?.id || '',
         }));
       } catch {
@@ -317,6 +339,7 @@ function AppointmentsContent() {
   }, [isRescheduleOpen, selectedAppointment, rescheduleDate]);
 
   const loadAppointments = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       setLoading(true);
       setError(null);
@@ -326,11 +349,15 @@ function AppointmentsContent() {
         doctorId: doctorFilter || undefined,
         branchId: branchFilter || undefined,
       });
+      if (seq !== loadSeqRef.current) return;
       setAppointments(res.data || []);
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setError(err.message || 'Failed to load appointments');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [dateFilter, statusFilter, doctorFilter, branchFilter]);
 
@@ -418,27 +445,45 @@ function AppointmentsContent() {
 
   const handleCheckIn = useCallback(
     async (apt: AppointmentRecord) => {
-      if (checkingInId) return;
+      if (checkInLockRef.current || checkingInId) return;
+      checkInLockRef.current = true;
       setFeedback(null);
       try {
         setCheckingInId(apt.id);
         const res = await schedulingApi.checkIn(apt.id);
+        const payload: any = res?.data || {};
+        const updatedAppt = payload.appointment;
+        const queueEntry = payload.queue || payload;
+        const tokenNumber = queueEntry?.queueNumber || payload.queueNumber;
+        const nextStatus = updatedAppt?.status || 'ARRIVED';
+
         setAppointments((prev) =>
-          prev.map((a) => (a.id === apt.id ? { ...a, status: 'CHECKED_IN' } : a))
+          prev.map((a) =>
+            a.id === apt.id
+              ? {
+                  ...a,
+                  status: nextStatus,
+                  queues: queueEntry?.queueNumber ? [queueEntry] : a.queues,
+                }
+              : a
+          )
         );
         setCheckingInId(null);
-        setFeedback({
-          type: 'success',
-          message: `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${res.data?.queueNumber}`,
-        });
-        void loadAppointments();
+        const msg = `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${tokenNumber || 'Issued'}`;
+        setFeedback({ type: 'success', message: msg });
+        showToast('Patient checked in', msg, 'success');
+        invalidateClientGetCache('/scheduling');
+        await loadAppointments();
       } catch (err: any) {
-        setFeedback({ type: 'error', message: `Check-in failed: ${err.message}` });
+        const msg = `Check-in failed: ${err?.message || 'Unable to check in patient'}`;
+        setFeedback({ type: 'error', message: msg });
+        showToast('Check-in failed', err?.message || 'Please retry.', 'error');
       } finally {
+        checkInLockRef.current = false;
         setCheckingInId(null);
       }
     },
-    [checkingInId, loadAppointments]
+    [checkingInId, loadAppointments, showToast]
   );
 
   const handleCheckAvailability = useCallback(async (apt: AppointmentRecord) => {
@@ -1211,6 +1256,7 @@ function AppointmentsContent() {
               options={[
                 { value: 'NEW', label: 'New Consultation' },
                 { value: 'FOLLOW_UP', label: 'Follow-Up Visit' },
+                { value: 'VIDEO', label: 'Video Consultation' },
                 { value: 'PROCEDURE', label: 'Clinical Procedure' },
                 { value: 'WALK_IN', label: 'Walk-In Priority' },
               ]}
@@ -1566,6 +1612,13 @@ function AppointmentsContent() {
           </div>
         </form>
       </Dialog>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
     </div>
   );
 }

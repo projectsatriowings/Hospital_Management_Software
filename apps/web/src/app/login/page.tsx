@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@enterprise-hms/ui';
 import { authApi, setSessionAccessToken } from '@/lib/api';
+import { BUILD_INFO } from '@/lib/buildInfo';
 
 interface DemoOption {
   type: 'platform_admin' | 'hospital_admin';
@@ -575,6 +576,10 @@ export default function LoginPage() {
             <p className="mt-1 text-[10px] text-text-muted max-w-xs mx-auto leading-relaxed">
               Authorized personnel only. All access and administrative actions are
               cryptographically logged and audited for compliance.
+            </p>
+            <p className="pt-2 border-t border-border/60 text-[10px] font-mono text-text-muted" data-testid="build-version-footer">
+              Build {BUILD_INFO.displayVersion}
+              {BUILD_INFO.formattedBuildDate ? ` · Deployed ${BUILD_INFO.formattedBuildDate}` : ''}
             </p>
           </div>
         </div>

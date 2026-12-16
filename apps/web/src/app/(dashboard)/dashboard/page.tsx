@@ -141,6 +141,9 @@ function HospitalOverviewDashboard({
   const [tenantName, setTenantName] = useState<string>('');
   const [isPlatformTenant, setIsPlatformTenant] = useState(false);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
+  const [catalogModules, setCatalogModules] = useState<
+    Array<{ id: string; name: string; status: string; statusReason?: string; enabledForTenant?: boolean }>
+  >([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -204,6 +207,9 @@ function HospitalOverviewDashboard({
           if (Array.isArray(capRes.data.enabledModules)) {
             setEnabledModules(capRes.data.enabledModules);
             localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
+          }
+          if (Array.isArray(capRes.data.catalogModules)) {
+            setCatalogModules(capRes.data.catalogModules);
           }
           if (typeof capRes.data.isPlatformTenant === 'boolean') {
             setIsPlatformTenant(capRes.data.isPlatformTenant);
@@ -737,14 +743,37 @@ function HospitalOverviewDashboard({
       {isAdminUser && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
-            <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
-            <div className="flex flex-wrap gap-1.5">
-              {(enabledModules || []).map((mod) => (
-                <Badge key={mod} variant="neutral" size="sm">
-                  {mod}
-                </Badge>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
+              <Badge variant="stable" size="sm">{enabledModules?.length ?? 0} Enabled</Badge>
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(enabledModules || []).map((mod) => {
+                const meta = catalogModules.find((c) => c.id === mod);
+                const label = meta?.name || (mod === 'foundation' ? 'Core Foundation (Always On)' : mod);
+                return (
+                  <Badge key={mod} variant={mod === 'foundation' ? 'neutral' : 'outline'} size="sm">
+                    {label} · Enabled
+                  </Badge>
+                );
+              })}
+            </div>
+            {catalogModules.some((c) => c.status === 'DEFERRED' || c.status === 'COMING_SOON') && (
+              <div className="pt-2 border-t border-border space-y-1.5">
+                <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+                  Deferred / Optional Capabilities
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {catalogModules
+                    .filter((c) => c.status === 'DEFERRED' || c.status === 'COMING_SOON')
+                    .map((c) => (
+                      <Badge key={c.id} variant="warning" size="sm" title={c.statusReason || ''}>
+                        {c.name} · {c.status === 'DEFERRED' ? 'Deferred' : 'Coming Soon'}
+                      </Badge>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs">

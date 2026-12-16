@@ -342,6 +342,43 @@ describe('QA Redeploy Regression Fixes (P0-1 to P0-5)', () => {
       },
     });
 
+    // Verify NOT_STARTED is counted and bucket sum equals counts.all
+    const listBeforeRes = await request(app)
+      .get('/api/v1/discharge-summaries')
+      .set('Authorization', `Bearer ${doctorToken}`);
+    expect(listBeforeRes.status).toBe(200);
+    const c = listBeforeRes.body.data.counts;
+    expect(c.not_started).toBeGreaterThanOrEqual(1);
+    expect(c.not_started + c.ready + c.draft + c.pending_approval + c.completed).toBe(c.all);
+
+    // Reject pre-admission discharge datetime
+    const preAdmRes = await request(app)
+      .post('/api/v1/discharge-summaries')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({
+        admissionId: admission.id,
+        dischargeDate: new Date(Date.now() - 48 * 3600_000).toISOString(),
+        finalDiagnosis: 'Viral fever',
+        hospitalCourse: 'Observation',
+        dischargeCondition: 'STABLE',
+      });
+    expect(preAdmRes.status).toBe(400);
+    expect(preAdmRes.body.error?.code).toBe('DISCHARGE_BEFORE_ADMISSION');
+
+    // Reject empty required summary fields
+    const emptySummaryRes = await request(app)
+      .post('/api/v1/discharge-summaries')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({
+        admissionId: admission.id,
+        dischargeDate: new Date().toISOString(),
+        finalDiagnosis: '   ',
+        hospitalCourse: '',
+        dischargeCondition: 'STABLE',
+      });
+    expect(emptySummaryRes.status).toBe(400);
+    expect(emptySummaryRes.body.error?.code).toBe('MISSING_REQUIRED_FIELDS');
+
     // Legacy/IPD route creation (previously omitted tenantId)
     const ipdDraftRes = await request(app)
       .post(`/api/v1/ipd/admissions/${admission.id}/discharge-summary`)
@@ -379,6 +416,13 @@ describe('QA Redeploy Regression Fixes (P0-1 to P0-5)', () => {
       .post(`/api/v1/discharge-summaries/${summaryId}/finalize-discharge`)
       .set('Authorization', `Bearer ${adminToken}`);
     expect(finRes.status).toBe(200);
+
+    // Repeat finalize-discharge call must be idempotent
+    const finRepeatRes = await request(app)
+      .post(`/api/v1/discharge-summaries/${summaryId}/finalize-discharge`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(finRepeatRes.status).toBe(200);
+    expect(finRepeatRes.body.alreadyDischarged).toBe(true);
 
     const updatedAdm = await prisma.admission.findUnique({ where: { id: admission.id } });
     const updatedBed = await prisma.bed.findUnique({ where: { id: bed.id } });

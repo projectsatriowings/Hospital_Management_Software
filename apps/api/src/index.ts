@@ -10,7 +10,9 @@ import { getEnv } from '@enterprise-hms/config';
 import { getJwtSecret } from './services/authService';
 import { getTrustedLicensePublicKey } from '@enterprise-hms/modules';
 import { requestIdMiddleware } from './middleware/requestId';
+import { timingMiddleware } from './middleware/timing';
 import { getTrustedOrigins } from './utils/sessionCookies';
+import { getBuildInfo, checkRedisStatus } from './utils/buildInfo';
 import { errorHandler } from './middleware/errorHandler';
 import authRoutes from './routes/auth';
 import tenantRoutes from './routes/tenants';
@@ -108,13 +110,36 @@ app.use('/api/v1/billing/payments/webhook', express.raw({ type: 'application/jso
 
 app.use(express.json({ limit: '10mb' }));
 app.use(requestIdMiddleware);
+app.use(timingMiddleware);
 
-// Liveness check
-const healthHandler = (req: express.Request, res: express.Response) => {
-  res.json({
-    status: 'ok',
+// Liveness & infrastructure health check
+const healthHandler = async (req: express.Request, res: express.Response) => {
+  const build = getBuildInfo();
+  let database: 'connected' | 'disconnected' = 'disconnected';
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    database = 'connected';
+  } catch {
+    database = 'disconnected';
+  }
+  const redisRaw = await checkRedisStatus();
+  const redis =
+    redisRaw === 'CONNECTED'
+      ? 'connected'
+      : redisRaw === 'NOT_CONFIGURED'
+        ? 'not_configured'
+        : 'disconnected';
+
+  const status = database === 'connected' ? 'ok' : 'degraded';
+  res.status(database === 'connected' ? 200 : 503).json({
+    status,
     service: 'enterprise-hms-api',
-    version: BUILD_VERSION,
+    version: build.version,
+    commit: build.commit,
+    buildDate: build.buildDate,
+    displayVersion: build.displayVersion,
+    database,
+    redis,
     timestamp: new Date().toISOString(),
     requestId: req.id,
   });

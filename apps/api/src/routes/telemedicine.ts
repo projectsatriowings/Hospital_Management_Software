@@ -162,7 +162,13 @@ router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
       return next(AppError.badRequest('This consultation is no longer active'));
     }
     if (!session.consentGiven) {
-      return next(AppError.badRequest('Consent must be recorded before joining the consultation'));
+      return next(AppError.badRequest('Patient consent is required before joining the consultation'));
+    }
+    if (session.appointment?.startTime) {
+      const openAtMs = new Date(session.appointment.startTime).getTime() - 15 * 60 * 1000;
+      if (Date.now() < openAtMs) {
+        return next(AppError.badRequest('Video room opens 15 minutes before the scheduled appointment time'));
+      }
     }
 
     const updated = await prisma.telemedicineSession.update({
@@ -196,7 +202,10 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
     if (!appointment) {
       return next(AppError.badRequest('Appointment not found'));
     }
-    if (appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED') {
+    if (appointment.type !== 'VIDEO') {
+      return next(AppError.badRequest('Video sessions can only be created for Video Consultation appointments'));
+    }
+    if (appointment.status === 'CANCELLED' || appointment.status === 'COMPLETED' || appointment.status === 'NO_SHOW') {
       return next(AppError.badRequest('Cannot create a teleconsult for a cancelled/completed appointment'));
     }
 
@@ -220,7 +229,10 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
     });
 
     res.status(201).json({ success: true, data: mapSession(session) });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === 'P2002') {
+      return next(AppError.conflict('A telemedicine session already exists for this appointment'));
+    }
     next(err);
   }
 });

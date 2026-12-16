@@ -3,14 +3,18 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { getCacheBackendStatus } from '../services/cacheService';
+import { getBuildInfo, checkRedisStatus } from '../utils/buildInfo';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
+  getDpdpWebhookStatus,
+  sendDpdpWebhookTestPing,
 } from '../services/notificationDeliveryService';
 import {
   ModuleResolver,
   MODULE_CATALOG,
   EDITION_PRESETS,
+  getCanonicalCatalog,
   generateEd25519KeyPair,
   issueLicense,
   verifyLicense,
@@ -377,33 +381,7 @@ router.get('/health', async (_req, res, next) => {
     }
 
     // Check real Redis TCP connectivity if REDIS_URL is set
-    let redisStatus: 'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED' = 'NOT_CONFIGURED';
-    if (process.env.REDIS_URL) {
-      redisStatus = await new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
-        try {
-          const parsed = new URL(process.env.REDIS_URL!);
-          const host = parsed.hostname || '127.0.0.1';
-          const port = Number(parsed.port || 6379);
-          const net = require('net');
-          const socket = net.createConnection({ host, port });
-          const timer = setTimeout(() => {
-            socket.destroy();
-            resolve('UNAVAILABLE');
-          }, 1000);
-          socket.on('connect', () => {
-            clearTimeout(timer);
-            socket.end();
-            resolve('CONNECTED');
-          });
-          socket.on('error', () => {
-            clearTimeout(timer);
-            resolve('UNAVAILABLE');
-          });
-        } catch {
-          resolve('UNAVAILABLE');
-        }
-      });
-    }
+    const redisStatus = await checkRedisStatus();
 
     // Check real storage availability
     const storageProvider = process.env.S3_BUCKET ? 'S3' : 'LOCAL';
@@ -437,6 +415,7 @@ router.get('/health', async (_req, res, next) => {
       success: true,
       data: {
         checkedAt: new Date().toISOString(),
+        build: getBuildInfo(),
         database: { status: dbStatus, latencyMs: dbLatencyMs },
         redis: { configured: Boolean(process.env.REDIS_URL), status: redisStatus },
         cache: getCacheBackendStatus(),
@@ -460,7 +439,7 @@ router.get('/modules', async (_req, res) => {
   res.json({
     success: true,
     data: {
-      modules: Object.values(MODULE_CATALOG),
+      modules: getCanonicalCatalog(),
       presets: Object.values(EDITION_PRESETS),
     },
   });
@@ -490,6 +469,21 @@ router.get('/customers', async (req, res, next) => {
         { contactEmail: { contains: search, mode: 'insensitive' } },
         { hospitals: { some: { name: { contains: search, mode: 'insensitive' } } } },
         { hospitals: { some: { city: { contains: search, mode: 'insensitive' } } } },
+        {
+          hospitals: {
+            some: {
+              branches: {
+                some: {
+                  OR: [
+                    { code: { contains: search, mode: 'insensitive' } },
+                    { name: { contains: search, mode: 'insensitive' } },
+                    { address: { contains: search, mode: 'insensitive' } },
+                  ],
+                },
+              },
+            },
+          },
+        },
       ];
     }
 
@@ -1683,7 +1677,9 @@ router.get('/licenses', async (req, res, next) => {
 
 router.get('/branches', async (req, res, next) => {
   try {
-    const tenantId = req.query.tenantId as string | undefined;
+    const tenantId = (req.query.tenantId as string | undefined)?.trim();
+    const search = (req.query.search as string | undefined)?.trim();
+
     const branches = await prisma.branch.findMany({
       where: {
         hospital: {
@@ -1692,6 +1688,19 @@ router.get('/branches', async (req, res, next) => {
             ...(tenantId ? { id: tenantId } : {}),
           },
         },
+        ...(search
+          ? {
+              OR: [
+                { code: { contains: search, mode: 'insensitive' } },
+                { name: { contains: search, mode: 'insensitive' } },
+                { address: { contains: search, mode: 'insensitive' } },
+                { hospital: { name: { contains: search, mode: 'insensitive' } } },
+                { hospital: { city: { contains: search, mode: 'insensitive' } } },
+                { hospital: { tenant: { name: { contains: search, mode: 'insensitive' } } } },
+                { hospital: { tenant: { code: { contains: search, mode: 'insensitive' } } } },
+              ],
+            }
+          : {}),
       },
       include: {
         hospital: {
@@ -1856,10 +1865,19 @@ router.get('/activity', async (req, res, next) => {
   try {
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '30', 10) || 30));
-    const action = (req.query.action as string) || '';
+    const action = ((req.query.action as string) || '').trim();
+    const entityFilter = ((req.query.entity as string) || (req.query.type as string) || '').trim();
 
     const where: any = { tenantId: req.tenantId! };
-    if (action) where.action = { contains: action, mode: 'insensitive' };
+    if (action) {
+      where.OR = [
+        { action: { contains: action, mode: 'insensitive' } },
+        { entity: { contains: action, mode: 'insensitive' } },
+      ];
+    }
+    if (entityFilter) {
+      where.entity = { contains: entityFilter, mode: 'insensitive' };
+    }
 
     const [total, logs] = await Promise.all([
       prisma.auditLog.count({ where }),
@@ -1909,6 +1927,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
       activeDpaCount,
       totalCustomersCount,
       subprocessorsCount,
+      webhookStatus,
     ] = await Promise.all([
       prisma.patientConsent.count({ where: { status: 'GRANTED' } }),
       prisma.patientConsent.count({ where: { status: 'REVOKED' } }),
@@ -1920,6 +1939,7 @@ router.get('/privacy/overview', async (_req, res, next) => {
       prisma.dataProcessingAgreement.count({ where: { status: { in: ['ACTIVE', 'EXECUTED'] } } }),
       prisma.tenant.count({ where: { code: { not: PLATFORM_TENANT_CODE } } }),
       prisma.subprocessor.count({ where: { isActive: true } }),
+      getDpdpWebhookStatus(),
     ]);
 
     res.json({
@@ -1931,8 +1951,10 @@ router.get('/privacy/overview', async (_req, res, next) => {
         openIncidentsCount,
         overdueIncidentsCount,
         activeDpaCount,
+        totalCustomersCount,
         pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
+        webhookStatus,
         deliveryChannels: {
           webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
           emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
@@ -1940,6 +1962,24 @@ router.get('/privacy/overview', async (_req, res, next) => {
         },
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/privacy/webhook-status', async (_req, res, next) => {
+  try {
+    const status = await getDpdpWebhookStatus();
+    res.json({ success: true, data: status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/privacy/webhook-test-ping', async (req, res, next) => {
+  try {
+    const entry = await sendDpdpWebhookTestPing(req.tenantId!, req.user?.userId);
+    res.json({ success: entry.status === 'SENT', data: entry });
   } catch (err) {
     next(err);
   }

@@ -133,7 +133,7 @@ const BookAppointmentSchema = z.object({
     end = `${dateStr.slice(0, 10)}T${end.length === 5 ? end + ':00.000Z' : '09:30:00.000Z'}`;
   }
   let apptType: any = val.type;
-  if (!['NEW', 'FOLLOW_UP', 'PROCEDURE', 'WALK_IN'].includes(apptType)) {
+  if (!['NEW', 'FOLLOW_UP', 'PROCEDURE', 'WALK_IN', 'VIDEO'].includes(apptType)) {
     apptType = 'NEW';
   }
   return {
@@ -141,7 +141,7 @@ const BookAppointmentSchema = z.object({
     appointmentDate: dateStr,
     startTime: start,
     endTime: end,
-    type: apptType as 'NEW' | 'FOLLOW_UP' | 'PROCEDURE' | 'WALK_IN',
+    type: apptType as 'NEW' | 'FOLLOW_UP' | 'PROCEDURE' | 'WALK_IN' | 'VIDEO',
   };
 }).superRefine((val, ctx) => {
   const startMs = new Date(val.startTime).getTime();
@@ -597,13 +597,14 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
-    const { doctorId, patientId, branchId, date, status } = req.query as Record<string, string>;
+    const { doctorId, patientId, branchId, date, status, type } = req.query as Record<string, string>;
     const where: any = {};
 
     if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
     if (patientId && patientId !== 'undefined') where.patientId = patientId;
     if (branchId && branchId !== 'undefined') where.branchId = branchId;
     if (status && status !== 'undefined') where.status = status;
+    if (type && type !== 'undefined') where.type = type;
 
     const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase());
     const isDoctorOnly =
@@ -664,9 +665,10 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
               user: { select: { firstName: true, lastName: true } },
             },
           },
-          department: { select: { id: true, name: true } },
-          branch: { select: { id: true, name: true } },
+          department: { select: { id: true, name: true, code: true } },
+          branch: { select: { id: true, name: true, code: true } },
           queues: { select: { id: true, queueNumber: true, status: true }, take: 1 },
+          telemedicineSession: { select: { id: true, status: true } },
         },
         orderBy: { appointmentDate: 'desc' },
         skip,
@@ -679,6 +681,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
       success: true,
       data: appointments,
       pagination: buildPaginationMeta(page, limit, total),
+      meta: buildPaginationMeta(page, limit, total),
     });
   } catch (error) {
     next(error);
@@ -1249,20 +1252,29 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
         req.prismaTenant.appointment.update({
           where: { id: appointment.id },
           data: { status: 'ARRIVED' },
+          select: { id: true, status: true, patientId: true, doctorId: true, branchId: true, departmentId: true },
         }),
         req.prismaTenant.queue.update({
           where: { id: existingForAppt.id },
           data: { checkInTime: new Date() },
-          include: { patient: true, doctor: { include: { user: true } } },
+          include: { patient: true, doctor: { include: { user: true } }, department: true },
         }),
       ]);
-      return res.json({ success: true, data: { appointment: updatedAppt, queue: updatedQueue } });
+      return res.json({
+        success: true,
+        message: `Patient checked in with token ${updatedQueue.queueNumber}`,
+        data: {
+          ...updatedQueue,
+          appointment: updatedAppt,
+          queue: updatedQueue,
+        },
+      });
     }
 
     const today = await hospitalQueueDate(req, appointment.branchId);
     const tokenPrefix = await getTokenPrefix(req);
 
-    const queueEntry = await req.prismaTenant.$transaction(async (tx: any) => {
+    const { created: queueEntry, updatedAppointment } = await req.prismaTenant.$transaction(async (tx: any) => {
       // Compute next token number for this doctor and branch today
       const existingQueue = await tx.queue.findMany({
         where: {
@@ -1298,21 +1310,27 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
         include: {
           patient: true,
           doctor: { include: { user: true } },
+          department: true,
         },
       });
 
-      await tx.appointment.update({
+      const updatedAppointment = await tx.appointment.update({
         where: { id: appointment.id },
         data: { status: 'ARRIVED' },
+        select: { id: true, status: true, patientId: true, doctorId: true, branchId: true, departmentId: true },
       });
 
-      return created;
+      return { created, updatedAppointment };
     });
 
     res.status(200).json({
       success: true,
       message: `Patient checked in with token ${queueEntry.queueNumber}`,
-      data: queueEntry,
+      data: {
+        ...queueEntry,
+        appointment: updatedAppointment,
+        queue: queueEntry,
+      },
     });
   } catch (error) {
     next(error);
@@ -1462,6 +1480,46 @@ export function normalizeQueueDate(dateStr?: string): Date {
   return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
 }
 
+function buildDisplayBoardFromItems(items: any[]) {
+  const calling = items
+    .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
+    .sort((a: any, b: any) => {
+      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : 0;
+      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : 0;
+      return bTime - aTime;
+    })
+    .slice(0, 5);
+
+  const waiting = items
+    .filter((w: any) => w.status === 'WAITING')
+    .slice(0, 10);
+
+  const completed = items
+    .filter((cmp: any) => cmp.status === 'COMPLETED')
+    .sort((a: any, b: any) => {
+      const aTime = a.consultEndTime ? new Date(a.consultEndTime).getTime() : 0;
+      const bTime = b.consultEndTime ? new Date(b.consultEndTime).getTime() : 0;
+      return bTime - aTime;
+    })
+    .slice(0, 5);
+
+  return {
+    nowCalling: calling.map((c: any) => ({
+      token: c.queueNumber,
+      patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
+      doctorName: c.doctor?.user ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}` : 'Doctor',
+      room: c.department?.name || 'OPD',
+      status: c.status,
+      calledAt: c.calledTime,
+    })),
+    nextTokens: waiting.map((w: any) => ({
+      token: w.queueNumber,
+      priority: w.priority,
+    })),
+    recentlyCompleted: completed.map((cmp: any) => cmp.queueNumber),
+  };
+}
+
 // GET /api/v1/scheduling/queue
 router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res, next) => {
   try {
@@ -1473,26 +1531,48 @@ router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res
     const endOfDay = new Date(startOfDay);
     endOfDay.setUTCHours(23, 59, 59, 999);
 
-    const where: any = {
+    const baseWhere: any = {
       queueDate: { gte: startOfDay, lte: endOfDay },
     };
-    if (branchId && branchId !== 'undefined') where.branchId = branchId;
-    if (doctorId && doctorId !== 'undefined') where.doctorId = doctorId;
+    const effectiveBranchId =
+      branchId && branchId !== 'undefined' && branchId !== 'all'
+        ? branchId
+        : req.branchId && req.branchId !== 'all'
+        ? req.branchId
+        : undefined;
+    if (effectiveBranchId) baseWhere.branchId = effectiveBranchId;
+    if (doctorId && doctorId !== 'undefined') baseWhere.doctorId = doctorId;
+
+    const where: any = { ...baseWhere };
     if (status && status !== 'undefined') where.status = status;
 
-    const queueItems = await req.prismaTenant.queue.findMany({
-      where,
-      include: {
-        patient: true,
-        doctor: { include: { user: true } },
-        department: true,
-      },
-      orderBy: [{ priority: 'desc' }, { checkInTime: 'asc' }],
-    });
+    const queueInclude = {
+      patient: true,
+      doctor: { include: { user: true } },
+      department: true,
+    };
+
+    const [queueItems, boardSourceItems] = await Promise.all([
+      req.prismaTenant.queue.findMany({
+        where,
+        include: queueInclude,
+        orderBy: [{ priority: 'desc' }, { checkInTime: 'asc' }],
+      }),
+      status && status !== 'undefined'
+        ? req.prismaTenant.queue.findMany({
+            where: baseWhere,
+            include: queueInclude,
+            orderBy: [{ priority: 'desc' }, { checkInTime: 'asc' }],
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const displayBoard = buildDisplayBoardFromItems(boardSourceItems ?? queueItems);
 
     res.json({
       success: true,
       data: queueItems,
+      displayBoard,
     });
   } catch (error) {
     next(error);

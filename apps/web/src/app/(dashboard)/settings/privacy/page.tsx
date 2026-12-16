@@ -166,6 +166,11 @@ export default function HospitalPrivacyPage() {
 
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditRow[]>([]);
   const [dpa, setDpa] = useState<DpaRecord | null>(null);
+  const [webhookStatus, setWebhookStatus] = useState<any | null>(null);
+  const [testingPing, setTestingPing] = useState(false);
+  const [acceptingDpa, setAcceptingDpa] = useState(false);
+  const [dpaRefInput, setDpaRefInput] = useState('');
+  const [dpaConfirmed, setDpaConfirmed] = useState(false);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
   const [incidentForm, setIncidentForm] = useState({
     title: '',
@@ -200,7 +205,7 @@ export default function HospitalPrivacyPage() {
     setLoading(true);
     setError(null);
     try {
-      const [noticeRes, noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes] = await Promise.all([
+      const [noticeRes, noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes, whRes] = await Promise.all([
         privacyApi.getNotice(),
         privacyApi.getNotices(),
         privacyApi.getRequests(),
@@ -209,6 +214,7 @@ export default function HospitalPrivacyPage() {
         privacyApi.getPrivacyAudit(),
         privacyApi.getDpa(),
         privacyApi.getIncidents(),
+        privacyApi.getWebhookStatus().catch(() => ({ data: null })),
       ]);
 
       const n: PrivacyNotice | null = noticeRes?.data?.notice || null;
@@ -232,6 +238,7 @@ export default function HospitalPrivacyPage() {
       setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
       setDpa(dpaRes?.data || null);
       setIncidents(Array.isArray(incRes?.data) ? incRes.data : []);
+      setWebhookStatus(whRes?.data || null);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load DPDP compliance settings');
     } finally {
@@ -815,7 +822,7 @@ export default function HospitalPrivacyPage() {
           </div>
 
           <div className="space-y-6">
-            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-2 text-sm">
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
               <h2 className="text-lg font-semibold text-text">Data Processing Agreement (DPA)</h2>
               {dpa ? (
                 <>
@@ -838,6 +845,111 @@ export default function HospitalPrivacyPage() {
                 </>
               ) : (
                 <p className="text-text-muted">No DPA recorded yet.</p>
+              )}
+              {(!dpa || (dpa.status !== 'ACTIVE' && dpa.status !== 'EXECUTED')) && (
+                <div className="pt-3 border-t border-border space-y-2.5 text-xs">
+                  <Input
+                    label="Agreement Reference (Optional)"
+                    placeholder="Auto-generated if left blank"
+                    value={dpaRefInput}
+                    onChange={(e) => setDpaRefInput(e.target.value)}
+                  />
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dpaConfirmed}
+                      onChange={(e) => setDpaConfirmed(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="text-text-muted">
+                      As Data Fiduciary, we accept the DPDP Data Processing Agreement (v{dpa?.dpaVersion || '1.0'}) and approved subprocessors.
+                    </span>
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    isLoading={acceptingDpa}
+                    disabled={!dpaConfirmed || acceptingDpa}
+                    onClick={async () => {
+                      setAcceptingDpa(true);
+                      try {
+                        await privacyApi.acceptDpa({
+                          dpaVersion: dpa?.dpaVersion || '1.0',
+                          agreementReference: dpaRefInput.trim() || undefined,
+                        });
+                        showToast('Data Processing Agreement accepted and activated.');
+                        setDpaConfirmed(false);
+                        await loadAll();
+                      } catch (err: any) {
+                        setError(err?.message || 'Failed to accept DPA');
+                      } finally {
+                        setAcceptingDpa(false);
+                      }
+                    }}
+                  >
+                    Accept &amp; Execute DPA
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold text-text">DPDP Breach Webhook Status</h2>
+                <div className="flex items-center gap-2">
+                  <Badge variant={webhookStatus?.configured ? 'stable' : 'warning'} size="sm">
+                    {webhookStatus?.configured ? 'Configured' : 'Not Configured'}
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isLoading={testingPing}
+                    onClick={async () => {
+                      setTestingPing(true);
+                      try {
+                        const res = await privacyApi.testWebhookPing();
+                        const entry = res?.data;
+                        if (entry?.status === 'SENT') {
+                          showToast(`DPDP webhook ping succeeded (HTTP ${entry.httpStatus || 200})`);
+                        } else {
+                          setError(entry?.error || 'Webhook ping failed');
+                        }
+                        await loadAll();
+                      } catch (err: any) {
+                        setError(err?.message || 'Webhook ping failed');
+                      } finally {
+                        setTestingPing(false);
+                      }
+                    }}
+                  >
+                    Send Test Ping
+                  </Button>
+                </div>
+              </div>
+              <div className="text-xs text-text-muted space-y-1">
+                <div>Endpoint: <span className="font-mono text-text">{webhookStatus?.endpointMasked || 'Not set in server env'}</span></div>
+                <div>Signature: <span className="font-semibold text-text">{webhookStatus?.signatureEnabled ? 'HMAC-SHA256 Signed' : 'Unsigned'}</span></div>
+                <div>
+                  Last Delivery:{' '}
+                  <span className="font-semibold text-text">
+                    {webhookStatus?.lastDeliveryStatus
+                      ? `${webhookStatus.lastDeliveryStatus} (${new Date(webhookStatus.lastDeliveryAt).toLocaleString()})`
+                      : 'None recorded'}
+                  </span>
+                </div>
+              </div>
+              {Array.isArray(webhookStatus?.recentDeliveries) && webhookStatus.recentDeliveries.length > 0 && (
+                <div className="divide-y divide-border border border-border rounded-lg max-h-36 overflow-y-auto text-xs">
+                  {webhookStatus.recentDeliveries.map((d: any) => (
+                    <div key={d.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Badge variant={d.status === 'SENT' ? 'stable' : 'warning'} size="sm">{d.status}</Badge>
+                        <span className="font-mono text-text">{d.event}</span>
+                      </div>
+                      <span className="text-text-muted">{new Date(d.deliveredAt).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 

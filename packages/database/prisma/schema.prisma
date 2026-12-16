@@ -118,6 +118,8 @@ model Branch {
   housekeepingTasks HousekeepingTask[]
   schedules         DoctorSchedule[]
 
+  @@index([hospitalId, code])
+  @@index([code])
   @@map("branches")
 }
 
@@ -388,6 +390,7 @@ model AuditLog {
   tenant Tenant @relation(fields: [tenantId], references: [id])
 
   @@index([tenantId, createdAt])
+  @@index([tenantId, action, createdAt])
   @@index([entity, entityId])
   @@index([userId])
   @@map("audit_logs")
@@ -495,6 +498,9 @@ model Patient {
   feedbacks           PatientFeedback[]
 
   @@index([tenantId, mrn])
+  @@index([tenantId, mobile])
+  @@index([tenantId, firstName, lastName])
+  @@index([tenantId, mergedIntoPatientId, createdAt])
   @@index([mobile])
     @@index([tenantId, status])
   @@index([tenantId, mobile])
@@ -588,6 +594,8 @@ model Appointment {
   queues     Queue[]
   telemedicineSession TelemedicineSession?
 
+  @@index([tenantId, appointmentDate, doctorId, status])
+  @@index([tenantId, status, appointmentDate])
   @@index([doctorId, appointmentDate])
   @@index([patientId])
     @@index([tenantId])
@@ -620,7 +628,7 @@ model Queue {
   branch      Branch       @relation(fields: [branchId], references: [id])
 
   @@unique([branchId, doctorId, queueDate, queueNumber])
-    @@index([tenantId])
+  @@index([tenantId])
   @@index([tenantId, queueDate, status])
   @@map("queues")
 }
@@ -672,6 +680,8 @@ model Encounter {
   certificates            MedicalCertificate[]
   telemedicineSession     TelemedicineSession?
 
+  @@index([tenantId, type, status])
+  @@index([tenantId, patientId, startTime])
   @@index([patientId])
   @@index([doctorId])
   @@index([startTime])
@@ -844,7 +854,8 @@ model InvestigationOrder {
   doctor    Doctor?                  @relation(fields: [doctorId], references: [id])
   items     InvestigationOrderItem[]
 
-    @@index([tenantId])
+  @@index([tenantId])
+  @@index([tenantId, encounterId, status])
   @@index([tenantId, status, createdAt])
   @@map("investigation_orders")
 }
@@ -1053,6 +1064,7 @@ model Admission {
   dischargePlan      DischargePlan?
   dischargeSummary   DischargeSummary?
 
+  @@index([tenantId, status, admissionDate])
   @@index([patientId])
   @@index([encounterId])
     @@index([tenantId])
@@ -1796,8 +1808,9 @@ model LabSample {
   collectedBy  User?                  @relation("SampleCollectedBy", fields: [collectedById], references: [id])
   results      LabResult[]
 
-    @@index([tenantId])
+  @@index([tenantId])
   @@index([tenantId, status, createdAt])
+  @@index([tenantId, status, collectionTime])
   @@map("lab_samples")
 }
 
@@ -1881,8 +1894,9 @@ model RadiologyStudy {
   report     RadiologyReport?
   images     RadiologyImage[]
 
-    @@index([tenantId])
+  @@index([tenantId])
   @@index([tenantId, status, createdAt])
+  @@index([tenantId, modality, bodyPart])
   @@map("radiology_studies")
 }
 
@@ -2278,7 +2292,9 @@ model Bill {
   claims   Claim[]
 
   @@index([tenantId])
-    @@index([tenantId, status, billDate])
+  @@index([tenantId, status, billDate])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, patientId])
   @@map("bills")
 }
 

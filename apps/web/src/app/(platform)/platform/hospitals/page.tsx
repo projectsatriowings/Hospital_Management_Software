@@ -72,29 +72,47 @@ export default function PlatformHospitalsPage() {
   const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
   const [resetPasswordSuccess, setResetPasswordSuccess] = useState<string | null>(null);
 
+  const reqSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
+
   const loadCustomers = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
-      const res = await platformAdminApi.getCustomers({
-        search: search || undefined,
-        organizationType: orgType || undefined,
-        status: status || undefined,
-        licenseStatus: licenseStatus || undefined,
-        page,
-        limit: 20,
-      });
+      const res = await platformAdminApi.getCustomers(
+        {
+          search: search.trim() || undefined,
+          organizationType: orgType || undefined,
+          status: status || undefined,
+          licenseStatus: licenseStatus || undefined,
+          page,
+          limit: 20,
+        },
+        controller.signal
+      );
+      if (seq !== reqSeqRef.current) return;
       setCustomers(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load customer hospitals');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [search, orgType, status, licenseStatus, page]);
 
   useEffect(() => {
-    loadCustomers();
+    const timer = setTimeout(() => {
+      void loadCustomers();
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadCustomers]);
 
   const handleCustomerError = useCallback(
@@ -294,7 +312,7 @@ export default function PlatformHospitalsPage() {
           <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
           <input
             type="text"
-            placeholder="Search name, code, city, email..."
+            placeholder="Search name, code, branch code, city..."
             value={search}
             onChange={(e) => {
               setPage(1);
@@ -392,7 +410,7 @@ export default function PlatformHospitalsPage() {
                       <div className="text-[11px] text-text-muted">{c.contactPhone || '—'}</div>
                     </td>
                     <td className="px-4 py-3 font-mono">{c.branchCount}</td>
-                    <td className="px-4 py-3 font-mono">{(c.enabledModules || []).filter((m: string) => m !== 'foundation').length}</td>
+                    <td className="px-4 py-3 font-mono">{(c.enabledModules || []).length}</td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -609,13 +627,13 @@ export default function PlatformHospitalsPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="font-semibold text-text">Enabled Modules ({(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').length})</div>
+              <div className="font-semibold text-text">Enabled Modules ({(detailCustomer.enabledModules || []).length})</div>
               <div className="flex flex-wrap gap-1.5">
-                {(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').map((m: string) => {
+                {(detailCustomer.enabledModules || []).map((m: string) => {
                   const modMeta = catalogModules.find((cm: any) => cm.id === m);
                   return (
-                    <Badge key={m} variant="outline" size="sm">
-                      {modMeta?.name || m}
+                    <Badge key={m} variant={m === 'foundation' ? 'neutral' : 'outline'} size="sm">
+                      {modMeta?.name || (m === 'foundation' ? 'Core Foundation (Always On)' : m)}
                     </Badge>
                   );
                 })}

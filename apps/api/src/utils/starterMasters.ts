@@ -73,6 +73,165 @@ export async function seedHospitalStarterMasters(
     }
   }
 
+  // 1b. Starter Medicine Catalog (common generics, editable)
+  if ((enabledModules.has('inventory') || enabledModules.has('pharmacy')) && tx.product) {
+    const existingProduct = await tx.product.findFirst({
+      where: { tenantId },
+      select: { id: true },
+    });
+    if (!existingProduct) {
+      const unitSuffix = tenantId.replace(/-/g, '').slice(0, 6);
+      const starterMedicines = [
+        {
+          code: `${prefix}-MED-PARA500`,
+          name: 'Paracetamol 500mg Tablet',
+          categoryName: 'Analgesics & Antipyretics',
+          unitName: 'Tablet',
+          genericName: 'Paracetamol',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          requiresPrescription: false,
+          reorderLevel: 50,
+          taxRate: 5,
+        },
+        {
+          code: `${prefix}-MED-AMOX500`,
+          name: 'Amoxicillin 500mg Capsule',
+          categoryName: 'Antibiotics',
+          unitName: 'Capsule',
+          genericName: 'Amoxicillin',
+          dosageForm: 'Capsule',
+          strength: '500mg',
+          requiresPrescription: true,
+          reorderLevel: 30,
+          taxRate: 12,
+        },
+        {
+          code: `${prefix}-MED-AZIT500`,
+          name: 'Azithromycin 500mg Tablet',
+          categoryName: 'Antibiotics',
+          unitName: 'Tablet',
+          genericName: 'Azithromycin',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          requiresPrescription: true,
+          reorderLevel: 20,
+          taxRate: 12,
+        },
+        {
+          code: `${prefix}-MED-PANT40`,
+          name: 'Pantoprazole 40mg Tablet',
+          categoryName: 'Gastrointestinal',
+          unitName: 'Tablet',
+          genericName: 'Pantoprazole',
+          dosageForm: 'Tablet',
+          strength: '40mg',
+          requiresPrescription: false,
+          reorderLevel: 30,
+          taxRate: 12,
+        },
+        {
+          code: `${prefix}-MED-CET10`,
+          name: 'Cetirizine 10mg Tablet',
+          categoryName: 'Antihistamines',
+          unitName: 'Tablet',
+          genericName: 'Cetirizine',
+          dosageForm: 'Tablet',
+          strength: '10mg',
+          requiresPrescription: false,
+          reorderLevel: 30,
+          taxRate: 12,
+        },
+        {
+          code: `${prefix}-MED-MET500`,
+          name: 'Metformin 500mg Tablet',
+          categoryName: 'Antidiabetics',
+          unitName: 'Tablet',
+          genericName: 'Metformin',
+          dosageForm: 'Tablet',
+          strength: '500mg',
+          requiresPrescription: true,
+          reorderLevel: 30,
+          taxRate: 5,
+        },
+      ];
+
+      const catMap = new Map<string, string>();
+      const unitMap = new Map<string, string>();
+      const genMap = new Map<string, string>();
+
+      for (const med of starterMedicines) {
+        let categoryId = catMap.get(med.categoryName);
+        if (!categoryId && tx.productCategory) {
+          let cat = await tx.productCategory.findFirst({
+            where: { tenantId, name: med.categoryName },
+            select: { id: true },
+          });
+          if (!cat) {
+            cat = await tx.productCategory.create({
+              data: { tenantId, name: med.categoryName },
+              select: { id: true },
+            });
+          }
+          categoryId = cat.id;
+          catMap.set(med.categoryName, categoryId!);
+        }
+
+        let unitId = unitMap.get(med.unitName);
+        if (!unitId && tx.unit) {
+          const scopedUnitName = `${med.unitName}-${unitSuffix}`;
+          let unit = await tx.unit.findFirst({
+            where: { tenantId, name: { in: [med.unitName, scopedUnitName] } },
+            select: { id: true },
+          });
+          if (!unit) {
+            unit = await tx.unit.create({
+              data: { tenantId, name: scopedUnitName },
+              select: { id: true },
+            });
+          }
+          unitId = unit.id;
+          unitMap.set(med.unitName, unitId!);
+        }
+
+        let genericId: string | null = genMap.get(med.genericName) || null;
+        if (!genericId && tx.genericMedicine) {
+          const scopedGenName = `${med.genericName}-${unitSuffix}`;
+          let gen = await tx.genericMedicine.findFirst({
+            where: { tenantId, name: { in: [med.genericName, scopedGenName] } },
+            select: { id: true },
+          });
+          if (!gen) {
+            gen = await tx.genericMedicine.create({
+              data: { tenantId, name: scopedGenName },
+              select: { id: true },
+            });
+          }
+          genericId = gen.id;
+          genMap.set(med.genericName, genericId!);
+        }
+
+        if (categoryId && unitId) {
+          await tx.product.create({
+            data: {
+              tenantId,
+              name: med.name,
+              code: med.code,
+              categoryId,
+              unitId,
+              genericId,
+              dosageForm: med.dosageForm,
+              strength: med.strength,
+              requiresPrescription: med.requiresPrescription,
+              reorderLevel: med.reorderLevel,
+              taxRate: med.taxRate,
+            },
+          });
+        }
+      }
+    }
+  }
+
   // 2. Default Ward & Beds (IPD / ICU) respecting license maxBeds
   if (enabledModules.has('ipd') || enabledModules.has('icu')) {
     const existingWard = await tx.ward.findFirst({

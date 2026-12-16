@@ -114,6 +114,8 @@ export function calculateNews2(v: {
 }
 
 const NursingAssessmentSchema = z.object({
+  idempotencyKey: z.string().min(1).max(128).optional(),
+  recordedAt: z.string().datetime().optional(),
   generalCondition: z.string().optional(),
   painScore: z.number().int().min(0).max(10).optional(),
   mobility: z.string().optional(),
@@ -897,6 +899,23 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
   }
 });
 
+const recentNursingAssessmentCache = new Map<string, { assessmentId: string; expiresAt: number }>();
+const inFlightNursingAssessments = new Map<string, Promise<{ assessment: any; news2: ReturnType<typeof calculateNews2> | null }>>();
+
+function normalizeVitalsForDedupe(v: any): string {
+  if (!v || typeof v !== 'object') return '{}';
+  return JSON.stringify({
+    respRate: v.respRate ?? null,
+    spo2: v.spo2 ?? null,
+    onOxygen: Boolean(v.onOxygen),
+    bpSystolic: v.bpSystolic ?? null,
+    bpDiastolic: v.bpDiastolic ?? null,
+    pulse: v.pulse ?? null,
+    temperature: v.temperature ?? null,
+    consciousness: v.consciousness ?? 'ALERT',
+  });
+}
+
 // POST /api/v1/ipd/admissions/:id/nursing-assessments
 router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursing.create'), async (req, res, next) => {
   try {
@@ -907,30 +926,117 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
     if (!admission) throw AppError.notFound('Admission not found');
 
     const news2 = body.vitals ? calculateNews2(body.vitals) : null;
+    const news2Payload = news2 ? { score: news2.score, risk: news2.risk, components: news2.components } : null;
+    const now = Date.now();
 
-    const assessment = await req.prismaTenant.nursingAssessment.create({
-      data: {
+    // Prune expired idempotency entries
+    for (const [k, entry] of recentNursingAssessmentCache.entries()) {
+      if (entry.expiresAt <= now) recentNursingAssessmentCache.delete(k);
+    }
+
+    const idempCacheKey = body.idempotencyKey ? `${admission.id}:${body.idempotencyKey}` : null;
+    if (idempCacheKey) {
+      const cached = recentNursingAssessmentCache.get(idempCacheKey);
+      if (cached && cached.expiresAt > now) {
+        const existing = await req.prismaTenant.nursingAssessment.findFirst({
+          where: { id: cached.assessmentId, admissionId: admission.id },
+          include: { nurse: { select: { firstName: true, lastName: true } } },
+        });
+        if (existing) {
+          return res.status(200).json({
+            success: true,
+            deduplicated: true,
+            data: { ...existing, news2: news2Payload },
+          });
+        }
+      }
+    }
+
+    const dedupeFlightKey =
+      idempCacheKey ??
+      `${admission.id}:${userId}:${news2 ? news2.score : 'none'}:${normalizeVitalsForDedupe(body.vitals)}`;
+
+    const inFlight = inFlightNursingAssessments.get(dedupeFlightKey);
+    if (inFlight) {
+      const result = await inFlight;
+      return res.status(200).json({
+        success: true,
+        deduplicated: true,
+        data: { ...result.assessment, news2: news2Payload },
+      });
+    }
+
+    // DB-level deduplication for same admission + recent timestamp window + matching score & vitals
+    const refMs = body.recordedAt ? new Date(body.recordedAt).getTime() : now;
+    const windowStart = new Date(refMs - 60_000);
+    const windowEnd = new Date(refMs + 60_000);
+    const recentMatches = await req.prismaTenant.nursingAssessment.findMany({
+      where: {
         admissionId: admission.id,
-        nurseId: userId,
-        vitalSigns: body.vitals ? (body.vitals as any) : undefined,
-        news2Score: news2 ? news2.score : undefined,
-        news2Risk: news2 ? news2.risk : undefined,
-        generalCondition: body.generalCondition || 'Alert and oriented',
-        painScore: body.painScore ?? 0,
-        mobility: body.mobility || 'Independent',
-        fallRisk: body.fallRisk || 'LOW',
-        nutrition: body.nutrition || 'Normal',
-        skinCondition: body.skinCondition || 'Intact',
-        mentalStatus: body.mentalStatus || 'Oriented x3',
-        notes: body.notes,
+        news2Score: news2 ? news2.score : null,
+        createdAt: { gte: windowStart, lte: windowEnd },
       },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
       include: { nurse: { select: { firstName: true, lastName: true } } },
     });
 
-    res.status(201).json({
-      success: true,
-      data: { ...assessment, news2: news2 ? { score: news2.score, risk: news2.risk, components: news2.components } : null },
-    });
+    const targetVitalsKey = normalizeVitalsForDedupe(body.vitals);
+    const dbDuplicate = recentMatches.find(
+      (item: any) => normalizeVitalsForDedupe(item.vitalSigns) === targetVitalsKey
+    );
+    if (dbDuplicate) {
+      if (idempCacheKey) {
+        recentNursingAssessmentCache.set(idempCacheKey, {
+          assessmentId: dbDuplicate.id,
+          expiresAt: now + 5 * 60_000,
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        deduplicated: true,
+        data: { ...dbDuplicate, news2: news2Payload },
+      });
+    }
+
+    const createPromise = (async () => {
+      const assessment = await req.prismaTenant.nursingAssessment.create({
+        data: {
+          admissionId: admission.id,
+          nurseId: userId,
+          vitalSigns: body.vitals ? (body.vitals as any) : undefined,
+          news2Score: news2 ? news2.score : undefined,
+          news2Risk: news2 ? news2.risk : undefined,
+          generalCondition: body.generalCondition || 'Alert and oriented',
+          painScore: body.painScore ?? 0,
+          mobility: body.mobility || 'Independent',
+          fallRisk: body.fallRisk || 'LOW',
+          nutrition: body.nutrition || 'Normal',
+          skinCondition: body.skinCondition || 'Intact',
+          mentalStatus: body.mentalStatus || 'Oriented x3',
+          notes: body.notes,
+        },
+        include: { nurse: { select: { firstName: true, lastName: true } } },
+      });
+      if (idempCacheKey) {
+        recentNursingAssessmentCache.set(idempCacheKey, {
+          assessmentId: assessment.id,
+          expiresAt: Date.now() + 5 * 60_000,
+        });
+      }
+      return { assessment, news2 };
+    })();
+
+    inFlightNursingAssessments.set(dedupeFlightKey, createPromise);
+    try {
+      const { assessment } = await createPromise;
+      res.status(201).json({
+        success: true,
+        data: { ...assessment, news2: news2Payload },
+      });
+    } finally {
+      inFlightNursingAssessments.delete(dedupeFlightKey);
+    }
   } catch (error) {
     next(error);
   }

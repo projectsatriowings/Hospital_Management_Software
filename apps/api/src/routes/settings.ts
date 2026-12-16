@@ -98,6 +98,8 @@ const SENSITIVE_SETTING_PREFIXES = [
   'int_log_',
   'hr_fin_',
   'revoked_lab_report_',
+  'integration_config:',
+  'integration_health:',
 ];
 
 function isSensitiveSettingKey(key: string): boolean {
