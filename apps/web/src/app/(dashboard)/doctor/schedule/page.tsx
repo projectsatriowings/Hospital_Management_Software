@@ -62,6 +62,19 @@ export default function DoctorSchedulePage() {
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
 
+  // Centered Modals state
+  const [editModalLeave, setEditModalLeave] = useState<any | null>(null);
+  const [editFrom, setEditFrom] = useState('');
+  const [editTo, setEditTo] = useState('');
+  const [editType, setEditType] = useState('FULL_DAY');
+  const [editReason, setEditReason] = useState('');
+  const [amendReason, setAmendReason] = useState('');
+
+  const [cancelModalLeave, setCancelModalLeave] = useState<any | null>(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState('');
+
+  const [historyModal, setHistoryModal] = useState<{ leave: any; logs: any[] } | null>(null);
+
   const loadAll = async () => {
     setLoading(true);
     try {
@@ -480,6 +493,7 @@ export default function DoctorSchedulePage() {
                     <th className="py-2">Total</th>
                     <th className="py-2">Reason</th>
                     <th className="py-2">Status</th>
+                    <th className="py-2">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -505,12 +519,86 @@ export default function DoctorSchedulePage() {
                         <td className="py-2">{totalDays}</td>
                         <td className="py-2 text-text-muted">{l.reason}</td>
                         <td className="py-2 font-semibold">{l.status}</td>
+                        <td className="py-2">
+                          <div className="flex flex-wrap gap-1.5">
+                            {l.status === 'PENDING' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditModalLeave(l);
+                                    setEditFrom(String(l.startDate).slice(0, 10));
+                                    setEditTo(String(l.endDate).slice(0, 10));
+                                    setEditType(l.leaveType);
+                                    setEditReason(l.reason || '');
+                                    setAmendReason('');
+                                  }}
+                                  className="px-2 py-0.5 rounded border border-border text-[11px] hover:bg-surface-subtle"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCancelModalLeave(l);
+                                    setCancelReasonInput('');
+                                  }}
+                                  className="px-2 py-0.5 rounded border border-critical-border text-critical-text text-[11px]"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            )}
+                            {l.status === 'APPROVED' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditModalLeave(l);
+                                    setEditFrom(String(l.startDate).slice(0, 10));
+                                    setEditTo(String(l.endDate).slice(0, 10));
+                                    setEditType(l.leaveType);
+                                    setEditReason(l.reason || '');
+                                    setAmendReason('');
+                                  }}
+                                  className="px-2 py-0.5 rounded border border-border text-[11px] hover:bg-surface-subtle"
+                                >
+                                  Edit Leave
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCancelModalLeave(l);
+                                    setCancelReasonInput('');
+                                  }}
+                                  className="px-2 py-0.5 rounded border border-critical-border text-critical-text text-[11px]"
+                                >
+                                  Cancel Leave
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await doctorSelfApi.getMyLeaveHistory(l.id);
+                                  setHistoryModal({ leave: l, logs: res?.data || [] });
+                                } catch (err: any) {
+                                  setFeedback({ type: 'error', message: err.message });
+                                }
+                              }}
+                              className="px-2 py-0.5 rounded border border-border text-[11px] text-text-muted hover:text-text"
+                            >
+                              History
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
                   {leaves.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-text-muted">No leave requests submitted yet.</td>
+                      <td colSpan={8} className="py-6 text-center text-text-muted">No leave requests submitted yet.</td>
                     </tr>
                   )}
                 </tbody>
@@ -611,6 +699,170 @@ export default function DoctorSchedulePage() {
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+      {editModalLeave && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-text">
+              {editModalLeave.status === 'APPROVED' ? 'Request Leave Amendment' : 'Edit Pending Leave'}
+            </h3>
+            <div className="grid grid-cols-2 gap-3">
+              <Input label="From Date *" type="date" value={editFrom} onChange={(e) => setEditFrom(e.target.value)} />
+              <Input label="To Date *" type="date" min={editFrom} value={editTo} onChange={(e) => setEditTo(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Leave Type</label>
+              <select
+                value={editType}
+                onChange={(e) => setEditType(e.target.value)}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text"
+              >
+                <option value="FULL_DAY">Full Day Leave</option>
+                <option value="HALF_DAY_MORNING">Half Day — Morning</option>
+                <option value="HALF_DAY_AFTERNOON">Half Day — Afternoon</option>
+              </select>
+            </div>
+            <Input label="Reason *" value={editReason} onChange={(e) => setEditReason(e.target.value)} />
+            {editModalLeave.status === 'APPROVED' && (
+              <Input
+                label="Amendment Reason *"
+                value={amendReason}
+                onChange={(e) => setAmendReason(e.target.value)}
+                placeholder="Why are you changing this approved leave?"
+              />
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" size="sm" onClick={() => setEditModalLeave(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    if (editModalLeave.status === 'APPROVED') {
+                      await doctorSelfApi.amendMyLeave(editModalLeave.id, {
+                        fromDate: editFrom,
+                        toDate: editTo,
+                        leaveType: editType,
+                        reason: editReason,
+                        amendmentReason: amendReason,
+                      });
+                      setFeedback({ type: 'success', message: 'Amendment request submitted (AMENDMENT_PENDING).' });
+                    } else {
+                      await doctorSelfApi.editMyLeave(editModalLeave.id, {
+                        fromDate: editFrom,
+                        toDate: editTo,
+                        leaveType: editType,
+                        reason: editReason,
+                      });
+                      setFeedback({ type: 'success', message: 'Pending leave updated.' });
+                    }
+                    setEditModalLeave(null);
+                    await loadAll();
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err.message });
+                  }
+                }}
+              >
+                {editModalLeave.status === 'APPROVED' ? 'Submit Amendment' : 'Save Changes'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {cancelModalLeave && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-text">
+              {cancelModalLeave.status === 'APPROVED' ? 'Request Leave Cancellation' : 'Cancel Pending Leave'}
+            </h3>
+            <p className="text-xs text-text-muted">
+              Leave: {new Date(cancelModalLeave.startDate).toLocaleDateString()} – {new Date(cancelModalLeave.endDate).toLocaleDateString()} ({cancelModalLeave.leaveType})
+            </p>
+            <Input
+              label={cancelModalLeave.status === 'APPROVED' ? 'Cancellation Reason *' : 'Cancellation Reason (optional)'}
+              value={cancelReasonInput}
+              onChange={(e) => setCancelReasonInput(e.target.value)}
+              placeholder="Enter reason for cancellation"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" size="sm" onClick={() => setCancelModalLeave(null)}>
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  try {
+                    await doctorSelfApi.cancelMyLeave(cancelModalLeave.id, cancelReasonInput.trim());
+                    setFeedback({
+                      type: 'success',
+                      message:
+                        cancelModalLeave.status === 'APPROVED'
+                          ? 'Cancellation requested (CANCELLATION_REQUESTED).'
+                          : 'Leave request cancelled.',
+                    });
+                    setCancelModalLeave(null);
+                    await loadAll();
+                  } catch (err: any) {
+                    setFeedback({ type: 'error', message: err.message });
+                  }
+                }}
+              >
+                Confirm Cancel
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {historyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-text">Leave Audit History</h3>
+              <button
+                type="button"
+                onClick={() => setHistoryModal(null)}
+                className="text-xs text-text-muted hover:text-text"
+              >
+                Close
+              </button>
+            </div>
+            <div className="rounded-lg bg-surface-subtle p-3 text-xs space-y-1">
+              <div>
+                <span className="text-text-muted">Dates:</span>{' '}
+                <span className="font-medium text-text">
+                  {new Date(historyModal.leave.startDate).toLocaleDateString()} – {new Date(historyModal.leave.endDate).toLocaleDateString()}
+                </span>
+              </div>
+              <div>
+                <span className="text-text-muted">Current Status:</span>{' '}
+                <span className="font-semibold text-text">{historyModal.leave.status}</span>
+              </div>
+            </div>
+            <div className="max-h-64 overflow-y-auto divide-y divide-border text-xs">
+              {historyModal.logs.map((log) => (
+                <div key={log.id} className="py-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-text">{log.action}</span>
+                    <span className="text-text-muted">{new Date(log.createdAt).toLocaleString()}</span>
+                  </div>
+                  {log.after && (
+                    <div className="text-text-muted mt-1 break-words">
+                      {JSON.stringify(log.after)}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {historyModal.logs.length === 0 && (
+                <div className="py-6 text-center text-text-muted">No audit history recorded yet.</div>
+              )}
             </div>
           </div>
         </div>

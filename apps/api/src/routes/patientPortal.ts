@@ -582,6 +582,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
               department: { select: { name: true } },
               branch: { select: { name: true } },
+              queues: { select: { queueNumber: true, status: true }, orderBy: { checkInTime: 'desc' }, take: 1 },
             },
             orderBy: { appointmentDate: 'desc' },
             take: 15,
@@ -818,14 +819,21 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
       select: { startTime: true, endTime: true },
     });
 
-    const slots: Array<{ startTime: string; endTime: string; session: 'MORNING' | 'AFTERNOON' }> = [];
+    const IST_OFFSET_MS = 330 * 60 * 1000;
+    const slots: Array<{
+      startTime: string;
+      endTime: string;
+      session: 'MORNING' | 'AFTERNOON';
+      status: 'AVAILABLE' | 'BOOKED';
+      isAvailable: boolean;
+    }> = [];
     for (const s of sessions) {
       const durMs = (s.slotDuration || 15) * 60 * 1000;
       const [sh, sm] = s.startTime.split(':').map(Number);
       const [eh, em] = s.endTime.split(':').map(Number);
-      let cur = new Date(`${date}T00:00:00.000Z`).getTime() + (sh * 60 + sm) * 60 * 1000;
-      const endMs = new Date(`${date}T00:00:00.000Z`).getTime() + (eh * 60 + em) * 60 * 1000;
-      const cutoff = new Date(`${date}T13:00:00.000Z`).getTime();
+      let cur = new Date(`${date}T00:00:00.000Z`).getTime() + (sh * 60 + sm) * 60 * 1000 - IST_OFFSET_MS;
+      const endMs = new Date(`${date}T00:00:00.000Z`).getTime() + (eh * 60 + em) * 60 * 1000 - IST_OFFSET_MS;
+      const cutoff = new Date(`${date}T13:00:00.000Z`).getTime() - IST_OFFSET_MS;
 
       while (cur + durMs <= endMs) {
         const slotEnd = cur + durMs;
@@ -839,11 +847,13 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
         const isBooked = existing.some(
           (a) => Math.max(cur, new Date(a.startTime).getTime()) < Math.min(slotEnd, new Date(a.endTime).getTime())
         );
-        if (!isBooked && slotEnd > Date.now()) {
+        if (slotEnd > Date.now()) {
           slots.push({
             startTime: new Date(cur).toISOString(),
             endTime: new Date(slotEnd).toISOString(),
             session: cur < cutoff ? 'MORNING' : 'AFTERNOON',
+            status: isBooked ? 'BOOKED' : 'AVAILABLE',
+            isAvailable: !isBooked,
           });
         }
         cur = slotEnd;

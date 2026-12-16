@@ -1179,7 +1179,7 @@ export default function PatientPortalPage() {
                               timeZone: 'Asia/Kolkata',
                               hour: '2-digit',
                               minute: '2-digit',
-                              hour12: false,
+                              hour12: true,
                             });
                             return (
                               <button
@@ -1268,14 +1268,21 @@ export default function PatientPortalPage() {
                             {a.reason ? ` · ${a.reason}` : ''}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="shrink-0 flex items-center justify-end gap-2.5 min-w-[220px]">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20 whitespace-nowrap">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge
                             variant={
-                              a.status === 'CANCELLED'
+                              a.status === 'CANCELLED' || a.status === 'REJECTED'
                                 ? 'critical'
-                                : a.status === 'SCHEDULED' || a.status === 'CHECKED_IN'
-                                  ? 'stable'
-                                  : 'neutral'
+                                : a.status === 'CONFIRMED' || a.status === 'ARRIVED' || a.status === 'COMPLETED'
+                                ? 'success'
+                                : a.status === 'REQUESTED' || a.status === 'RESCHEDULE_REQUESTED'
+                                ? 'warning'
+                                : 'info'
                             }
                             size="sm"
                           >
@@ -1624,6 +1631,11 @@ export default function PatientPortalPage() {
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge variant={b.status === 'PAID' ? 'stable' : 'warning'} size="sm">
                             {b.status}
                           </Badge>
@@ -1660,6 +1672,11 @@ export default function PatientPortalPage() {
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
+                          {a.queues?.[0]?.queueNumber && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                              Token: {a.queues[0].queueNumber}
+                            </span>
+                          )}
                           <Badge variant={c.status === 'WITHDRAWN' ? 'neutral' : 'stable'} size="sm">
                             {c.status}
                           </Badge>

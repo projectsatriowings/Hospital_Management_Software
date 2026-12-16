@@ -933,20 +933,68 @@ const handleReschedule = async (req: any, res: any, next: any) => {
       excludeAppointmentId: existing.id,
     });
 
-    const updated = await req.prismaTenant.appointment.update({
-      where: { id: req.params.id },
-      data: {
-        appointmentDate: new Date(dateKey),
-        startTime: slotStart,
-        endTime: slotEnd,
-        status: 'SCHEDULED',
-        notes: reason ? `Rescheduled: ${reason}. ${existing.notes || ''}` : existing.notes,
-      },
-      include: {
-        patient: true,
-        doctor: { include: { user: true } },
-        department: true,
-      },
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      existing.department?.name,
+      existing.doctor?.user?.firstName,
+      existing.doctor?.user?.lastName
+    );
+    const queueDate = new Date(dateKey);
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const appt = await tx.appointment.update({
+        where: { id: req.params.id },
+        data: {
+          appointmentDate: queueDate,
+          startTime: slotStart,
+          endTime: slotEnd,
+          status: 'RESCHEDULED',
+          notes: reason ? `Rescheduled: ${reason}. ${existing.notes || ''}` : existing.notes,
+        },
+        include: {
+          patient: true,
+          doctor: { include: { user: true } },
+          department: true,
+        },
+      });
+
+      let queueEntry = await tx.queue.findFirst({
+        where: { appointmentId: appt.id, queueDate },
+      });
+
+      if (!queueEntry) {
+        const existingQueue = await tx.queue.findMany({
+          where: {
+            branchId: appt.branchId,
+            doctorId: appt.doctorId,
+            queueDate,
+          },
+          select: { queueNumber: true },
+        });
+        const existingTokens = new Set(existingQueue.map((q: any) => q.queueNumber));
+        let nextNum = 1;
+        let tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+        while (existingTokens.has(tokenNumber)) {
+          nextNum++;
+          tokenNumber = `${tokenPrefix}${String(nextNum).padStart(3, '0')}`;
+        }
+
+        queueEntry = await tx.queue.create({
+          data: {
+            tenantId: req.tenantId!,
+            branchId: appt.branchId,
+            departmentId: appt.departmentId,
+            doctorId: appt.doctorId,
+            patientId: appt.patientId,
+            appointmentId: appt.id,
+            queueNumber: tokenNumber,
+            queueDate,
+            priority: 'REGULAR',
+            status: 'WAITING',
+          },
+        });
+      }
+
+      return { ...appt, queue: queueEntry };
     });
 
     res.json({
@@ -993,6 +1041,12 @@ router.put('/appointments/:id/cancel', requirePermission('scheduling.appointment
 router.post('/appointments/:id/cancel', requirePermission('scheduling.appointments.update'), handleCancel);
 
 // POST /api/v1/scheduling/appointments/:id/check-in (Check-in patient to OPD Queue)
+function buildDoctorDeptTokenPrefix(deptName?: string | null, firstName?: string | null, lastName?: string | null): string {
+  const dept = String(deptName || 'G').replace(/[^A-Za-z]/g, '').slice(0, 1).toUpperCase() || 'G';
+  const doc = String(firstName || lastName || 'DR').replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase().padEnd(2, 'X');
+  return `${dept}${doc}-`;
+}
+
 // GET /api/v1/scheduling/appointments/:id/availability
 router.get('/appointments/:id/availability', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
@@ -1023,7 +1077,7 @@ router.get('/appointments/:id/availability', requirePermission('scheduling.appoi
       const approvedLeave = await prisma.leaveRequest.findFirst({
         where: {
           employeeId: emp.id,
-          status: 'APPROVED',
+          status: { in: ['APPROVED', 'AMENDMENT_PENDING', 'CANCELLATION_REQUESTED'] },
           startDate: { lte: appointment.endTime },
           endDate: { gte: appointment.startTime },
         },
@@ -1079,7 +1133,7 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
   try {
     const appointment = await req.prismaTenant.appointment.findFirst({
       where: { id: req.params.id },
-      include: { doctor: true, patient: true, branch: true, department: true },
+      include: { doctor: { include: { user: true } }, patient: true, branch: true, department: true },
     });
     if (!appointment) throw AppError.notFound('Appointment not found');
     if (appointment.status === 'CONFIRMED') {
@@ -1113,7 +1167,11 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
       }
     }
 
-    const tokenPrefix = await getTokenPrefix(req);
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      appointment.department?.name,
+      appointment.doctor?.user?.firstName,
+      appointment.doctor?.user?.lastName
+    );
     const queueDate = await hospitalQueueDate(req, appointment.branchId);
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
@@ -1272,7 +1330,11 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
     }
 
     const today = await hospitalQueueDate(req, appointment.branchId);
-    const tokenPrefix = await getTokenPrefix(req);
+    const tokenPrefix = buildDoctorDeptTokenPrefix(
+      appointment.department?.name,
+      appointment.doctor?.user?.firstName,
+      appointment.doctor?.user?.lastName
+    );
 
     const { created: queueEntry, updatedAppointment } = await req.prismaTenant.$transaction(async (tx: any) => {
       // Compute next token number for this doctor and branch today

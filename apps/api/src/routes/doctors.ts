@@ -322,6 +322,213 @@ router.post('/me/leaves', async (req, res, next) => {
   }
 });
 
+// PATCH /api/v1/doctors/me/leaves/:id (Edit PENDING leave)
+router.patch('/me/leaves/:id', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (!emp) throw AppError.notFound('Leave record not found');
+
+    const existing = await prisma.leaveRequest.findFirst({
+      where: { id: req.params.id, employeeId: emp.id },
+    });
+    if (!existing) throw AppError.notFound('Leave request not found');
+    if (existing.status !== 'PENDING') {
+      throw AppError.badRequest('Only PENDING leave requests can be edited directly');
+    }
+
+    const fromDate = String(req.body?.fromDate || existing.startDate.toISOString().slice(0, 10)).trim();
+    const toDate = String(req.body?.toDate || existing.endDate.toISOString().slice(0, 10)).trim();
+    const leaveType = String(req.body?.leaveType || existing.leaveType).toUpperCase();
+    const reason = String(req.body?.reason ?? existing.reason ?? '').trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || toDate < fromDate) {
+      throw AppError.badRequest('Valid From Date and To Date (To >= From) are required');
+    }
+    if (!['FULL_DAY', 'HALF_DAY_MORNING', 'HALF_DAY_AFTERNOON'].includes(leaveType)) {
+      throw AppError.badRequest('Invalid leaveType');
+    }
+    if ((leaveType === 'HALF_DAY_MORNING' || leaveType === 'HALF_DAY_AFTERNOON') && fromDate !== toDate) {
+      throw AppError.badRequest('Half-Day Leave is allowed for a single date only');
+    }
+    if (!reason) throw AppError.badRequest('Leave reason is required');
+
+    const startDate = new Date(`${fromDate}T00:00:00.000Z`);
+    const endDate = new Date(`${toDate}T23:59:59.999Z`);
+    const overlap = await prisma.leaveRequest.findFirst({
+      where: {
+        id: { not: existing.id },
+        employeeId: emp.id,
+        status: { in: ['PENDING', 'APPROVED', 'AMENDMENT_PENDING', 'CANCELLATION_REQUESTED'] },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+    });
+    if (overlap) {
+      throw AppError.conflict('Overlapping leave request already exists', 'LEAVE_OVERLAP');
+    }
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: { leaveType, startDate, endDate, reason },
+    });
+
+    try {
+      await prisma.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId || null,
+          action: 'LEAVE_EDITED',
+          entity: 'LeaveRequest',
+          entityId: existing.id,
+          before: { startDate: existing.startDate, endDate: existing.endDate, leaveType: existing.leaveType, reason: existing.reason },
+          after: { startDate, endDate, leaveType, reason },
+        },
+      });
+    } catch {}
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/doctors/me/leaves/:id/amend (Request amendment to APPROVED leave)
+router.post('/me/leaves/:id/amend', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (!emp) throw AppError.notFound('Leave record not found');
+
+    const existing = await prisma.leaveRequest.findFirst({
+      where: { id: req.params.id, employeeId: emp.id },
+    });
+    if (!existing) throw AppError.notFound('Leave request not found');
+    if (existing.status !== 'APPROVED') {
+      throw AppError.badRequest('Only APPROVED leave requests can be amended');
+    }
+
+    const newFromDate = String(req.body?.fromDate || '').trim();
+    const newToDate = String(req.body?.toDate || '').trim();
+    const newLeaveType = String(req.body?.leaveType || 'FULL_DAY').toUpperCase();
+    const newReason = String(req.body?.reason || '').trim();
+    const amendmentReason = String(req.body?.amendmentReason || '').trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newFromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(newToDate) || newToDate < newFromDate) {
+      throw AppError.badRequest('Valid new From Date and To Date are required');
+    }
+    if (!amendmentReason) throw AppError.badRequest('Amendment reason is required');
+
+    const updated = await prisma.leaveRequest.update({
+      where: { id: existing.id },
+      data: { status: 'AMENDMENT_PENDING' },
+    });
+
+    try {
+      await prisma.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId || null,
+          action: 'LEAVE_AMENDMENT_REQUESTED',
+          entity: 'LeaveRequest',
+          entityId: existing.id,
+          before: { startDate: existing.startDate, endDate: existing.endDate, leaveType: existing.leaveType, reason: existing.reason, status: existing.status },
+          after: { newFromDate, newToDate, newLeaveType, newReason, amendmentReason, status: 'AMENDMENT_PENDING' },
+        },
+      });
+    } catch {}
+
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/doctors/me/leaves/:id/cancel (Cancel PENDING or request cancellation of APPROVED leave)
+router.post('/me/leaves/:id/cancel', async (req, res, next) => {
+  try {
+    const doctor = await resolveLoggedInDoctor(req);
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId: doctor.userId },
+      select: { id: true },
+    });
+    if (!emp) throw AppError.notFound('Leave record not found');
+
+    const existing = await prisma.leaveRequest.findFirst({
+      where: { id: req.params.id, employeeId: emp.id },
+    });
+    if (!existing) throw AppError.notFound('Leave request not found');
+
+    const reason = String(req.body?.reason || '').trim();
+    if (existing.status === 'PENDING') {
+      const updated = await prisma.leaveRequest.update({
+        where: { id: existing.id },
+        data: { status: 'CANCELLED' },
+      });
+      try {
+        await prisma.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user?.userId || null,
+            action: 'LEAVE_CANCELLED',
+            entity: 'LeaveRequest',
+            entityId: existing.id,
+            before: { status: 'PENDING' },
+            after: { status: 'CANCELLED', reason: reason || 'Cancelled by doctor' },
+          },
+        });
+      } catch {}
+      return res.json({ success: true, data: updated });
+    }
+
+    if (existing.status === 'APPROVED') {
+      if (!reason) throw AppError.badRequest('Cancellation reason is required for approved leave');
+      const updated = await prisma.leaveRequest.update({
+        where: { id: existing.id },
+        data: { status: 'CANCELLATION_REQUESTED' },
+      });
+      try {
+        await prisma.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user?.userId || null,
+            action: 'LEAVE_CANCELLATION_REQUESTED',
+            entity: 'LeaveRequest',
+            entityId: existing.id,
+            before: { status: 'APPROVED' },
+            after: { status: 'CANCELLATION_REQUESTED', reason },
+          },
+        });
+      } catch {}
+      return res.json({ success: true, data: updated });
+    }
+
+    throw AppError.badRequest(`Cannot cancel leave with status ${existing.status}`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/doctors/me/leaves/:id/history
+router.get('/me/leaves/:id/history', async (req, res, next) => {
+  try {
+    await resolveLoggedInDoctor(req);
+    const logs = await prisma.auditLog.findMany({
+      where: { tenantId: req.tenantId!, entity: 'LeaveRequest', entityId: req.params.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json({ success: true, data: logs });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/doctors/:id
 router.get(
   '/:id',
