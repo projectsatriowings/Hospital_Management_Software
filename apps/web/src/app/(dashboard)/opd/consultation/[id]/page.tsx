@@ -97,6 +97,8 @@ export default function ConsultationWorkspacePage({
   }, [dirtySoap]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
+  const [confirmWithoutSubjective, setConfirmWithoutSubjective] = useState(false);
+  const [closeValidationError, setCloseValidationError] = useState<string | null>(null);
 
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
@@ -175,20 +177,21 @@ export default function ConsultationWorkspacePage({
         setDirtyVitals(false);
       }
 
-      const ch = res.data?.clinicalHistory;
+      const rawCh = res.data?.clinicalHistory;
+      const ch = Array.isArray(rawCh) ? rawCh[0] || null : rawCh || null;
       const latestExam = res.data?.examinations?.[0];
       const latestPlan = (res.data?.notes || []).find(
         (n: any) => n.noteType === 'ASSESSMENT_PLAN'
       );
       if ((ch || latestExam || latestPlan) && !dirtySoapRef.current) {
-        setSoap({
-          chiefComplaint: ch?.chiefComplaint || '',
-          historyOfPresent: ch?.historyOfPresent || '',
-          pastMedical: ch?.pastMedical || '',
-          pastSurgical: ch?.pastSurgical || '',
-          examinationFindings: latestExam?.findings || '',
-          assessmentPlan: latestPlan?.content || '',
-        });
+        setSoap((prev) => ({
+          chiefComplaint: ch?.chiefComplaint || prev.chiefComplaint || '',
+          historyOfPresent: ch?.historyOfPresent || prev.historyOfPresent || '',
+          pastMedical: ch?.pastMedical || prev.pastMedical || '',
+          pastSurgical: ch?.pastSurgical || prev.pastSurgical || '',
+          examinationFindings: latestExam?.findings || prev.examinationFindings || '',
+          assessmentPlan: latestPlan?.content || prev.assessmentPlan || '',
+        }));
         dirtySoapRef.current = false;
         setDirtySoap(false);
       }
@@ -446,6 +449,17 @@ export default function ConsultationWorkspacePage({
   const handleCloseEncounter = async () => {
     if (closingEncounter || isClosed) return;
     setFeedback(null);
+    setCloseValidationError(null);
+    const hasSubjective = Boolean(
+      soap.chiefComplaint.trim() ||
+        savedClinicalHistory?.chiefComplaint?.trim()
+    );
+    if (!hasSubjective && !confirmWithoutSubjective) {
+      setCloseValidationError(
+        'Subjective (Chief Complaint) is empty. Please enter Subjective notes or check the confirmation box below to complete anyway.'
+      );
+      return;
+    }
     try {
       setClosingEncounter(true);
       if (dirtyVitalsRef.current && canRecordVitals) {
@@ -507,6 +521,18 @@ export default function ConsultationWorkspacePage({
       />
     );
   }
+
+  const rawClinicalHistory = encounter.clinicalHistory;
+  const savedClinicalHistory = Array.isArray(rawClinicalHistory)
+    ? rawClinicalHistory[0] || null
+    : rawClinicalHistory || null;
+  const hasSavedSoap = Boolean(
+    savedClinicalHistory &&
+      (savedClinicalHistory.chiefComplaint ||
+        savedClinicalHistory.historyOfPresent ||
+        savedClinicalHistory.pastMedical ||
+        savedClinicalHistory.pastSurgical)
+  );
 
   const pb = encounter.patientBanner;
   const resolvedPatientName =
@@ -1477,7 +1503,7 @@ export default function ConsultationWorkspacePage({
             </div>
             <div>
               <span className="text-text-muted">SOAP Notes:</span>{' '}
-              <strong className="text-text">{encounter.clinicalHistory ? 'Saved' : 'Not saved'}</strong>
+              <strong className="text-text">{hasSavedSoap ? 'Saved' : 'Not saved'}</strong>
             </div>
             <div>
               <span className="text-text-muted">Diagnoses:</span>{' '}
@@ -1495,9 +1521,30 @@ export default function ConsultationWorkspacePage({
             </div>
           )}
 
-          {(!encounter.diagnoses?.length || !encounter.clinicalHistory) && (
+          {(!encounter.diagnoses?.length || !hasSavedSoap) && (
             <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-text-muted">
-              Note: { !encounter.clinicalHistory ? 'SOAP notes ' : '' }{ !encounter.diagnoses?.length ? 'ICD-10 diagnosis ' : '' }not yet recorded. You may still complete the encounter if clinically appropriate.
+              Note: { !hasSavedSoap ? 'SOAP notes ' : '' }{ !encounter.diagnoses?.length ? 'ICD-10 diagnosis ' : '' }not yet recorded. You may still complete the encounter if clinically appropriate.
+            </div>
+          )}
+
+          {!soap.chiefComplaint.trim() && !savedClinicalHistory?.chiefComplaint?.trim() && (
+            <label className="flex items-start gap-2 p-2.5 rounded-lg bg-warning-bg border border-warning-border text-warning-text cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={confirmWithoutSubjective}
+                onChange={(e) => {
+                  setConfirmWithoutSubjective(e.target.checked);
+                  if (e.target.checked) setCloseValidationError(null);
+                }}
+              />
+              <span>Confirm completing this consultation without a Subjective / Chief Complaint note.</span>
+            </label>
+          )}
+
+          {closeValidationError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text">
+              {closeValidationError}
             </div>
           )}
 

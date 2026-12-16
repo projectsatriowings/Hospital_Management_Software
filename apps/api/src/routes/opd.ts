@@ -74,19 +74,27 @@ const RecordSoapSchema = z
     examinationSystem: z.string().default('GENERAL'),
     assessmentPlan: z.string().optional(),
     subjective: z.string().optional(),
+    hpi: z.string().optional(),
+    pastHistory: z.string().optional(),
     objective: z.string().optional(),
     assessment: z.string().optional(),
     plan: z.string().optional(),
   })
   .transform((val) => ({
     ...val,
-    chiefComplaint: val.chiefComplaint || val.subjective,
-    historyOfPresent: val.historyOfPresent || val.subjective,
-    examinationFindings: val.examinationFindings || val.objective,
+    chiefComplaint: val.chiefComplaint ?? val.subjective,
+    historyOfPresent:
+      val.historyOfPresent ?? val.hpi ?? (val.chiefComplaint === undefined ? val.subjective : undefined),
+    pastMedical: val.pastMedical ?? val.pastHistory,
+    examinationFindings: val.examinationFindings ?? val.objective,
     assessmentPlan:
       val.assessmentPlan ||
       (val.assessment && val.plan ? `${val.assessment} | ${val.plan}` : val.assessment || val.plan),
   }));
+
+function normalizeClinicalHistory(raw: any) {
+  return Array.isArray(raw) ? raw[0] || null : raw || null;
+}
 
 const AddDiagnosisSchema = z.object({
   diagnosisCode: z.string().optional(), // ICD-10 code (e.g. J06.9, I10)
@@ -411,7 +419,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -669,7 +677,7 @@ router.post(
       if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -867,7 +875,7 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1168,7 +1176,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1297,7 +1305,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1326,7 +1334,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
         },
         consultationDate: encounter.startTime,
         vitals: encounter.vitals[0] || null,
-        clinicalHistory: encounter.clinicalHistory || null,
+        clinicalHistory: resolvedClinicalHistory || null,
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
@@ -1364,7 +1372,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1396,7 +1404,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         },
         department: encounter.department.name,
         vitals,
-        clinicalHistory: encounter.clinicalHistory || null,
+        clinicalHistory: resolvedClinicalHistory || null,
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
@@ -1525,7 +1533,7 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
     if (!encounter) throw AppError.notFound('Encounter not found');
 
     const resolvedClinicalHistory =
-      encounter.clinicalHistory ||
+      normalizeClinicalHistory(encounter.clinicalHistory) ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));

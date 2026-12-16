@@ -640,6 +640,8 @@ router.get(
       };
 
       section('Chief Complaints', summary.chiefComplaints);
+      section('History of Present Illness', summary.historyOfPresentIllness);
+      section('Past Medical History', summary.pastMedicalHistory);
       section('Final Diagnosis', summary.finalDiagnosis);
       section('Clinical Examination Findings', summary.clinicalExamFindings);
       section('Hospital Course & Treatment Provided', summary.hospitalCourse);
