@@ -137,6 +137,15 @@ function AppointmentsContent() {
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchFilter(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   // Modals
   const [isBookOpen, setIsBookOpen] = useState(false);
@@ -348,6 +357,7 @@ function AppointmentsContent() {
         status: statusFilter || undefined,
         doctorId: doctorFilter || undefined,
         branchId: branchFilter || undefined,
+        search: searchFilter || undefined,
       });
       if (seq !== loadSeqRef.current) return;
       setAppointments(res.data || []);
@@ -359,7 +369,7 @@ function AppointmentsContent() {
         setLoading(false);
       }
     }
-  }, [dateFilter, statusFilter, doctorFilter, branchFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, branchFilter, searchFilter]);
 
   useEffect(() => {
     loadAppointments();
@@ -416,7 +426,7 @@ function AppointmentsContent() {
 
     try {
       setIsSubmitting(true);
-      await schedulingApi.bookAppointment({
+      const bookRes = await schedulingApi.bookAppointment({
         patientId,
         doctorId: bookForm.doctorId,
         departmentId: bookForm.departmentId,
@@ -428,6 +438,11 @@ function AppointmentsContent() {
         reason: bookForm.reason.trim() || undefined,
       });
 
+      const createdAppt = bookRes?.data;
+      if (createdAppt?.id) {
+        setAppointments((prev) => [createdAppt, ...prev.filter((a) => a.id !== createdAppt.id)]);
+      }
+
       setIsBookOpen(false);
       setSelectedPatient(null);
       setBookForm((prev) => ({ ...prev, patientId: '', reason: '' }));
@@ -435,6 +450,8 @@ function AppointmentsContent() {
         window.history.replaceState(null, '', window.location.pathname);
       }
       setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
+      showToast('Appointment booked', 'Appointment booked successfully.', 'success');
+      invalidateClientGetCache('/scheduling');
       await loadAppointments();
     } catch (err: any) {
       setModalError(err.message || 'Booking failed. Please check slot availability.');
@@ -938,7 +955,14 @@ function AppointmentsContent() {
       )}
 
       {/* Filter Bar */}
-      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+        <Input
+          label="Search"
+          type="text"
+          placeholder="Name, MRN, phone, doctor..."
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+        />
         <Input
           label="Date"
           type="date"

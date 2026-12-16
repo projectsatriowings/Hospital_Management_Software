@@ -18,14 +18,30 @@ export default function RadiologyDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const res: any = await radiologyApi.getWorklist();
+      const res: any = await radiologyApi.getWorklist({ limit: 50 });
       const list = res.data?.studies || res.data || [];
       setStudies(Array.isArray(list) ? list : []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load radiology dashboard.');
+      setStudies([]);
+      setError(err?.message || 'Failed to load radiology dashboard.');
     } finally {
       setLoading(false);
     }
+  };
+
+  const formatIst = (value?: string | null) => {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return `${d.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    })} IST`;
   };
 
   const scheduled = studies.filter(s => s.status === 'SCHEDULED').length;
@@ -47,12 +63,21 @@ export default function RadiologyDashboard() {
         </div>
       </div>
 
-      {error && (
-        <div className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg">
-          {error}
+      {error ? (
+        <div
+          role="alert"
+          className="p-6 bg-critical-bg border border-critical-border text-critical-text rounded-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold text-sm">Unable to load radiology studies</p>
+            <p className="text-sm">{error}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={loadDashboard}>
+            Retry
+          </Button>
         </div>
-      )}
-
+      ) : (
+        <>
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-surface p-6 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold text-text-muted uppercase tracking-wider">Scheduled</p>
@@ -82,32 +107,39 @@ export default function RadiologyDashboard() {
           <Button variant="ghost" size="sm" onClick={loadDashboard}>Refresh</Button>
         </div>
         {loading && studies.length === 0 ? (
-          <TableSkeletonRows rows={5} cols={6} />
+          <TableSkeletonRows rows={5} cols={7} />
         ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-xs font-semibold uppercase text-text-muted">
               <tr>
-                <th className="px-6 py-3">Study ID</th>
+                <th className="px-6 py-3">Study / Ordered (IST)</th>
                 <th className="px-6 py-3">Patient</th>
                 <th className="px-6 py-3">Modality</th>
                 <th className="px-6 py-3">Procedure</th>
+                <th className="px-6 py-3">Priority</th>
                 <th className="px-6 py-3">Status</th>
                 <th className="px-6 py-3 text-right">PACS / Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {studies.slice(0, 10).map((study) => (
+              {studies.slice(0, 10).map((study) => {
+                const patient = study.patient || study.orderItem?.order?.patient;
+                const priority = study.priority || study.orderItem?.order?.priority || 'ROUTINE';
+                return (
                 <tr key={study.id} className="hover:bg-surface-subtle/50">
-                  <td className="px-6 py-4 font-mono font-medium text-text text-xs">
-                    {study.studyNumber}
+                  <td className="px-6 py-4">
+                    <div className="font-mono font-medium text-text text-xs">{study.studyNumber}</div>
+                    <div className="text-xs text-text-muted mt-0.5">
+                      {study.orderedAtIST || formatIst(study.orderedAt || study.createdAt)}
+                    </div>
                   </td>
                   <td className="px-6 py-4">
                     <div className="font-medium text-text">
-                      {study.orderItem?.order?.patient?.firstName} {study.orderItem?.order?.patient?.lastName}
+                      {patient ? `${patient.firstName} ${patient.lastName}` : 'Unknown Patient'}
                     </div>
                     <div className="text-xs text-text-muted">
-                      MRN: {study.orderItem?.order?.patient?.mrn}
+                      MRN: {patient?.mrn || 'N/A'}
                     </div>
                   </td>
                   <td className="px-6 py-4">
@@ -116,7 +148,12 @@ export default function RadiologyDashboard() {
                     </span>
                   </td>
                   <td className="px-6 py-4 text-text">
-                    {study.orderItem?.testName || 'Imaging Procedure'}
+                    {study.orderItem?.testName || `${study.modality} ${study.bodyPart || ''}`.trim() || 'Imaging Procedure'}
+                  </td>
+                  <td className="px-6 py-4">
+                    <Badge variant={priority === 'STAT' ? 'critical' : priority === 'URGENT' ? 'warning' : 'neutral'}>
+                      {priority}
+                    </Badge>
                   </td>
                   <td className="px-6 py-4">
                     <Badge
@@ -144,14 +181,17 @@ export default function RadiologyDashboard() {
                         Open PACS Viewer
                       </a>
                     ) : (
-                      <span className="text-xs text-text-muted">N/A</span>
+                      <Link href="/radiology/worklist" className="text-xs font-medium text-brand hover:underline">
+                        Open Worklist
+                      </Link>
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {studies.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-text-muted text-sm">
+                  <td colSpan={7} className="px-6 py-8 text-center text-text-muted text-sm">
                     No imaging studies found.
                   </td>
                 </tr>
@@ -161,6 +201,8 @@ export default function RadiologyDashboard() {
         </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

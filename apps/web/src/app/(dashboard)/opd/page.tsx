@@ -118,6 +118,8 @@ export default function OpdOverviewPage() {
 
       {error && <ErrorState title="OPD overview unavailable" message={error} onRetry={loadEncounters} />}
 
+      {!(error && encounters.length === 0) && (
+      <>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Checked-In / Waiting</div>
@@ -273,6 +275,8 @@ export default function OpdOverviewPage() {
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

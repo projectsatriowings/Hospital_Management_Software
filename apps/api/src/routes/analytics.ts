@@ -1442,7 +1442,7 @@ router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) 
     const occupancyRate = totalBeds > 0 ? Number(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
 
     const activeAdmissions = await req.prismaTenant.admission.count({
-      where: { tenantId, status: 'ADMITTED' },
+      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
     });
 
     const today = new Date();

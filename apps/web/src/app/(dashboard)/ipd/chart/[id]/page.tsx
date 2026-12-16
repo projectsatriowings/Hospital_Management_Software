@@ -12,6 +12,7 @@ export default function IpdChartPage() {
   const { can } = usePermissions();
   const canPrescribeMar = can('ipd.medication.create');
   const canAdministerMar = can('ipd.nursing.administer');
+  const canManageDischarge = can('ipd.admissions.edit');
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
@@ -27,6 +28,9 @@ export default function IpdChartPage() {
   const [marRecords, setMarRecords] = useState<any[]>([]);
   const [dischargeSummary, setDischargeSummary] = useState<any>(null);
   const [billingClearance, setBillingClearance] = useState<any>(null);
+  const isSummarySavedAndValid = Boolean(
+    dischargeSummary?.finalDiagnosis?.trim() && dischargeSummary?.hospitalCourse?.trim()
+  );
 
   // Forms / Action States
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -390,7 +394,7 @@ export default function IpdChartPage() {
   // Save Discharge Summary
   const handleSaveSummary = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingSummary) return;
+    if (!canManageDischarge || isSubmittingSummary) return;
     try {
       setIsSubmittingSummary(true);
       await ipdApi.saveDischargeSummary(id, summaryForm);
@@ -405,6 +409,7 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
+    if (!canManageDischarge || !isSummarySavedAndValid) return;
     if (!confirm('Are you sure you want to discharge this patient? This will release the bed and schedule housekeeping terminal cleaning.')) {
       return;
     }
@@ -886,15 +891,23 @@ export default function IpdChartPage() {
                 <p className="text-xs text-text-muted">Document final diagnosis, hospital course, and discharge instructions.</p>
               </div>
 
+              {!canManageDischarge && (
+                <div className="p-3 rounded-lg border border-info-border bg-info-bg/40 text-info-text text-xs">
+                  View-only mode: Only the attending Doctor can save the clinical discharge summary or
+                  confirm patient discharge. Nurses can document shifts in Nursing &amp; MAR.
+                </div>
+              )}
+
               <form onSubmit={handleSaveSummary} className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Final Diagnosis *</label>
                   <input
                     type="text"
                     value={summaryForm.finalDiagnosis}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, finalDiagnosis: e.target.value })}
                     placeholder="e.g. Acute appendicitis post laparoscopic appendectomy"
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -904,9 +917,10 @@ export default function IpdChartPage() {
                   <textarea
                     rows={4}
                     value={summaryForm.hospitalCourse}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, hospitalCourse: e.target.value })}
                     placeholder="Brief summary of inpatient stay, procedures performed, response to therapy..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -916,8 +930,9 @@ export default function IpdChartPage() {
                     <label className="block text-xs font-medium text-text mb-1">Condition on Discharge</label>
                     <Select
                       value={summaryForm.dischargeCondition}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, dischargeCondition: e.target.value })}
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface disabled:opacity-60"
                     >
                       <option value="STABLE">Stable / Improved</option>
                       <option value="RECOVERED">Fully Recovered</option>
@@ -930,9 +945,10 @@ export default function IpdChartPage() {
                     <input
                       type="text"
                       value={summaryForm.followUpPlan}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, followUpPlan: e.target.value })}
                       placeholder="e.g. OPD review in 7 days for suture removal"
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                     />
                   </div>
                 </div>
@@ -942,18 +958,29 @@ export default function IpdChartPage() {
                   <textarea
                     rows={2}
                     value={summaryForm.medications}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, medications: e.target.value })}
                     placeholder="Prescription on discharge..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                   />
                 </div>
 
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-                >
-                  Save Discharge Summary
-                </button>
+                {canManageDischarge ? (
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSummary}
+                    className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50"
+                  >
+                    {isSubmittingSummary ? 'Saving...' : 'Save Discharge Summary'}
+                  </button>
+                ) : (
+                  <span
+                    title="Only the attending Doctor (ipd.admissions.edit) can save the clinical discharge summary"
+                    className="inline-block text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg"
+                  >
+                    Doctor signature required to save discharge summary
+                  </span>
+                )}
               </form>
             </div>
 
@@ -986,14 +1013,35 @@ export default function IpdChartPage() {
                   </div>
                 </div>
 
-                {admission.status === 'ADMITTED' ? (
-                  <button
-                    onClick={handleFinalDischarge}
-                    disabled={discharging}
-                    className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
-                  >
-                    {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
-                  </button>
+                {admission.status !== 'DISCHARGED' && admission.status !== 'CANCELLED' ? (
+                  canManageDischarge ? (
+                    <div className="space-y-1.5">
+                      <button
+                        onClick={handleFinalDischarge}
+                        disabled={discharging || !isSummarySavedAndValid}
+                        title={
+                          !isSummarySavedAndValid
+                            ? 'Save a valid Discharge Summary (Final Diagnosis and Hospital Course) before confirming discharge'
+                            : undefined
+                        }
+                        className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
+                      >
+                        {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
+                      </button>
+                      {!isSummarySavedAndValid && (
+                        <p className="text-[11px] text-warning-text text-center">
+                          Save a valid Discharge Summary (Final Diagnosis &amp; Hospital Course) to enable confirmation.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      title="Only a Doctor (ipd.admissions.edit) can confirm patient discharge"
+                      className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center border border-border"
+                    >
+                      Discharge confirmation restricted to attending Doctor.
+                    </div>
+                  )
                 ) : (
                   <div className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center font-medium">
                     Patient has been discharged from inpatient care.

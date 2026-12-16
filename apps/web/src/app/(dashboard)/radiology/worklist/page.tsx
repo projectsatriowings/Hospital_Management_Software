@@ -213,18 +213,44 @@ export default function RadiologyWorklist() {
     loadWorklist();
   }, []);
 
-  const loadWorklist = async () => {
+  useEffect(() => {
+    if (error) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadWorklist(true);
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [error]);
+
+  const formatIst = (value?: string | null) => {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '—';
+    return `${d.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    })} IST`;
+  };
+
+  const loadWorklist = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
-      const res: any = await radiologyApi.getWorklist();
+      const res: any = await radiologyApi.getWorklist({ limit: 50 });
       const list = res.data?.studies || res.data || [];
       setStudies(Array.isArray(list) ? list : []);
       if (res.pacsConfigured !== undefined) setPacsConfigured(res.pacsConfigured);
     } catch (err: any) {
-      setError(err.message || 'Failed to load radiology worklist.');
+      setStudies([]);
+      setError(err?.message || 'Failed to load radiology worklist.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -420,11 +446,13 @@ export default function RadiologyWorklist() {
 
   const filteredStudies = studies.filter((study) => {
     const matchesModality = modalityFilter === 'ALL' || study.modality === modalityFilter;
-    const patientName = `${study.orderItem?.order?.patient?.firstName || ''} ${study.orderItem?.order?.patient?.lastName || ''}`.toLowerCase();
+    const patient = study.patient || study.orderItem?.order?.patient;
+    const patientName = `${patient?.firstName || ''} ${patient?.lastName || ''}`.toLowerCase();
+    const patientMrn = (patient?.mrn || '').toLowerCase();
     const studyNum = (study.studyNumber || '').toLowerCase();
-    const testName = (study.orderItem?.testName || '').toLowerCase();
+    const testName = (study.orderItem?.testName || `${study.modality || ''} ${study.bodyPart || ''}`).toLowerCase();
     const query = search.toLowerCase();
-    const matchesSearch = !search || patientName.includes(query) || studyNum.includes(query) || testName.includes(query);
+    const matchesSearch = !search || patientName.includes(query) || patientMrn.includes(query) || studyNum.includes(query) || testName.includes(query);
     return matchesModality && matchesSearch;
   });
 
@@ -442,7 +470,7 @@ export default function RadiologyWorklist() {
           {can('radiology.orders.create') && (
             <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
           )}
-          <Button variant="primary" onClick={loadWorklist}>Refresh Worklist</Button>
+          <Button variant="primary" onClick={() => loadWorklist()}>Refresh Worklist</Button>
         </div>
       </div>
 
@@ -455,12 +483,20 @@ export default function RadiologyWorklist() {
         </div>
       )}
 
-      {error && (
-        <div className="p-4 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg">
-          {error}
+      {error ? (
+        <div
+          role="alert"
+          className="p-6 bg-critical-bg border border-critical-border text-critical-text rounded-xl flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold text-sm">Unable to load radiology worklist</p>
+            <p className="text-sm">{error}</p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => loadWorklist()}>
+            Retry
+          </Button>
         </div>
-      )}
-
+      ) : (
       <div className="bg-surface rounded-xl border border-border shadow-sm overflow-hidden">
         <div className="p-4 border-b border-border flex flex-col sm:flex-row justify-between gap-4 bg-surface-subtle">
           <div className="w-full sm:w-80">
@@ -486,15 +522,16 @@ export default function RadiologyWorklist() {
           </div>
         </div>
         {loading && studies.length === 0 ? (
-          <TableSkeletonRows rows={5} cols={6} />
+          <TableSkeletonRows rows={5} cols={7} />
         ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-xs font-semibold uppercase text-text-muted">
               <tr>
-                <th className="px-6 py-3">Study / Date</th>
+                <th className="px-6 py-3">Study / Ordered (IST)</th>
                 <th className="px-6 py-3">Patient</th>
                 <th className="px-6 py-3">Modality & Procedure</th>
+                <th className="px-6 py-3">Priority</th>
                 <th className="px-6 py-3">Status</th>
                 <th className="px-6 py-3">PACS Viewer</th>
                 <th className="px-6 py-3 text-right">Actions</th>
@@ -502,14 +539,15 @@ export default function RadiologyWorklist() {
             </thead>
             <tbody className="divide-y divide-border">
               {filteredStudies.map((study) => {
-                const patient = study.orderItem?.order?.patient;
+                const patient = study.patient || study.orderItem?.order?.patient;
                 const doctor = study.orderItem?.order?.doctor;
+                const priority = study.priority || study.orderItem?.order?.priority || 'ROUTINE';
                 return (
                   <tr key={study.id} className="hover:bg-surface-subtle/50">
                     <td className="px-6 py-4">
                       <div className="font-mono font-medium text-text text-xs">{study.studyNumber}</div>
                       <div className="text-xs text-text-muted mt-0.5">
-                        {new Date(study.createdAt).toLocaleDateString()}
+                        {study.orderedAtIST || formatIst(study.orderedAt || study.createdAt)}
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -525,8 +563,13 @@ export default function RadiologyWorklist() {
                         {study.modality}
                       </span>
                       <div className="text-sm font-medium text-text mt-1">
-                        {study.orderItem?.testName || 'Radiology Procedure'}
+                        {study.orderItem?.testName || `${study.modality} ${study.bodyPart || ''}`.trim() || 'Radiology Procedure'}
                       </div>
+                    </td>
+                    <td className="px-6 py-4">
+                      <Badge variant={priority === 'STAT' ? 'critical' : priority === 'URGENT' ? 'warning' : 'neutral'}>
+                        {priority}
+                      </Badge>
                     </td>
                     <td className="px-6 py-4">
                       <Badge
@@ -639,7 +682,7 @@ export default function RadiologyWorklist() {
               })}
               {filteredStudies.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-text-muted text-sm">
+                  <td colSpan={7} className="px-6 py-8 text-center text-text-muted text-sm">
                     No studies match the selected filters.
                   </td>
                 </tr>
@@ -649,6 +692,7 @@ export default function RadiologyWorklist() {
         </div>
         )}
       </div>
+      )}
 
       {/* Drafting Report Modal */}
       {reportingStudy && (
