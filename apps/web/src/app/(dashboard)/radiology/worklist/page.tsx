@@ -4,7 +4,66 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
+
+function openRadiologyPrintWindow(study: any, hospitalName: string) {
+  const pat = study?.orderItem?.order?.patient || study?.patient || {};
+  const rep = study?.report || {};
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const fmtDt = (d: any) =>
+    d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—';
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Radiology Report - ${esc(study.studyNumber)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; }
+    .hdr h1 { margin: 0; font-size: 16px; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; }
+    .sec { margin-bottom: 12px; }
+    .sec h3 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; color: dimgray; }
+    .sig { margin-top: 28px; border-top: 1px solid silver; padding-top: 10px; display: flex; justify-content: space-between; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>${esc(hospitalName || 'Hospital')} — Diagnostic Radiology Report</h1>
+    <div>Study: ${esc(study.studyNumber)} &bull; Modality: ${esc(study.modality)}</div>
+  </div>
+  <div class="meta">
+    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
+    <div><strong>MRN:</strong> ${esc(pat.mrn)}</div>
+    <div><strong>Procedure:</strong> ${esc(study.orderItem?.testName || `${study.modality} ${study.bodyPart || ''}`.trim())}</div>
+    <div><strong>Status:</strong> ${esc(study.status)}</div>
+    <div><strong>Reported:</strong> ${esc(fmtDt(rep.reportedAt))}</div>
+    <div><strong>Verified:</strong> ${esc(fmtDt(rep.verifiedAt))}</div>
+  </div>
+  <div class="sec"><h3>Indication</h3><div>${esc(rep.clinicalIndication || rep.indication || 'None provided')}</div></div>
+  <div class="sec"><h3>Technique</h3><div>${esc(rep.technique || 'Standard imaging protocol')}</div></div>
+  <div class="sec"><h3>Findings</h3><div style="white-space:pre-line">${esc(rep.findings || 'No findings recorded')}</div></div>
+  <div class="sec"><h3>Impression</h3><div style="white-space:pre-line;font-weight:bold">${esc(rep.impression || 'No impression recorded')}</div></div>
+  <div class="sig">
+    <span>Generated: ${esc(fmtDt(new Date()))}</span>
+    <span>Authorized Signatory: ${esc(rep.verifiedByName || 'Radiologist')}</span>
+  </div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=850,height=900');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+  }
+}
 
 function AuthenticatedRadiologyImage({
   fileUrl,
@@ -85,6 +144,7 @@ function AuthenticatedRadiologyImage({
 
 export default function RadiologyWorklist() {
   const { can } = useUserPermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -248,7 +308,7 @@ export default function RadiologyWorklist() {
       setStudies((prev) =>
         prev.map((s) =>
           s.id === studyId
-            ? { ...s, status: 'REPORTED', report: res?.data?.report || { ...s.report, ...reportForm, status: 'DRAFT' } }
+            ? { ...s, status: 'REPORTED', report: res?.data || { ...s.report, ...reportForm, status: 'DRAFT' } }
             : s
         )
       );
@@ -648,15 +708,6 @@ export default function RadiologyWorklist() {
                   <div><span className="font-semibold text-text-muted">MRN:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.mrn}</div>
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
                   <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
-                  {viewingStudy.report?.reportedAt && (
-                    <div><span className="font-semibold text-text-muted">Reported:</span> {new Date(viewingStudy.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                  )}
-                  {viewingStudy.report?.verifiedAt && (
-                    <div><span className="font-semibold text-text-muted">Verified:</span> {new Date(viewingStudy.report.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                  )}
-                  {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
-                    <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>
-                  )}
                 </div>
                 <div>
                   <span className="font-semibold text-text text-xs uppercase block">Indication:</span>
@@ -714,7 +765,7 @@ export default function RadiologyWorklist() {
                 </a>
               ) : <div />}
               <div className="flex items-center gap-2">
-                <Button variant="outline" onClick={() => window.print()}>
+                <Button variant="outline" onClick={() => openRadiologyPrintWindow(viewingStudy, hospitalName)}>
                   Print Report
                 </Button>
                 <Button variant="outline" onClick={() => setViewingStudy(null)}>

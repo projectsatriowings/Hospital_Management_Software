@@ -38,7 +38,7 @@ export default function QueueTvDisplayPage() {
 
   useEffect(() => {
     loadBoard();
-    const refresh = setInterval(loadBoard, 10000);
+    const refresh = setInterval(loadBoard, 4000);
     const clock = setInterval(() => setNow(new Date()), 1000);
     return () => {
       clearInterval(refresh);

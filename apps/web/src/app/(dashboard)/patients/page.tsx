@@ -1124,7 +1124,7 @@ export default function PatientsDirectoryPage() {
                 <Input
                   data-field="address"
                   label="Street Address *"
-                  placeholder="No. 12, Anna Salai, Teynampet"
+                  placeholder="House / Street / Landmark"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                   onBlur={() => markTouched('address')}
@@ -1150,7 +1150,7 @@ export default function PatientsDirectoryPage() {
                   label="PIN Code (6 digits) *"
                   inputMode="numeric"
                   maxLength={6}
-                  placeholder="600018"
+                  placeholder="6-digit PIN code"
                   value={formData.postalCode}
                   onChange={(e) => setFormData({ ...formData, postalCode: restrictDigits(e.target.value, 6) })}
                   onBlur={() => markTouched('postalCode')}

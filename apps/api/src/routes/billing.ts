@@ -976,12 +976,14 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         }
       }
 
-      const currentOutstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
-      if (bill.status === 'PAID' || currentOutstanding <= 0.009) {
+      const currentOutstandingPaise = Math.max(0, Math.round(roundMoney(bill.grossTotal - (bill.paidAmount || 0)) * 100));
+      const currentOutstanding = currentOutstandingPaise / 100;
+      const payAmountPaise = Math.round(payAmount * 100);
+      if (bill.status === 'PAID' || currentOutstandingPaise <= 0) {
         throw AppError.badRequest('Bill is already fully paid', 'BILL_ALREADY_PAID');
       }
 
-      if (payAmount > roundMoney(currentOutstanding + 0.01)) {
+      if (payAmountPaise > currentOutstandingPaise) {
         throw AppError.badRequest(
           `Payment amount (${payAmount.toFixed(2)}) exceeds outstanding balance (${currentOutstanding.toFixed(2)})`,
           'OVERPAYMENT_NOT_ALLOWED'

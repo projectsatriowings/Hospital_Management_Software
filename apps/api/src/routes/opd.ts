@@ -3,10 +3,11 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
-import { parseDictatedPrescription } from '../services/voicePrescriptionService';
+import { parseDictatedPrescription, isVoiceAiConfigured, getVoiceAIProvider, VoiceRxResult } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { defaultEventBus } from '@enterprise-hms/modules';
+import multer from 'multer';
 
 const router = Router();
 
@@ -409,11 +410,8 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -670,11 +668,8 @@ router.post(
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -722,6 +717,138 @@ router.post(
   }
 );
 
+// In-memory multer (no disk writes — raw audio is never persisted in the API)
+const voiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+
+// POST /api/v1/opd/encounters/:id/prescriptions/voice-to-rx
+// Fast single-hop: upload audio -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx.
+// Raw audio is NOT saved to disk; only transcript length/timing metadata is audited (DPDP Sec. 8(7)).
+router.post(
+  '/encounters/:id/prescriptions/voice-to-rx',
+  requirePermission('opd.prescriptions.create'),
+  voiceUpload.single('audio'),
+  async (req, res, next) => {
+    const t0 = Date.now();
+    try {
+      const encounter = await req.prismaTenant.encounter.findFirst({
+        where: { id: req.params.id },
+        include: { patient: { include: { allergies: { where: { status: 'ACTIVE' } } } } },
+      });
+      if (!encounter) throw AppError.notFound('Encounter not found');
+      if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
+        throw AppError.badRequest(
+          `Encounter is already ${encounter.status} and cannot be modified`,
+          'ENCOUNTER_CLOSED'
+        );
+      }
+
+      const audioFile = req.file;
+      if (!audioFile) {
+        throw AppError.badRequest('No audio file provided. Use the "audio" form field.', 'VOICE_NO_AUDIO');
+      }
+
+      const allowedMime = ['audio/webm', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/wav', 'audio/ogg', 'audio/m4a', 'audio/mpeg'];
+      if (!allowedMime.includes(audioFile.mimetype)) {
+        throw AppError.badRequest(`Unsupported audio format: ${audioFile.mimetype}`, 'VOICE_UNSUPPORTED_FORMAT');
+      }
+
+      const sttT0 = Date.now();
+      let sttResult: { raw_text?: string; verified_text?: string; corrections?: any[]; alerts?: any[] } = {};
+
+      const sttUrl = process.env.LOCAL_STT_URL;
+      if (sttUrl) {
+        try {
+          const formData = new FormData();
+          const blob = new Blob([audioFile.buffer], { type: audioFile.mimetype });
+          // Local STT service (omi-med-stt / FastAPI) requires the multipart field
+          // to be named "file" — using "audio" returns 422 and yields no transcript.
+          formData.append('file', blob, audioFile.originalname || 'audio.webm');
+
+          const sttRes = await fetch(`${sttUrl.replace(/\/$/, '')}/api/transcribe`, {
+            method: 'POST',
+            body: formData as any,
+          });
+          if (!sttRes.ok) {
+            throw new Error(`STT service returned ${sttRes.status}`);
+          }
+          const sttJson = await sttRes.json();
+          sttResult = sttJson as { raw_text?: string; verified_text?: string; corrections?: any[]; alerts?: any[] };
+        } catch (err) {
+          // STT unavailable — proceed with empty text so frontend can still use manual entry
+          sttResult = {};
+        }
+      }
+
+      const sttMs = Date.now() - sttT0;
+      const verifiedText = sttResult.verified_text || sttResult.raw_text || '';
+
+      // Parallel: load allergies (already loaded above) + run AI parse if configured
+      const parseT0 = Date.now();
+      let aiResult: VoiceRxResult | null = null;
+      let aiFallback = false;
+
+      if (isVoiceAiConfigured() && verifiedText.trim()) {
+        try {
+          aiResult = await parseDictatedPrescription(verifiedText);
+        } catch (err) {
+          // AI failure -> frontend falls back to rxParser.ts with verified_text
+          aiFallback = true;
+        }
+      } else {
+        aiFallback = true;
+      }
+
+      const parseMs = Date.now() - parseT0;
+
+      const conflicts = aiResult ? checkDrugAllergies(aiResult.items, encounter.patient.allergies) : [];
+
+      // Audit log — transcript length and timing metadata ONLY (never transcript text or audio)
+      await req.prismaTenant.auditLog
+        .create({
+          data: {
+            tenantId: req.tenantId,
+            userId: req.user!.userId,
+            action: 'OPD_VOICE_RX_PARSED',
+            entity: 'Encounter',
+            entityId: encounter.id,
+            after: {
+              itemCount: aiResult?.items.length ?? 0,
+              transcriptChars: verifiedText.length,
+              sttMs,
+              parseMs,
+              totalMs: Date.now() - t0,
+              model: aiResult?.model ?? null,
+              provider: aiResult?.provider ?? null,
+              aiFallback,
+              allergyConflicts: conflicts.length,
+            },
+          },
+        })
+        .catch(() => {});
+
+      const totalMs = Date.now() - t0;
+
+      res.json({
+        success: true,
+        data: {
+          raw_text: sttResult.raw_text ?? '',
+          verified_text: verifiedText,
+          corrections: sttResult.corrections ?? [],
+          stt_alerts: sttResult.alerts ?? [],
+          items: aiResult?.items ?? [],
+          notes: aiResult?.notes ?? '',
+          allergy_conflicts: conflicts,
+          timing_ms: { stt: sttMs, parse: parseMs, total: totalMs },
+          ai_fallback: aiFallback,
+          source: aiResult ? 'ai' : 'stt_only',
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 router.post('/encounters/:id/prescriptions', requirePermission('opd.prescriptions.create'), async (req, res, next) => {
   try {
     const validatedData = CreatePrescriptionSchema.parse(req.body);
@@ -739,11 +866,8 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1043,11 +1167,8 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1175,11 +1296,8 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1245,11 +1363,8 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));
@@ -1307,29 +1422,58 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
-
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
-    const resolvedClinicalHistory =
-      rawHistory ||
-      (await req.prismaTenant.clinicalHistory.findFirst({
-        where: { encounterId: encounter.id },
-      }));
     if (encounter.status === 'CANCELLED') {
       throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
     }
 
-    const followUp = await req.prismaTenant.followUp.create({
-      data: {
-        encounterId: encounter.id,
-        patientId: encounter.patientId,
-        doctorId: encounter.doctorId,
-        followUpDate: new Date(data.followUpDate),
-        reason: data.reason,
-        instructions: data.instructions,
-        status: 'SCHEDULED',
-      },
+    const followUpDateObj = new Date(data.followUpDate);
+    const followUp = await req.prismaTenant.$transaction(async (tx: any) => {
+      const createdFu = await tx.followUp.create({
+        data: {
+          encounterId: encounter.id,
+          patientId: encounter.patientId,
+          doctorId: encounter.doctorId,
+          followUpDate: followUpDateObj,
+          reason: data.reason,
+          instructions: data.instructions,
+          status: 'SCHEDULED',
+        },
+      });
+
+      if (encounter.doctorId && encounter.branchId && encounter.departmentId) {
+        const dateKey = followUpDateObj.toISOString().slice(0, 10);
+        const startTime = new Date(`${dateKey}T04:30:00.000Z`); // 10:00 IST default follow-up slot
+        const endTime = new Date(`${dateKey}T04:45:00.000Z`);
+        const existingAppt = await tx.appointment.findFirst({
+          where: {
+            patientId: encounter.patientId,
+            doctorId: encounter.doctorId,
+            appointmentDate: new Date(`${dateKey}T00:00:00.000Z`),
+            type: 'FOLLOW_UP',
+            status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+          },
+          select: { id: true },
+        });
+        if (!existingAppt) {
+          await tx.appointment.create({
+            data: {
+              tenantId: req.tenantId!,
+              branchId: encounter.branchId,
+              patientId: encounter.patientId,
+              doctorId: encounter.doctorId,
+              departmentId: encounter.departmentId,
+              appointmentDate: new Date(`${dateKey}T00:00:00.000Z`),
+              startTime,
+              endTime,
+              type: 'FOLLOW_UP',
+              status: 'SCHEDULED',
+              notes: data.reason || data.instructions || 'Scheduled follow-up visit',
+            },
+          });
+        }
+      }
+
+      return createdFu;
     });
 
     res.status(201).json({ success: true, data: followUp });
@@ -1380,11 +1524,8 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
     const resolvedClinicalHistory =
-      rawHistory ||
+      encounter.clinicalHistory ||
       (await req.prismaTenant.clinicalHistory.findFirst({
         where: { encounterId: encounter.id },
       }));

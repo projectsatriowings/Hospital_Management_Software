@@ -329,7 +329,7 @@ router.get('/overview', async (req, res, next) => {
         status: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
         hospitalName: t.hospitals?.[0]?.name || t.name,
         city: t.hospitals?.[0]?.city || null,
-        enabledModulesCount: t._count?.entitlements || 0,
+        enabledModulesCount: Math.max(0, (t._count?.entitlements || 0) - 1),
         licenseStatus: lic.status,
         createdAt: t.createdAt,
       };
@@ -1319,63 +1319,6 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
   }
 });
 
-router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
-  try {
-    const { tenantId, userId } = req.params;
-    const { password } = z
-      .object({
-        password: z.string().min(8, 'Password must be at least 8 characters').max(128),
-      })
-      .parse(req.body);
-
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { id: true, code: true },
-    });
-    if (!tenant || tenant.code === PLATFORM_TENANT_CODE) {
-      throw AppError.notFound('Customer tenant not found');
-    }
-
-    const existing = await prisma.user.findFirst({
-      where: { id: userId, tenantId },
-      select: { id: true, email: true, firstName: true, lastName: true },
-    });
-    if (!existing) {
-      throw AppError.notFound('User not found in this hospital organization');
-    }
-
-    const passwordHash = await authService.hashPassword(password);
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: existing.id },
-        data: { passwordHash },
-      });
-      await tx.session.deleteMany({ where: { userId: existing.id } });
-      await tx.auditLog.create({
-        data: {
-          tenantId,
-          userId: req.user?.userId || null,
-          action: 'PLATFORM_RESET_USER_PASSWORD',
-          entity: 'User',
-          entityId: existing.id,
-          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
-          ipAddress: req.ip || null,
-          userAgent: (req.headers['user-agent'] as string) || null,
-        },
-      });
-    });
-
-    await authService.revokeUserTokensPersistent(existing.id);
-
-    res.json({
-      success: true,
-      message: `Password reset for ${existing.email}. Active sessions were signed out.`,
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
 // ==========================================
 // 6. CUSTOMER MODULES & LICENSE MANAGEMENT
 // ==========================================
@@ -1651,7 +1594,7 @@ router.get('/licenses', async (req, res, next) => {
       organizationName: t.name,
       organizationType: t.organizationType || 'HOSPITAL',
       accountStatus: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
-      enabledModulesCount: t.entitlements.length,
+      enabledModulesCount: t.entitlements.filter((e: any) => e.moduleId !== 'foundation').length,
       ...evaluateTenantLicense(t.systemSettings?.[0]?.value),
     }));
 

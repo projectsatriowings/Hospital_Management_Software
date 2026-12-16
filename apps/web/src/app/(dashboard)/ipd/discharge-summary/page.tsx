@@ -15,6 +15,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { dischargeSummaryApi } from '@/lib/api';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea } from '@enterprise-hms/ui';
 
 const CATEGORIES = [
@@ -56,7 +57,22 @@ function statusBadge(status: string) {
   }
 }
 
+function toIstDateTimeLocal(d: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}
+
 export default function DischargeSummaryPage() {
+  const hospitalProfile = useHospitalProfile();
   const [category, setCategory] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -113,7 +129,7 @@ export default function DischargeSummaryPage() {
       setPrefillData(data);
       const existing = data.existingSummary;
       const adm = data.admission;
-      const roundNotes = (data.doctorRounds || []).map((r: any) => `${r.roundTime ? new Date(r.roundTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
+      const roundNotes = (data.doctorRounds || []).map((r: any) => `${new Date(r.roundTime).toLocaleDateString()}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
       const procNotes = (data.procedures || []).map((p: any) => p.procedureName || p.name).filter(Boolean).join(', ');
       const labNotes = (data.labSamples || []).map((l: any) => `${l.orderItem?.testName || l.sampleId}: Verified`).join('; ');
       const radNotes = (data.radStudies || []).map((r: any) => `${r.orderItem?.testName || r.studyNumber}: ${r.report?.impression || 'Verified'}`).join('; ');
@@ -125,7 +141,7 @@ export default function DischargeSummaryPage() {
         status: existing?.status || 'DRAFT',
         isLocked: Boolean(existing?.isLocked),
         dischargeType: existing?.dischargeType || 'NORMAL',
-        dischargeDate: existing?.dischargeDate ? new Date(existing.dischargeDate).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 16),
+        dischargeDate: existing?.dischargeDate ? toIstDateTimeLocal(new Date(existing.dischargeDate)) : toIstDateTimeLocal(),
         chiefComplaints: existing?.chiefComplaints || adm.reason || '',
         historyOfPresentIllness: existing?.historyOfPresentIllness || '',
         pastMedicalHistory: existing?.pastMedicalHistory || '',
@@ -219,7 +235,18 @@ export default function DischargeSummaryPage() {
         },
       };
       const res: any = await dischargeSummaryApi.saveDraft(payload);
-      setForm((prev: any) => ({ ...prev, id: res.data?.id, status: res.data?.status }));
+      setForm((prev: any) => ({ ...prev, id: res.data?.id, status: res.data?.status || 'DRAFT' }));
+      setItems((prev) =>
+        prev.map((item) =>
+          item.admissionId === form.admissionId
+            ? {
+                ...item,
+                summaryStatus: res.data?.status || 'DRAFT',
+                summary: res.data || { id: res.data?.id, status: 'DRAFT' },
+              }
+            : item
+        )
+      );
       setNotice('Discharge summary saved as draft.');
       await fetchList();
     } catch (err: any) {
@@ -234,11 +261,7 @@ export default function DischargeSummaryPage() {
     try {
       await dischargeSummaryApi.submit(id);
       setItems((prev) =>
-        prev.map((item) =>
-          item.summary?.id === id
-            ? { ...item, summaryStatus: 'PENDING_APPROVAL', summary: { ...item.summary, status: 'PENDING_APPROVAL' } }
-            : item
-        )
+        prev.map((item) => (item.id === id ? { ...item, status: 'PENDING_APPROVAL' } : item))
       );
       setNotice('Submitted for doctor approval.');
       setEditorOpen(false);
@@ -256,11 +279,7 @@ export default function DischargeSummaryPage() {
         doctorSignature: form.doctorSignature,
       });
       setItems((prev) =>
-        prev.map((item) =>
-          item.summary?.id === id
-            ? { ...item, summaryStatus: 'COMPLETED', summary: { ...item.summary, status: 'COMPLETED', isLocked: true } }
-            : item
-        )
+        prev.map((item) => (item.id === id ? { ...item, status: 'APPROVED' } : item))
       );
       setNotice('Discharge summary approved & finalized.');
       setEditorOpen(false);
@@ -275,7 +294,7 @@ export default function DischargeSummaryPage() {
     try {
       await dischargeSummaryApi.finalizeDischarge(id);
       setItems((prev) =>
-        prev.map((item) => (item.summary?.id === id ? { ...item, admissionStatus: 'DISCHARGED' } : item))
+        prev.map((item) => (item.id === id ? { ...item, status: 'DISCHARGED' } : item))
       );
       setNotice('Patient discharged and bed released.');
       void fetchList();
@@ -425,9 +444,9 @@ export default function DischargeSummaryPage() {
                       {calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}
                     </td>
                     <td className="px-4 py-3">{row.wardBed}</td>
-                    <td className="px-4 py-3">{new Date(row.admissionDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
+                    <td className="px-4 py-3">{new Date(row.admissionDate).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
-                      {row.dischargeDate ? new Date(row.dischargeDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}
+                      {row.dischargeDate ? new Date(row.dischargeDate).toLocaleDateString() : '—'}
                     </td>
                     <td className="px-4 py-3">
                       Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
@@ -497,11 +516,6 @@ export default function DischargeSummaryPage() {
         title={form.isLocked ? 'View Finalized Discharge Summary' : 'Discharge Summary'}
       >
         <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1 text-xs">
-          {error && (
-            <div className="p-2.5 rounded-lg bg-danger-bg border border-danger-border text-danger-text text-xs">
-              {error}
-            </div>
-          )}
           {/* A. Patient & Admission Details */}
           {adm && (
             <div className="bg-surface-subtle border border-border rounded-lg p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -509,7 +523,7 @@ export default function DischargeSummaryPage() {
               <div><span className="text-text-muted">Patient:</span> <span className="font-semibold">{adm.patient?.firstName} {adm.patient?.lastName}</span></div>
               <div><span className="text-text-muted">Age/Gender:</span> {calcAge(adm.patient?.dateOfBirth)} / {adm.patient?.gender}</div>
               <div><span className="text-text-muted">Admission No:</span> <span className="font-mono">{adm.admissionNumber}</span></div>
-              <div><span className="text-text-muted">Admitted:</span> {new Date(adm.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+              <div><span className="text-text-muted">Admitted:</span> {new Date(adm.admissionDate).toLocaleString()}</div>
               <div><span className="text-text-muted">Consultant:</span> Dr. {adm.attendingDoctor?.user?.firstName} {adm.attendingDoctor?.user?.lastName}</div>
             </div>
           )}
@@ -711,6 +725,9 @@ export default function DischargeSummaryPage() {
           <div className="space-y-4 text-xs max-h-[78vh] overflow-y-auto">
             <div className="border border-border rounded-lg p-6 bg-surface text-text space-y-4 print:border-0">
               <div className="text-center border-b pb-3">
+                <p className="text-xs font-semibold text-brand uppercase tracking-wider">
+                  {hospitalProfile?.name || 'Hospital'}
+                </p>
                 <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
                 <p className="text-[11px] text-text-muted">
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
@@ -722,27 +739,25 @@ export default function DischargeSummaryPage() {
                 <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
                 <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
                 <div><strong>Admitted:</strong> {new Date(previewRow.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                <div><strong>Discharged:</strong> {previewRow.dischargeDate ? new Date(previewRow.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</div>
+                <div><strong>Discharged:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? new Date(previewRow.summary.dischargeDate || previewRow.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</div>
                 <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
               </div>
-              {previewRow.summary.chiefComplaints && (
-                <div><strong>Chief Complaints:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.chiefComplaints}</p></div>
-              )}
-              {previewRow.summary.historyOfPresentIllness && (
-                <div><strong>History of Present Illness:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.historyOfPresentIllness}</p></div>
-              )}
-              {previewRow.summary.knownAllergies && (
-                <div><strong>Known Allergies:</strong><p className="mt-0.5">{previewRow.summary.knownAllergies}</p></div>
-              )}
               <div><strong>Final Diagnosis:</strong><p className="mt-0.5">{previewRow.summary.finalDiagnosis}</p></div>
-              {previewRow.summary.proceduresPerformed && (
-                <div><strong>Procedures Performed:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.proceduresPerformed}</p></div>
-              )}
               <div><strong>Hospital Course:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.hospitalCourse}</p></div>
-              {previewRow.summary.investigationResults && (
-                <div><strong>Investigation Results:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.investigationResults}</p></div>
-              )}
               <div><strong>Condition at Discharge:</strong><p className="mt-0.5">{previewRow.summary.dischargeCondition}</p></div>
+              {previewRow.summary.vitalSigns && (
+                <div><strong>Vitals / Clinical Status at Discharge:</strong><p className="mt-0.5">{previewRow.summary.vitalSigns}</p></div>
+              )}
+              {previewRow.summary.followUp?.followUpDate && (
+                <div>
+                  <strong>Follow-Up Plan:</strong>
+                  <p className="mt-0.5">
+                    {new Date(previewRow.summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                    {previewRow.summary.followUp.doctorName ? ` — ${previewRow.summary.followUp.doctorName}` : ''}
+                    {previewRow.summary.followUp.instructions ? ` (${previewRow.summary.followUp.instructions})` : ''}
+                  </p>
+                </div>
+              )}
               {previewRow.summary.medicationItems?.length > 0 && (
                 <div>
                   <strong>Discharge Medications:</strong>
@@ -772,7 +787,10 @@ export default function DischargeSummaryPage() {
               )}
               <div className="pt-4 border-t flex justify-between text-[11px]">
                 <span>Status: {previewRow.summary.status}</span>
-                <span>Authorized: {previewRow.summary.doctorSignature || `Dr. ${previewRow.attendingDoctor?.user?.firstName || ''}`}</span>
+                <span>
+                  Authorized: {previewRow.summary.doctorSignature || `Dr. ${previewRow.attendingDoctor?.user?.firstName || ''} ${previewRow.attendingDoctor?.user?.lastName || ''}`.trim()}
+                  {previewRow.summary.doctorRegNumber ? ` (Reg: ${previewRow.summary.doctorRegNumber})` : ''}
+                </span>
               </div>
             </div>
             <div className="flex justify-end gap-2">

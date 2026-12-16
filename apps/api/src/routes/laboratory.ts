@@ -5,12 +5,12 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { publicReportRateLimiter } from '../middleware/rateLimit';
 import { getJwtSecret } from '../services/authService';
+import { getCookieValue } from '../utils/sessionCookies';
 import { AppError } from '../utils/errors';
 import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
-import { notificationService } from '../services/notifications';
 import { roundMoney } from '../utils/money';
 
 const router = Router();
@@ -35,28 +35,58 @@ function maskMrn(mrn?: string | null): string {
 router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res, next) => {
   try {
     const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
-    if (!rawToken) {
-      throw AppError.unauthorized('A valid signed report access token is required');
-    }
+    let resolvedTenantId: string | undefined;
 
-    let decoded: { type?: string; sampleId?: string; tenantId?: string };
-    try {
-      decoded = jwt.verify(rawToken, getJwtSecret(), { issuer: 'enterprise-hms' }) as any;
-    } catch {
-      throw AppError.unauthorized('Invalid or expired report access token');
-    }
+    if (rawToken) {
+      let decoded: { type?: string; sampleId?: string; tenantId?: string };
+      try {
+        decoded = jwt.verify(rawToken, getJwtSecret(), { issuer: 'enterprise-hms' }) as any;
+      } catch {
+        throw AppError.unauthorized('Invalid or expired report access token');
+      }
 
-    if (
-      decoded.type !== 'LAB_PUBLIC_REPORT' ||
-      decoded.sampleId !== req.params.sampleId ||
-      !decoded.tenantId
-    ) {
-      throw AppError.forbidden('Report token does not match the requested sample');
+      if (
+        decoded.type !== 'LAB_PUBLIC_REPORT' ||
+        decoded.sampleId !== req.params.sampleId ||
+        !decoded.tenantId
+      ) {
+        throw AppError.forbidden('Report token does not match the requested sample');
+      }
+      resolvedTenantId = decoded.tenantId;
+    } else {
+      const authHeader = req.headers.authorization;
+      const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const cookieJwt = getCookieValue(req.headers.cookie, 'hms_access_token');
+      const staffJwt = bearer || cookieJwt;
+      if (!staffJwt) {
+        throw AppError.unauthorized('A valid signed report access token is required');
+      }
+      try {
+        const staffDecoded = jwt.verify(staffJwt, getJwtSecret()) as {
+          tenantId?: string;
+          permissions?: string[];
+        };
+        const perms = Array.isArray(staffDecoded.permissions) ? staffDecoded.permissions : [];
+        const allowed =
+          perms.includes('*') ||
+          perms.includes('laboratory.results.read') ||
+          perms.includes('laboratory.worklist.read') ||
+          perms.includes('patients.read') ||
+          perms.includes('opd.consultation.read') ||
+          perms.includes('ipd.admissions.read');
+        if (!staffDecoded.tenantId || !allowed) {
+          throw AppError.forbidden('Insufficient permissions to view this laboratory report');
+        }
+        resolvedTenantId = staffDecoded.tenantId;
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.unauthorized('A valid signed report access token is required');
+      }
     }
 
     const { prisma } = await import('@enterprise-hms/database');
     const sample = await prisma.labSample.findFirst({
-      where: { sampleId: req.params.sampleId, tenantId: decoded.tenantId },
+      where: { sampleId: req.params.sampleId, tenantId: resolvedTenantId },
       include: {
         patient: { select: { firstName: true, mrn: true, gender: true } },
         orderItem: { include: { order: { select: { encounter: { select: { branchId: true } } } } } },
@@ -69,7 +99,7 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
     if (!sample) throw AppError.notFound('Report not found');
 
     const revoked = await prisma.systemSetting.findFirst({
-      where: { tenantId: decoded.tenantId, key: `revoked_lab_report_${sample.id}` },
+      where: { tenantId: resolvedTenantId, key: `revoked_lab_report_${sample.id}` },
     });
     if (revoked?.value === 'true') {
       throw AppError.forbidden('This public report link has been revoked');
@@ -497,7 +527,14 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
           labSample: {
             include: {
               specimenType: true,
-              results: true,
+              collectedBy: { select: { firstName: true, lastName: true } },
+              results: {
+                include: {
+                  parameter: { select: { id: true, name: true, code: true, unit: true } },
+                  enteredBy: { select: { firstName: true, lastName: true } },
+                  verifiedBy: { select: { firstName: true, lastName: true } },
+                },
+              },
             },
           },
         },
@@ -510,7 +547,19 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
 
     const mappedItems = items.map((item: any) => ({
       ...item,
-      sample: item.labSample,
+      sample: item.labSample
+        ? {
+            ...item.labSample,
+            results: (item.labSample.results || []).map((r: any) => ({
+              ...r,
+              parameterName:
+                r.parameter?.name ||
+                (typeof r.notes === 'string' && r.notes.includes(':') ? r.notes.split(':')[0].trim() : null) ||
+                item.testName ||
+                'Analyte',
+            })),
+          }
+        : null,
     }));
 
     res.json({
@@ -866,7 +915,10 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
     const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { orderItem: { include: { order: true } } },
+        include: {
+          orderItem: { include: { order: true } },
+          patient: { select: { gender: true, dateOfBirth: true } },
+        },
       });
 
       if (!sample) {
@@ -916,8 +968,11 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           );
         }
         if (catalogParam && catalogParam.ranges && catalogParam.ranges.length > 0) {
+          const patientGender = String(sample.patient?.gender || '').toUpperCase();
           const range =
-            catalogParam.ranges.find((x: any) => !x.gender || x.gender === 'ANY') || catalogParam.ranges[0];
+            catalogParam.ranges.find((x: any) => String(x.gender || '').toUpperCase() === patientGender) ||
+            catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
+            catalogParam.ranges[0];
           const numeric = parseFloat(valStr);
           if (range && !Number.isNaN(numeric)) {
             if (range.minRange != null && range.maxRange != null) {
@@ -928,6 +983,28 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
             else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
             else computedFlag = 'NORMAL';
+          }
+        }
+
+        // Fallback: if catalog range wasn't matched, parse the supplied referenceRange (e.g. "13 - 17", "13.0–17.0", "< 200", "> 40")
+        const refTextForCalc = r.referenceRange || computedRangeText;
+        if (!computedFlag && refTextForCalc) {
+          const numeric = parseFloat(valStr);
+          if (!Number.isNaN(numeric)) {
+            const bandMatch = refTextForCalc.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
+            if (bandMatch) {
+              const minV = parseFloat(bandMatch[1]);
+              const maxV = parseFloat(bandMatch[2]);
+              if (numeric < minV) computedFlag = 'LOW';
+              else if (numeric > maxV) computedFlag = 'HIGH';
+              else computedFlag = 'NORMAL';
+            } else {
+              const ltMatch = refTextForCalc.match(/^(?:<|<=)\s*(-?\d+(?:\.\d+)?)/);
+              const gtMatch = refTextForCalc.match(/^(?:>|>=)\s*(-?\d+(?:\.\d+)?)/);
+              if (ltMatch && numeric > parseFloat(ltMatch[1])) computedFlag = 'HIGH';
+              else if (gtMatch && numeric < parseFloat(gtMatch[1])) computedFlag = 'LOW';
+              else if (ltMatch || gtMatch) computedFlag = 'NORMAL';
+            }
           }
         }
 
@@ -1171,25 +1248,6 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       return verifiedSample;
     });
 
-    try {
-      const ordDoc = await req.prismaTenant.labSample.findFirst({
-        where: { id: updatedSample.id },
-        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
-      });
-      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
-      void notificationService.dispatch({
-        tenantId,
-        recipientId: targetUserId,
-        channel: 'IN_APP',
-        title: 'Lab Report Verified',
-        message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
-        priority: 'NORMAL',
-        metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
-      });
-    } catch {
-      // Non-blocking notification
-    }
-
     const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
     res.json({
       success: true,
@@ -1259,13 +1317,7 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
       where: { id: req.params.id, tenantId },
       include: {
         specimenType: true,
-        results: {
-          include: {
-            parameter: { select: { name: true } },
-            verifiedBy: { select: { firstName: true, lastName: true } },
-          },
-          orderBy: { createdAt: 'asc' },
-        },
+        results: { include: { parameter: { select: { name: true } } }, orderBy: { createdAt: 'asc' } },
         collectedBy: { select: { firstName: true, lastName: true } },
         orderItem: {
           include: {
@@ -1287,9 +1339,8 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
     const profile = await getHospitalProfile(req).catch(() => null);
-    const verifiedResult = (sample.results || []).find((r: any) => (r as any).verifiedBy);
     const pdfBuffer = await pdfService.generateLabReportPdf(
-      { ...sample, verifiedBy: (verifiedResult as any)?.verifiedBy },
+      sample,
       profile
         ? { ...(hospital || {}), name: profile.name, timezone: profile.timezone || hospital?.timezone }
         : hospital

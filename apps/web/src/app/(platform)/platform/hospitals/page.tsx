@@ -15,7 +15,6 @@ import {
   Edit3,
   GitBranch,
   X,
-  EyeOff,
 } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
@@ -63,15 +62,6 @@ export default function PlatformHospitalsPage() {
   });
   const [editBranchError, setEditBranchError] = useState<string | null>(null);
 
-  // Reset User Password Modal
-  const [resetUserTarget, setResetUserTarget] = useState<any>(null);
-  const [resetPassword, setResetPassword] = useState('');
-  const [resetPasswordConfirm, setResetPasswordConfirm] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
-  const [resettingPassword, setResettingPassword] = useState(false);
-  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
-  const [resetPasswordSuccess, setResetPasswordSuccess] = useState<string | null>(null);
-
   const loadCustomers = useCallback(async () => {
     try {
       setLoading(true);
@@ -97,27 +87,6 @@ export default function PlatformHospitalsPage() {
     loadCustomers();
   }, [loadCustomers]);
 
-  const handleCustomerError = useCallback(
-    (err: any, fallback: string, staleTenantId?: string) => {
-      const msg = err?.message || fallback;
-      if (err?.status === 404 || /customer tenant not found/i.test(msg)) {
-        if (staleTenantId) {
-          setCustomers((prev) => prev.filter((c) => c.tenantId !== staleTenantId));
-          if (detailCustomer?.tenantId === staleTenantId) setDetailCustomer(null);
-        }
-        setModulesModal(null);
-        setEditCustomer(null);
-        setLicenseModal(null);
-        setLifecycleModal(null);
-        void loadCustomers();
-        setError('This customer organization no longer exists. The list has been refreshed.');
-        return;
-      }
-      setError(msg);
-    },
-    [detailCustomer?.tenantId, loadCustomers]
-  );
-
   const openDetails = async (tenantId: string) => {
     try {
       const [res, modRes] = await Promise.all([
@@ -129,7 +98,7 @@ export default function PlatformHospitalsPage() {
       }
       setDetailCustomer(res.data);
     } catch (err: any) {
-      handleCustomerError(err, 'Failed to load customer details', tenantId);
+      setError(err.message || 'Failed to load customer details');
     }
   };
 
@@ -158,7 +127,7 @@ export default function PlatformHospitalsPage() {
         await openDetails(tid);
       }
     } catch (err: any) {
-      handleCustomerError(err, 'Failed to update modules', modulesModal?.tenantId);
+      setError(err.message || 'Failed to update modules');
     } finally {
       setActionBusy(false);
     }
@@ -177,7 +146,7 @@ export default function PlatformHospitalsPage() {
         await openDetails(tid);
       }
     } catch (err: any) {
-      handleCustomerError(err, 'Failed to update customer', editCustomer?.tenantId);
+      setError(err.message || 'Failed to update customer');
     } finally {
       setActionBusy(false);
     }
@@ -202,7 +171,7 @@ export default function PlatformHospitalsPage() {
         await openDetails(tid);
       }
     } catch (err: any) {
-      handleCustomerError(err, 'Failed to update license', licenseModal?.tenantId);
+      setError(err.message || 'Failed to update license');
     } finally {
       setActionBusy(false);
     }
@@ -227,7 +196,7 @@ export default function PlatformHospitalsPage() {
         await openDetails(c.tenantId);
       }
     } catch (err: any) {
-      handleCustomerError(err, 'Status update failed', c.tenantId);
+      setError(err.message || 'Status update failed');
     } finally {
       setActionBusy(false);
     }
@@ -257,7 +226,7 @@ export default function PlatformHospitalsPage() {
         await openDetails(customer.tenantId);
       }
     } catch (err: any) {
-      handleCustomerError(err, 'Status update failed', customer.tenantId);
+      setError(err.message || 'Status update failed');
     } finally {
       setActionBusy(false);
     }
@@ -392,7 +361,7 @@ export default function PlatformHospitalsPage() {
                       <div className="text-[11px] text-text-muted">{c.contactPhone || '—'}</div>
                     </td>
                     <td className="px-4 py-3 font-mono">{c.branchCount}</td>
-                    <td className="px-4 py-3 font-mono">{c.enabledModules?.length || 0}</td>
+                    <td className="px-4 py-3 font-mono">{(c.enabledModules || []).filter((m: string) => m !== 'foundation').length}</td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -609,9 +578,9 @@ export default function PlatformHospitalsPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="font-semibold text-text">Enabled Modules ({detailCustomer.enabledModules?.length})</div>
+              <div className="font-semibold text-text">Enabled Modules ({(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').length})</div>
               <div className="flex flex-wrap gap-1.5">
-                {detailCustomer.enabledModules?.map((m: string) => {
+                {(detailCustomer.enabledModules || []).filter((m: string) => m !== 'foundation').map((m: string) => {
                   const modMeta = catalogModules.find((cm: any) => cm.id === m);
                   return (
                     <Badge key={m} variant="outline" size="sm">
@@ -684,136 +653,16 @@ export default function PlatformHospitalsPage() {
               <div className="font-semibold text-text">Admin &amp; Staff Accounts</div>
               <div className="divide-y divide-border border border-border rounded-lg">
                 {(detailCustomer.users || []).map((u: any) => (
-                  <div key={u.id} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
+                  <div key={u.id} className="p-2.5 flex items-center justify-between">
+                    <div>
                       <span className="font-medium text-text">{u.firstName} {u.lastName}</span>{' '}
                       <span className="text-text-muted font-mono">({u.email})</span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Badge variant="neutral" size="sm">{u.roles?.join(', ') || 'Staff'}</Badge>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setResetUserTarget(u);
-                          setResetPassword('');
-                          setResetPasswordConfirm('');
-                          setShowResetPassword(false);
-                          setResetPasswordError(null);
-                          setResetPasswordSuccess(null);
-                        }}
-                      >
-                        <KeyRound className="w-3 h-3 mr-1" />
-                        Reset Password
-                      </Button>
-                    </div>
+                    <Badge variant="neutral" size="sm">{u.roles?.join(', ') || 'Staff'}</Badge>
                   </div>
                 ))}
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reset User Password Modal */}
-      {resetUserTarget && detailCustomer && (
-        <div className="fixed inset-0 bg-overlay z-[60] flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-text">Reset User Password</h2>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {resetUserTarget.firstName} {resetUserTarget.lastName} ({resetUserTarget.email})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setResetUserTarget(null)}
-                className="p-1 text-text-muted hover:text-text cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {resetPasswordError && (
-              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
-                {resetPasswordError}
-              </div>
-            )}
-            {resetPasswordSuccess && (
-              <div className="p-2.5 rounded-lg bg-stable-bg border border-stable-border text-xs text-stable-text">
-                {resetPasswordSuccess}
-              </div>
-            )}
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setResetPasswordError(null);
-                setResetPasswordSuccess(null);
-                if (resetPassword.length < 8) {
-                  setResetPasswordError('Password must be at least 8 characters.');
-                  return;
-                }
-                if (resetPassword !== resetPasswordConfirm) {
-                  setResetPasswordError('Passwords do not match.');
-                  return;
-                }
-                try {
-                  setResettingPassword(true);
-                  const res = await platformAdminApi.resetCustomerUserPassword(
-                    detailCustomer.tenant.id,
-                    resetUserTarget.id,
-                    resetPassword
-                  );
-                  setResetPasswordSuccess(res?.message || 'Password reset successfully.');
-                  setResetPassword('');
-                  setResetPasswordConfirm('');
-                } catch (err: any) {
-                  setResetPasswordError(err?.message || 'Failed to reset password.');
-                } finally {
-                  setResettingPassword(false);
-                }
-              }}
-              className="space-y-3"
-            >
-              <div className="relative">
-                <Input
-                  label="New Temporary Password *"
-                  type={showResetPassword ? 'text' : 'password'}
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowResetPassword((p) => !p)}
-                  aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-[30px] text-text-muted hover:text-text cursor-pointer"
-                >
-                  {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <Input
-                label="Confirm New Password *"
-                type={showResetPassword ? 'text' : 'password'}
-                value={resetPasswordConfirm}
-                onChange={(e) => setResetPasswordConfirm(e.target.value)}
-                placeholder="Re-enter password"
-                required
-              />
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)}>
-                  Close
-                </Button>
-                <Button type="submit" variant="primary" isLoading={resettingPassword}>
-                  Reset Password
-                </Button>
-              </div>
-            </form>
           </div>
         </div>
       )}
@@ -1010,108 +859,6 @@ export default function PlatformHospitalsPage() {
                 Save Entitlements
               </Button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reset User Password Modal */}
-      {resetUserTarget && detailCustomer && (
-        <div className="fixed inset-0 bg-overlay z-[60] flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-text">Reset User Password</h2>
-                <p className="text-xs text-text-muted mt-0.5">
-                  {resetUserTarget.firstName} {resetUserTarget.lastName} ({resetUserTarget.email})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setResetUserTarget(null)}
-                className="p-1 text-text-muted hover:text-text cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {resetPasswordError && (
-              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
-                {resetPasswordError}
-              </div>
-            )}
-            {resetPasswordSuccess && (
-              <div className="p-2.5 rounded-lg bg-stable-bg border border-stable-border text-xs text-stable-text">
-                {resetPasswordSuccess}
-              </div>
-            )}
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setResetPasswordError(null);
-                setResetPasswordSuccess(null);
-                if (resetPassword.length < 8) {
-                  setResetPasswordError('Password must be at least 8 characters.');
-                  return;
-                }
-                if (resetPassword !== resetPasswordConfirm) {
-                  setResetPasswordError('Passwords do not match.');
-                  return;
-                }
-                try {
-                  setResettingPassword(true);
-                  const res = await platformAdminApi.resetCustomerUserPassword(
-                    detailCustomer.tenant.id,
-                    resetUserTarget.id,
-                    resetPassword
-                  );
-                  setResetPasswordSuccess(res?.message || 'Password reset successfully.');
-                  setResetPassword('');
-                  setResetPasswordConfirm('');
-                } catch (err: any) {
-                  setResetPasswordError(err?.message || 'Failed to reset password.');
-                } finally {
-                  setResettingPassword(false);
-                }
-              }}
-              className="space-y-3"
-            >
-              <div className="relative">
-                <Input
-                  label="New Temporary Password *"
-                  type={showResetPassword ? 'text' : 'password'}
-                  value={resetPassword}
-                  onChange={(e) => setResetPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowResetPassword((p) => !p)}
-                  aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-[30px] text-text-muted hover:text-text cursor-pointer"
-                >
-                  {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <Input
-                label="Confirm New Password *"
-                type={showResetPassword ? 'text' : 'password'}
-                value={resetPasswordConfirm}
-                onChange={(e) => setResetPasswordConfirm(e.target.value)}
-                placeholder="Re-enter password"
-                required
-              />
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)}>
-                  Close
-                </Button>
-                <Button type="submit" variant="primary" isLoading={resettingPassword}>
-                  Reset Password
-                </Button>
-              </div>
-            </form>
           </div>
         </div>
       )}

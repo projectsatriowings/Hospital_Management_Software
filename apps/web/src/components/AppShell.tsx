@@ -69,7 +69,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi, licensingApi, clearClientSessionState } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, clearClientSessionState } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -143,6 +143,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.read', 'patients.update'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
+      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'opd.consultation.read'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
@@ -304,6 +305,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCollapsed, setIsCollapsed] = useState(false); // 72px rail on desktop
   const [isDrawerOpen, setIsDrawerOpen] = useState(false); // Mobile / tablet drawer
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [palettePatients, setPalettePatients] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dropdown States
@@ -758,21 +761,51 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener('pageshow', onPageShow);
 
-    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 15 * 60 * 1000;
+    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 60 * 60 * 1000;
+    const ACTIVITY_KEY = 'hms_last_activity_at';
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    const resetIdleTimer = () => {
+    let lastWrittenAt = 0;
+
+    const scheduleIdleCheck = (delayMs: number) => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
+        const lastActive = Number(localStorage.getItem(ACTIVITY_KEY) || 0);
+        const elapsed = Date.now() - lastActive;
+        if (lastActive > 0 && elapsed < idleMs) {
+          scheduleIdleCheck(idleMs - elapsed);
+          return;
+        }
         void performSignOut('inactivity');
-      }, idleMs);
+      }, delayMs);
+    };
+
+    const resetIdleTimer = () => {
+      const now = Date.now();
+      if (now - lastWrittenAt > 5000) {
+        lastWrittenAt = now;
+        try {
+          localStorage.setItem(ACTIVITY_KEY, String(now));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      scheduleIdleCheck(idleMs);
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ACTIVITY_KEY && e.newValue) {
+        scheduleIdleCheck(idleMs);
+      }
     };
 
     const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'] as const;
     activityEvents.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    window.addEventListener('storage', onStorage);
     resetIdleTimer();
 
     return () => {
       window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('storage', onStorage);
       activityEvents.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
       if (idleTimer) clearTimeout(idleTimer);
     };
@@ -828,9 +861,45 @@ export function AppShell({ children }: { children: ReactNode }) {
     return results;
   }, [searchQuery, visibleNavSections]);
 
-  // Command palette items
+  // Command palette items (plus live authorised patient search)
+  const canReadPatients = sessionReady && userHasAnyPermission(userPermissions, currentUser?.roles, ['patients.read']);
+  useEffect(() => {
+    if (!isCommandPaletteOpen || !canReadPatients) {
+      setPalettePatients([]);
+      return;
+    }
+    const q = paletteQuery.trim();
+    if (q.length < 3) {
+      setPalettePatients([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await patientsApi.list({ q, limit: 5 });
+        if (!cancelled) setPalettePatients(Array.isArray(res?.data) ? res.data : []);
+      } catch {
+        if (!cancelled) setPalettePatients([]);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCommandPaletteOpen, canReadPatients, paletteQuery]);
+
   const commandItems: CommandItem[] = useMemo(() => {
     const items: CommandItem[] = [];
+    for (const p of palettePatients) {
+      items.push({
+        id: `patient-${p.id}`,
+        title: `${p.firstName || ''} ${p.lastName || ''}`.trim() || p.mrn,
+        subtitle: `MRN: ${p.mrn}${p.mobile ? ` • ${p.mobile}` : ''}`,
+        category: 'Patients',
+        keywords: [p.mrn, p.firstName, p.lastName, p.mobile, p.email].filter(Boolean),
+        href: `/patients/${p.id}`,
+      });
+    }
     for (const section of visibleNavSections) {
       for (const item of section.items) {
         items.push({
@@ -1591,7 +1660,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="flex items-center gap-2 text-xs text-text-muted hover:text-text bg-surface-subtle hover:bg-surface-raised border border-border rounded-md px-2.5 py-1.5 transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
-              <span className="hidden sm:inline font-medium">Search records & modules...</span>
+              <span className="hidden sm:inline font-medium">Quick jump to module...</span>
               <kbd className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface text-text-muted border border-border">
                 Ctrl K
               </kbd>
@@ -1855,6 +1924,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
         items={commandItems}
+        onQueryChange={setPaletteQuery}
+        placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
     </div>
   );

@@ -391,7 +391,7 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
       where.status = status;
     }
 
-    const [patients, total] = await Promise.all([
+    const [rawPatients, total] = await Promise.all([
       req.prismaTenant.patient.findMany({
         where,
         skip,
@@ -421,6 +421,19 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
       }),
       req.prismaTenant.patient.count({ where }),
     ]);
+
+    let patients = rawPatients;
+    if (q && page === 1) {
+      const qLower = q.toLowerCase();
+      const qDigits = q.replace(/\D/g, '');
+      patients = [...rawPatients].sort((a: any, b: any) => {
+        const aExact =
+          a.mrn?.toLowerCase() === qLower || (qDigits.length >= 6 && a.mobile === qDigits) ? 0 : 1;
+        const bExact =
+          b.mrn?.toLowerCase() === qLower || (qDigits.length >= 6 && b.mobile === qDigits) ? 0 : 1;
+        return aExact - bExact;
+      });
+    }
 
     res.json({
       success: true,

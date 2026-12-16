@@ -145,10 +145,16 @@ async function request<T = any>(
   const branchId = getStoredBranchId();
 
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
     ...(options.headers as Record<string, string>),
   };
+
+  // When sending FormData (e.g. multipart audio), let the browser set
+  // Content-Type with the correct multipart boundary automatically.
+  const isFormData = options.body instanceof FormData;
+  if (!isFormData) {
+    headers['Content-Type'] = 'application/json';
+  }
 
   if (token) {
     headers['Authorization'] = 'Bearer ' + token;
@@ -484,6 +490,29 @@ export const encountersApi = {
 // SCHEDULING API
 // ==========================================
 
+export const doctorSelfApi = {
+  getMySchedule: async () => request('/doctors/me/schedule'),
+  saveMySchedule: async (data: { days: any[]; slotDuration: number }) =>
+    request('/doctors/me/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  getMyLeaves: async (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams(toCleanParams(params)).toString();
+    return request('/doctors/me/leaves' + (qs ? `?${qs}` : ''));
+  },
+  submitMyLeave: async (data: {
+    fromDate: string;
+    toDate: string;
+    leaveType: 'FULL_DAY' | 'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON';
+    reason: string;
+  }) =>
+    request('/doctors/me/leaves', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
 export const schedulingApi = {
   getDoctors: async () => request('/scheduling/doctors'),
   getDepartments: async () => request('/scheduling/departments'),
@@ -538,6 +567,27 @@ export const schedulingApi = {
   cancelAppointment: async (id: string, reason: string) => {
     return request('/scheduling/appointments/' + id + '/cancel', {
       method: 'PUT',
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  getDoctorLeaves: async () => {
+    return request('/scheduling/doctor-leaves');
+  },
+
+  checkAppointmentAvailability: async (id: string) => {
+    return request('/scheduling/appointments/' + id + '/availability');
+  },
+
+  confirmAppointment: async (id: string) => {
+    return request('/scheduling/appointments/' + id + '/confirm', {
+      method: 'POST',
+    });
+  },
+
+  rejectAppointment: async (id: string, reason: string) => {
+    return request('/scheduling/appointments/' + id + '/reject', {
+      method: 'POST',
       body: JSON.stringify({ reason }),
     });
   },
@@ -636,6 +686,39 @@ export const opdApi = {
     }>('/opd/encounters/' + encounterId + '/prescriptions/voice-parse', {
       method: 'POST',
       body: JSON.stringify({ transcript }),
+    });
+  },
+
+  /** Fast single-hop: upload audio blob -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx. */
+  voiceToRx: async (encounterId: string, audioBlob: Blob) => {
+    const formData = new FormData();
+    formData.append('audio', audioBlob, 'audio.webm');
+    return request<{
+      raw_text: string;
+      verified_text: string;
+      corrections: Array<{ original: string; corrected: string; confidence?: number }>;
+      stt_alerts: Array<{ type: string; message: string; severity?: 'low' | 'medium' | 'high' }>;
+      items: Array<{
+        medicationName: string;
+        strength: string;
+        dosage: string;
+        route: string;
+        frequency: string;
+        duration: string;
+        durationDays: number | null;
+        timing: string;
+        instructions: string;
+        source_snippet?: string;
+        incompleteFields: string[];
+      }>;
+      notes: string;
+      allergy_conflicts: Array<{ medicationName: string; allergen: string; severity: string; warning: string }>;
+      timing_ms: { stt: number; parse: number; total: number };
+      ai_fallback: boolean;
+      source: 'ai' | 'stt_only';
+    }>('/opd/encounters/' + encounterId + '/prescriptions/voice-to-rx', {
+      method: 'POST',
+      body: formData as any,
     });
   },
 
@@ -2434,11 +2517,6 @@ export const platformAdminApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string) =>
-    request(`/platform-admin/customers/${tenantId}/users/${userId}/reset-password`, {
-      method: 'POST',
-      body: JSON.stringify({ password }),
-    }),
   getActivity: async (params?: { page?: number; limit?: number; action?: string }) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
     return request('/platform-admin/activity' + (qs ? `?${qs}` : ''));
@@ -2756,6 +2834,16 @@ export const patientPortalApi = {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json?.error?.message || 'Failed to load booking options');
+    return json;
+  },
+  getSlots: async (portalToken: string, doctorId: string, date: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(
+      `${base}/patient-portal/me/slots?doctorId=${encodeURIComponent(doctorId)}&date=${encodeURIComponent(date)}`,
+      { headers: { Authorization: `Bearer ${portalToken}` }, cache: 'no-store' }
+    );
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load slots');
     return json;
   },
   bookAppointment: async (

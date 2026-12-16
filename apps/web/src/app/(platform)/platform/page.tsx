@@ -28,7 +28,6 @@ export default function PlatformOverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [orgTypeFilter, setOrgTypeFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [showAllModules, setShowAllModules] = useState(false);
   const requestSeqRef = useRef(0);
 
   const loadOverview = useCallback(async () => {
@@ -208,7 +207,7 @@ export default function PlatformOverviewPage() {
           </div>
         </div>
 
-        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden flex flex-col">
+        <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">
           <div className="p-4 border-b border-border flex items-center justify-between">
             <h2 className="text-sm font-bold text-text flex items-center gap-2">
               <Boxes className="w-4 h-4 text-brand" />
@@ -218,54 +217,15 @@ export default function PlatformOverviewPage() {
               Manage Modules <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
-          <div className="p-4 flex-1 flex flex-col justify-between">
+          <div className="p-4 flex flex-wrap gap-2 max-h-48 overflow-y-auto">
             {moduleAdoption.length === 0 ? (
-              <div className="text-xs text-text-muted py-6 text-center">No module entitlements recorded.</div>
+              <div className="text-xs text-text-muted">No module entitlements recorded.</div>
             ) : (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
-                  {(showAllModules ? moduleAdoption : moduleAdoption.slice(0, 8)).map((m) => {
-                    const totalOrgs = Math.max(data?.totalCustomers || 0, moduleAdoption[0]?.enabledCount || 1);
-                    const pct = Math.min(100, Math.round((m.enabledCount / totalOrgs) * 100));
-                    const displayName =
-                      m.name === m.moduleId
-                        ? m.name.charAt(0).toUpperCase() + m.name.slice(1).replace(/[-_]/g, ' ')
-                        : m.name;
-                    return (
-                      <div key={m.moduleId} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-medium text-text truncate" title={displayName}>
-                            {displayName}
-                          </span>
-                          <span className="font-mono text-[11px] font-semibold text-text-muted tabular-nums shrink-0">
-                            {m.enabledCount}
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full rounded-full bg-surface-subtle overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-brand transition-all duration-300"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                {moduleAdoption.length > 8 && (
-                  <div className="mt-3 pt-2.5 border-t border-border/60 flex items-center justify-between text-xs">
-                    <span className="text-text-muted">
-                      Showing {showAllModules ? moduleAdoption.length : 8} of {moduleAdoption.length} active modules
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowAllModules((prev) => !prev)}
-                      className="text-brand font-medium hover:underline cursor-pointer"
-                    >
-                      {showAllModules ? 'Show top 8' : `Show all (${moduleAdoption.length})`}
-                    </button>
-                  </div>
-                )}
-              </>
+              moduleAdoption.map((m) => (
+                <Badge key={m.moduleId} variant="neutral" size="sm">
+                  {m.name}: {m.enabledCount}
+                </Badge>
+              ))
             )}
           </div>
         </div>

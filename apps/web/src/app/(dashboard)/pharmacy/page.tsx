@@ -74,22 +74,23 @@ export default function PharmacyDashboard() {
     try {
       setLoading(true);
       setError(null);
-      const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes] = await Promise.all([
+      const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes, tenantSettingsRes] = await Promise.all([
         pharmacyApi.getDispensings().catch(() => ({ data: [] })),
         pharmacyApi.getQueue().catch(() => ({ data: [] })),
         inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } })),
         inventoryApi.listItems().catch(() => ({ data: [] })),
         inventoryApi.listLocations().catch(() => ({ data: [] })),
         settingsApi.getSettings('hospital').catch(() => ({ data: [] })),
+        settingsApi.getSettings('system').catch(() => ({ data: [] })),
       ]);
 
       setDispensings(dispRes.data || []);
       setQueueCount(queueRes.data ? queueRes.data.length : 0);
       setInventoryAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
       setProducts(prodsRes.data || []);
-      const gstRow = Array.isArray(settingsRes?.data)
-        ? settingsRes.data.find((s: any) => s.key === 'billing.gstPercent')
-        : null;
+      const findGst = (rows: any) =>
+        Array.isArray(rows) ? rows.find((s: any) => s.key === 'billing.gstPercent') : null;
+      const gstRow = findGst(settingsRes?.data) || findGst(tenantSettingsRes?.data);
       const parsedGst = Number(gstRow?.value || 0);
       setGstPercent(Number.isFinite(parsedGst) && parsedGst > 0 ? Math.min(100, parsedGst) : 0);
       const locList = locsRes.data || [];
@@ -136,6 +137,7 @@ export default function PharmacyDashboard() {
 
   const handlePosSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingPos) return;
     setPosError(null);
     if (!posForm.locationId) {
       const msg = 'Dispensing location is required.';
@@ -562,7 +564,13 @@ export default function PharmacyDashboard() {
                     : [];
               const subtotal = previewItems.reduce((sum, it) => {
                 const prod = products.find((p) => p.id === it.productId);
-                const price = Number(prod?.mrp ?? prod?.sellingPrice ?? prod?.unitPrice ?? 0);
+                const firstBatch = Array.isArray(prod?.batches)
+                  ? prod.batches.find((b: any) => Number(b?.sellingRate || b?.mrp || 0) > 0) || prod.batches[0]
+                  : null;
+                const firstBatchRate = Number(firstBatch?.sellingRate || firstBatch?.mrp || 0);
+                const price = Number(
+                  prod?.sellingRate || firstBatchRate || prod?.mrp || prod?.sellingPrice || prod?.unitPrice || 0
+                );
                 return sum + price * it.quantity;
               }, 0);
               const gstAmount = gstPercent > 0 ? Math.round(((subtotal * gstPercent) / 100) * 100) / 100 : 0;
