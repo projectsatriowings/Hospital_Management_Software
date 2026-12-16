@@ -16,17 +16,17 @@
   /* -------------------------------------------------------------
    * 1. PRIMITIVE TOKENS
    * ----------------------------------------------------------- */
-  /* Cyan / Brand Primitives */
-  --primitive-cyan-50: #ECFEFF;
-  --primitive-cyan-100: #CFFAFE;
-  --primitive-cyan-200: #A5F3FC;
-  --primitive-cyan-300: #67E8F9;
-  --primitive-cyan-400: #22D3EE;
-  --primitive-cyan-500: #06B6D4;
-  --primitive-cyan-600: #0891B2;
-  --primitive-cyan-700: #0E7490;
-  --primitive-cyan-800: #155E75;
-  --primitive-cyan-900: #164E63;
+  /* Brand Teal Primitives (Custom HMS Palette) */
+  --primitive-cyan-50: #d5ffff;
+  --primitive-cyan-100: #d5ffff;
+  --primitive-cyan-200: #9ce0db;
+  --primitive-cyan-300: #5dc1b9;
+  --primitive-cyan-400: #5dc1b9;
+  --primitive-cyan-500: #338b85;
+  --primitive-cyan-600: #338b85;
+  --primitive-cyan-700: #005954;
+  --primitive-cyan-800: #005954;
+  --primitive-cyan-900: #00433f;
 
   /* Emerald / Health Primitives */
   --primitive-emerald-50: #ECFDF5;
@@ -100,23 +100,23 @@
    * 2. SEMANTIC TOKENS (LIGHT THEME DEFAULT)
    * ----------------------------------------------------------- */
   color-scheme: light;
-  --background: #F8FAFC;
+  --background: #F4FBFB;
   --surface: #FFFFFF;
   --surface-raised: #FFFFFF;
-  --surface-subtle: #F1F5F9;
-  --border: #E2E8F0;
-  --border-subtle: #F1F5F9;
-  --border-strong: #CBD5E1;
+  --surface-subtle: #EBF9F8;
+  --border: #CBE7E4;
+  --border-subtle: #E4F5F3;
+  --border-strong: #9ce0db;
 
-  --text: #0F172A;
-  --text-muted: #475569;
-  --text-subtle: #64748B;
+  --text: #0A2524;
+  --text-muted: #3D615E;
+  --text-subtle: #5C7F7C;
 
-  --brand: #0E7490;
-  --brand-hover: #155E75;
+  --brand: #005954;
+  --brand-hover: #338b85;
   --brand-foreground: #FFFFFF;
-  --ring: #0891B2;
-  --overlay: rgba(0, 0, 0, 0.5);
+  --ring: #5dc1b9;
+  --overlay: rgba(0, 40, 38, 0.5);
 
   /* Backward Compatibility Aliases */
   --color-bg-canvas: var(--background);
@@ -170,14 +170,14 @@
   --clinical-stable-fg: #065F46;
 
   /* Info / Diagnostics */
-  --info: #0891B2;
-  --info-bg: #ECFEFF;
-  --info-border: #A5F3FC;
-  --info-text: #155E75;
-  --clinical-info-solid: #0891B2;
-  --clinical-info-bg: #ECFEFF;
-  --clinical-info-border: #A5F3FC;
-  --clinical-info-fg: #155E75;
+  --info: #338b85;
+  --info-bg: #d5ffff;
+  --info-border: #9ce0db;
+  --info-text: #005954;
+  --clinical-info-solid: #338b85;
+  --clinical-info-bg: #d5ffff;
+  --clinical-info-border: #9ce0db;
+  --clinical-info-fg: #005954;
 
   /* Neutral / Pending */
   --neutral: #64748B;
@@ -208,11 +208,11 @@
   --text-muted: #94A3B8;
   --text-subtle: #64748B;
 
-  --brand: #0891B2;
-  --brand-hover: #0E7490;
+  --brand: #338b85;
+  --brand-hover: #5dc1b9;
   --brand-foreground: #FFFFFF;
-  --ring: #22D3EE;
-  --overlay: rgba(0, 0, 0, 0.7);
+  --ring: #5dc1b9;
+  --overlay: rgba(0, 20, 19, 0.72);
 
   /* Backward Compatibility Aliases */
   --color-bg-canvas: var(--background);
@@ -259,14 +259,14 @@
   --clinical-stable-border: #064E3B;
   --clinical-stable-fg: #6EE7B7;
 
-  --info: #0891B2;
-  --info-bg: #083344;
-  --info-border: #164E63;
-  --info-text: #67E8F9;
-  --clinical-info-solid: #0891B2;
-  --clinical-info-bg: #083344;
-  --clinical-info-border: #164E63;
-  --clinical-info-fg: #67E8F9;
+  --info: #5dc1b9;
+  --info-bg: #032E2B;
+  --info-border: #005954;
+  --info-text: #d5ffff;
+  --clinical-info-solid: #5dc1b9;
+  --clinical-info-bg: #032E2B;
+  --clinical-info-border: #005954;
+  --clinical-info-fg: #d5ffff;
 
   --neutral: #64748B;
   --neutral-bg: #1E293B;
@@ -300,10 +300,10 @@
     --text-muted: #475569 !important;
     --text-subtle: #64748B !important;
 
-    --brand: #0891B2 !important;
-    --brand-hover: #0E7490 !important;
+    --brand: #005954 !important;
+    --brand-hover: #338b85 !important;
     --brand-foreground: #FFFFFF !important;
-    --ring: #0891B2 !important;
+    --ring: #5dc1b9 !important;
 
     --critical: #DC2626 !important;
     --critical-bg: #FEF2F2 !important;
@@ -332,12 +332,12 @@
     --clinical-stable-border: #A7F3D0 !important;
     --clinical-stable-fg: #065F46 !important;
 
-    --info: #0891B2 !important;
-    --info-bg: #ECFEFF !important;
-    --info-border: #A5F3FC !important;
-    --info-text: #155E75 !important;
-    --clinical-info-solid: #0891B2 !important;
-    --clinical-info-bg: #ECFEFF !important;
+    --info: #338b85 !important;
+    --info-bg: #d5ffff !important;
+    --info-border: #9ce0db !important;
+    --info-text: #005954 !important;
+    --clinical-info-solid: #338b85 !important;
+    --clinical-info-bg: #d5ffff !important;
     --clinical-info-border: #A5F3FC !important;
     --clinical-info-fg: #155E75 !important;
 

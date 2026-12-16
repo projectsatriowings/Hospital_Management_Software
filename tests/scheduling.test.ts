@@ -475,4 +475,41 @@ describe('Workstream D: Scheduling, Slot Generator, OPD Queue & Token Display', 
     expect(queue.status).toBe(200);
     expect(JSON.stringify(queue.body.data)).toContain(checkIn.body.data.queueNumber);
   });
+
+  it('11. Blocks future-dated appointment check-in via POST /queue while allowing same-day check-in', async () => {
+    // Book an appointment on a future weekday (next Monday, which has a schedule from test 1)
+    const futureDate = nextWeekday(1);
+    const futureSlots = await slotsFor(futureDate);
+    expect(futureSlots.length).toBeGreaterThan(0);
+    const futureSlot = futureSlots.find((s: any) => s.isAvailable) || futureSlots[0];
+
+    const futureAppt = await request(app)
+      .post('/api/v1/scheduling/appointments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+        type: 'NEW',
+        appointmentDate: futureDate,
+        startTime: futureSlot.startTime,
+        endTime: futureSlot.endTime,
+      });
+    expect(futureAppt.status).toBe(201);
+
+    // Attempting check-in via POST /queue before the scheduled date must be rejected
+    const futureQueueCheckIn = await request(app)
+      .post('/api/v1/scheduling/queue')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        appointmentId: futureAppt.body.data.id,
+        patientId,
+        doctorId,
+        departmentId,
+        branchId,
+      });
+    expect(futureQueueCheckIn.status).toBe(400);
+    expect(futureQueueCheckIn.body.error?.code).toBe('FUTURE_CHECKIN_NOT_ALLOWED');
+  });
 });

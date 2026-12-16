@@ -99,7 +99,7 @@ export default function AiPrescriptionPanel({ onItemsParsed, onAllergyConflicts,
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotes, setAiNotes] = useState<string | null>(null);
   const [allergyConflicts, setAllergyConflicts] = useState<AllergyConflict[]>([]);
-  const [micConsent, setMicConsent] = useState(true);
+  const [micConsent, setMicConsent] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

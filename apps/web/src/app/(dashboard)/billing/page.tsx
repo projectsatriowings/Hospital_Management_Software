@@ -76,7 +76,9 @@ export default function BillingDashboard() {
     }
   };
 
-  const totalRevenue = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const totalRevenue = payments
+    .filter((p) => !p.status || p.status === 'SUCCESS' || p.status === 'COMPLETED')
+    .reduce((sum, p) => sum + (p.amount || 0), 0);
   const totalOutstanding = bills.reduce((sum, b) => sum + (b.outstandingAmount || 0), 0);
   const draftBills = bills.filter((b) => b.status === 'DRAFT').length;
 

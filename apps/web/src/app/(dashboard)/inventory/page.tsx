@@ -24,6 +24,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { inventoryApi } from '@/lib/api';
+import { formatDateIN } from '@/lib/dateFormat';
 
 export default function InventoryDashboard() {
   const [items, setItems] = useState<any[]>([]);
@@ -532,7 +533,7 @@ export default function InventoryDashboard() {
                     <td className="px-5 py-3 font-mono">₹{(b.sellingRate || 0).toFixed(2)}</td>
                     <td className="px-5 py-3">
                       <span className={`font-mono text-xs font-semibold ${isExpired ?'text-critical' : 'text-text'}`}>
-                        {new Date(b.expiryDate).toLocaleDateString()}
+                        {formatDateIN(b.expiryDate)}
                       </span>
                       {isExpired && <Badge variant="critical" size="sm" className="ml-2">Expired</Badge>}
                     </td>

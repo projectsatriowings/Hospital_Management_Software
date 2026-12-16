@@ -1406,6 +1406,10 @@ router.post('/admissions/:id/discharge-summary', requirePermission('ipd.admissio
     const summary = await req.prismaTenant.dischargeSummary.upsert({
       where: { admissionId: admission.id },
       update: {
+        tenantId: admission.tenantId,
+        hospitalId: admission.hospitalId,
+        patientId: admission.patientId,
+        doctorId: admission.attendingDocId,
         finalDiagnosis: body.finalDiagnosis,
         hospitalCourse: body.hospitalCourse,
         dischargeCondition: body.dischargeCondition,
@@ -1414,6 +1418,10 @@ router.post('/admissions/:id/discharge-summary', requirePermission('ipd.admissio
         completedById: userId,
       },
       create: {
+        tenantId: admission.tenantId,
+        hospitalId: admission.hospitalId,
+        patientId: admission.patientId,
+        doctorId: admission.attendingDocId,
         admissionId: admission.id,
         finalDiagnosis: body.finalDiagnosis,
         hospitalCourse: body.hospitalCourse,

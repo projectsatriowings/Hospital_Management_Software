@@ -415,10 +415,16 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
 
     // Block slots if the doctor has an APPROVED leave covering this date
     let blockedLeaveType: string | null = null;
-    if (doctor.employeeId) {
+    const doctorEmp = doctor.userId
+      ? await req.prismaTenant.employee.findFirst({
+          where: { tenantId: req.tenantId!, userId: doctor.userId },
+          select: { id: true },
+        })
+      : null;
+    if (doctorEmp) {
       const approvedLeave = await req.prismaTenant.leaveRequest.findFirst({
         where: {
-          employeeId: doctor.employeeId,
+          employeeId: doctorEmp.id,
           status: 'APPROVED',
           startDate: { lte: dayEnd },
           endDate: { gte: dayStart },
@@ -539,15 +545,22 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const doctors = await req.prismaTenant.doctor.findMany({
-      where: { isActive: true, employeeId: { not: null } },
+      where: { isActive: true },
       select: {
         id: true,
-        employeeId: true,
+        userId: true,
         branchId: true,
         user: { select: { firstName: true, lastName: true } },
       },
     });
-    const empIds = doctors.map((d: any) => d.employeeId).filter(Boolean);
+    const docUserIds = doctors.map((d: any) => d.userId).filter(Boolean);
+    const employees = docUserIds.length > 0
+      ? await req.prismaTenant.employee.findMany({
+          where: { tenantId: req.tenantId!, userId: { in: docUserIds } },
+          select: { id: true, userId: true },
+        })
+      : [];
+    const empIds = employees.map((e: any) => e.id);
     if (empIds.length === 0) {
       return res.json({ success: true, data: [] });
     }
@@ -559,7 +572,10 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
       },
       orderBy: { startDate: 'asc' },
     });
-    const docByEmp = new Map<string, any>(doctors.map((d: any) => [d.employeeId, d]));
+    const docByUserId = new Map<string, any>(doctors.map((d: any) => [d.userId, d]));
+    const docByEmp = new Map<string, any>(
+      employees.map((e: any): [string, any] => [e.id, docByUserId.get(e.userId)]).filter(([, d]: [string, any]) => Boolean(d))
+    );
     const data = leaves.map((l: any) => {
       const doc = docByEmp.get(l.employeeId);
       return {
@@ -1073,10 +1089,16 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
       throw AppError.badRequest(`Cannot confirm appointment with status ${appointment.status}`);
     }
 
-    if (appointment.doctor?.employeeId) {
+    const apptDocEmp = appointment.doctor?.userId
+      ? await req.prismaTenant.employee.findFirst({
+          where: { tenantId: req.tenantId!, userId: appointment.doctor.userId },
+          select: { id: true },
+        })
+      : null;
+    if (apptDocEmp) {
       const approvedLeave = await req.prismaTenant.leaveRequest.findFirst({
         where: {
-          employeeId: appointment.doctor.employeeId,
+          employeeId: apptDocEmp.id,
           status: 'APPROVED',
           startDate: { lte: appointment.endTime },
           endDate: { gte: appointment.startTime },
@@ -1311,7 +1333,35 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
     }
 
     await assertTenantOwnership(req.tenantId!, { patientId, branchId, doctorId, departmentId });
-    const today = await hospitalQueueDate(req, branchId);
+    const tz = await resolveHospitalTimeZone(req, branchId);
+    const todayKey = todayInTimeZone(tz);
+    const today = new Date(`${todayKey}T00:00:00.000Z`);
+
+    if (appointmentId) {
+      const appt = await req.prismaTenant.appointment.findFirst({
+        where: { id: appointmentId },
+        select: { id: true, appointmentDate: true, status: true },
+      });
+      if (!appt) {
+        throw AppError.notFound('Appointment not found');
+      }
+      if (appt.status === 'CANCELLED' || appt.status === 'NO_SHOW') {
+        throw AppError.badRequest(`Cannot check in an appointment with status ${appt.status}`);
+      }
+      const apptDateKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(appt.appointmentDate));
+      if (apptDateKey > todayKey) {
+        const [y, m, d] = apptDateKey.split('-');
+        throw AppError.badRequest(
+          `Cannot check in before the scheduled appointment date (${d}/${m}/${y}). Same-day early check-in is allowed.`,
+          'FUTURE_CHECKIN_NOT_ALLOWED'
+        );
+      }
+    }
 
     const alreadyQueued = await req.prismaTenant.queue.findFirst({
       where: {

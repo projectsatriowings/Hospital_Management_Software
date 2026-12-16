@@ -9,6 +9,13 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
 import { roundMoney } from '../utils/money';
+import { notificationService } from '../services/notifications';
+import {
+  findOrderIdempotencyReplay,
+  recordOrderIdempotencyKey,
+  assertRepeatAllowedOrReject,
+  appendRepeatReasonNote,
+} from '../utils/orderDeduplication';
 import multer from 'multer';
 
 const imageUpload = multer({
@@ -41,6 +48,9 @@ const CreateRadiologyOrderSchema = z.object({
   clinicalNotes: z.string().optional(),
   scheduledTime: z.string().optional(),
   price: z.number().min(0).default(120),
+  idempotencyKey: z.string().min(4).max(160).optional(),
+  allowRepeat: z.boolean().optional(),
+  repeatReason: z.string().trim().max(300).optional(),
   items: z.array(
     z.object({
       testName: z.string().min(1),
@@ -234,7 +244,47 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
       throw AppError.badRequest('Invalid scheduledTime');
     }
 
-    const { order, studies, charge } = await req.prismaTenant.$transaction(async (tx: any) => {
+    const idempotencyKey =
+      body.idempotencyKey ||
+      (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
+
+    const { order, studies, charge, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const replayOrderId = await findOrderIdempotencyReplay(tx, {
+        tenantId,
+        action: 'RADIOLOGY_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+      });
+      if (replayOrderId) {
+        const existingOrder = await tx.investigationOrder.findFirst({
+          where: { id: replayOrderId, tenantId },
+          include: { items: true, patient: true },
+        });
+        if (existingOrder) {
+          const existingStudies = await tx.radiologyStudy.findMany({
+            where: { tenantId, orderItem: { orderId: existingOrder.id } },
+          });
+          const existingBillItem = await tx.billItem.findFirst({
+            where: { sourceModule: 'RADIOLOGY', sourceRefId: existingOrder.id, bill: { tenantId } },
+            select: { id: true, billId: true, lineTotal: true },
+          });
+          return {
+            order: existingOrder,
+            studies: existingStudies,
+            charge: existingBillItem
+              ? {
+                  success: true,
+                  receiptMode: 'INVOICE',
+                  billId: existingBillItem.billId,
+                  billItemId: existingBillItem.id,
+                  amount: existingBillItem.lineTotal,
+                  isBilled: true,
+                  deduplicated: true,
+                }
+              : null,
+            idempotentReplay: true,
+          };
+        }
+      }
       let doctorId: string | null = body.doctorId || null;
       if (!doctorId) {
         const doctor = await tx.doctor.findFirst({
@@ -286,6 +336,37 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         encounterId = enc.id;
       }
 
+      const targetModality = itemList[0]?.modality || body.modality || 'X-RAY';
+      const targetBodyPart = body.bodyPart || 'Diagnostic Field';
+      const duplicateStudy = await tx.radiologyStudy.findFirst({
+        where: {
+          tenantId,
+          status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
+          modality: { equals: targetModality, mode: 'insensitive' },
+          bodyPart: { equals: targetBodyPart, mode: 'insensitive' },
+          orderItem: {
+            order: {
+              tenantId,
+              encounterId: encounterId!,
+              status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            },
+          },
+        },
+        select: {
+          orderItem: { select: { orderId: true, testName: true } },
+        },
+      });
+      assertRepeatAllowedOrReject(
+        body.allowRepeat,
+        body.repeatReason,
+        duplicateStudy?.orderItem
+          ? {
+              orderId: duplicateStudy.orderItem.orderId,
+              itemLabel: duplicateStudy.orderItem.testName || `${targetModality} ${targetBodyPart}`,
+            }
+          : null
+      );
+
       const createdOrder = await tx.investigationOrder.create({
         data: {
           tenantId,
@@ -295,7 +376,11 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
           departmentId,
           priority: body.priority,
           status: 'ORDERED',
-          notes: body.clinicalNotes || body.clinicalIndication || 'Radiology diagnostic evaluation',
+          notes: appendRepeatReasonNote(
+            body.clinicalNotes || body.clinicalIndication || 'Radiology diagnostic evaluation',
+            body.allowRepeat,
+            body.repeatReason
+          ),
           items: {
             create: itemList.map((item) => ({
               category: 'RADIOLOGY',
@@ -358,16 +443,27 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         );
       }
 
-      return { order: createdOrder, studies: createdStudies, charge: chargeResult };
+      await recordOrderIdempotencyKey(tx, {
+        tenantId,
+        userId,
+        action: 'RADIOLOGY_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+        orderId: createdOrder.id,
+      });
+
+      return { order: createdOrder, studies: createdStudies, charge: chargeResult, idempotentReplay: false };
     });
 
-    res.status(201).json({
+    res.status(idempotentReplay ? 200 : 201).json({
       success: true,
-      message: 'Radiology imaging order placed and study scheduled',
+      message: idempotentReplay
+        ? 'Duplicate request detected; returning existing radiology order'
+        : 'Radiology imaging order placed and study scheduled',
       data: {
         ...order,
         studies,
         charge,
+        idempotentReplay,
       },
     });
   } catch (error) {
@@ -599,6 +695,26 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
 
       return verifiedStudy;
     });
+
+    // Notify ordering doctor / requester in-app
+    try {
+      const ordDoc = await req.prismaTenant.radiologyStudy.findFirst({
+        where: { id: updatedStudy.id },
+        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+      });
+      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: targetUserId,
+        channel: 'IN_APP',
+        title: 'Radiology Report Verified',
+        message: `${ordDoc?.orderItem?.testName || 'Radiology study'} (${updatedStudy.studyNumber}) has been verified.`,
+        priority: 'NORMAL',
+        metadata: { link: '/radiology/worklist', studyId: updatedStudy.id },
+      });
+    } catch {
+      // Non-blocking notification
+    }
 
     res.json({
       success: true,

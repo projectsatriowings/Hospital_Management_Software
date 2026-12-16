@@ -1,0 +1,38 @@
+export const HOSPITAL_TIMEZONE = 'Asia/Kolkata';
+
+function toValidDate(value: Date | string | number | null | undefined): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** Format a date as dd/MM/yyyy in Asia/Kolkata (IST). */
+export function formatDateIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  const d = toValidDate(value);
+  if (!d) return fallback;
+  return d.toLocaleDateString('en-GB', {
+    timeZone: HOSPITAL_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+/** Format a time in Asia/Kolkata (IST), e.g. 04:45 pm. */
+export function formatTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  const d = toValidDate(value);
+  if (!d) return fallback;
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: HOSPITAL_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+/** Format a date and time as dd/MM/yyyy, hh:mm am/pm in Asia/Kolkata (IST). */
+export function formatDateTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  const d = toValidDate(value);
+  if (!d) return fallback;
+  return `${formatDateIN(d)}, ${formatTimeIN(d)}`;
+}

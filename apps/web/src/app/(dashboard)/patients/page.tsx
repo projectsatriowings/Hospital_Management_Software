@@ -32,6 +32,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
 import { PinLocalitySelector } from '@/components/PinCodeLookup';
 import { usePermissions } from '@/lib/permissions';
+import { formatDateIN } from '@/lib/dateFormat';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -521,7 +522,7 @@ export default function PatientsDirectoryPage() {
                 {row.original.dateOfBirth
                   ? (row.original as any).isApproximateDob && age !== null
                     ? `Est. ~${age} yrs`
-                    : `DOB: ${new Date(row.original.dateOfBirth).toLocaleDateString()}`
+                    : `DOB: ${formatDateIN(row.original.dateOfBirth)}`
                   : 'DOB: Unknown'}
               </div>
             </div>

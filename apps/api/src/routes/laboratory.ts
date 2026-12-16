@@ -11,7 +11,14 @@ import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
+import { notificationService } from '../services/notifications';
 import { roundMoney } from '../utils/money';
+import {
+  findOrderIdempotencyReplay,
+  recordOrderIdempotencyKey,
+  assertRepeatAllowedOrReject,
+  appendRepeatReasonNote,
+} from '../utils/orderDeduplication';
 
 const router = Router();
 
@@ -172,6 +179,9 @@ const CreateOrderSchema = z.object({
   items: z.array(LabTestItemSchema).optional(),
   priority: z.enum(['ROUTINE', 'URGENT', 'STAT']).default('ROUTINE'),
   clinicalNotes: z.string().optional(),
+  idempotencyKey: z.string().min(4).max(160).optional(),
+  allowRepeat: z.boolean().optional(),
+  repeatReason: z.string().trim().max(300).optional(),
 });
 
 const CollectSampleSchema = z.object({
@@ -608,7 +618,43 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
       throw AppError.badRequest('At least one laboratory test must be ordered');
     }
 
-    const { order, charge } = await req.prismaTenant.$transaction(async (tx: any) => {
+    const idempotencyKey =
+      body.idempotencyKey ||
+      (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
+
+    const { order, charge, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const replayOrderId = await findOrderIdempotencyReplay(tx, {
+        tenantId,
+        action: 'LAB_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+      });
+      if (replayOrderId) {
+        const existingOrder = await tx.investigationOrder.findFirst({
+          where: { id: replayOrderId, tenantId },
+          include: { items: true, patient: true },
+        });
+        if (existingOrder) {
+          const existingBillItem = await tx.billItem.findFirst({
+            where: { sourceModule: 'LAB', sourceRefId: existingOrder.id, bill: { tenantId } },
+            select: { id: true, billId: true, lineTotal: true },
+          });
+          return {
+            order: existingOrder,
+            charge: existingBillItem
+              ? {
+                  success: true,
+                  receiptMode: 'INVOICE',
+                  billId: existingBillItem.billId,
+                  billItemId: existingBillItem.id,
+                  amount: existingBillItem.lineTotal,
+                  isBilled: true,
+                  deduplicated: true,
+                }
+              : null,
+            idempotentReplay: true,
+          };
+        }
+      }
       let doctorId: string | null = body.doctorId || null;
       if (!doctorId) {
         const doctor = await tx.doctor.findFirst({
@@ -659,6 +705,25 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
         encounterId = enc.id;
       }
 
+      const duplicateItem = await tx.investigationOrderItem.findFirst({
+        where: {
+          category: 'LABORATORY',
+          status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] },
+          OR: testList.map((t) => ({ testName: { equals: t.testName, mode: 'insensitive' } })),
+          order: {
+            tenantId,
+            encounterId: encounterId!,
+            status: { notIn: ['CANCELLED', 'COMPLETED'] },
+          },
+        },
+        select: { orderId: true, testName: true },
+      });
+      assertRepeatAllowedOrReject(
+        body.allowRepeat,
+        body.repeatReason,
+        duplicateItem ? { orderId: duplicateItem.orderId, itemLabel: duplicateItem.testName } : null
+      );
+
       // Resolve catalog services & pricing
       let totalOrderPrice = 0;
       const itemsCreateData: any[] = [];
@@ -694,7 +759,11 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
           departmentId: departmentId!,
           priority: body.priority,
           status: 'ORDERED',
-          notes: body.clinicalNotes || body.priority,
+          notes: appendRepeatReasonNote(
+            body.clinicalNotes || body.priority,
+            body.allowRepeat,
+            body.repeatReason
+          ),
           items: {
             create: itemsCreateData,
           },
@@ -726,15 +795,26 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
         );
       }
 
-      return { order: createdOrder, charge: chargeResult };
+      await recordOrderIdempotencyKey(tx, {
+        tenantId,
+        userId,
+        action: 'LAB_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+        orderId: createdOrder.id,
+      });
+
+      return { order: createdOrder, charge: chargeResult, idempotentReplay: false };
     });
 
-    res.status(201).json({
+    res.status(idempotentReplay ? 200 : 201).json({
       success: true,
-      message: 'Laboratory investigation order created successfully',
+      message: idempotentReplay
+        ? 'Duplicate request detected; returning existing laboratory order'
+        : 'Laboratory investigation order created successfully',
       data: {
         ...order,
         charge,
+        idempotentReplay,
       },
     });
   } catch (error) {
@@ -1248,6 +1328,25 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       return verifiedSample;
     });
 
+    try {
+      const ordDoc = await req.prismaTenant.labSample.findFirst({
+        where: { id: updatedSample.id },
+        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+      });
+      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+      void notificationService.dispatch({
+        tenantId,
+        recipientId: targetUserId,
+        channel: 'IN_APP',
+        title: 'Lab Report Verified',
+        message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
+        priority: 'NORMAL',
+        metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
+      });
+    } catch {
+      // Non-blocking notification
+    }
+
     const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
     res.json({
       success: true,
@@ -1317,7 +1416,13 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
       where: { id: req.params.id, tenantId },
       include: {
         specimenType: true,
-        results: { include: { parameter: { select: { name: true } } }, orderBy: { createdAt: 'asc' } },
+        results: {
+          include: {
+            parameter: { select: { name: true } },
+            verifiedBy: { select: { firstName: true, lastName: true } },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         collectedBy: { select: { firstName: true, lastName: true } },
         orderItem: {
           include: {
@@ -1339,8 +1444,9 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
     const profile = await getHospitalProfile(req).catch(() => null);
+    const verifiedResult = (sample.results || []).find((r: any) => (r as any).verifiedBy);
     const pdfBuffer = await pdfService.generateLabReportPdf(
-      sample,
+      { ...sample, verifiedBy: (verifiedResult as any)?.verifiedBy },
       profile
         ? { ...(hospital || {}), name: profile.name, timezone: profile.timezone || hospital?.timezone }
         : hospital
