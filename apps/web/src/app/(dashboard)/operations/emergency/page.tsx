@@ -188,6 +188,7 @@ export default function EmergencyDashboard() {
       });
       setIsTriageOpen(false);
       await fetchBoard();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
     } catch (err: any) {
       alert(err?.message || 'Triage submission failed');
     } finally {
@@ -204,6 +205,7 @@ export default function EmergencyDashboard() {
       setBusyId(encounterId);
       await emergencyApi.startTreatment(encounterId);
       await fetchBoard();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
     } catch (err: any) {
       alert(err?.message || 'Could not start treatment');
     } finally {
@@ -228,6 +230,7 @@ export default function EmergencyDashboard() {
       });
       setDispositionFor(null);
       await fetchBoard();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
     } catch (err: any) {
       alert(err?.message || 'Could not save the disposition');
     } finally {

@@ -37,6 +37,7 @@ export default function PrescriptionQueuePage() {
 
   // Dispensing Modal State
   const [isDispenseOpen, setIsDispenseOpen] = useState(false);
+  const [openingDispenseId, setOpeningDispenseId] = useState<string | null>(null);
   const [selectedRx, setSelectedRx] = useState<any | null>(null);
   const [locations, setLocations] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
@@ -92,6 +93,8 @@ export default function PrescriptionQueuePage() {
   }, [fetchQueue]);
 
   const handleOpenDispense = async (rx: any) => {
+    if (openingDispenseId) return;
+    setOpeningDispenseId(rx.id);
     setModalError(null);
     dispenseLockRef.current = false;
     dispenseIdempKeyRef.current =
@@ -137,6 +140,8 @@ export default function PrescriptionQueuePage() {
       const msg = err?.message || 'Failed to load prescription details';
       setError(msg);
       addToast({ title: 'Error', description: msg, variant: 'error' });
+    } finally {
+      setOpeningDispenseId(null);
     }
   };
 
@@ -335,9 +340,15 @@ export default function PrescriptionQueuePage() {
 
                   <td className="px-5 py-3 text-right">
                     {canDispense ? (
-                      <Button variant="primary" size="sm" onClick={() => handleOpenDispense(rx)}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={openingDispenseId === rx.id}
+                        disabled={openingDispenseId === rx.id}
+                        onClick={() => handleOpenDispense(rx)}
+                      >
                         <Pill className="w-3.5 h-3.5 mr-1" />
-                        Dispense
+                        {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
                       </Button>
                     ) : (
                       <span className="text-xs text-text-muted">Pharmacist role required</span>

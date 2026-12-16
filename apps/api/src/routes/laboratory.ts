@@ -1306,36 +1306,34 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
         );
       }
 
-      const verifiedSample = await tx.labSample.update({
-        where: { id: sample.id },
-        data: { status: 'VERIFIED' },
-        include: { results: true },
-      });
-
-      await tx.labResult.updateMany({
-        where: { sampleId: sample.id },
-        data: {
-          status: 'VERIFIED',
-          verifiedById: userId,
-        },
-      });
-
-      await tx.investigationOrderItem.update({
-        where: { id: sample.orderItemId },
-        data: { status: 'VERIFIED' },
-      });
-
-      // Update parent InvestigationOrder status when all items are verified
-      const siblingItems = sample.orderItem?.order?.items || [];
-      const allOthersVerified = siblingItems
-        .filter((it: any) => it.id !== sample.orderItemId)
-        .every((it: any) => it.status === 'VERIFIED');
-      if (allOthersVerified) {
-        await tx.investigationOrder.update({
-          where: { id: sample.orderItem.orderId },
-          data: { status: 'RESULT_AVAILABLE' },
-        });
-      }
+      const [verifiedSample] = await Promise.all([
+        tx.labSample.update({
+          where: { id: sample.id },
+          data: { status: 'VERIFIED' },
+          include: { results: true },
+        }),
+        tx.labResult.updateMany({
+          where: { sampleId: sample.id },
+          data: {
+            status: 'VERIFIED',
+            verifiedById: userId,
+          },
+        }),
+        tx.investigationOrderItem.update({
+          where: { id: sample.orderItemId },
+          data: { status: 'VERIFIED' },
+        }),
+        ...(sample.orderItem?.order?.items
+          ?.filter((it: any) => it.id !== sample.orderItemId)
+          .every((it: any) => it.status === 'VERIFIED')
+          ? [
+              tx.investigationOrder.update({
+                where: { id: sample.orderItem.orderId },
+                data: { status: 'RESULT_AVAILABLE' },
+              }),
+            ]
+          : []),
+      ]);
 
       return { sample: verifiedSample, alreadyVerified: false };
     });
@@ -1352,24 +1350,27 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       });
     }
 
-    try {
-      const ordDoc = await req.prismaTenant.labSample.findFirst({
-        where: { id: updatedSample.id },
-        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
-      });
-      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
-      void notificationService.dispatch({
-        tenantId,
-        recipientId: targetUserId,
-        channel: 'IN_APP',
-        title: 'Lab Report Verified',
-        message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
-        priority: 'NORMAL',
-        metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
-      });
-    } catch {
-      // Non-blocking notification
-    }
+    // Dispatch notification asynchronously so validation responds immediately
+    void (async () => {
+      try {
+        const ordDoc = await req.prismaTenant.labSample.findFirst({
+          where: { id: updatedSample.id },
+          select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+        });
+        const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+        await notificationService.dispatch({
+          tenantId,
+          recipientId: targetUserId,
+          channel: 'IN_APP',
+          title: 'Lab Report Verified',
+          message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
+          priority: 'NORMAL',
+          metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
+        });
+      } catch {
+        // Non-blocking notification
+      }
+    })();
 
     const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
     res.json({

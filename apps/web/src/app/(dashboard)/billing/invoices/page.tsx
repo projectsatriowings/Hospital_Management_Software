@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
-import { billingApi, patientsApi } from '@/lib/api';
+import { billingApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
@@ -294,17 +294,24 @@ export default function InvoicesList() {
     }
   };
 
+  const [finalizingId, setFinalizingId] = useState<string | null>(null);
+
   const handleFinalize = async (billId: string) => {
+    if (finalizingId) return;
     try {
+      setFinalizingId(billId);
       setActionMsg(null);
       await billingApi.finalizeBill(billId);
       setBills((prev) =>
         prev.map((b) => (b.id === billId ? { ...b, status: 'INVOICED' } : b))
       );
       setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
+      invalidateClientGetCache('/billing');
       void loadBills();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message || 'Finalization failed' });
+    } finally {
+      setFinalizingId(null);
     }
   };
 
@@ -479,8 +486,14 @@ export default function InvoicesList() {
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
                     {b.status === 'DRAFT' && can('billing.bills.finalize') && (
-                      <Button variant="secondary" size="sm" onClick={() => handleFinalize(b.id)}>
-                        Finalize
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        isLoading={finalizingId === b.id}
+                        disabled={finalizingId === b.id}
+                        onClick={() => handleFinalize(b.id)}
+                      >
+                        {finalizingId === b.id ? 'Finalizing...' : 'Finalize'}
                       </Button>
                     )}
                     {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && (
