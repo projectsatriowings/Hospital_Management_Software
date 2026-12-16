@@ -601,7 +601,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
           .then((tz) => {
             const today = new Date(`${todayInTimeZone(tz)}T00:00:00.000Z`);
             const whereClause: any = {
-              status: { in: ['WAITING', 'CALLED'] },
+              status: 'WAITING',
               queueDate: today,
             };
             if (branchId) whereClause.branchId = branchId;

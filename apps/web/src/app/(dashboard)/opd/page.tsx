@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -257,7 +258,7 @@ export default function OpdOverviewPage() {
                     </td>
                     <td className="px-4 py-3">{enc.department?.name || 'OPD'}</td>
                     <td className="px-4 py-3 font-mono text-[11px]">
-                      {new Date(enc.startTime || enc.createdAt).toLocaleString()}
+                      {formatDateTimeIN(enc.startTime || enc.createdAt)}
                     </td>
                     <td className="px-4 py-3">
                       <Badge

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   BookOpen,
@@ -378,7 +379,7 @@ export default function GeneralLedgerPage() {
                   journals.map((jrn) => (
                     <tr key={jrn.id} className="hover:bg-surface-subtle/80 align-top">
                       <td className="px-6 py-4 font-mono font-bold text-text">{jrn.referenceNumber}</td>
-                      <td className="px-6 py-4">{new Date(jrn.entryDate).toLocaleDateString()}</td>
+                      <td className="px-6 py-4">{formatDateIN(jrn.entryDate)}</td>
                       <td className="px-6 py-4 font-medium text-text max-w-xs">{jrn.description}</td>
                       <td className="px-6 py-4">
                         <div className="space-y-1 font-mono text-xs">

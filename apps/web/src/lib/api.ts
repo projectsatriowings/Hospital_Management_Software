@@ -2132,8 +2132,11 @@ export const analyticsApi = {
       lastUpdated: string;
     }>('/analytics/my-day'),
   getMisPack: async () => request('/analytics/mis-pack'),
-  getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
-  getFinancial: async (params?: { from?: string; to?: string; branchId?: string; granularity?: string }) => {
+  getTrends: async (days: number = 7, params?: { branchId?: string; departmentId?: string }) => {
+    const qs = new URLSearchParams(toCleanParams({ days, ...(params || {}) })).toString();
+    return request('/analytics/trends?' + qs);
+  },
+  getFinancial: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string; granularity?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/financial' + (qs === '?' ? '' : qs));
   },

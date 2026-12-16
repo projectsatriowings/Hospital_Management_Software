@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -67,7 +68,7 @@ function buildFallbackBoard(items: any[]) {
 
 function formatTime(iso?: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return formatTimeIN(iso);
 }
 
 export default function QueueBoardPage() {

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
@@ -346,7 +347,7 @@ export default function NursingStationPage() {
                             </div>
                             <div className="text-[10px] text-text-muted mt-1 flex justify-between items-center">
                               <span>By {latestNote.nurse?.firstName} {latestNote.nurse?.lastName}</span>
-                              <span>{new Date(latestNote.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                              <span>{formatTimeIN(latestNote.createdAt)}</span>
                             </div>
                           </div>
                         ) : (

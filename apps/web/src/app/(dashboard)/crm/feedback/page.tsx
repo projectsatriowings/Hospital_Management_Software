@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   MessageSquare,
@@ -362,7 +363,7 @@ export default function PatientCrmDashboard() {
                           <div className="text-xs font-mono text-text-muted">{item.patient.mrn}</div>
                         )}
                         <div className="text-xs text-text-muted mt-1">
-                          {new Date(item.createdAt).toLocaleDateString()}
+                          {formatDateIN(item.createdAt)}
                         </div>
                       </td>
                       <td className="px-6 py-4">
@@ -461,7 +462,7 @@ export default function PatientCrmDashboard() {
                             {item.patient?.mrn || 'WALK-IN'}
                           </span>
                         </td>
-                        <td className="px-6 py-4">{new Date(item.createdAt).toLocaleString()}</td>
+                        <td className="px-6 py-4">{formatDateTimeIN(item.createdAt)}</td>
                         <td className="px-6 py-4 font-mono font-bold text-critical">
                           {hoursAgo}h (Overdue)
                         </td>

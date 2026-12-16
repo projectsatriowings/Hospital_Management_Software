@@ -24,7 +24,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { inventoryApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 
 export default function InventoryDashboard() {
   const [items, setItems] = useState<any[]>([]);
@@ -597,7 +597,7 @@ export default function InventoryDashboard() {
             <tbody className="divide-y divide-border">
               {ledgers.map((l) => (
                 <tr key={l.id} className="hover:bg-surface-subtle/60 transition-colors">
-                  <td className="px-5 py-3 text-xs font-mono">{new Date(l.createdAt).toLocaleString()}</td>
+                  <td className="px-5 py-3 text-xs font-mono">{formatDateTimeIN(l.createdAt)}</td>
                   <td className="px-5 py-3">
                     <Badge variant={l.quantity > 0 ? 'stable' : 'warning'} size="sm">{l.transactionType}</Badge>
                   </td>

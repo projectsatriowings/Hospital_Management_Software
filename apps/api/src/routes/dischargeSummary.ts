@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { notificationService } from '../services/notifications';
+import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
 
 const router = Router();
 
@@ -109,7 +110,6 @@ router.get(
           ? {
               OR: [
                 { admissionNumber: { contains: rawSearch, mode: 'insensitive' as const } },
-                { dischargeSummary: { is: { summaryNumber: { contains: rawSearch, mode: 'insensitive' as const } } } },
                 {
                   patient: {
                     is: {
@@ -137,10 +137,14 @@ router.get(
             }
           : {};
 
+      const branchScope =
+        req.branchId && req.branchId !== 'all' ? { branchId: req.branchId } : {};
+
       const admissions = await req.prismaTenant.admission.findMany({
         where: {
           tenantId,
           status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
+          ...branchScope,
           ...(patientId ? { patientId } : {}),
           ...searchWhere,
         },
@@ -670,103 +674,29 @@ router.post(
         throw AppError.badRequest('Discharge summary must be approved and finalized before discharging the patient');
       }
 
-      const currentAdm = await req.prismaTenant.admission.findFirst({
-        where: { id: summary.admissionId, tenantId: req.tenantId! },
-        select: {
-          id: true,
-          status: true,
-          admissionDate: true,
-          encounterId: true,
-          branchId: true,
-          encounter: {
-            select: {
-              bills: {
-                where: { status: { not: 'CANCELLED' } },
-                select: { id: true, billNumber: true, outstandingAmount: true },
-              },
-            },
-          },
-        },
+      const result = await finalizeAdmissionDischarge({
+        prismaTenant: req.prismaTenant,
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        admissionId: summary.admissionId,
+        fallbackBranchId: req.branchId && req.branchId !== 'all' ? req.branchId : undefined,
+        dischargeDateOverride: summary.dischargeDate,
       });
-      if (!currentAdm) throw AppError.notFound('Admission not found');
-      if (currentAdm.status === 'DISCHARGED') {
+
+      if (result.alreadyDischarged) {
         return res.json({
           success: true,
           alreadyDischarged: true,
           message: 'Patient is already discharged',
+          data: result,
         });
       }
-      if (currentAdm.status === 'CANCELLED') {
-        throw AppError.badRequest('Cannot finalize discharge for a cancelled admission');
-      }
-      if (
-        summary.dischargeDate &&
-        new Date(summary.dischargeDate).getTime() < new Date(currentAdm.admissionDate).getTime()
-      ) {
-        throw AppError.badRequest(
-          'Discharge date and time cannot be earlier than admission date and time',
-          'DISCHARGE_BEFORE_ADMISSION'
-        );
-      }
 
-      const unpaidBills = (currentAdm.encounter?.bills || []).filter(
-        (b: any) => Number(b.outstandingAmount || 0) > 0.01
-      );
-      if (unpaidBills.length > 0) {
-        throw AppError.badRequest(
-          `Billing clearance required before discharge. Unpaid invoice(s): ${unpaidBills.map((b: any) => b.billNumber).join(', ')}`,
-          'BILLING_CLEARANCE_REQUIRED'
-        );
-      }
-
-      const now = new Date();
-      await req.prismaTenant.$transaction(async (tx: any) => {
-        const admClaim = await tx.admission.updateMany({
-          where: { id: summary.admissionId, status: { not: 'DISCHARGED' } },
-          data: { status: 'DISCHARGED', actualDischargeDate: summary.dischargeDate || now },
-        });
-        if (admClaim.count === 0) {
-          throw AppError.conflict('Patient admission status changed concurrently');
-        }
-        if (currentAdm.encounterId) {
-          await tx.encounter.update({
-            where: { id: currentAdm.encounterId },
-            data: { status: 'COMPLETED', endTime: now },
-          });
-        }
-
-        const activeAllocs = await tx.bedAllocation.findMany({
-          where: { admissionId: summary.admissionId, endTime: null },
-        });
-        for (const alloc of activeAllocs) {
-          await tx.bedAllocation.update({
-            where: { id: alloc.id },
-            data: { endTime: now, status: 'RELEASED', releasedById: req.user!.userId },
-          });
-          await tx.bed.update({
-            where: { id: alloc.bedId },
-            data: { status: 'CLEANING' },
-          });
-          await tx.housekeepingTask.create({
-            data: {
-              tenantId: req.tenantId!,
-              branchId: currentAdm.branchId,
-              locationRef: alloc.bedId,
-              locationType: 'WARD',
-              taskType: 'TERMINAL',
-              priority: 'HIGH',
-              status: 'REQUESTED',
-            },
-          });
-        }
-
-        await tx.dischargePlan.updateMany({
-          where: { admissionId: summary.admissionId },
-          data: { status: 'COMPLETED' },
-        });
+      res.json({
+        success: true,
+        message: 'Patient discharged and bed released',
+        data: result,
       });
-
-      res.json({ success: true, message: 'Patient discharged and bed released' });
     } catch (error) {
       next(error);
     }

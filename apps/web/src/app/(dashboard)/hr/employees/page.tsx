@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Users,
@@ -640,7 +641,7 @@ export default function HumanResourcesDashboard() {
                       <td className="px-6 py-4 font-mono text-text">{cred.registrationNumber || cred.credentialNumber || '—'}</td>
                       <td className="px-6 py-4">{cred.authority || cred.issuingAuthority || '—'}</td>
                       <td className="px-6 py-4 font-medium">
-                        {cred.expiryDate || cred.validTo ? new Date(cred.expiryDate || cred.validTo).toLocaleDateString() : '—'}
+                        {cred.expiryDate || cred.validTo ? formatDateIN(cred.expiryDate || cred.validTo) : '—'}
                         {cred.daysUntilExpiry !== undefined && (
                           <span className="block text-xs text-text-muted font-normal">
                             {cred.daysUntilExpiry > 0 ? `${cred.daysUntilExpiry} days left` : 'Expired'}
@@ -716,12 +717,12 @@ export default function HumanResourcesDashboard() {
                           {att.employee?.employeeCode}
                         </span>
                       </td>
-                      <td className="px-6 py-4">{new Date(att.date).toLocaleDateString()}</td>
+                      <td className="px-6 py-4">{formatDateIN(att.date)}</td>
                       <td className="px-6 py-4 font-mono text-stable-text">
-                        {att.checkIn || att.checkInTime ? new Date(att.checkIn || att.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                        {att.checkIn || att.checkInTime ? formatTimeIN(att.checkIn || att.checkInTime) : '—'}
                       </td>
                       <td className="px-6 py-4 font-mono text-text">
-                        {att.checkOut || att.checkOutTime ? new Date(att.checkOut || att.checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active'}
+                        {att.checkOut || att.checkOutTime ? formatTimeIN(att.checkOut || att.checkOutTime) : 'Active'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ att.status ==='PRESENT' ? 'bg-stable-bg text-stable-text' :
@@ -789,7 +790,7 @@ export default function HumanResourcesDashboard() {
                       </td>
                       <td className="px-6 py-4 font-semibold text-text">{req.leaveType}</td>
                       <td className="px-6 py-4 text-xs font-medium">
-                        {new Date(req.startDate).toLocaleDateString()} &rarr; {new Date(req.endDate).toLocaleDateString()}
+                        {formatDateIN(req.startDate)} &rarr; {formatDateIN(req.endDate)}
                       </td>
                       <td className="px-6 py-4 text-text-muted max-w-xs truncate">{req.reason || '—'}</td>
                       <td className="px-6 py-4">

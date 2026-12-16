@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -1842,7 +1843,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               </div>
                               <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
                               <div className="text-[10px] opacity-75 mt-0.5">
-                                {new Date(n.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                                {formatDateTimeIN(n.createdAt)} IST
                               </div>
                             </div>
                           );

@@ -490,7 +490,7 @@ export default function DischargeSummaryPage() {
                   : 'bg-surface text-text border-border hover:bg-surface-subtle'
               }`}
             >
-              {c.label} ({count})
+              {c.label} ({loading && items.length === 0 ? '...' : error ? '—' : count})
             </button>
           );
         })}
@@ -514,10 +514,12 @@ export default function DischargeSummaryPage() {
       {/* Patient Table */}
       {loading && items.length === 0 ? (
         <div className="bg-surface border border-border rounded-xl p-6 text-sm text-text-muted">Loading discharge summaries...</div>
+      ) : error && items.length === 0 ? (
+        <ErrorState title="Failed to Load Discharge Records" message={error} onRetry={fetchList} />
       ) : items.length === 0 ? (
         <EmptyState
           title="No Discharge Records Found"
-          description="No inpatient admissions match the selected status or filters."
+          description={search.trim() ? `No inpatient admissions match "${search.trim()}".` : 'No inpatient admissions match the selected status or filters.'}
         />
       ) : (
         <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">

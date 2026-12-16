@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
@@ -224,7 +225,7 @@ export default function LaboratoryDashboard() {
                   </div>
                   <div className="text-xs text-critical-text font-medium mt-0.5">{c.resultValue || c.criticalMessage}</div>
                   <div className="text-xs text-text-muted mt-1 font-mono">
-                    {c.sampleBarcode ? `${c.sampleBarcode} • ` : ''}{new Date(c.createdAt).toLocaleTimeString()}
+                    {c.sampleBarcode ? `${c.sampleBarcode} • ` : ''}{formatTimeIN(c.createdAt)}
                   </div>
                 </div>
 

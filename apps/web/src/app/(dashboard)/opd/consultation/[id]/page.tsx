@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -393,7 +394,7 @@ export default function ConsultationWorkspacePage({
         <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}h1,h2{margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}.meta{font-size:12px;color:#444;margin-bottom:16px}</style>
         </head><body>
         <h1>OPD Consultation &amp; Prescription</h1>
-        <div class="meta"><strong>Patient:</strong> ${r.patientName || encounter?.patientBanner?.name || ''} (${r.mrn || encounter?.patientBanner?.mrn || ''}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${r.doctorName || ''} &nbsp;|&nbsp; <strong>Date:</strong> ${new Date().toLocaleDateString('en-IN')}</div>
+        <div class="meta"><strong>Patient:</strong> ${r.patientName || encounter?.patientBanner?.name || ''} (${r.mrn || encounter?.patientBanner?.mrn || ''}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${r.doctorName || ''} &nbsp;|&nbsp; <strong>Date:</strong> ${formatDateIN(new Date())}</div>
         ${diagRows ? `<h2>Diagnoses</h2><ul>${diagRows}</ul>` : ''}
         <h2>Prescriptions</h2>
         ${rxRows ? `<table><thead><tr><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Instructions</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p>No medicines prescribed.</p>'}
@@ -1471,7 +1472,7 @@ export default function ConsultationWorkspacePage({
                       <div key={n.id} className="p-2.5 rounded-lg border border-border bg-surface-subtle text-xs space-y-1">
                         <div className="text-text">{n.content}</div>
                         <div className="text-[11px] text-text-muted">
-                          {new Date(n.createdAt).toLocaleString()}
+                          {formatDateTimeIN(n.createdAt)}
                         </div>
                       </div>
                     ))}
@@ -1591,7 +1592,7 @@ export default function ConsultationWorkspacePage({
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-text">
-                            {new Date(fu.followUpDate).toLocaleDateString()}
+                            {formatDateIN(fu.followUpDate)}
                           </span>
                           <Badge variant={fu.status === 'COMPLETED' ? 'stable' : 'info'}>
                             {fu.status}

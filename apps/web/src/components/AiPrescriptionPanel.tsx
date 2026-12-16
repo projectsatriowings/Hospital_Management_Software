@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Button, Badge } from '@enterprise-hms/ui';
 import {
@@ -638,7 +639,7 @@ export default function AiPrescriptionPanel({
           </span>
           {micConsent && consentMeta?.grantedAt ? (
             <span className="text-[10px] text-stable-text font-medium">
-              Consented on {new Date(consentMeta.grantedAt).toLocaleString()}
+              Consented on {formatDateTimeIN(consentMeta.grantedAt)}
               {consentMeta.recordedByName ? ` • Recorded by ${consentMeta.recordedByName}` : ''}
             </span>
           ) : (

@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { bloodBankApi, patientsApi, encountersApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BloodBankDashboard() {
@@ -339,7 +339,7 @@ export default function BloodBankDashboard() {
                         <td className="px-5 py-3 font-extrabold text-critical-text">{c.bloodGroup}</td>
                         <td className="px-5 py-3 font-medium text-text">{c.componentType}</td>
                         <td className="px-5 py-3 text-text-muted">
-                          {new Date(c.expiryDate).toLocaleDateString()}
+                          {formatDateIN(c.expiryDate)}
                         </td>
                         <td className="px-5 py-3">
                           <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-stable-bg text-stable-text">
@@ -397,7 +397,7 @@ export default function BloodBankDashboard() {
                 <option value="">-- Choose Unit --</option>
                 {components.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.unitId} ({c.bloodGroup} • {c.componentType} • Exp: {new Date(c.expiryDate).toLocaleDateString()})
+                    {c.unitId} ({c.bloodGroup} • {c.componentType} • Exp: {formatDateIN(c.expiryDate)})
                   </option>
                 ))}
               </Select>
@@ -525,7 +525,7 @@ export default function BloodBankDashboard() {
                     <td className="px-5 py-3 font-medium text-text">{don.donor?.firstName} {don.donor?.lastName}</td>
                     <td className="px-5 py-3 font-extrabold text-critical-text">{don.donor?.bloodGroup}</td>
                     <td className="px-5 py-3 text-text font-semibold">{don.volume} ml</td>
-                    <td className="px-5 py-3 text-text-muted">{new Date(don.donationDate).toLocaleString()}</td>
+                    <td className="px-5 py-3 text-text-muted">{formatDateTimeIN(don.donationDate)}</td>
                     <td className="px-5 py-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-info-bg text-info-text">
                         {don.status}
@@ -570,7 +570,7 @@ export default function BloodBankDashboard() {
                 issues.map((iss) => (
                   <tr key={iss.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-3 text-text-muted font-mono">
-                      {new Date(iss.issueDate).toLocaleString()}
+                      {formatDateTimeIN(iss.issueDate)}
                     </td>
                     <td className="px-5 py-3 font-mono font-semibold text-text">
                       {iss.component?.unitId}

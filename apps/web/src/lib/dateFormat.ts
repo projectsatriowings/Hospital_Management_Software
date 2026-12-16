@@ -18,23 +18,25 @@ export function formatDateIN(value: Date | string | number | null | undefined, f
   });
 }
 
-/** Format a time in Asia/Kolkata (IST), e.g. 04:45 pm. */
+/** Format a time in Asia/Kolkata (IST), e.g. 04:45 PM. */
 export function formatTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
   const d = toValidDate(value);
   if (!d) return fallback;
-  return d.toLocaleTimeString('en-IN', {
-    timeZone: HOSPITAL_TIMEZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  return d
+    .toLocaleTimeString('en-IN', {
+      timeZone: HOSPITAL_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    })
+    .toUpperCase();
 }
 
-/** Format a date and time as dd/MM/yyyy, hh:mm am/pm in Asia/Kolkata (IST). */
+/** Format a date and time as dd/MM/yyyy, hh:mm AM/PM IST in Asia/Kolkata. */
 export function formatDateTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
   const d = toValidDate(value);
   if (!d) return fallback;
-  return `${formatDateIN(d)}, ${formatTimeIN(d)}`;
+  return `${formatDateIN(d)}, ${formatTimeIN(d)} IST`;
 }
 
 /** Humanize raw enum/status codes (e.g. IN_CONSULTATION -> In Consultation). */

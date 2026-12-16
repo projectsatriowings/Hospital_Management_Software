@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN, formatDateIN } from '@/lib/dateFormat';
 import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
@@ -485,7 +486,7 @@ export default function PlatformPrivacyPage() {
                   <span className="text-text-muted">Last Delivery Time:</span>{' '}
                   <span className="font-semibold text-text">
                     {overview.webhookStatus.lastDeliveryAt
-                      ? new Date(overview.webhookStatus.lastDeliveryAt).toLocaleString()
+                      ? formatDateTimeIN(overview.webhookStatus.lastDeliveryAt)
                       : '—'}
                   </span>
                 </div>
@@ -507,7 +508,7 @@ export default function PlatformPrivacyPage() {
                           {d.httpStatus && <span className="text-text-muted">HTTP {d.httpStatus}</span>}
                           <span className="text-text-muted">({d.attempts} attempt{d.attempts === 1 ? '' : 's'})</span>
                         </div>
-                        <span className="text-text-muted">{new Date(d.deliveredAt).toLocaleString()}</span>
+                        <span className="text-text-muted">{formatDateTimeIN(d.deliveredAt)}</span>
                       </div>
                     ))}
                   </div>
@@ -632,7 +633,7 @@ export default function PlatformPrivacyPage() {
                       <Badge variant={isClosed ? 'stable' : 'outline'}>{inc.status}</Badge>
                     </div>
                     <span className="text-xs text-text-muted">
-                      SLA ({inc.notificationSlaHours}h) Due: {new Date(inc.dpbNotificationDueAt).toLocaleString()}
+                      SLA ({inc.notificationSlaHours}h) Due: {formatDateTimeIN(inc.dpbNotificationDueAt)}
                     </span>
                   </div>
                   <p className="font-medium text-sm text-text">{inc.title}</p>
@@ -845,7 +846,7 @@ export default function PlatformPrivacyPage() {
                   </div>
                   {row.dpa?.signedAt && (
                     <span className="text-xs text-text-muted">
-                      Signed: {new Date(row.dpa.signedAt).toLocaleDateString()}
+                      Signed: {formatDateIN(row.dpa.signedAt)}
                     </span>
                   )}
                 </div>

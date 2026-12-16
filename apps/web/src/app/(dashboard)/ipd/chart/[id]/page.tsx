@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
@@ -119,6 +119,7 @@ export default function IpdChartPage() {
   });
   const [discharging, setDischarging] = useState(false);
   const [confirmDischargeOpen, setConfirmDischargeOpen] = useState(false);
+  const dischargeLockRef = useRef(false);
 
   // Care Plans state
   const [canManageCarePlans, setCanManageCarePlans] = useState(true);
@@ -426,7 +427,8 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
-    if (!canManageDischarge || !isSummarySavedAndValid || discharging) return;
+    if (!canManageDischarge || !isSummarySavedAndValid || discharging || dischargeLockRef.current) return;
+    dischargeLockRef.current = true;
     try {
       setDischarging(true);
       const res = await ipdApi.dischargePatient(id);
@@ -440,6 +442,7 @@ export default function IpdChartPage() {
       setMsg({ type: 'error', text: errText });
       showToast('Discharge Blocked', errText, 'error');
     } finally {
+      dischargeLockRef.current = false;
       setDischarging(false);
     }
   };
@@ -673,7 +676,7 @@ export default function IpdChartPage() {
                           </span>
                           {admins.length > 0 && (
                             <span className="text-text-muted block mt-1">
-                              Last: {new Date(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
+                              Last: {formatTimeIN(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime)}
                             </span>
                           )}
                         </td>
@@ -739,7 +742,7 @@ export default function IpdChartPage() {
                         Shift Assessment
                       </span>
                       <span className="text-xs text-text-muted block">
-                        {new Date(a.recordedAt || a.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        {formatDateTimeIN(a.recordedAt || a.createdAt)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -816,7 +819,7 @@ export default function IpdChartPage() {
                   intakeOutput.map((io) => (
                     <tr key={io.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-3 text-text-muted font-mono">
-                        {new Date(io.recordTime || io.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatTimeIN(io.recordTime || io.createdAt)}
                       </td>
                       <td className="px-5 py-3 font-semibold">
                         <span className={io.type === 'INTAKE' ? 'text-stable-text' : 'text-info-text'}>
@@ -866,7 +869,7 @@ export default function IpdChartPage() {
                         Daily Inpatient Round
                       </span>
                       <span className="text-xs text-text-muted block">
-                        Documented: {new Date(r.roundDate || r.createdAt).toLocaleString()}
+                        Documented: {formatDateTimeIN(r.roundDate || r.createdAt)}
                       </span>
                     </div>
                     <span className="text-xs font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded">
@@ -1122,7 +1125,7 @@ export default function IpdChartPage() {
                       </span>
                       {plan.targetDate && (
                         <p className="text-text-muted">
-                          Target: {new Date(plan.targetDate).toLocaleDateString()}
+                          Target: {formatDateIN(plan.targetDate)}
                         </p>
                       )}
                     </div>

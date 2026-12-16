@@ -104,7 +104,7 @@ export default function PlatformOverviewPage() {
             <span>Live database metrics across all Atriowings customer organizations.</span>
             {data?.lastUpdated && (
               <span className="inline-flex items-center gap-1 font-mono text-xs text-text-muted">
-                <Clock className="w-3.5 h-3.5" /> Updated {new Date(data.lastUpdated).toLocaleTimeString()}
+                <Clock className="w-3.5 h-3.5" /> Updated {formatTimeIN(data.lastUpdated)}
               </span>
             )}
           </p>
@@ -354,7 +354,7 @@ export default function PlatformOverviewPage() {
                     </div>
                   </div>
                   <div className="text-text-muted shrink-0 font-mono">
-                    {new Date(log.createdAt).toLocaleString()}
+                    {formatDateTimeIN(log.createdAt)}
                   </div>
                 </div>
               ))

@@ -43,7 +43,7 @@ describe('Phase 1 Financial Integrity (Integer Paise Arithmetic)', () => {
 
   it('formats IST dates as DD/MM/YYYY and humanizes raw status codes', () => {
     expect(formatDateIN('2026-03-31T20:00:00.000Z')).toBe('01/04/2026');
-    expect(formatDateTimeIN('2026-03-31T20:00:00.000Z')).toMatch(/^01\/04\/2026, 01:30\s?am$/i);
+    expect(formatDateTimeIN('2026-03-31T20:00:00.000Z')).toMatch(/^01\/04\/2026, 01:30\s?am(?:\s+IST)?$/i);
     expect(formatStatusLabel('IN_CONSULTATION')).toBe('In Consultation');
     expect(formatStatusLabel('PARTIALLY_SETTLED')).toBe('Partially Settled');
     expect(formatStatusLabel('IN_PROGRESS')).toBe('In Progress');

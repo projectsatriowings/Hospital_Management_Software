@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import { FileCheck, RefreshCw, CheckCircle2, XCircle, Clock } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
@@ -162,7 +163,7 @@ export default function ApprovalsInboxPage() {
                     {' · '}Reason: {item.reason}
                   </div>
                   <div className="text-[11px] text-text-muted flex items-center gap-1.5">
-                    <Clock className="w-3 h-3" /> Submitted {new Date(item.createdAt).toLocaleString()}
+                    <Clock className="w-3 h-3" /> Submitted {formatDateTimeIN(item.createdAt)}
                   </div>
                 </div>
 
