@@ -13,6 +13,13 @@ import { csvImportService, ImportDomain } from '../services/csv-import';
 import { pdfEngine, PdfTemplateType } from '../services/pdf-engine';
 import { workerQueue, JobType } from '../services/worker';
 import { getUnacknowledgedCriticalAlertsCount } from './laboratory';
+import { CACHE_TTL, getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
+import {
+  isSupportedIntegrationId,
+  listTenantIntegrations,
+  saveTenantIntegrationConfig,
+  testTenantIntegration,
+} from '../utils/tenantIntegrations';
 
 const router = Router();
 router.use(authenticateToken);
@@ -551,16 +558,9 @@ router.get(
 // 6. SIDEBAR LIVE BADGES (REAL API DATA)
 // ==========================================
 
-const sidebarBadgesCache = new Map<string, { data: any; expiresAt: number }>();
-const SIDEBAR_BADGES_TTL_MS = 2_000;
-
 export function invalidateSidebarBadgesCache(tenantId?: string) {
-  if (!tenantId) {
-    sidebarBadgesCache.clear();
-    return;
-  }
-  for (const key of sidebarBadgesCache.keys()) {
-    if (key.startsWith(`${tenantId}:`)) sidebarBadgesCache.delete(key);
+  if (tenantId) {
+    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
   }
 }
 
@@ -568,85 +568,81 @@ router.get('/sidebar-badges', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const branchId = req.branchId || (req.user as any)?.branchId;
-    const cacheKey = `${tenantId}:${branchId || 'all'}`;
 
-    if (process.env.NODE_ENV !== 'test') {
-      const cached = sidebarBadgesCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        return res.json({ success: true, data: cached.data });
-      }
-    }
+    const { data: payload } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'dashboard:sidebar-badges',
+      key: String(branchId || 'all'),
+      ttlSeconds: CACHE_TTL.SIDEBAR_BADGES_SECONDS,
+      loader: async () => {
+        const queuePromise = resolveHospitalTimeZone(req, branchId)
+          .then((tz) => {
+            const today = new Date(`${todayInTimeZone(tz)}T00:00:00.000Z`);
+            const whereClause: any = {
+              status: { in: ['WAITING', 'CALLED'] },
+              queueDate: today,
+            };
+            if (branchId) whereClause.branchId = branchId;
+            return req.prismaTenant.queue.count({ where: whereClause });
+          })
+          .catch((err: any) => {
+            console.error('Failed to count queue badge:', err.message);
+            return null;
+          });
 
-    const queuePromise = resolveHospitalTimeZone(req, branchId)
-      .then((tz) => {
-        const today = new Date(`${todayInTimeZone(tz)}T00:00:00.000Z`);
-        const whereClause: any = {
-          status: { in: ['WAITING', 'CALLED'] },
-          queueDate: today,
+        const labPromise = req.prismaTenant.investigationOrderItem
+          .count({
+            where: {
+              category: 'LABORATORY',
+              order: {
+                tenantId,
+                status: 'ORDERED',
+                ...(branchId ? { encounter: { branchId } } : {}),
+              },
+            },
+          })
+          .catch((err: any) => {
+            console.error('Failed to count lab badge:', err.message);
+            return null;
+          });
+
+        const emergencyPromise = req.prismaTenant.encounter
+          .count({
+            where: {
+              tenantId,
+              type: 'EMERGENCY',
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              admission: { is: null },
+              ...(branchId ? { branchId } : {}),
+            },
+          })
+          .catch((err: any) => {
+            console.error('Failed to count emergency badge:', err.message);
+            return null;
+          });
+
+        const criticalPromise = getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant).catch(
+          (err: any) => {
+            console.error('Failed to count critical alerts badge:', err.message);
+            return 0;
+          }
+        );
+
+        const [queueCount, labCount, emergencyCount, criticalAlertsCount] = await Promise.all([
+          queuePromise,
+          labPromise,
+          emergencyPromise,
+          criticalPromise,
+        ]);
+
+        return {
+          queue: queueCount,
+          lab: labCount,
+          emergency: emergencyCount,
+          criticalAlerts: criticalAlertsCount,
         };
-        if (branchId) whereClause.branchId = branchId;
-        return req.prismaTenant.queue.count({ where: whereClause });
-      })
-      .catch((err: any) => {
-        console.error('Failed to count queue badge:', err.message);
-        return null;
-      });
-
-    const labPromise = req.prismaTenant.investigationOrderItem
-      .count({
-        where: {
-          category: 'LABORATORY',
-          order: {
-            tenantId,
-            status: 'ORDERED',
-            ...(branchId ? { encounter: { branchId } } : {}),
-          },
-        },
-      })
-      .catch((err: any) => {
-        console.error('Failed to count lab badge:', err.message);
-        return null;
-      });
-
-    const emergencyPromise = req.prismaTenant.encounter
-      .count({
-        where: {
-          tenantId,
-          type: 'EMERGENCY',
-          status: { in: ['OPEN', 'IN_PROGRESS'] },
-          admission: { is: null },
-          ...(branchId ? { branchId } : {}),
-        },
-      })
-      .catch((err: any) => {
-        console.error('Failed to count emergency badge:', err.message);
-        return null;
-      });
-
-    const criticalPromise = getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant).catch(
-      (err: any) => {
-        console.error('Failed to count critical alerts badge:', err.message);
-        return 0;
-      }
-    );
-
-    const [queueCount, labCount, emergencyCount, criticalAlertsCount] = await Promise.all([
-      queuePromise,
-      labPromise,
-      emergencyPromise,
-      criticalPromise,
-    ]);
-
-    const payload = {
-      queue: queueCount,
-      lab: labCount,
-      emergency: emergencyCount,
-      criticalAlerts: criticalAlertsCount,
-    };
-
-    if (process.env.NODE_ENV !== 'test') {
-      sidebarBadgesCache.set(cacheKey, { data: payload, expiresAt: Date.now() + SIDEBAR_BADGES_TTL_MS });
-    }
+      },
+    });
 
     res.json({
       success: true,
@@ -714,85 +710,66 @@ router.get('/integrations', requireAnyPermission(['settings.update', 'audit.read
   try {
     const tenantId = req.tenantId!;
     const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
-
-    const [hospSettings, sysSettings] = await Promise.all([
-      hospitalId
-        ? req.prismaTenant.hospitalSetting.findMany({ where: { hospitalId } })
-        : Promise.resolve([]),
-      req.prismaTenant.systemSetting.findMany({ where: { tenantId } }),
-    ]);
-
-    const settingMap = new Map<string, string>();
-    for (const s of sysSettings) settingMap.set(s.key, s.value);
-    for (const s of hospSettings) settingMap.set(s.key, s.value);
-
-    const pacsUrl = settingMap.get('PACS_VIEWER_URL') || process.env.PACS_VIEWER_URL || '';
-    const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
-    const smsConfigured = Boolean(process.env.TWILIO_ACCOUNT_SID || process.env.SMS_API_KEY);
-    const razorpayConfigured = Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
-    const abdmConfigured = Boolean(process.env.ABDM_CLIENT_ID && process.env.ABDM_CLIENT_SECRET);
-    const s3Configured = Boolean(process.env.S3_BUCKET && (process.env.AWS_ACCESS_KEY_ID || process.env.S3_ENDPOINT));
-
-    const integrations = [
-      {
-        id: 'pacs',
-        name: 'PACS / DICOM Viewer',
-        category: 'Diagnostics',
-        status: pacsUrl ? 'CONFIGURED' : 'NOT_CONFIGURED',
-        endpoint: pacsUrl ? 'Configured' : null,
-        notes: pacsUrl ? 'PACS viewer URL is set for radiology studies.' : 'Set PACS_VIEWER_URL in Hospital Settings to launch external DICOM viewers.',
-      },
-      {
-        id: 'razorpay',
-        name: 'Payment Gateway (Razorpay)',
-        category: 'Billing & Payments',
-        status: razorpayConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
-        endpoint: razorpayConfigured ? 'API Key + Webhook Secret Configured' : null,
-        notes: razorpayConfigured ? 'Online payment links and webhook verification active.' : 'Configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in server environment.',
-      },
-      {
-        id: 'smtp',
-        name: 'Email (SMTP)',
-        category: 'Notifications',
-        status: smtpConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
-        endpoint: smtpConfigured ? process.env.SMTP_HOST || 'SMTP Configured' : null,
-        notes: smtpConfigured ? 'Outbound transactional email delivery enabled.' : 'Configure SMTP_HOST, SMTP_USER, and SMTP_PASS for password reset & report emails.',
-      },
-      {
-        id: 'sms',
-        name: 'SMS & WhatsApp Gateway',
-        category: 'Notifications',
-        status: smsConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED',
-        endpoint: null,
-        notes: smsConfigured ? 'Appointment reminders and OTP delivery active.' : 'Configure SMS/WhatsApp provider credentials in server environment.',
-      },
-      {
-        id: 'abdm',
-        name: 'ABDM / ABHA Health ID',
-        category: 'National Health Stack',
-        status: abdmConfigured ? 'CONFIGURED' : 'DEFERRED',
-        endpoint: null,
-        notes: abdmConfigured ? 'ABHA verification and health record exchange enabled.' : 'ABDM sandbox/production client credentials pending.',
-      },
-      {
-        id: 'fhir',
-        name: 'FHIR R4 DiagnosticReport API',
-        category: 'Interoperability',
-        status: 'ACTIVE',
-        endpoint: '/api/v1/fhir/DiagnosticReport',
-        notes: 'Verified lab & radiology reports exposed via authenticated FHIR R4 endpoint.',
-      },
-      {
-        id: 's3',
-        name: 'Object Storage (S3)',
-        category: 'Storage',
-        status: s3Configured ? 'CONFIGURED' : 'LOCAL_FALLBACK',
-        endpoint: s3Configured ? process.env.S3_BUCKET || 'S3 Bucket' : 'Local Disk Storage',
-        notes: s3Configured ? 'Encrypted S3 object storage active.' : 'Using local disk storage; configure S3_BUCKET for cloud object storage.',
-      },
-    ];
-
+    const integrations = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
     res.json({ success: true, data: integrations });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/integrations/:id', requireAnyPermission(['settings.update']), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!isSupportedIntegrationId(id)) {
+      return next(AppError.badRequest(`Unsupported integration: ${id}`));
+    }
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
+    const configPayload = z.record(z.string(), z.string()).parse(req.body?.config ?? req.body ?? {});
+
+    await saveTenantIntegrationConfig(req.prismaTenant, tenantId, id, configPayload, hospitalId);
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId,
+          userId: req.user?.userId,
+          action: 'INTEGRATION_CONFIG_UPDATED',
+          entity: 'Integration',
+          entityId: id,
+          after: { integrationId: id, updatedKeys: Object.keys(configPayload) },
+        },
+      })
+      .catch(() => {});
+
+    const updated = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
+    res.json({
+      success: true,
+      message: 'Integration settings saved securely.',
+      data: updated.find((x) => x.id === id) || null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/integrations/:id/test', requireAnyPermission(['settings.update']), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!isSupportedIntegrationId(id)) {
+      return next(AppError.badRequest(`Unsupported integration: ${id}`));
+    }
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
+    const result = await testTenantIntegration(req.prismaTenant, tenantId, id, hospitalId);
+    const updated = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
+    res.json({
+      success: true,
+      data: {
+        result,
+        integration: updated.find((x) => x.id === id) || null,
+      },
+    });
   } catch (err) {
     next(err);
   }

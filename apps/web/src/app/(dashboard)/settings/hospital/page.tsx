@@ -19,6 +19,7 @@ import {
 import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
 import { authApi, settingsApi, enterpriseApi, hospitalsApi } from '@/lib/api';
 import { notifyHospitalProfileChanged } from '@/lib/hospitalProfile';
+import { BUILD_INFO } from '@/lib/buildInfo';
 import {
   validateOrgName,
   validatePersonName,
@@ -413,6 +414,12 @@ export default function HospitalSettingsPage() {
           Customize the system for this hospital — name, billing, patient
           experience, tokens and modules. Changes apply immediately.
         </p>
+        <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs font-mono text-text-muted" data-testid="settings-build-version">
+          <span>Release: <strong className="text-text">{BUILD_INFO.displayVersion}</strong></span>
+          {BUILD_INFO.formattedBuildDate && (
+            <span>· Deployed {BUILD_INFO.formattedBuildDate}</span>
+          )}
+        </div>
       </div>
 
       {error && (

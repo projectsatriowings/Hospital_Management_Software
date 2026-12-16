@@ -156,6 +156,11 @@ router.get('/items', requirePermission('inventory.view'), async (req, res, next)
   try {
     const tenantId = req.tenantId!;
     const search = req.query.q as string | undefined;
+    const locationId =
+      typeof req.query.locationId === 'string' && req.query.locationId.trim()
+        ? req.query.locationId.trim()
+        : undefined;
+    const now = new Date();
 
     const where: any = { tenantId, isActive: true };
     if (search) {
@@ -172,8 +177,22 @@ router.get('/items', requirePermission('inventory.view'), async (req, res, next)
         unit: true,
         generic: true,
         batches: {
-          where: { availableQty: { gt: 0 } },
-          select: { availableQty: true, expiryDate: true },
+          where: {
+            availableQty: { gt: 0 },
+            expiryDate: { gt: now },
+            status: 'ACTIVE',
+            ...(locationId ? { locationId } : {}),
+          },
+          orderBy: { expiryDate: 'asc' },
+          select: {
+            id: true,
+            locationId: true,
+            batchNumber: true,
+            availableQty: true,
+            expiryDate: true,
+            sellingRate: true,
+            mrp: true,
+          },
         },
       },
       orderBy: { name: 'asc' },
@@ -197,6 +216,8 @@ router.get('/items', requirePermission('inventory.view'), async (req, res, next)
         isLowStock,
         requiresPrescription: p.requiresPrescription,
         activeBatchesCount: p.batches.length,
+        batches: p.batches,
+        recommendedLocationId: p.batches[0]?.locationId || null,
       };
     });
 

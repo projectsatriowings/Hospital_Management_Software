@@ -30,7 +30,7 @@ import {
   Package,
   Building2,
 } from 'lucide-react';
-import { analyticsApi, branchesApi } from '@/lib/api';
+import { analyticsApi, branchesApi, departmentsApi } from '@/lib/api';
 
 type AnalyticsTab =
   | 'executive'
@@ -116,13 +116,21 @@ export default function AnalyticsDashboardPage() {
           }).catch(() => {})
         );
       }
+      tasks.push(
+        departmentsApi
+          .getDepartments({ ...(branchId ? { branchId } : {}) })
+          .then((r) => {
+            if (Array.isArray(r?.data)) {
+              setDepartments(r.data.map((d: any) => ({ id: d.id, name: d.name })));
+            }
+          })
+          .catch(() => {})
+      );
 
       if (activeTab === 'executive') {
         tasks.push(
           analyticsApi.getExecutive(filterParams).then((r) => {
             setExecutive(r.data);
-            const deptActivity = r.data?.hospitalOverview?.departmentActivity || [];
-            setDepartments(deptActivity.map((d: any) => ({ id: d.departmentId, name: d.departmentName })));
           }),
           analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
         );

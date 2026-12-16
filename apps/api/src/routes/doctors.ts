@@ -9,7 +9,7 @@ router.use(authenticateToken);
 const CreateDoctorSchema = z.object({
   userId: z.string().uuid(),
   branchId: z.string().uuid().optional(),
-  departmentId: z.string().uuid().optional(),
+  departmentId: z.string().uuid({ message: 'Department is required for a doctor' }),
   staffId: z.string().uuid().optional(),
   specialization: z.string().optional(),
   licenseNumber: z.string().optional(),

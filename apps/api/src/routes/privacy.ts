@@ -15,6 +15,7 @@ import {
 } from '@enterprise-hms/types';
 import { ensureDefaultRetentionPolicies, runRetentionSweep } from '../services/retentionService';
 import { entitlementService } from '../services/entitlementService';
+import { getDpdpWebhookStatus, sendDpdpWebhookTestPing } from '../services/notificationDeliveryService';
 
 const router = Router();
 router.use(authenticateToken);
@@ -1421,6 +1422,114 @@ router.post(
       });
 
       res.status(201).json({ success: true, data: incident });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/webhook-status',
+  requireAnyPermission(['privacy.dpa.manage', 'privacy.incidents.read', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const status = await getDpdpWebhookStatus(req.tenantId!);
+      res.json({ success: true, data: status });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/webhook-test-ping',
+  requireAnyPermission(['privacy.dpa.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const entry = await sendDpdpWebhookTestPing(req.tenantId!, req.user!.userId);
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'DPDP_WEBHOOK_TEST_PING',
+          entity: 'SystemSetting',
+          entityId: 'dpdp_webhook_delivery_log',
+          after: entry as any,
+        },
+      });
+      res.json({ success: entry.status === 'SENT', data: entry });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/dpa/accept',
+  requireAnyPermission(['privacy.dpa.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const body = z
+        .object({
+          dpaVersion: z.string().trim().min(1).default('1.0'),
+          agreementReference: z.string().trim().optional(),
+          acceptedByName: z.string().trim().optional(),
+        })
+        .parse(req.body || {});
+
+      const tenantId = req.tenantId!;
+      const existing = await prisma.dataProcessingAgreement.findFirst({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const now = new Date();
+      const ref =
+        body.agreementReference ||
+        existing?.agreementReference ||
+        `DPA-${tenantId.slice(0, 6).toUpperCase()}-${now.toISOString().slice(0, 10).replace(/-/g, '')}`;
+
+      const dpa = existing
+        ? await prisma.dataProcessingAgreement.update({
+            where: { id: existing.id },
+            data: {
+              status: 'ACTIVE',
+              dpaVersion: body.dpaVersion,
+              signedAt: now,
+              agreementReference: ref,
+              subprocessorsApproved: true,
+            },
+          })
+        : await prisma.dataProcessingAgreement.create({
+            data: {
+              tenantId,
+              dpaVersion: body.dpaVersion,
+              status: 'ACTIVE',
+              signedAt: now,
+              agreementReference: ref,
+              permittedPurposes:
+                'Hospital HMS hosting, clinical workflow processing, backups, and security monitoring strictly on Hospital Data Fiduciary instructions.',
+              subprocessorsApproved: true,
+            },
+          });
+
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'DPDP_DPA_ACCEPTED',
+          entity: 'DataProcessingAgreement',
+          entityId: dpa.id,
+          after: {
+            status: dpa.status,
+            dpaVersion: dpa.dpaVersion,
+            agreementReference: dpa.agreementReference,
+            acceptedByName: body.acceptedByName || null,
+          },
+        },
+      });
+
+      res.json({ success: true, data: dpa });
     } catch (err) {
       next(err);
     }

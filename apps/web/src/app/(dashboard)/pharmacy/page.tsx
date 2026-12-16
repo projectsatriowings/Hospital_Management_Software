@@ -62,13 +62,20 @@ export default function PharmacyDashboard() {
   const [isReturning, setIsReturning] = useState(false);
   
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastSeqRef = React.useRef(0);
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
-    const id = `toast-${Date.now()}-${toasts.length + 1}`;
-    setToasts(prev => [...prev, { ...toast, id }]);
+    toastSeqRef.current += 1;
+    const id = `toast-${Date.now()}-${toastSeqRef.current}`;
+    setToasts((prev) => {
+      if (prev.some((t) => t.title === toast.title && t.description === toast.description)) {
+        return prev;
+      }
+      return [...prev, { ...toast, id }];
+    });
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 5000);
-  }, [toasts.length]);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -87,7 +94,8 @@ export default function PharmacyDashboard() {
       setDispensings(dispRes.data || []);
       setQueueCount(queueRes.data ? queueRes.data.length : 0);
       setInventoryAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
-      setProducts(prodsRes.data || []);
+      const prodList = prodsRes.data || [];
+      setProducts(prodList);
       const findGst = (rows: any) =>
         Array.isArray(rows) ? rows.find((s: any) => s.key === 'billing.gstPercent') : null;
       const gstRow = findGst(settingsRes?.data) || findGst(tenantSettingsRes?.data);
@@ -96,7 +104,10 @@ export default function PharmacyDashboard() {
       const locList = locsRes.data || [];
       setLocations(locList);
       if (locList.length > 0) {
-        setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
+        const stockedLocId = prodList.find((p: any) => p.recommendedLocationId)?.recommendedLocationId;
+        const pharmacyLocId = locList.find((l: any) => l.type === 'PHARMACY')?.id;
+        const defaultLocId = stockedLocId || pharmacyLocId || locList[0].id;
+        setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: defaultLocId }));
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load pharmacy data');
@@ -109,6 +120,16 @@ export default function PharmacyDashboard() {
     loadData();
   }, [loadData]);
 
+  const getLocationStock = (prod: any, locId: string) => {
+    if (!prod) return 0;
+    if (Array.isArray(prod.batches) && prod.batches.length > 0) {
+      return prod.batches
+        .filter((b: any) => !locId || b.locationId === locId)
+        .reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+    }
+    return prod.totalStock || 0;
+  };
+
   const handleAddItem = () => {
     if (!currentItem.productId) {
       addToast({ title: 'Validation Error', description: 'Please select a product', variant: 'error' });
@@ -120,8 +141,9 @@ export default function PharmacyDashboard() {
       return;
     }
     const prod = products.find(p => p.id === currentItem.productId);
-    if (prod && qty > prod.totalStock) {
-      addToast({ title: 'Validation Error', description: `Cannot exceed available stock of ${prod.totalStock}`, variant: 'error' });
+    const availableAtLoc = getLocationStock(prod, posForm.locationId);
+    if (prod && qty > availableAtLoc) {
+      addToast({ title: 'Validation Error', description: `Cannot exceed available stock of ${availableAtLoc} at selected location`, variant: 'error' });
       return;
     }
 
@@ -156,8 +178,9 @@ export default function PharmacyDashboard() {
     if (itemsToSubmit.length === 0 && currentItem.productId) {
       const qty = parseInt(currentItem.quantity, 10) || 1;
       const prod = products.find((p) => p.id === currentItem.productId);
-      if (prod && qty > prod.totalStock) {
-        const msg = `Cannot exceed available stock of ${prod.totalStock}`;
+      const availableAtLoc = getLocationStock(prod, posForm.locationId);
+      if (prod && qty > availableAtLoc) {
+        const msg = `Cannot exceed available stock of ${availableAtLoc} at selected location`;
         setPosError(msg);
         addToast({ title: 'Validation Error', description: msg, variant: 'error' });
         return;
@@ -514,18 +537,36 @@ export default function PharmacyDashboard() {
                   })}
                 </div>
               )}
+              {products.length === 0 && (
+                <div className="p-2.5 text-xs bg-warning-bg text-warning-text border border-warning-border rounded-lg flex items-center justify-between gap-2">
+                  <span>No medicines in catalog yet. Add items and stock in Inventory before dispensing.</span>
+                  <Link href="/inventory" className="font-semibold underline shrink-0">
+                    Inventory &rarr;
+                  </Link>
+                </div>
+              )}
               <div className="flex space-x-2 items-end">
                 <div className="flex-1">
                   <Select
                     label="Select Medicine / Product"
                     value={currentItem.productId}
-                    onChange={(e) => setCurrentItem({ ...currentItem, productId: e.target.value })}
+                    onChange={(e) => {
+                      const nextProdId = e.target.value;
+                      const prod = products.find((p) => p.id === nextProdId);
+                      if (prod && getLocationStock(prod, posForm.locationId) === 0 && prod.recommendedLocationId) {
+                        setPosForm((prev) => ({ ...prev, locationId: prod.recommendedLocationId }));
+                      }
+                      setCurrentItem({ ...currentItem, productId: nextProdId });
+                    }}
                     options={[
-                      { value: '', label: '-- Select Item --' },
-                      ...products.map((p) => ({
-                        value: p.id,
-                        label: `${p.name} (${p.code}) - Stock: ${p.totalStock}`,
-                      })),
+                      { value: '', label: products.length > 0 ? '-- Select Item --' : 'No medicines in catalog yet' },
+                      ...products.map((p) => {
+                        const locStock = getLocationStock(p, posForm.locationId);
+                        return {
+                          value: p.id,
+                          label: `${p.name} (${p.code}) - Stock: ${locStock}${locStock !== p.totalStock ? ` (Total: ${p.totalStock})` : ''}`,
+                        };
+                      }),
                     ]}
                   />
                 </div>

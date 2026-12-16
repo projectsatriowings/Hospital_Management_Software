@@ -15,11 +15,14 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { dischargeSummaryApi } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
-import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea } from '@enterprise-hms/ui';
+import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 const CATEGORIES = [
   { key: 'all', label: 'All Discharges' },
+  { key: 'not_started', label: 'Not Started' },
   { key: 'ready', label: 'Ready for Discharge' },
   { key: 'draft', label: 'Draft' },
   { key: 'pending_approval', label: 'Pending Approval' },
@@ -71,6 +74,17 @@ function toIstDateTimeLocal(d: Date = new Date()): string {
   return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
 }
 
+function istLocalToUtcIso(value?: string): string | undefined {
+  if (!value) return undefined;
+  if (/Z$|[+-]\d{2}:\d{2}$/.test(value)) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  }
+  const normalized = value.length === 16 ? `${value}:00+05:30` : `${value}+05:30`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+}
+
 export default function DischargeSummaryPage() {
   const hospitalProfile = useHospitalProfile();
   const [category, setCategory] = useState<string>('all');
@@ -80,14 +94,30 @@ export default function DischargeSummaryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [counts, setCounts] = useState({ all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+  const [counts, setCounts] = useState({ all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
   const [items, setItems] = useState<any[]>([]);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [finalizingId, setFinalizingId] = useState<string | null>(null);
+
+  const pushToast = useCallback((variant: ToastVariant, title: string, description?: string) => {
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
+    setToasts((prev) => [...prev, { id, variant, title, description }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   // Editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
   const [prefillData, setPrefillData] = useState<any | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<any>({});
+  const [formErrors, setFormErrors] = useState<{
+    dischargeDate?: string;
+    finalDiagnosis?: string;
+    hospitalCourse?: string;
+    dischargeCondition?: string;
+  }>({});
   const [medications, setMedications] = useState<any[]>([]);
 
   // Preview / Print modal
@@ -107,7 +137,7 @@ export default function DischargeSummaryPage() {
         fromDate: fromDate || undefined,
         toDate: toDate || undefined,
       });
-      setCounts(res.data?.counts || { all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+      setCounts(res.data?.counts || { all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
       setItems(res.data?.items || []);
     } catch (err: any) {
       setError(err?.message || 'Failed to load discharge summaries');
@@ -123,13 +153,14 @@ export default function DischargeSummaryPage() {
   const openEditor = async (admissionId: string) => {
     setError(null);
     setNotice(null);
+    setFormErrors({});
     try {
       const res: any = await dischargeSummaryApi.prefill(admissionId);
       const data = res.data;
       setPrefillData(data);
       const existing = data.existingSummary;
       const adm = data.admission;
-      const roundNotes = (data.doctorRounds || []).map((r: any) => `${r.roundTime ? new Date(r.roundTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
+      const roundNotes = (data.doctorRounds || []).map((r: any) => `${r.roundTime ? formatDateIN(r.roundTime, '') : ''}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
       const procNotes = (data.procedures || []).map((p: any) => p.procedureName || p.name).filter(Boolean).join(', ');
       const labNotes = (data.labSamples || []).map((l: any) => `${l.orderItem?.testName || l.sampleId}: Verified`).join('; ');
       const radNotes = (data.radStudies || []).map((r: any) => `${r.orderItem?.testName || r.studyNumber}: ${r.report?.impression || 'Verified'}`).join('; ');
@@ -212,11 +243,41 @@ export default function DischargeSummaryPage() {
   };
 
   const handleSaveDraft = async () => {
-    setSaving(true);
     setError(null);
+    const errs: {
+      dischargeDate?: string;
+      finalDiagnosis?: string;
+      hospitalCourse?: string;
+      dischargeCondition?: string;
+    } = {};
+    const utcDischargeIso = istLocalToUtcIso(form.dischargeDate);
+    if (!utcDischargeIso) {
+      errs.dischargeDate = 'Valid discharge date and time is required';
+    } else if (
+      prefillData?.admission?.admissionDate &&
+      new Date(utcDischargeIso).getTime() < new Date(prefillData.admission.admissionDate).getTime()
+    ) {
+      errs.dischargeDate = 'Discharge date and time cannot be earlier than admission date and time';
+    }
+    if (!(form.finalDiagnosis || form.primaryDiagnosis || '').trim()) {
+      errs.finalDiagnosis = 'Final diagnosis is required';
+    }
+    if (!(form.hospitalCourse || '').trim()) {
+      errs.hospitalCourse = 'Hospital course is required';
+    }
+    if (!(form.dischargeCondition || '').trim()) {
+      errs.dischargeCondition = 'General condition at discharge is required';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      return;
+    }
+    setFormErrors({});
+    setSaving(true);
     try {
       const payload = {
         ...form,
+        dischargeDate: utcDischargeIso,
         medications,
         instructions: {
           dietInstructions: form.dietInstructions,
@@ -248,9 +309,12 @@ export default function DischargeSummaryPage() {
         )
       );
       setNotice('Discharge summary saved as draft.');
+      pushToast('success', 'Draft saved', 'Discharge summary saved as draft.');
       await fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to save draft');
+      const msg = err?.message || 'Failed to save draft';
+      setError(msg);
+      pushToast('error', 'Save failed', msg);
     } finally {
       setSaving(false);
     }
@@ -268,10 +332,13 @@ export default function DischargeSummaryPage() {
         )
       );
       setNotice('Submitted for doctor approval.');
+      pushToast('success', 'Submitted for approval', 'Discharge summary submitted for doctor review.');
       setEditorOpen(false);
       void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to submit for approval');
+      const msg = err?.message || 'Failed to submit for approval';
+      setError(msg);
+      pushToast('error', 'Submit failed', msg);
     }
   };
 
@@ -290,24 +357,37 @@ export default function DischargeSummaryPage() {
         )
       );
       setNotice('Discharge summary approved & finalized.');
+      pushToast('success', 'Summary approved', 'Discharge summary approved & locked.');
       setEditorOpen(false);
       void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to approve summary');
+      const msg = err?.message || 'Failed to approve summary';
+      setError(msg);
+      pushToast('error', 'Approval failed', msg);
     }
   };
 
   const handleFinalizeDischarge = async (id: string) => {
+    if (finalizingId) return;
     setError(null);
+    setFinalizingId(id);
     try {
-      await dischargeSummaryApi.finalizeDischarge(id);
+      const res: any = await dischargeSummaryApi.finalizeDischarge(id);
       setItems((prev) =>
         prev.map((item) => (item.summary?.id === id ? { ...item, admissionStatus: 'DISCHARGED' } : item))
       );
-      setNotice('Patient discharged and bed released.');
+      const msg = res?.alreadyDischarged ? 'Patient is already discharged.' : 'Patient discharged and bed released.';
+      setNotice(msg);
+      pushToast('success', 'Discharge finalized', msg);
+      setEditorOpen(false);
+      setPreviewRow(null);
       void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to finalize patient discharge');
+      const msg = err?.message || 'Failed to finalize patient discharge';
+      setError(msg);
+      pushToast('error', 'Finalize failed', msg);
+    } finally {
+      setFinalizingId(null);
     }
   };
 
@@ -452,9 +532,9 @@ export default function DischargeSummaryPage() {
                       {calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}
                     </td>
                     <td className="px-4 py-3">{row.wardBed}</td>
-                    <td className="px-4 py-3">{new Date(row.admissionDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</td>
+                    <td className="px-4 py-3">{formatDateIN(row.admissionDate)}</td>
                     <td className="px-4 py-3">
-                      {row.dischargeDate ? new Date(row.dischargeDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}
+                      {row.dischargeDate ? formatDateIN(row.dischargeDate) : '—'}
                     </td>
                     <td className="px-4 py-3">
                       Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
@@ -499,8 +579,12 @@ export default function DischargeSummaryPage() {
                                   PDF
                                 </Button>
                                 {row.admissionStatus !== 'DISCHARGED' && (
-                                  <Button size="sm" onClick={() => handleFinalizeDischarge(row.summary.id)}>
-                                    Finalize Discharge
+                                  <Button
+                                    size="sm"
+                                    disabled={finalizingId === row.summary.id}
+                                    onClick={() => handleFinalizeDischarge(row.summary.id)}
+                                  >
+                                    {finalizingId === row.summary.id ? 'Finalizing...' : 'Finalize Discharge'}
                                   </Button>
                                 )}
                               </>
@@ -536,7 +620,7 @@ export default function DischargeSummaryPage() {
               <div><span className="text-text-muted">Patient:</span> <span className="font-semibold">{adm.patient?.firstName} {adm.patient?.lastName}</span></div>
               <div><span className="text-text-muted">Age/Gender:</span> {calcAge(adm.patient?.dateOfBirth)} / {adm.patient?.gender}</div>
               <div><span className="text-text-muted">Admission No:</span> <span className="font-mono">{adm.admissionNumber}</span></div>
-              <div><span className="text-text-muted">Admitted:</span> {new Date(adm.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+              <div><span className="text-text-muted">Admitted:</span> {formatDateTimeIN(adm.admissionDate)}</div>
               <div><span className="text-text-muted">Consultant:</span> Dr. {adm.attendingDoctor?.user?.firstName} {adm.attendingDoctor?.user?.lastName}</div>
             </div>
           )}
@@ -551,10 +635,15 @@ export default function DischargeSummaryPage() {
               disabled={form.isLocked}
             />
             <Input
-              label="Discharge Date & Time"
+              label="Discharge Date & Time (IST) *"
               type="datetime-local"
               value={form.dischargeDate || ''}
-              onChange={(e) => setForm({ ...form, dischargeDate: e.target.value })}
+              min={adm?.admissionDate ? toIstDateTimeLocal(new Date(adm.admissionDate)) : undefined}
+              error={formErrors.dischargeDate}
+              onChange={(e) => {
+                setForm({ ...form, dischargeDate: e.target.value });
+                if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
+              }}
               disabled={form.isLocked}
             />
           </div>
@@ -623,7 +712,17 @@ export default function DischargeSummaryPage() {
               <Textarea label="History of Present Illness" rows={2} value={form.historyOfPresentIllness || ''} onChange={(e) => setForm({ ...form, historyOfPresentIllness: e.target.value })} disabled={form.isLocked} />
               <Textarea label="Clinical Examination Findings" rows={2} value={form.clinicalExamFindings || ''} onChange={(e) => setForm({ ...form, clinicalExamFindings: e.target.value })} disabled={form.isLocked} />
               <Input label="Provisional Diagnosis" value={form.provisionalDiagnosis || ''} onChange={(e) => setForm({ ...form, provisionalDiagnosis: e.target.value })} disabled={form.isLocked} />
-              <Input label="Final Diagnosis *" value={form.finalDiagnosis || ''} onChange={(e) => setForm({ ...form, finalDiagnosis: e.target.value })} disabled={form.isLocked} required />
+              <Input
+                label="Final Diagnosis *"
+                value={form.finalDiagnosis || ''}
+                error={formErrors.finalDiagnosis}
+                onChange={(e) => {
+                  setForm({ ...form, finalDiagnosis: e.target.value });
+                  if (formErrors.finalDiagnosis) setFormErrors((prev) => ({ ...prev, finalDiagnosis: undefined }));
+                }}
+                disabled={form.isLocked}
+                required
+              />
               <Input label="Primary Diagnosis" value={form.primaryDiagnosis || ''} onChange={(e) => setForm({ ...form, primaryDiagnosis: e.target.value })} disabled={form.isLocked} />
               <Input label="Comorbidities" value={form.comorbidities || ''} onChange={(e) => setForm({ ...form, comorbidities: e.target.value })} disabled={form.isLocked} />
             </div>
@@ -632,7 +731,18 @@ export default function DischargeSummaryPage() {
           {/* C. Treatment & Hospital Course */}
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">C. Treatment & Hospital Course</h4>
-            <Textarea label="Hospital Course *" rows={3} value={form.hospitalCourse || ''} onChange={(e) => setForm({ ...form, hospitalCourse: e.target.value })} disabled={form.isLocked} required />
+            <Textarea
+              label="Hospital Course *"
+              rows={3}
+              value={form.hospitalCourse || ''}
+              error={formErrors.hospitalCourse}
+              onChange={(e) => {
+                setForm({ ...form, hospitalCourse: e.target.value });
+                if (formErrors.hospitalCourse) setFormErrors((prev) => ({ ...prev, hospitalCourse: undefined }));
+              }}
+              disabled={form.isLocked}
+              required
+            />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Textarea label="Treatment Provided" rows={2} value={form.treatmentProvided || ''} onChange={(e) => setForm({ ...form, treatmentProvided: e.target.value })} disabled={form.isLocked} />
               <Textarea label="Procedures / Surgeries Performed" rows={2} value={form.proceduresPerformed || ''} onChange={(e) => setForm({ ...form, proceduresPerformed: e.target.value })} disabled={form.isLocked} />
@@ -684,7 +794,17 @@ export default function DischargeSummaryPage() {
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">E. Condition at Discharge & F. Instructions</h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="General Condition *" value={form.dischargeCondition || ''} onChange={(e) => setForm({ ...form, dischargeCondition: e.target.value })} disabled={form.isLocked} required />
+              <Input
+                label="General Condition *"
+                value={form.dischargeCondition || ''}
+                error={formErrors.dischargeCondition}
+                onChange={(e) => {
+                  setForm({ ...form, dischargeCondition: e.target.value });
+                  if (formErrors.dischargeCondition) setFormErrors((prev) => ({ ...prev, dischargeCondition: undefined }));
+                }}
+                disabled={form.isLocked}
+                required
+              />
               <Input label="Vital Signs" value={form.vitalSigns || ''} onChange={(e) => setForm({ ...form, vitalSigns: e.target.value })} disabled={form.isLocked} />
               <Input label="Mobility Status" value={form.mobilityStatus || ''} onChange={(e) => setForm({ ...form, mobilityStatus: e.target.value })} disabled={form.isLocked} />
             </div>
@@ -751,8 +871,8 @@ export default function DischargeSummaryPage() {
                 <div><strong>UHID/MRN:</strong> {previewRow.patient?.mrn}</div>
                 <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
                 <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
-                <div><strong>Admitted:</strong> {new Date(previewRow.admissionDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
-                <div><strong>Discharged:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? new Date(previewRow.summary.dischargeDate || previewRow.dischargeDate).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}</div>
+                <div><strong>Admitted:</strong> {formatDateTimeIN(previewRow.admissionDate)}</div>
+                <div><strong>Discharged:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</div>
                 <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
               </div>
               {previewRow.summary.chiefComplaints && (
@@ -780,7 +900,7 @@ export default function DischargeSummaryPage() {
                 <div>
                   <strong>Follow-Up Plan:</strong>
                   <p className="mt-0.5">
-                    {new Date(previewRow.summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                    {formatDateIN(previewRow.summary.followUp.followUpDate)}
                     {previewRow.summary.followUp.doctorName ? ` — ${previewRow.summary.followUp.doctorName}` : ''}
                     {previewRow.summary.followUp.instructions ? ` (${previewRow.summary.followUp.instructions})` : ''}
                   </p>
@@ -855,6 +975,7 @@ export default function DischargeSummaryPage() {
           </div>
         </div>
       </Dialog>
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
     </div>
   );
 }

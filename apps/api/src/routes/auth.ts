@@ -7,7 +7,7 @@ import {
   RefreshTokenInputSchema,
   ChangePasswordInputSchema,
 } from '@enterprise-hms/types';
-import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
+import { defaultResolver, EDITION_PRESETS, getCanonicalCatalog } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { resolveUserRolesAndPermissions } from '../utils/standardRoles';
@@ -415,10 +415,21 @@ router.get('/capabilities', authenticateToken, async (req, res, next) => {
       editionId = 'platform-provider';
     }
 
+    const canonicalCatalog = getCanonicalCatalog().map((m) => ({
+      id: m.id,
+      name: m.name,
+      description: m.description,
+      kind: m.kind,
+      status: m.status || 'ENABLED',
+      statusReason: m.statusReason,
+      enabledForTenant: m.id === 'foundation' || enabledModules.includes(m.id),
+    }));
+
     res.json({
       success: true,
       data: {
         ...capabilities,
+        catalogModules: canonicalCatalog,
         isPlatformTenant: platformTenant,
         editionId,
         editionName,

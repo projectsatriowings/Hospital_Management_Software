@@ -2,9 +2,32 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { otApi, patientsApi, encountersApi } from '@/lib/api';
+import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { Select, Skeleton } from '@enterprise-hms/ui';
+
+function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
+  const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
+  return new Date(`${dateStr}T${normalizedTime}+05:30`).toISOString();
+}
+
+function formatIstTime(iso: string): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(iso));
+}
+
+function formatIstDate(iso: string): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(iso));
+}
 
 export default function OTDashboard() {
   const { can } = usePermissions();
@@ -24,10 +47,19 @@ export default function OTDashboard() {
 
   // Scheduling Modal
   const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<'request' | 'direct'>('direct');
   const [selectedRequestId, setSelectedRequestId] = useState('');
+  const [directPatientId, setDirectPatientId] = useState('');
+  const [directProcedure, setDirectProcedure] = useState('');
+  const [directPriority, setDirectPriority] = useState<'ROUTINE' | 'URGENT' | 'EMERGENCY'>('ROUTINE');
   const [selectedOtId, setSelectedOtId] = useState('');
-  const [scheduledStart, setScheduledStart] = useState('');
-  const [scheduledEnd, setScheduledEnd] = useState('');
+  const [surgeonUserId, setSurgeonUserId] = useState('');
+  const [anaesthesiaType, setAnaesthesiaType] = useState('GENERAL');
+  const [scheduleDate, setScheduleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startTimeIst, setStartTimeIst] = useState('10:00');
+  const [endTimeIst, setEndTimeIst] = useState('11:00');
+  const [doctors, setDoctors] = useState<any[]>([]);
+  const [scheduleModalError, setScheduleModalError] = useState<string | null>(null);
   const [schedulingSubmitting, setSchedulingSubmitting] = useState(false);
 
   // New Request Modal
@@ -137,27 +169,69 @@ export default function OTDashboard() {
     }
   };
 
+  const openScheduleModal = async () => {
+    setScheduleModalError(null);
+    setNotice(null);
+    const hasPending = requests.some((r) => r.status === 'REQUESTED');
+    setScheduleMode(hasPending ? 'request' : 'direct');
+    if (!selectedOtId && theatres.length > 0) setSelectedOtId(theatres[0].id);
+    setShowScheduleModal(true);
+    try {
+      const [patRes, docRes] = await Promise.all([
+        patients.length === 0 ? patientsApi.getAll({ limit: 50 }).catch(() => ({ data: [] })) : Promise.resolve({ data: patients }),
+        doctors.length === 0 ? schedulingApi.getDoctors().catch(() => ({ data: [] })) : Promise.resolve({ data: doctors }),
+      ]);
+      if (patRes?.data?.length) setPatients(patRes.data);
+      if (docRes?.data?.length) setDoctors(docRes.data);
+    } catch {
+      // ignore background dropdown load errors
+    }
+  };
+
   const handleScheduleSurgery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedRequestId || !selectedOtId || !scheduledStart || !scheduledEnd) {
-      setNotice({ type: 'error', text: 'All scheduling fields are required' });
+    setScheduleModalError(null);
+    if (!selectedOtId || !scheduleDate || !startTimeIst || !endTimeIst) {
+      setScheduleModalError('Theatre, date, start time, and end time (IST) are required.');
+      return;
+    }
+    if (scheduleMode === 'request' && !selectedRequestId) {
+      setScheduleModalError('Select a pending surgery request or switch to Direct Patient Booking.');
+      return;
+    }
+    if (scheduleMode === 'direct' && (!directPatientId || !directProcedure.trim())) {
+      setScheduleModalError('Patient and procedure name are required.');
       return;
     }
 
     try {
       setSchedulingSubmitting(true);
+      const scheduledStart = istDateAndTimeToIso(scheduleDate, startTimeIst);
+      const scheduledEnd = istDateAndTimeToIso(scheduleDate, endTimeIst);
       const res = await otApi.createSchedule({
-        requestId: selectedRequestId,
+        ...(scheduleMode === 'request'
+          ? { requestId: selectedRequestId }
+          : {
+              patientId: directPatientId,
+              procedureName: directProcedure.trim(),
+              priority: directPriority,
+            }),
         otId: selectedOtId,
+        surgeonUserId: surgeonUserId || undefined,
+        anaesthesiaType,
         scheduledStart,
         scheduledEnd,
       });
 
       setNotice({ type: 'success', text: res.message || 'Surgery scheduled successfully' });
       setShowScheduleModal(false);
+      setDirectProcedure('');
+      setSelectedRequestId('');
       await loadData();
     } catch (err: any) {
-      setNotice({ type: 'error', text: err.message || 'Failed to schedule surgery' });
+      const msg = err.message || 'Failed to schedule surgery';
+      setScheduleModalError(msg);
+      setNotice({ type: 'error', text: msg });
     } finally {
       setSchedulingSubmitting(false);
     }
@@ -234,10 +308,7 @@ export default function OTDashboard() {
           )}
           {canScheduleOt && (
             <button
-              onClick={() => {
-                setShowScheduleModal(true);
-                setNotice(null);
-              }}
+              onClick={() => void openScheduleModal()}
               className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
             >
               Schedule OT Slot
@@ -369,15 +440,15 @@ export default function OTDashboard() {
               ) : (
                 schedules.map((s) => {
                   const patient = s.request?.patient;
-                  const startStr = new Date(s.scheduledStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                  const endStr = new Date(s.scheduledEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  const startStr = formatIstTime(s.scheduledStart);
+                  const endStr = formatIstTime(s.scheduledEnd);
 
                   return (
                     <tr key={s.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-4 font-mono">
-                        <strong className="text-text">{startStr} - {endStr}</strong>
+                        <strong className="text-text">{startStr} - {endStr} IST</strong>
                         <span className="text-[11px] text-text-muted block font-sans">
-                          {new Date(s.scheduledStart).toLocaleDateString()}
+                          {formatIstDate(s.scheduledStart)}
                         </span>
                       </td>
                       <td className="px-5 py-4 font-semibold text-text">
@@ -482,66 +553,183 @@ export default function OTDashboard() {
             </div>
 
             <form onSubmit={handleScheduleSurgery} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Surgery Request *</label>
-                <Select
-                  value={selectedRequestId}
-                  onChange={(e) => setSelectedRequestId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
-                  required
+              {scheduleModalError && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {scheduleModalError}
+                </div>
+              )}
+
+              <div className="flex gap-2 border-b border-border pb-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('direct')}
+                  className={`px-3 py-1 rounded-md font-medium ${
+                    scheduleMode === 'direct'
+                      ? 'bg-brand text-brand-foreground'
+                      : 'bg-surface-subtle text-text-muted'
+                  }`}
                 >
-                  <option value="">-- Choose Request --</option>
-                  {requests
-                    .filter((r) => r.status === 'REQUESTED')
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.procedureName} - {r.patient?.firstName} {r.patient?.lastName} ({r.priority})
-                      </option>
-                    ))}
-                </Select>
-                {requests.filter((r) => r.status === 'REQUESTED').length === 0 && (
-                  <p className="text-[11px] text-warning mt-1">No unbooked requests. Create a Surgery Request first.</p>
-                )}
+                  Direct Patient Booking
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleMode('request')}
+                  className={`px-3 py-1 rounded-md font-medium ${
+                    scheduleMode === 'request'
+                      ? 'bg-brand text-brand-foreground'
+                      : 'bg-surface-subtle text-text-muted'
+                  }`}
+                >
+                  From Pending Request ({requests.filter((r) => r.status === 'REQUESTED').length})
+                </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Operating Theatre *</label>
-                <Select
-                  value={selectedOtId}
-                  onChange={(e) => setSelectedOtId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
-                  required
-                >
-                  <option value="">-- Choose Theatre --</option>
-                  {theatres.map((th) => (
-                    <option key={th.id} value={th.id}>
-                      {th.name} ({th.type})
-                    </option>
-                  ))}
-                </Select>
-              </div>
+              {scheduleMode === 'request' ? (
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Select Surgery Request *</label>
+                  <Select
+                    value={selectedRequestId}
+                    onChange={(e) => setSelectedRequestId(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                    required
+                  >
+                    <option value="">-- Choose Request --</option>
+                    {requests
+                      .filter((r) => r.status === 'REQUESTED')
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.procedureName} - {r.patient?.firstName} {r.patient?.lastName} ({r.priority})
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-text mb-1">Patient *</label>
+                    <Select
+                      value={directPatientId}
+                      onChange={(e) => setDirectPatientId(e.target.value)}
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      required
+                    >
+                      <option value="">-- Choose Patient --</option>
+                      {patients.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.firstName} {p.lastName} ({p.mrn})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2">
+                      <label className="block text-xs font-medium text-text mb-1">Procedure *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Laparoscopic Appendectomy"
+                        value={directProcedure}
+                        onChange={(e) => setDirectProcedure(e.target.value)}
+                        className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-text mb-1">Priority</label>
+                      <Select
+                        value={directPriority}
+                        onChange={(e) => setDirectPriority(e.target.value as any)}
+                        className="w-full px-2 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                      >
+                        <option value="ROUTINE">Routine</option>
+                        <option value="URGENT">Urgent</option>
+                        <option value="EMERGENCY">Emergency</option>
+                      </Select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">Scheduled Start *</label>
+                  <label className="block text-xs font-medium text-text mb-1">Operating Theatre *</label>
+                  <Select
+                    value={selectedOtId}
+                    onChange={(e) => setSelectedOtId(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                    required
+                  >
+                    <option value="">-- Choose Theatre --</option>
+                    {theatres.map((th) => (
+                      <option key={th.id} value={th.id}>
+                        {th.name} ({th.type})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Surgeon</label>
+                  <Select
+                    value={surgeonUserId}
+                    onChange={(e) => setSurgeonUserId(e.target.value)}
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  >
+                    <option value="">-- Optional / Assign Later --</option>
+                    {doctors.map((d) => (
+                      <option key={d.id} value={d.userId || d.user?.id || ''}>
+                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Date (IST) *</label>
                   <input
-                    type="datetime-local"
-                    value={scheduledStart}
-                    onChange={(e) => setScheduledStart(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                    type="date"
+                    value={scheduleDate}
+                    onChange={(e) => setScheduleDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-text mb-1">Scheduled End *</label>
+                  <label className="block text-xs font-medium text-text mb-1">Start (IST) *</label>
                   <input
-                    type="datetime-local"
-                    value={scheduledEnd}
-                    onChange={(e) => setScheduledEnd(e.target.value)}
-                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                    type="time"
+                    value={startTimeIst}
+                    onChange={(e) => setStartTimeIst(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
                     required
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">End (IST) *</label>
+                  <input
+                    type="time"
+                    value={endTimeIst}
+                    onChange={(e) => setEndTimeIst(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Anaesthesia Type</label>
+                <Select
+                  value={anaesthesiaType}
+                  onChange={(e) => setAnaesthesiaType(e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                >
+                  <option value="GENERAL">General Anaesthesia</option>
+                  <option value="SPINAL">Spinal Anaesthesia</option>
+                  <option value="EPIDURAL">Epidural Anaesthesia</option>
+                  <option value="REGIONAL">Regional Nerve Block</option>
+                  <option value="LOCAL">Local Anaesthesia</option>
+                  <option value="SEDATION">Monitored Anaesthesia Care / Sedation</option>
+                </Select>
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-border">

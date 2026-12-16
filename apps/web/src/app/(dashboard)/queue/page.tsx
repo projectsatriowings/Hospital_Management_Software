@@ -11,7 +11,9 @@ import {
   TableSkeletonRows,
   ErrorState,
   EmptyState,
+  ToastContainer,
 } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   Clock,
   Volume2,
@@ -39,6 +41,30 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
   return perms.includes(target) || perms.includes(`${prefix}.*`);
 }
 
+function localDateStr(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function buildFallbackBoard(items: any[]) {
+  const calling = items
+    .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
+    .slice(0, 5);
+  const waiting = items.filter((w: any) => w.status === 'WAITING').slice(0, 10);
+  const completed = items.filter((cmp: any) => cmp.status === 'COMPLETED').slice(0, 5);
+  return {
+    nowCalling: calling.map((c: any) => ({
+      token: c.queueNumber,
+      patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
+      doctorName: c.doctor?.user ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}` : 'Doctor',
+      room: c.department?.name || 'OPD',
+      status: c.status,
+      calledAt: c.calledTime,
+    })),
+    nextTokens: waiting.map((w: any) => ({ token: w.queueNumber, priority: w.priority })),
+    recentlyCompleted: completed.map((cmp: any) => cmp.queueNumber),
+  };
+}
+
 function formatTime(iso?: string | null): string {
   if (!iso) return '—';
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -54,9 +80,18 @@ export default function QueueBoardPage() {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Filters
-  const [dateFilter, setDateFilter] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dateFilter, setDateFilter] = useState(() => localDateStr());
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   // Permissions & Concurrency Guards
   const [canManageQueue, setCanManageQueue] = useState(true);
@@ -90,26 +125,26 @@ export default function QueueBoardPage() {
     try {
       setLoading(true);
       setError(null);
-      const [qRes, dRes] = await Promise.all([
-        schedulingApi.getQueue({
-          date: dateFilter || undefined,
-          status: statusFilter || undefined,
-          doctorId: doctorFilter || undefined,
-        }),
-        schedulingApi.getDisplayBoard(),
-      ]);
+      const qRes = await schedulingApi.getQueue({
+        date: dateFilter || undefined,
+        status: statusFilter || undefined,
+        doctorId: doctorFilter || undefined,
+      });
       if (seq !== requestSeqRef.current) return;
-      setQueueItems(qRes.data || []);
-      setDisplayBoard((dRes as any).displayBoard || (dRes as any).data?.displayBoard || null);
+      const items = qRes.data || [];
+      setQueueItems(items);
+      setDisplayBoard((qRes as any).displayBoard || buildFallbackBoard(items));
     } catch (err: any) {
       if (seq !== requestSeqRef.current) return;
-      setError(err.message || 'Failed to load OPD queue data');
+      const msg = err?.message || 'Failed to load OPD queue data';
+      setError(msg);
+      showToast('Queue sync failed', msg, 'error');
     } finally {
       if (seq === requestSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [dateFilter, statusFilter, doctorFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, showToast]);
 
   useEffect(() => {
     loadQueue();
@@ -714,6 +749,13 @@ export default function QueueBoardPage() {
           </div>
         )}
       </div>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
     </div>
   );
 }

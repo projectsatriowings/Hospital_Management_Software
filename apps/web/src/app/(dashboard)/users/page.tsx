@@ -235,9 +235,20 @@ export default function UsersPage() {
     if (!showCreateUser) return;
     departmentsApi
       .getDepartments(newUser.branchId ? { branchId: newUser.branchId } : undefined)
-      .then((res: any) => setDepartments(Array.isArray(res?.data) ? res.data : []))
+      .then((res: any) => {
+        const list = Array.isArray(res?.data) ? res.data : [];
+        setDepartments(list);
+        if (isDoctorSelected && !newUser.departmentId && list.length > 0) {
+          const genMed =
+            list.find((d: any) => String(d.code || '').toUpperCase() === 'GEN') ||
+            list.find((d: any) => String(d.name || '').toLowerCase().includes('general medicine'));
+          if (genMed) {
+            setNewUser((prev) => (prev.departmentId ? prev : { ...prev, departmentId: genMed.id }));
+          }
+        }
+      })
       .catch(() => setDepartments([]));
-  }, [showCreateUser, newUser.branchId]);
+  }, [showCreateUser, newUser.branchId, isDoctorSelected, newUser.departmentId]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,6 +257,10 @@ export default function UsersPage() {
     try {
       if (newUser.roleIds.length === 0) {
         setCreateUserError('Select at least one role so the user can sign in to something useful.');
+        return;
+      }
+      if (isDoctorSelected && !newUser.departmentId) {
+        setCreateUserError('Department is required when creating a Doctor.');
         return;
       }
       await userApi.createUser({
@@ -924,13 +939,16 @@ export default function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Department</label>
+              <label className="block text-xs font-medium text-text mb-1">
+                Department {isDoctorSelected && <span className="text-critical">*</span>}
+              </label>
               <select
+                required={isDoctorSelected}
                 value={newUser.departmentId}
                 onChange={(e) => setNewUser({ ...newUser, departmentId: e.target.value })}
                 className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
               >
-                <option value="">Not assigned</option>
+                <option value="">{isDoctorSelected ? 'Select department...' : 'Not assigned'}</option>
                 {departments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}

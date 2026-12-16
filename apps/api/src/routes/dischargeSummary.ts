@@ -137,6 +137,7 @@ router.get(
 
       const counts = {
         all: 0,
+        not_started: 0,
         ready: 0,
         draft: 0,
         pending_approval: 0,
@@ -185,9 +186,11 @@ router.get(
         else if (row.summaryStatus === 'DRAFT') counts.draft++;
         else if (row.summaryStatus === 'PENDING_APPROVAL') counts.pending_approval++;
         else if (row.summaryStatus === 'COMPLETED' || row.summaryStatus === 'AMENDED') counts.completed++;
+        else counts.not_started++;
       }
 
       const items = mapped.filter((row: any) => {
+        if (category === 'not_started') return row.summaryStatus === 'NOT_STARTED';
         if (category === 'ready') return row.summaryStatus === 'READY';
         if (category === 'draft') return row.summaryStatus === 'DRAFT';
         if (category === 'pending_approval') return row.summaryStatus === 'PENDING_APPROVAL';
@@ -304,6 +307,30 @@ router.post(
         throw AppError.conflict('Finalized discharge summary is locked. Use the amendment workflow for corrections.');
       }
 
+      let parsedDischargeDate: Date | null = null;
+      if (body.dischargeDate) {
+        parsedDischargeDate = new Date(body.dischargeDate);
+        if (Number.isNaN(parsedDischargeDate.getTime())) {
+          throw AppError.badRequest('Invalid discharge date and time', 'INVALID_DISCHARGE_DATE');
+        }
+        if (parsedDischargeDate.getTime() < new Date(admission.admissionDate).getTime()) {
+          throw AppError.badRequest(
+            'Discharge date and time cannot be earlier than admission date and time',
+            'DISCHARGE_BEFORE_ADMISSION'
+          );
+        }
+      }
+
+      const resolvedFinalDiagnosis = (body.finalDiagnosis || body.primaryDiagnosis || '').trim();
+      const resolvedHospitalCourse = (body.hospitalCourse || '').trim();
+      const resolvedDischargeCondition = (body.dischargeCondition || '').trim();
+      if (!resolvedFinalDiagnosis || !resolvedHospitalCourse || !resolvedDischargeCondition) {
+        throw AppError.badRequest(
+          'Final diagnosis, hospital course, and discharge condition are required',
+          'MISSING_REQUIRED_FIELDS'
+        );
+      }
+
       const summaryData: any = {
         tenantId,
         hospitalId: admission.hospitalId,
@@ -312,7 +339,7 @@ router.post(
         doctorId: admission.attendingDocId,
         status: 'DRAFT',
         dischargeType: body.dischargeType,
-        dischargeDate: body.dischargeDate ? new Date(body.dischargeDate) : null,
+        dischargeDate: parsedDischargeDate,
         chiefComplaints: body.chiefComplaints,
         historyOfPresentIllness: body.historyOfPresentIllness,
         pastMedicalHistory: body.pastMedicalHistory,
@@ -320,7 +347,7 @@ router.post(
         knownAllergies: body.knownAllergies,
         clinicalExamFindings: body.clinicalExamFindings,
         provisionalDiagnosis: body.provisionalDiagnosis,
-        finalDiagnosis: body.finalDiagnosis || body.primaryDiagnosis || 'Pending final diagnosis',
+        finalDiagnosis: resolvedFinalDiagnosis,
         primaryDiagnosis: body.primaryDiagnosis,
         secondaryDiagnosis: body.secondaryDiagnosis,
         comorbidities: body.comorbidities,
@@ -328,11 +355,11 @@ router.post(
         treatmentProvided: body.treatmentProvided,
         proceduresPerformed: body.proceduresPerformed,
         doctorProgressNotes: body.doctorProgressNotes,
-        hospitalCourse: body.hospitalCourse || 'Pending hospital course',
+        hospitalCourse: resolvedHospitalCourse,
         responseToTreatment: body.responseToTreatment,
         complications: body.complications,
         investigationResults: body.investigationResults,
-        dischargeCondition: body.dischargeCondition || 'STABLE',
+        dischargeCondition: resolvedDischargeCondition,
         vitalSigns: body.vitalSigns,
         clinicalStatus: body.clinicalStatus,
         mobilityStatus: body.mobilityStatus,
@@ -589,10 +616,35 @@ router.post(
         throw AppError.badRequest('Discharge summary must be approved and finalized before discharging the patient');
       }
 
+      const currentAdm = await req.prismaTenant.admission.findFirst({
+        where: { id: summary.admissionId, tenantId: req.tenantId! },
+        select: { id: true, status: true, admissionDate: true, encounterId: true },
+      });
+      if (!currentAdm) throw AppError.notFound('Admission not found');
+      if (currentAdm.status === 'DISCHARGED') {
+        return res.json({
+          success: true,
+          alreadyDischarged: true,
+          message: 'Patient is already discharged',
+        });
+      }
+      if (currentAdm.status === 'CANCELLED') {
+        throw AppError.badRequest('Cannot finalize discharge for a cancelled admission');
+      }
+      if (
+        summary.dischargeDate &&
+        new Date(summary.dischargeDate).getTime() < new Date(currentAdm.admissionDate).getTime()
+      ) {
+        throw AppError.badRequest(
+          'Discharge date and time cannot be earlier than admission date and time',
+          'DISCHARGE_BEFORE_ADMISSION'
+        );
+      }
+
       const now = new Date();
       const updatedAdm = await req.prismaTenant.admission.update({
         where: { id: summary.admissionId },
-        data: { status: 'DISCHARGED', actualDischargeDate: now },
+        data: { status: 'DISCHARGED', actualDischargeDate: summary.dischargeDate || now },
         select: { id: true, encounterId: true },
       });
       if (updatedAdm?.encounterId) {

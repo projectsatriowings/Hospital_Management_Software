@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 
 const router = Router();
 
@@ -26,12 +27,22 @@ const CreateSurgeryRequestSchema = z.object({
   requestedById: z.string().optional(),
 });
 
-const CreateSurgeryScheduleSchema = z.object({
-  requestId: z.string().min(1, 'Surgery request ID is required'),
-  otId: z.string().min(1, 'Operating theatre ID is required'),
-  scheduledStart: z.string().min(1, 'Scheduled start time is required'),
-  scheduledEnd: z.string().min(1, 'Scheduled end time is required'),
-});
+const CreateSurgeryScheduleSchema = z
+  .object({
+    requestId: z.string().optional(),
+    patientId: z.string().optional(),
+    procedureName: z.string().optional(),
+    diagnosis: z.string().optional(),
+    priority: z.enum(['ROUTINE', 'URGENT', 'EMERGENCY']).optional().default('ROUTINE'),
+    otId: z.string().min(1, 'Operating theatre ID is required'),
+    surgeonUserId: z.string().optional(),
+    anaesthesiaType: z.string().optional(),
+    scheduledStart: z.string().min(1, 'Scheduled start time is required'),
+    scheduledEnd: z.string().min(1, 'Scheduled end time is required'),
+  })
+  .refine((d) => Boolean(d.requestId || (d.patientId && d.procedureName?.trim())), {
+    message: 'Either a pending surgery request or a patient and procedure name are required',
+  });
 
 const AddTeamMemberSchema = z.object({
   userId: z.string().min(1, 'User ID is required'),
@@ -308,16 +319,20 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
 // POST /api/v1/ot/schedules
 router.post('/schedules', requirePermission('ot.schedules.create'), async (req, res, next) => {
   try {
+    const tenantId = req.tenantId!;
     const data = CreateSurgeryScheduleSchema.parse(req.body);
-    const start = new Date(data.scheduledStart);
-    const end = new Date(data.scheduledEnd);
+    const start = parseIstToUtcDate(data.scheduledStart);
+    const end = parseIstToUtcDate(data.scheduledEnd);
 
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw AppError.badRequest('Invalid scheduled start or end date/time');
+    }
     if (end <= start) {
       throw AppError.badRequest('Scheduled end time must be after start time');
     }
 
-    // CONFLICT DETECTION: Check if OT is already booked for this overlapping timeframe
-    const conflict = await req.prismaTenant.surgerySchedule.findFirst({
+    // 1. CONFLICT DETECTION: Check if OT is already booked for this overlapping timeframe
+    const otConflict = await req.prismaTenant.surgerySchedule.findFirst({
       where: {
         otId: data.otId,
         status: { in: ['SCHEDULED', 'PREPARING', 'IN_PROGRESS'] },
@@ -332,31 +347,153 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
       },
     });
 
-    if (conflict) {
+    if (otConflict) {
       throw AppError.conflict(
-        `OT Conflict Detected: ${conflict.ot.name} is already booked for "${conflict.request.procedureName}" from ${conflict.scheduledStart.toISOString()} to ${conflict.scheduledEnd.toISOString()}`
+        `OT Conflict Detected: ${otConflict.ot.name} is already booked for "${otConflict.request.procedureName}" (${formatIstTimeRange(otConflict.scheduledStart, otConflict.scheduledEnd)}).`
       );
+    }
+
+    // 2. SURGEON CONFLICT DETECTION: Check if the assigned surgeon has an overlapping booking
+    if (data.surgeonUserId) {
+      const surgeonConflict = await req.prismaTenant.surgerySchedule.findFirst({
+        where: {
+          status: { in: ['SCHEDULED', 'PREPARING', 'IN_PROGRESS'] },
+          team: {
+            some: {
+              userId: data.surgeonUserId,
+              role: 'SURGEON',
+            },
+          },
+          AND: [
+            { scheduledStart: { lt: end } },
+            { scheduledEnd: { gt: start } },
+          ],
+        },
+        include: {
+          request: true,
+          ot: true,
+        },
+      });
+      if (surgeonConflict) {
+        throw AppError.conflict(
+          `Surgeon Conflict Detected: The selected surgeon is already scheduled in ${surgeonConflict.ot.name} for "${surgeonConflict.request.procedureName}" (${formatIstTimeRange(surgeonConflict.scheduledStart, surgeonConflict.scheduledEnd)}).`
+        );
+      }
+    }
+
+    // Resolve or create SurgeryRequest when scheduling directly with patient + procedure
+    let targetRequestId = data.requestId;
+    if (!targetRequestId && data.patientId && data.procedureName) {
+      let activeEncounter = await req.prismaTenant.encounter.findFirst({
+        where: {
+          tenantId,
+          patientId: data.patientId,
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!activeEncounter) {
+        const [hosp, branch, dept] = await Promise.all([
+          req.prismaTenant.hospital.findFirst({ where: { tenantId }, select: { id: true } }),
+          req.prismaTenant.branch.findFirst({ where: { isActive: true }, select: { id: true } }),
+          req.prismaTenant.department.findFirst({ where: { isActive: true }, select: { id: true } }),
+        ]);
+        if (!hosp || !branch || !dept) {
+          throw AppError.badRequest('Hospital, branch, and department are required to schedule surgery');
+        }
+        activeEncounter = await req.prismaTenant.encounter.create({
+          data: {
+            tenantId,
+            hospitalId: hosp.id,
+            branchId: branch.id,
+            departmentId: dept.id,
+            patientId: data.patientId,
+            type: 'IPD',
+            status: 'IN_PROGRESS',
+          },
+        });
+      }
+
+      let doctor = data.surgeonUserId
+        ? await req.prismaTenant.doctor.findFirst({ where: { userId: data.surgeonUserId } })
+        : null;
+      if (!doctor) {
+        doctor = await req.prismaTenant.doctor.findFirst({ where: { isActive: true } });
+      }
+      if (!doctor) {
+        throw AppError.badRequest('At least one active doctor profile is required to create a surgery request');
+      }
+
+      const diagText = [data.diagnosis?.trim(), data.anaesthesiaType ? `Anaesthesia: ${data.anaesthesiaType}` : '']
+        .filter(Boolean)
+        .join(' | ');
+
+      const createdReq = await req.prismaTenant.surgeryRequest.create({
+        data: {
+          tenantId,
+          patientId: data.patientId,
+          encounterId: activeEncounter.id,
+          requestedById: doctor.id,
+          procedureName: data.procedureName.trim(),
+          diagnosis: diagText || undefined,
+          priority: data.priority || 'ROUTINE',
+          preferredDate: start,
+          status: 'SCHEDULED',
+        },
+      });
+      targetRequestId = createdReq.id;
+    }
+
+    if (!targetRequestId) {
+      throw AppError.badRequest('Surgery request ID is required');
+    }
+
+    // If anaesthesiaType provided for an existing request, append to diagnosis if not already noted
+    if (data.requestId && data.anaesthesiaType) {
+      const existingReq = await req.prismaTenant.surgeryRequest.findUnique({
+        where: { id: data.requestId },
+        select: { diagnosis: true },
+      });
+      if (existingReq && !(existingReq.diagnosis || '').includes('Anaesthesia:')) {
+        const nextDiag = [existingReq.diagnosis, `Anaesthesia: ${data.anaesthesiaType}`]
+          .filter(Boolean)
+          .join(' | ');
+        await req.prismaTenant.surgeryRequest.update({
+          where: { id: data.requestId },
+          data: { diagnosis: nextDiag },
+        });
+      }
     }
 
     // Create schedule & transition request to SCHEDULED
     const schedule = await req.prismaTenant.surgerySchedule.create({
       data: {
-        requestId: data.requestId,
+        requestId: targetRequestId,
         otId: data.otId,
         scheduledStart: start,
         scheduledEnd: end,
         status: 'SCHEDULED',
+        ...(data.surgeonUserId
+          ? {
+              team: {
+                create: [{ userId: data.surgeonUserId, role: 'SURGEON' }],
+              },
+            }
+          : {}),
       },
       include: {
         ot: true,
         request: {
           include: { patient: true },
         },
+        team: {
+          include: { user: { select: { id: true, firstName: true, lastName: true } } },
+        },
       },
     });
 
     await req.prismaTenant.surgeryRequest.update({
-      where: { id: data.requestId },
+      where: { id: targetRequestId },
       data: { status: 'SCHEDULED' },
     });
 

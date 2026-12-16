@@ -128,8 +128,9 @@ export default function InventoryDashboard() {
         setAdjustForm((prev) => (prev.productId ? prev : { ...prev, productId: itemList[0].id }));
       }
       if (locList.length > 0) {
-        setBatchForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
-        setAdjustForm((prev) => (prev.locationId ? prev : { ...prev, locationId: locList[0].id }));
+        const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
+        setBatchForm((prev) => (prev.locationId ? prev : { ...prev, locationId: preferredLoc.id }));
+        setAdjustForm((prev) => (prev.locationId ? prev : { ...prev, locationId: preferredLoc.id }));
       }
       if (batchList.length > 0) {
         setAdjustForm((prev) => (prev.batchId ? prev : { ...prev, batchId: batchList[0].id }));

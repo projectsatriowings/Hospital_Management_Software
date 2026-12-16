@@ -2,14 +2,37 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Activity, RefreshCw } from 'lucide-react';
-import { Badge, Button, ErrorState, Skeleton } from '@enterprise-hms/ui';
+import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Settings2, PlugZap, Clock } from 'lucide-react';
+import { Badge, Button, Dialog, ErrorState, Input, Skeleton } from '@enterprise-hms/ui';
 import { settingsApi } from '@/lib/api';
+
+function statusBadge(status: string): { label: string; variant: 'stable' | 'warning' | 'critical' | 'info' | 'neutral' } {
+  switch (status) {
+    case 'ACTIVE':
+    case 'CONFIGURED':
+      return { label: 'Active', variant: 'stable' };
+    case 'ERROR':
+      return { label: 'Error', variant: 'critical' };
+    case 'DEFERRED':
+      return { label: 'Deferred · Coming soon', variant: 'neutral' };
+    case 'LOCAL_FALLBACK':
+      return { label: 'Local Disk', variant: 'info' };
+    default:
+      return { label: 'Not Configured', variant: 'warning' };
+  }
+}
 
 export default function HospitalIntegrationsPage() {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
+  const [editingItem, setEditingItem] = useState<any | null>(null);
+  const [formValues, setFormValues] = useState<Record<string, string>>({});
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const loadIntegrations = useCallback(async () => {
     try {
@@ -28,6 +51,57 @@ export default function HospitalIntegrationsPage() {
     loadIntegrations();
   }, [loadIntegrations]);
 
+  const openConfigure = (item: any) => {
+    setEditingItem(item);
+    setFormValues({ ...(item.configuredFields || {}) });
+    setModalError(null);
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || savingConfig) return;
+    try {
+      setSavingConfig(true);
+      setModalError(null);
+      const res = await settingsApi.saveIntegration(editingItem.id, formValues);
+      if (res?.data) {
+        setItems((prev) => prev.map((it) => (it.id === editingItem.id ? res.data : it)));
+      }
+      setBanner({ ok: true, text: `${editingItem.name} settings saved securely.` });
+      setEditingItem(null);
+      void loadIntegrations();
+    } catch (err: any) {
+      setModalError(err?.message || 'Failed to save integration credentials.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleTestConnection = async (item: any) => {
+    if (testingId) return;
+    try {
+      setTestingId(item.id);
+      setBanner(null);
+      const res = await settingsApi.testIntegration(item.id);
+      const result = res?.data?.result;
+      const updated = res?.data?.integration;
+      if (updated) {
+        setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
+      }
+      setBanner({
+        ok: result?.status === 'ACTIVE',
+        text: `${item.name}: ${result?.message || 'Health check completed.'}`,
+      });
+    } catch (err: any) {
+      setBanner({
+        ok: false,
+        text: `${item.name} test failed: ${err?.message || 'Unknown error'}`,
+      });
+    } finally {
+      setTestingId(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -37,7 +111,7 @@ export default function HospitalIntegrationsPage() {
             External Integrations &amp; Gateways
           </h1>
           <p className="text-sm text-text-muted mt-1">
-            Live readiness of PACS, Razorpay payments, Email/SMS gateways, ABDM, FHIR R4, and object storage.
+            Per-tenant encrypted credentials, live connection testing, and verified readiness for Notifications, Payments, ABDM, and PACS/DICOM.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -51,57 +125,151 @@ export default function HospitalIntegrationsPage() {
         </div>
       </div>
 
+      {banner && (
+        <div
+          role="status"
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            banner.ok
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
+          }`}
+        >
+          <span className="flex items-center gap-2 font-medium">
+            {banner.ok ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />}
+            {banner.text}
+          </span>
+          <button type="button" onClick={() => setBanner(null)} className="underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {error ? (
         <ErrorState title="Integrations Unavailable" message={error} onRetry={loadIntegrations} />
       ) : loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Skeleton height={110} className="w-full" />
-          <Skeleton height={110} className="w-full" />
-          <Skeleton height={110} className="w-full" />
-          <Skeleton height={110} className="w-full" />
+          <Skeleton height={140} className="w-full" />
+          <Skeleton height={140} className="w-full" />
+          <Skeleton height={140} className="w-full" />
+          <Skeleton height={140} className="w-full" />
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {items.map((item) => {
-            const variant =
-              item.status === 'ACTIVE' || item.status === 'CONFIGURED'
-                ? 'stable'
-                : item.status === 'LOCAL_FALLBACK'
-                ? 'info'
-                : 'warning';
+            const badge = statusBadge(item.status);
             return (
               <div
                 key={item.id}
-                className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-2"
+                className="bg-surface border border-border rounded-xl p-5 shadow-sm flex flex-col justify-between gap-3"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
-                      {item.category}
-                    </p>
-                    <h2 className="text-sm font-bold text-text">{item.name}</h2>
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+                        {item.category}
+                      </p>
+                      <h2 className="text-sm font-bold text-text">{item.name}</h2>
+                    </div>
+                    <Badge variant={badge.variant}>{badge.label}</Badge>
                   </div>
-                  <Badge variant={variant}>
-                    {item.status === 'NOT_CONFIGURED'
-                      ? 'Not Configured'
-                      : item.status === 'LOCAL_FALLBACK'
-                        ? 'Local Disk'
-                        : item.status === 'CONFIGURED'
-                          ? 'Configured'
-                          : item.status === 'ACTIVE'
-                            ? 'Active'
-                            : 'Deferred'}
-                  </Badge>
+
+                  {item.endpoint && (
+                    <p className="text-xs font-mono text-info-text truncate" title={item.endpoint}>
+                      {item.endpoint}
+                    </p>
+                  )}
+
+                  <p className="text-xs text-text-muted leading-relaxed">{item.notes}</p>
+
+                  {item.status === 'ERROR' && item.lastError && (
+                    <p className="text-xs text-critical-text bg-critical-bg border border-critical-border rounded-md px-2.5 py-1.5">
+                      {item.lastError}
+                    </p>
+                  )}
                 </div>
-                {item.endpoint && (
-                  <p className="text-xs font-mono text-info-text">{item.endpoint}</p>
-                )}
-                <p className="text-xs text-text-muted leading-relaxed">{item.notes}</p>
+
+                <div className="pt-3 border-t border-border/60 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-text-muted flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    {item.lastCheckedAt
+                      ? `Checked ${new Date(item.lastCheckedAt).toLocaleString()}${
+                          typeof item.latencyMs === 'number' ? ` (${item.latencyMs}ms)` : ''
+                        }`
+                      : 'Never health-checked'}
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {item.configurable && (
+                      <Button size="sm" variant="outline" onClick={() => openConfigure(item)}>
+                        <Settings2 className="w-3.5 h-3.5 mr-1" />
+                        Configure
+                      </Button>
+                    )}
+                    {item.testable && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        isLoading={testingId === item.id}
+                        disabled={testingId !== null}
+                        onClick={() => void handleTestConnection(item)}
+                      >
+                        <PlugZap className="w-3.5 h-3.5 mr-1" />
+                        Test Connection
+                      </Button>
+                    )}
+                  </div>
+                </div>
               </div>
             );
           })}
         </div>
       )}
+
+      <Dialog
+        isOpen={Boolean(editingItem)}
+        onClose={() => setEditingItem(null)}
+        title={editingItem ? `Configure ${editingItem.name}` : 'Configure Integration'}
+      >
+        {editingItem && (
+          <form onSubmit={handleSaveConfig} className="space-y-3">
+            {modalError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                {modalError}
+              </div>
+            )}
+            {(editingItem.fields || []).map((field: any) => (
+              <div key={field.key}>
+                <Input
+                  label={`${field.label}${field.required ? ' *' : ''}`}
+                  type={field.secret ? 'password' : 'text'}
+                  placeholder={field.placeholder || (field.secret ? 'Enter secret...' : '')}
+                  value={formValues[field.key] ?? ''}
+                  onChange={(e) =>
+                    setFormValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                  }
+                  required={Boolean(field.required)}
+                />
+              </div>
+            ))}
+            <p className="text-[11px] text-text-muted">
+              Credentials are encrypted at rest per organization using AES-256-GCM. Masked values (`••••`) remain unchanged unless replaced.
+            </p>
+            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingConfig}
+                onClick={() => setEditingItem(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" isLoading={savingConfig}>
+                Save Credentials
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   );
 }

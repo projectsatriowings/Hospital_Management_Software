@@ -28,6 +28,8 @@ export default function PlatformBranchesPage() {
   const [filterTenantId, setFilterTenantId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
 
   const [addOpen, setAddOpen] = useState(false);
   const [targetTenantId, setTargetTenantId] = useState('');
@@ -78,13 +80,22 @@ export default function PlatformBranchesPage() {
   };
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
+      const q = customerSearch.trim() || undefined;
       const [brRes, custRes] = await Promise.all([
-        platformAdminApi.getBranches(filterTenantId || undefined),
-        platformAdminApi.getCustomers({ search: customerSearch.trim() || undefined, limit: 100 }),
+        platformAdminApi.getBranches(
+          { tenantId: filterTenantId || undefined, search: q },
+          controller.signal
+        ),
+        platformAdminApi.getCustomers({ search: q, limit: 100 }, controller.signal),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setBranches(brRes.data || []);
       const custs = custRes.data || [];
       setCustomers(custs);
@@ -92,15 +103,19 @@ export default function PlatformBranchesPage() {
         setTargetTenantId('');
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load branches');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [filterTenantId, customerSearch, targetTenantId]);
 
   useEffect(() => {
-    const t = setTimeout(load, 200);
-    return () => clearTimeout(t);
+    const t = setTimeout(load, 300);
+    return () => {
+      clearTimeout(t);
+      abortRef.current?.abort();
+    };
   }, [load]);
 
   const handleAddBranch = async (e: React.FormEvent) => {
@@ -207,9 +222,9 @@ export default function PlatformBranchesPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
         <Input
-          label="Search Customer Organization"
+          label="Search Branches / Customer"
           leftAdornment={<Search className="w-4 h-4" />}
-          placeholder="Name, code, or city..."
+          placeholder="Branch code (e.g. QASCRATCH-01), name, city, or customer..."
           value={customerSearch}
           onChange={(e) => setCustomerSearch(e.target.value)}
         />

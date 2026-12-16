@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { Button, Badge, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
+import { BUILD_INFO } from '@/lib/buildInfo';
+import { formatDateTimeIN, formatTimeIN } from '@/lib/dateFormat';
 
 export default function PlatformOverviewPage() {
   const [data, setData] = useState<any>(null);
@@ -171,11 +173,27 @@ export default function PlatformOverviewPage() {
             </h2>
             {health?.checkedAt && (
               <span className="text-[11px] font-mono text-text-muted">
-                {new Date(health.checkedAt).toLocaleTimeString()}
+                {formatTimeIN(health.checkedAt)}
               </span>
             )}
           </div>
           <div className="p-4 grid grid-cols-2 gap-3 text-xs">
+            <div className="col-span-2 p-3 rounded-lg border border-border bg-surface-subtle flex flex-wrap items-center justify-between gap-2" data-testid="platform-build-version">
+              <div>
+                <div className="text-text-muted">Active Release &amp; Build</div>
+                <div className="mt-0.5 font-mono font-semibold text-text">
+                  {health?.build?.displayVersion || BUILD_INFO.displayVersion}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-text-muted">Deployed (IST)</div>
+                <div className="mt-0.5 font-mono text-text">
+                  {health?.build?.buildDate
+                    ? formatDateTimeIN(health.build.buildDate)
+                    : BUILD_INFO.formattedBuildDate || '—'}
+                </div>
+              </div>
+            </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">PostgreSQL Database</div>
               <div className="mt-1 flex items-center gap-2">

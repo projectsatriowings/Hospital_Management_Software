@@ -64,10 +64,19 @@ export default function TelemedicinePage() {
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
-        schedulingApi.getAppointments({ status: 'SCHEDULED' }),
+        schedulingApi.getAppointments({ type: 'VIDEO' }),
       ]);
-      setSessions(sRes.data || []);
-      setAppointments(aRes.data || []);
+      const sessionList = sRes.data || [];
+      const existingAppointmentIds = new Set(sessionList.map((s: any) => s.appointmentId).filter(Boolean));
+      const eligibleAppointments = (aRes.data || []).filter(
+        (a: any) =>
+          a.type === 'VIDEO' &&
+          !['CANCELLED', 'COMPLETED', 'NO_SHOW', 'REJECTED'].includes(a.status) &&
+          !a.telemedicineSession &&
+          !existingAppointmentIds.has(a.id)
+      );
+      setSessions(sessionList);
+      setAppointments(eligibleAppointments);
     } catch (err: any) {
       if (!background) setError(err.message || 'Failed to load telemedicine sessions');
     } finally {
@@ -220,7 +229,11 @@ export default function TelemedicinePage() {
             value={selectedAppointment}
             onChange={(e) => setSelectedAppointment(e.target.value)}
           >
-            <option value="">Select a scheduled appointment…</option>
+            <option value="">
+              {appointments.length > 0
+                ? 'Select a scheduled video appointment…'
+                : 'No unlinked video appointments available'}
+            </option>
             {appointments.map((a: any) => {
               const pName = a.patientName || (a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : 'Patient');
               const dName = a.doctorName || (a.doctor?.user ? `${a.doctor.user.firstName || ''} ${a.doctor.user.lastName || ''}`.trim() : 'Doctor');
@@ -238,6 +251,14 @@ export default function TelemedicinePage() {
             </Button>
           )}
         </div>
+        {appointments.length === 0 && (
+          <p className="text-xs text-warning-text bg-warning-bg border border-warning-border rounded-lg px-3 py-2">
+            No unlinked Video Consultation appointments found.{' '}
+            <Link href="/appointments" className="font-semibold underline">
+              Book a Video Consultation in Appointments &rarr;
+            </Link>
+          </p>
+        )}
         <p className="text-xs text-text-muted">
           After creating, copy the patient link and send it to the patient (WhatsApp /
           SMS). The patient opens the link, gives consent, and joins the video call —

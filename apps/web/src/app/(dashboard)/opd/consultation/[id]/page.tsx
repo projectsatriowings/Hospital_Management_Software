@@ -376,7 +376,7 @@ export default function ConsultationWorkspacePage({
       setSavingPrescription(true);
       setAllergyConflictWarning(null);
       setDuplicateWarning(null);
-      await opdApi.createPrescription(encounterId, {
+      const rxRes = await opdApi.createPrescription(encounterId, {
         items: prescriptionItems.map((item) => ({
           medicationName: item.medicationName,
           strength: item.strength || undefined,
@@ -394,6 +394,19 @@ export default function ConsultationWorkspacePage({
         overrideRationale:
           overrideAllergyAlerts || overrideDuplicateAlerts ? overrideRationale.trim() : undefined,
       });
+      if (rxRes?.data) {
+        setEncounter((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                prescriptions: [
+                  rxRes.data,
+                  ...(prev.prescriptions || []).filter((p: any) => p.id !== rxRes.data.id),
+                ],
+              }
+            : prev
+        );
+      }
       setOverrideAllergyAlerts(false);
       setOverrideDuplicateAlerts(false);
       setOverrideRationale('');
@@ -564,7 +577,10 @@ export default function ConsultationWorkspacePage({
           {canUpdateEncounter && (
             <Button
               variant="primary"
-              onClick={() => setIsCloseDialogOpen(true)}
+              onClick={() => {
+                setIsCloseDialogOpen(true);
+                loadEncounter(true);
+              }}
               isLoading={closingEncounter}
               disabled={isClosed || closingEncounter}
             >

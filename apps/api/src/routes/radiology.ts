@@ -132,26 +132,36 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
     if (modality && modality !== 'ALL') where.modality = String(modality);
     if (status) where.status = String(status);
 
+    const pageNum = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(req.query.limit || '30'), 10) || 30));
+    const skip = (pageNum - 1) * limitNum;
+
     const studies = await req.prismaTenant.radiologyStudy.findMany({
       where,
       include: {
         patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
         orderItem: {
-          include: {
+          select: {
+            id: true,
+            testName: true,
+            testCode: true,
             order: {
-              include: {
-                patient: true,
-                doctor: { include: { user: true } },
+              select: {
+                id: true,
+                notes: true,
+                patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+                doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
               },
             },
           },
         },
         report: true,
-        images: { orderBy: { createdAt: 'asc' } },
+        images: { select: { id: true, fileKey: true, fileName: true, contentType: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
         technician: { select: { firstName: true, lastName: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 50,
+      skip,
+      take: limitNum,
     });
 
     const pacs = await getPacsConfig(req.prismaTenant, tenantId);

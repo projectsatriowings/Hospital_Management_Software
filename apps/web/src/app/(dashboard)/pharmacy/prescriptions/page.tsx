@@ -74,7 +74,8 @@ export default function PrescriptionQueuePage() {
       setLocations(locList);
       setProducts(itemsRes.data || []);
       if (locList.length > 0 && !selectedLocationId) {
-        setSelectedLocationId(locList[0].id);
+        const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
+        setSelectedLocationId(preferredLoc.id);
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load prescription queue');
@@ -96,15 +97,29 @@ export default function PrescriptionQueuePage() {
         throw new Error('Could not load prescription details.');
       }
       setSelectedRx(rxData);
+      const stockedLocationId =
+        (rxData.items || [])
+          .map((item: any) => item.recommendedBatch?.locationId || item.fefoBatches?.[0]?.locationId)
+          .find(Boolean) ||
+        locations.find((l: any) => l.type === 'PHARMACY')?.id ||
+        selectedLocationId ||
+        locations[0]?.id ||
+        '';
+      if (stockedLocationId) {
+        setSelectedLocationId(stockedLocationId);
+      }
       const initial: any = {};
       (rxData.items || []).forEach((item: any) => {
         const defaultQty =
           item.remainingQuantity !== null && item.remainingQuantity !== undefined
             ? item.remainingQuantity
             : item.quantity || 1;
+        const locBatches = (item.fefoBatches || []).filter(
+          (b: any) => !stockedLocationId || b.locationId === stockedLocationId
+        );
         initial[item.id] = {
           quantity: defaultQty,
-          batchId: item.recommendedBatch?.id || (item.fefoBatches?.[0]?.id || ''),
+          batchId: locBatches[0]?.id || '',
           productId: item.productId || '',
         };
       });
@@ -141,9 +156,15 @@ export default function PrescriptionQueuePage() {
            if (!resolvedProductId) {
               throw new Error(`Select an inventory product for "${medLabel}" before dispensing.`);
            }
-           const batch = item.fefoBatches?.find((b: any) => b.id === formItem.batchId && b.locationId === selectedLocationId);
-           if (batch && qty > batch.availableQty) {
-              throw new Error(`Not enough stock for ${medLabel} in the selected batch. Available: ${batch.availableQty}, Requested: ${qty}`);
+           const linkedProd = !item.productId ? products.find((p: any) => p.id === resolvedProductId) : null;
+           const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
+           const locationBatches = allItemBatches.filter((b: any) => b.locationId === selectedLocationId);
+           const batch = formItem.batchId
+             ? locationBatches.find((b: any) => b.id === formItem.batchId)
+             : locationBatches[0];
+           const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+           if (locationStock < qty || (batch && qty > batch.availableQty && locationBatches.length === 1)) {
+              throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${batch ? batch.availableQty : locationStock}, Requested: ${qty}`);
            }
            
            itemsToDispense.push({
@@ -327,7 +348,20 @@ export default function PrescriptionQueuePage() {
             <Select
               label="Dispensing Pharmacy Location"
               value={selectedLocationId}
-              onChange={(e) => setSelectedLocationId(e.target.value)}
+              onChange={(e) => {
+                const nextLocId = e.target.value;
+                setSelectedLocationId(nextLocId);
+                setDispenseFormItems((prev) => {
+                  const next = { ...prev };
+                  (selectedRx.items || []).forEach((it: any) => {
+                    const cur = next[it.id];
+                    if (!cur) return;
+                    const locBatches = (it.fefoBatches || []).filter((b: any) => b.locationId === nextLocId);
+                    next[it.id] = { ...cur, batchId: locBatches[0]?.id || '' };
+                  });
+                  return next;
+                });
+              }}
               options={
                 locations.length > 0
                   ? locations.map((loc) => ({ value: loc.id, label: loc.name }))
@@ -351,7 +385,13 @@ export default function PrescriptionQueuePage() {
                 {selectedRx.items?.map((item: any) => {
                   const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '', productId: '' };
                   const activeProductId = formItem.productId || item.productId || '';
-                  const hasStock = item.fefoBatches && item.fefoBatches.length > 0;
+                  const linkedProd = activeProductId ? products.find((p: any) => p.id === activeProductId) : null;
+                  const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
+                  const locationBatches = allItemBatches.filter(
+                    (b: any) => !selectedLocationId || b.locationId === selectedLocationId
+                  );
+                  const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+                  const hasStock = locationBatches.length > 0;
                   
                   return (
                     <div key={item.id} className="p-3 bg-surface border border-border rounded-lg text-sm">
@@ -393,18 +433,31 @@ export default function PrescriptionQueuePage() {
                           <Select
                             label="Link Inventory Product"
                             value={activeProductId}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextProdId = e.target.value;
+                              const prod = products.find((p: any) => p.id === nextProdId);
+                              const hasStockInCurrent = (prod?.batches || []).some((b: any) => b.locationId === selectedLocationId);
+                              const nextLocId = !hasStockInCurrent && prod?.recommendedLocationId ? prod.recommendedLocationId : selectedLocationId;
+                              if (nextLocId && nextLocId !== selectedLocationId) {
+                                setSelectedLocationId(nextLocId);
+                              }
+                              const nextBatchId = (prod?.batches || []).find((b: any) => !nextLocId || b.locationId === nextLocId)?.id || '';
                               setDispenseFormItems((prev) => ({
                                 ...prev,
-                                [item.id]: { ...prev[item.id], productId: e.target.value },
-                              }))
-                            }
+                                [item.id]: { ...prev[item.id], productId: nextProdId, batchId: nextBatchId },
+                              }));
+                            }}
                             options={[
-                              { value: '', label: '-- Select Inventory Product --' },
-                              ...products.map((p: any) => ({
-                                value: p.id,
-                                label: `${p.name} (${p.code}) — Stock: ${p.totalStock}`,
-                              })),
+                              { value: '', label: products.length > 0 ? '-- Select Inventory Product --' : 'No medicines in catalog yet — add in Inventory' },
+                              ...products.map((p: any) => {
+                                const locQty = (p.batches || [])
+                                  .filter((b: any) => !selectedLocationId || b.locationId === selectedLocationId)
+                                  .reduce((s: number, b: any) => s + (b.availableQty || 0), 0);
+                                return {
+                                  value: p.id,
+                                  label: `${p.name} (${p.code}) — Stock: ${locQty}${locQty !== p.totalStock ? ` (Total: ${p.totalStock})` : ''}`,
+                                };
+                              }),
                             ]}
                           />
                         </div>
@@ -421,7 +474,7 @@ export default function PrescriptionQueuePage() {
                             }))}
                             options={[
                               { value: '', label: 'Auto-select via FEFO' },
-                              ...item.fefoBatches.map((b: any) => ({
+                              ...locationBatches.map((b: any) => ({
                                 value: b.id,
                                 label: `${b.batchNumber} (Exp: ${new Date(b.expiryDate).toLocaleDateString()}) - Qty: ${b.availableQty}`,
                               })),
@@ -432,11 +485,11 @@ export default function PrescriptionQueuePage() {
                         <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center justify-between gap-2">
                           <span className="flex items-center">
                             <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
-                            {!activeProductId
+                            {products.length === 0
+                              ? 'Medicine catalog is empty. Add medicines and receive stock in Inventory before dispensing.'
+                              : !activeProductId
                               ? 'Select an inventory product above or add this medicine in Inventory.'
-                              : item.productId
-                              ? `Out of stock in FEFO batches (Current stock: ${item.availableStock}).`
-                              : 'Selected product will auto-pick FEFO batch on dispense.'}
+                              : `Out of stock in selected location (Location stock: ${locationStock}, Total across locations: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
                           </span>
                           <Link href="/inventory" className="font-semibold underline shrink-0">
                             Inventory &rarr;
@@ -466,8 +519,6 @@ export default function PrescriptionQueuePage() {
           </div>
         )}
       </Dialog>
-
-      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts(prev => prev.filter(t => t.id !== id))} />
     </div>
   );
 }

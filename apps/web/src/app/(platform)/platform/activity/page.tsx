@@ -24,34 +24,46 @@ export default function PlatformActivityPage() {
   const [meta, setMeta] = useState({ page: 1, totalPages: 1, total: 0 });
   const [page, setPage] = useState(1);
   const [actionFilter, setActionFilter] = useState('');
+  const [entityFilter, setEntityFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const reqSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
-      const res = await platformAdminApi.getActivity({
-        page,
-        limit: 30,
-        action: actionFilter.trim() || undefined,
-      });
+      const res = await platformAdminApi.getActivity(
+        {
+          page,
+          limit: 30,
+          action: actionFilter.trim() || undefined,
+          entity: entityFilter || undefined,
+        },
+        controller.signal
+      );
       if (seq !== reqSeqRef.current) return;
       setLogs(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
-      if (seq !== reqSeqRef.current) return;
+      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load platform activity');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [page, actionFilter]);
+  }, [page, actionFilter, entityFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(load, 250);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(load, 300);
+    return () => {
+      clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [load]);
 
   return (
@@ -71,7 +83,7 @@ export default function PlatformActivityPage() {
 
       {error && <ErrorState title="Activity Error" message={error} onRetry={load} />}
 
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <input
           type="text"
           placeholder="Filter by action (e.g. ONBOARD, LICENSE, SUSPENDED)..."
@@ -82,6 +94,24 @@ export default function PlatformActivityPage() {
           }}
           className="w-full sm:w-80 px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
         />
+        <select
+          value={entityFilter}
+          aria-label="Filter by entity type"
+          onChange={(e) => {
+            setPage(1);
+            setEntityFilter(e.target.value);
+          }}
+          className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
+        >
+          <option value="">All Types</option>
+          <option value="CustomerTenant">Customer / Onboarding</option>
+          <option value="License">License</option>
+          <option value="Branch">Branch</option>
+          <option value="Hospital">Hospital</option>
+        </select>
+        <span className="text-xs text-text-muted">
+          {loading ? 'Filtering...' : `${meta.total} matching entries`}
+        </span>
       </div>
 
       <div className="bg-surface border border-border rounded-xl shadow-xs overflow-hidden">

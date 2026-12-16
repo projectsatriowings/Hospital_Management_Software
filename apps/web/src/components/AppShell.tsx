@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } f
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'motion/react';
+import { BUILD_INFO } from '@/lib/buildInfo';
 import {
   Activity,
   LayoutDashboard,
@@ -251,26 +252,11 @@ function userHasAnyPermission(
   );
 }
 
-// Helper to determine exact best-match active route
+// Helper to determine exact current route match only
 export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
-  if (pathname === '/dashboard') return '/dashboard';
-
-  let bestMatch: string | null = null;
-  let maxMatchLength = 0;
-
-  for (const item of allItems) {
-    if (item.route === pathname) {
-      return item.route;
-    }
-    if (item.route !== '/dashboard' && item.route !== '/platform' && pathname.startsWith(item.route + '/')) {
-      if (item.route.length > maxMatchLength) {
-        maxMatchLength = item.route.length;
-        bestMatch = item.route;
-      }
-    }
-  }
-
-  return bestMatch;
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const exact = allItems.find((item) => item.route === cleanPath);
+  return exact ? exact.route : null;
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -337,6 +323,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     id: '',
     displayName: '',
   });
+  const [branchReady, setBranchReady] = useState(false);
 
   // Group Open/Closed states (per user)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -443,11 +430,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     } catch {}
 
-    // Load active branch from storage
+    // Load active branch from storage immediately so header & selector never flash blank
     const savedBranchName = localStorage.getItem('hms_selected_branch');
     const savedBranchId = localStorage.getItem('hms_selected_branch_id') || '';
-    if (savedBranchName) {
+    if (savedBranchId && savedBranchName) {
       setSelectedBranch({ id: savedBranchId, displayName: savedBranchName });
+      setBranchReady(true);
     }
 
     // Fetch user details, capabilities, branches & license status in parallel
@@ -490,20 +478,42 @@ export function AppShell({ children }: { children: ReactNode }) {
           setLicenseStatus(licRes.data);
         }
 
+        const rolesList: string[] = meRes?.data?.roles || [];
+        const isBranchAdminUser =
+          rolesList.includes('Hospital Admin') ||
+          rolesList.includes('System Administrator') ||
+          rolesList.includes('Super Admin');
+
         if (branchesRes?.data && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
           setAllowedBranches(branchesRes.data);
-          // If no saved branch or saved branch not in allowed, default to user's assigned branch or first branch
           const currentSavedId = localStorage.getItem('hms_selected_branch_id');
-          const matched = branchesRes.data.find((b: any) => b.id === currentSavedId);
-          if (matched) {
-            setSelectedBranch(matched);
+          if (currentSavedId === 'all' && isBranchAdminUser) {
+            setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+            localStorage.setItem('hms_selected_branch', 'All Branches');
           } else {
-            const defaultBranch = branchesRes.data.find((b: any) => b.id === meRes?.data?.branchId) || branchesRes.data[0];
-            setSelectedBranch(defaultBranch);
-            localStorage.setItem('hms_selected_branch_id', defaultBranch.id);
-            localStorage.setItem('hms_selected_branch', defaultBranch.displayName);
+            const matched = branchesRes.data.find((b: any) => b.id === currentSavedId);
+            if (matched) {
+              setSelectedBranch(matched);
+              localStorage.setItem('hms_selected_branch', matched.displayName);
+            } else {
+              const defaultBranch =
+                branchesRes.data.find((b: any) => b.id === meRes?.data?.branchId) || branchesRes.data[0];
+              setSelectedBranch(defaultBranch);
+              localStorage.setItem('hms_selected_branch_id', defaultBranch.id);
+              localStorage.setItem('hms_selected_branch', defaultBranch.displayName);
+            }
           }
+        } else if (meRes?.data?.branchId) {
+          const fallbackName = meRes.data.branchName || 'Assigned Branch';
+          setSelectedBranch({ id: meRes.data.branchId, displayName: fallbackName });
+          localStorage.setItem('hms_selected_branch_id', meRes.data.branchId);
+          localStorage.setItem('hms_selected_branch', fallbackName);
+        } else if (isBranchAdminUser) {
+          setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+          localStorage.setItem('hms_selected_branch_id', 'all');
+          localStorage.setItem('hms_selected_branch', 'All Branches');
         }
+        setBranchReady(true);
 
         // Restore collapsed preference
         const savedCollapsed = localStorage.getItem(`hms_sidebar_collapsed_${userId}`);
@@ -529,6 +539,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       } catch {
         // Fallback gracefully to default state
       } finally {
+        setBranchReady(true);
         setSessionReady(true);
       }
     }
@@ -588,7 +599,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         items: filteredItems,
       };
     }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
-  }, [enabledModules, userPermissions, currentUser, isPlatformTenant]);
+  }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant]);
 
   // Platform super admins work in the platform portal only: never show them a hospital's
   // patient, billing or clinical screens (the API refuses those calls too).
@@ -642,10 +653,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     return visibleNavSections.flatMap((s) => s.items);
   }, [visibleNavSections]);
 
-  // Active route
+  // Active route (no highlight during loading; exact route match only)
   const activeRoute = useMemo(() => {
+    if (!sessionReady) return null;
     return getActiveRoute(pathname, allVisibleItems);
-  }, [pathname, allVisibleItems]);
+  }, [sessionReady, pathname, allVisibleItems]);
+
+  const isBranchAdmin =
+    Boolean(currentUser?.roles?.includes('Hospital Admin')) ||
+    Boolean(currentUser?.roles?.includes('System Administrator')) ||
+    Boolean(currentUser?.roles?.includes('Super Admin'));
+  const resolvedBranchLabel =
+    selectedBranch.displayName ||
+    (isBranchAdmin ? 'All Branches' : allowedBranches[0]?.displayName || 'Assigned Branch');
 
   // 4. Auto-open the group that contains the current page, and keep only current group open by default
   useEffect(() => {
@@ -1117,7 +1137,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <div className="flex items-center gap-2 truncate">
                   <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
-                  <span className="truncate text-[11px] font-medium">{selectedBranch.displayName}</span>
+                  {!branchReady ? (
+                    <span className="h-3.5 w-28 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
+                  ) : (
+                    <span className="truncate text-[11px] font-medium">{resolvedBranchLabel}</span>
+                  )}
                 </div>
                 <ChevronDown className="w-3 h-3 text-text-muted shrink-0" aria-hidden="true" />
               </button>
@@ -1285,7 +1309,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </div>
                     )}
                     {pinnedItems.map((item) => {
-                      const isActive = activeRoute === item.route;
                       const IconComponent = ICON_MAP[item.icon] || FileText;
 
                       return (
@@ -1293,22 +1316,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                           <Link
                             href={item.route}
                             role="link"
-                            aria-current={isActive ? 'page' : undefined}
                             className={`relative flex-1 min-w-0 flex items-center ${
                               isCollapsed ? 'justify-center p-2.5' : 'justify-between pl-3 pr-8 py-2'
-                            } rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
-                              isActive
-                                ? 'bg-brand/10 text-brand font-semibold shadow-xs'
-                                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-                            }`}
+                            } rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand text-text-muted hover:bg-surface-subtle hover:text-text`}
                           >
-                            {isActive && (
-                              <motion.div
-                                layoutId="activeNavIndicator"
-                                className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                transition={MOTION_SPRING}
-                              />
-                            )}
                             <div className="flex items-center gap-2.5 truncate">
                               <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                               {!isCollapsed && <span className="truncate">{item.label}</span>}
@@ -1351,7 +1362,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                 ) : visibleNavSections.map((section) => {
                   const isOpen = isCollapsed ? false : Boolean(openGroups[section.title]);
-                  const hasActiveItem = section.items.some((item) => item.route === activeRoute);
 
                   return (
                     <div key={section.title} className="space-y-0.5">
@@ -1362,11 +1372,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                           onClick={() => toggleGroup(section.title)}
                           aria-expanded={isOpen}
                           aria-controls={`group-${section.title.replace(/\s+/g, '-')}`}
-                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[11px] font-semibold uppercase tracking-wider text-left transition-colors focus-visible:ring-2 focus-visible:ring-brand ${
-                            hasActiveItem
-                              ? 'text-brand bg-surface-subtle'
-                              : 'text-text-muted hover:text-text hover:bg-surface-subtle'
-                          }`}
+                          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[11px] font-semibold uppercase tracking-wider text-left transition-colors focus-visible:ring-2 focus-visible:ring-brand text-text-muted hover:text-text hover:bg-surface-subtle"
                         >
                           <span className="truncate">{section.title}</span>
                           <ChevronDown
@@ -1393,17 +1399,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                                   aria-current={isActive ? 'page' : undefined}
                                   className={`relative flex items-center justify-center p-2.5 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                                     isActive
-                                      ? 'bg-brand/10 text-brand font-semibold shadow-xs'
+                                      ? 'bg-brand/10 border-l-2 border-brand text-brand font-semibold shadow-xs'
                                       : 'text-text-muted hover:bg-surface-subtle hover:text-text'
                                   }`}
                                 >
-                                  {isActive && (
-                                    <motion.div
-                                      layoutId="activeNavIndicator"
-                                      className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                      transition={MOTION_SPRING}
-                                    />
-                                  )}
                                   <IconComponent className="w-5 h-5 shrink-0 group-hover:text-brand" />
                                 </Link>
 
@@ -1446,17 +1445,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                                       aria-current={isActive ? 'page' : undefined}
                                       className={`relative flex-1 min-w-0 flex items-center justify-between pl-3 pr-8 py-2 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                                         isActive
-                                          ? 'bg-brand/10 text-brand font-semibold shadow-xs'
+                                          ? 'bg-brand/10 border-l-2 border-brand text-brand font-semibold shadow-xs'
                                           : 'text-text-muted hover:bg-surface-subtle hover:text-text'
                                       }`}
                                     >
-                                      {isActive && (
-                                        <motion.div
-                                          layoutId="activeNavIndicator"
-                                          className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                          transition={MOTION_SPRING}
-                                        />
-                                      )}
                                       <div className="flex items-center gap-2.5 truncate">
                                         <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                                         <span className="truncate">{item.label}</span>
@@ -1514,7 +1506,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                   <div className="text-[10px] text-text-muted truncate">
                     {sessionReady
-                      ? `${displayRole} • ${selectedBranch.displayName || 'All Branches'}`
+                      ? `${displayRole} • ${branchReady ? resolvedBranchLabel : 'Loading branch...'}`
                       : 'Restoring session...'}
                   </div>
                 </div>
@@ -1607,6 +1599,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
           )}
+
+          <div
+            className={`mt-2 pt-1.5 border-t border-border/60 text-[10px] font-mono text-text-muted ${
+              isCollapsed ? 'text-center' : 'px-1.5 flex items-center justify-between gap-1'
+            }`}
+            title={`Build ${BUILD_INFO.displayVersion}${BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}`}
+            data-testid="sidebar-build-version"
+          >
+            {isCollapsed ? (
+              <span>v{BUILD_INFO.version}</span>
+            ) : (
+              <>
+                <span className="truncate">{BUILD_INFO.displayVersion}</span>
+                {BUILD_INFO.formattedBuildDate && (
+                  <span className="truncate opacity-80">{BUILD_INFO.formattedBuildDate.split(',')[0]}</span>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -1646,7 +1657,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Topbar Hospital Branch Display */}
             <div className="flex items-center gap-1.5 text-xs font-semibold text-text min-w-0">
               <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[200px] sm:max-w-none">{selectedBranch.displayName}</span>
+              {!branchReady ? (
+                <span className="h-3.5 w-32 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
+              ) : (
+                <span className="truncate max-w-[200px] sm:max-w-none">{resolvedBranchLabel}</span>
+              )}
             </div>
           </div>
 
