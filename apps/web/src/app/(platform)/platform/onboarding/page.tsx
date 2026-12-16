@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
@@ -653,7 +654,7 @@ export default function OnboardingWizardPage() {
           <div><span className="text-text-muted">Hospital:</span> <div className="font-semibold">{result.hospitalName}</div></div>
           <div><span className="text-text-muted">Branches:</span> <div className="font-semibold">{result.branches?.map((b: any) => b.name).join(', ')}</div></div>
           <div><span className="text-text-muted">Hospital Admin Email:</span> <div className="font-mono font-semibold">{result.adminUser?.email}</div></div>
-          <div><span className="text-text-muted">License Status:</span> <div className="font-semibold">{result.license?.status} (Expires {new Date(result.license?.expiresAt).toLocaleDateString()})</div></div>
+          <div><span className="text-text-muted">License Status:</span> <div className="font-semibold">{result.license?.status} (Expires {formatDateIN(result.license?.expiresAt)})</div></div>
           <div className="sm:col-span-2">
             <span className="text-text-muted">Enabled Modules ({result.enabledModules?.length}):</span>
             <div className="flex flex-wrap gap-1 mt-1">

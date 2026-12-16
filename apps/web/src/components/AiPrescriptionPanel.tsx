@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Button, Badge } from '@enterprise-hms/ui';
 import {
@@ -642,7 +643,7 @@ export default function AiPrescriptionPanel({
           ) : micConsent ? (
             <span className="text-[10px] text-stable-text font-medium">
               {consentMeta?.grantedAt
-                ? `Consented on ${new Date(consentMeta.grantedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`
+                ? `Consented on ${formatDateTimeIN(consentMeta.grantedAt)}`
                 : 'Consent granted. Voice dictation and AI drafting are enabled.'}
               {consentMeta?.recordedByName ? ` • Recorded by ${consentMeta.recordedByName}` : ''}
             </span>

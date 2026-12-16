@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import { FlaskConical, CheckCircle2, Download, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { laboratoryApi } from '@/lib/api';
@@ -404,7 +405,7 @@ export default function LaboratoryWorklist() {
                     <tr key={item.id} className="hover:bg-surface-subtle/60 transition-colors">
                       <td className="px-5 py-3.5 align-top">
                         <div className="text-text font-medium">
-                          {new Date(item.orderedAt || item.order?.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
+                          {formatDateTimeIN(item.orderedAt || item.order?.createdAt)}
                         </div>
                         {isStat && (
                           <div className="mt-1 inline-flex items-center text-[10px] font-bold px-1.5 py-0.5 rounded bg-critical-bg text-critical border border-critical-border">

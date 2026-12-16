@@ -335,7 +335,7 @@ router.get('/overview', async (req, res, next) => {
         status: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
         hospitalName: t.hospitals?.[0]?.name || t.name,
         city: t.hospitals?.[0]?.city || null,
-        enabledModulesCount: Math.max(0, (t._count?.entitlements || 0) - 1),
+        enabledModulesCount: t._count?.entitlements || 0,
         licenseStatus: lic.status,
         createdAt: t.createdAt,
       };
@@ -1619,7 +1619,7 @@ router.get('/licenses', async (req, res, next) => {
       organizationName: t.name,
       organizationType: t.organizationType || 'HOSPITAL',
       accountStatus: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
-      enabledModulesCount: t.entitlements.filter((e: any) => e.moduleId !== 'foundation').length,
+      enabledModulesCount: t.entitlements.length,
       ...evaluateTenantLicense(t.systemSettings?.[0]?.value),
     }));
 

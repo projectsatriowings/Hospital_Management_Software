@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
+import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
@@ -117,6 +118,8 @@ export default function IpdChartPage() {
     followUpPlan: '',
   });
   const [discharging, setDischarging] = useState(false);
+  const [confirmDischargeOpen, setConfirmDischargeOpen] = useState(false);
+  const dischargeLockRef = useRef(false);
 
   // Care Plans state
   const [canManageCarePlans, setCanManageCarePlans] = useState(true);
@@ -424,18 +427,22 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
-    if (!canManageDischarge || !isSummarySavedAndValid) return;
-    if (!confirm('Are you sure you want to discharge this patient? This will release the bed and schedule housekeeping terminal cleaning.')) {
-      return;
-    }
+    if (!canManageDischarge || !isSummarySavedAndValid || discharging || dischargeLockRef.current) return;
+    dischargeLockRef.current = true;
     try {
       setDischarging(true);
       const res = await ipdApi.dischargePatient(id);
-      setMsg({ type: 'success', text: res.message || 'Patient discharged successfully' });
+      setConfirmDischargeOpen(false);
+      const successText = res.message || 'Patient discharged and bed released successfully';
+      setMsg({ type: 'success', text: successText });
+      showToast('Patient Discharged', successText, 'success');
       await loadAllData();
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Discharge failed' });
+      const errText = err?.message || 'Discharge failed';
+      setMsg({ type: 'error', text: errText });
+      showToast('Discharge Blocked', errText, 'error');
     } finally {
+      dischargeLockRef.current = false;
       setDischarging(false);
     }
   };
@@ -534,7 +541,7 @@ export default function IpdChartPage() {
             <div>
               <p className="text-text-muted font-medium">Admitted Date</p>
               <p className="font-semibold text-text mt-0.5">
-                {new Date(admission.admissionDate).toLocaleDateString()}
+                {formatDateIN(admission.admissionDate)}
               </p>
             </div>
             <div>
@@ -548,7 +555,7 @@ export default function IpdChartPage() {
       </div>
 
       {/* Clinical Tab Bar */}
-      <div className="flex border-b border-border gap-1 overflow-x-auto text-sm font-medium">
+      <div className="flex flex-wrap border-b border-border gap-1 text-sm font-medium">
         <button
           onClick={() => setActiveTab('mar')}
           className={`px-4 py-2.5 border-b-2 whitespace-nowrap transition-colors ${ activeTab ==='mar'
@@ -671,24 +678,17 @@ export default function IpdChartPage() {
                             const givenAdmins = admins.filter((a: any) => a.actualTime || a.status === 'GIVEN');
                             const lastGiven = givenAdmins[givenAdmins.length - 1];
                             const nextPending = admins.find((a: any) => a.status === 'PENDING' || a.status === 'SCHEDULED');
-                            const fmtIstTime = (dt: any) =>
-                              `${new Date(dt).toLocaleTimeString('en-IN', {
-                                timeZone: 'Asia/Kolkata',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: true,
-                              })} IST`;
                             if (lastGiven) {
                               return (
                                 <span className="text-text-muted block mt-1">
-                                  Last: {fmtIstTime(lastGiven.actualTime || lastGiven.scheduledTime)}
+                                  Last: {formatTimeIN(lastGiven.actualTime || lastGiven.scheduledTime)}
                                 </span>
                               );
                             }
                             if (nextPending?.scheduledTime) {
                               return (
                                 <span className="text-text-muted block mt-1">
-                                  Next: {fmtIstTime(nextPending.scheduledTime)}
+                                  Next: {formatTimeIN(nextPending.scheduledTime)}
                                 </span>
                               );
                             }
@@ -757,7 +757,7 @@ export default function IpdChartPage() {
                         Shift Assessment
                       </span>
                       <span className="text-xs text-text-muted block">
-                        {new Date(a.recordedAt || a.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        {formatDateTimeIN(a.recordedAt || a.createdAt)}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -834,7 +834,7 @@ export default function IpdChartPage() {
                   intakeOutput.map((io) => (
                     <tr key={io.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-3 text-text-muted font-mono">
-                        {new Date(io.recordTime || io.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatTimeIN(io.recordTime || io.createdAt)}
                       </td>
                       <td className="px-5 py-3 font-semibold">
                         <span className={io.type === 'INTAKE' ? 'text-stable-text' : 'text-info-text'}>
@@ -884,7 +884,7 @@ export default function IpdChartPage() {
                         Daily Inpatient Round
                       </span>
                       <span className="text-xs text-text-muted block">
-                        Documented: {new Date(r.roundDate || r.createdAt).toLocaleString()}
+                        Documented: {formatDateTimeIN(r.roundDate || r.createdAt)}
                       </span>
                     </div>
                     <span className="text-xs font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded">
@@ -1054,7 +1054,7 @@ export default function IpdChartPage() {
                   canManageDischarge ? (
                     <div className="space-y-1.5">
                       <button
-                        onClick={handleFinalDischarge}
+                        onClick={() => setConfirmDischargeOpen(true)}
                         disabled={discharging || !isSummarySavedAndValid}
                         title={
                           !isSummarySavedAndValid
@@ -1140,7 +1140,7 @@ export default function IpdChartPage() {
                       </span>
                       {plan.targetDate && (
                         <p className="text-text-muted">
-                          Target: {new Date(plan.targetDate).toLocaleDateString()}
+                          Target: {formatDateIN(plan.targetDate)}
                         </p>
                       )}
                     </div>
@@ -1782,6 +1782,40 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Confirm Discharge Dialog */}
+      <Dialog
+        isOpen={confirmDischargeOpen}
+        onClose={() => !discharging && setConfirmDischargeOpen(false)}
+        title="Confirm Patient Discharge"
+        description="This will finalize the admission as DISCHARGED, release the assigned bed, and create a terminal cleaning task."
+      >
+        <div className="space-y-4">
+          {!billingClearance?.cleared && (
+            <div className="p-3 rounded-lg border border-warning-border bg-warning-bg text-warning-text text-xs">
+              Note: Billing clearance is currently pending. Discharge will be blocked if unpaid inpatient invoices exist.
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setConfirmDischargeOpen(false)}
+              disabled={discharging}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleFinalDischarge}
+              disabled={discharging}
+              className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Toast Notification Container (Top-Right) */}
       <ToastContainer

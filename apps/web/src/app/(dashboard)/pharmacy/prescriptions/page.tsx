@@ -44,6 +44,8 @@ export default function PrescriptionQueuePage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
+  const dispenseLockRef = React.useRef(false);
+  const dispenseIdempKeyRef = React.useRef<string>('');
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastSeqRef = React.useRef(0);
@@ -74,16 +76,16 @@ export default function PrescriptionQueuePage() {
       const locList = locsRes.data || [];
       setLocations(locList);
       setProducts(itemsRes.data || []);
-      if (locList.length > 0 && !selectedLocationId) {
+      if (locList.length > 0) {
         const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
-        setSelectedLocationId(preferredLoc.id);
+        setSelectedLocationId((prev) => prev || preferredLoc.id);
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load prescription queue');
     } finally {
       setLoading(false);
     }
-  }, [selectedLocationId]);
+  }, []);
 
   useEffect(() => {
     fetchQueue();
@@ -91,6 +93,11 @@ export default function PrescriptionQueuePage() {
 
   const handleOpenDispense = async (rx: any) => {
     setModalError(null);
+    dispenseLockRef.current = false;
+    dispenseIdempKeyRef.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `disp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     try {
       const detail = await pharmacyApi.getPrescription(rx.id);
       const rxData = detail?.data;
@@ -134,7 +141,7 @@ export default function PrescriptionQueuePage() {
   };
 
   const handleConfirmDispense = async () => {
-    if (!selectedRx || isSubmitting) return;
+    if (!selectedRx || dispenseLockRef.current || isSubmitting) return;
     if (!selectedLocationId) {
       const msg = 'No pharmacy storage location is selected. Configure a location in Inventory first.';
       setModalError(msg);
@@ -142,6 +149,7 @@ export default function PrescriptionQueuePage() {
       return;
     }
 
+    dispenseLockRef.current = true;
     try {
       setIsSubmitting(true);
       setModalError(null);
@@ -181,21 +189,35 @@ export default function PrescriptionQueuePage() {
          throw new Error("No valid items to dispense. Check quantities and stock.");
       }
 
-      await pharmacyApi.dispense({
-        prescriptionId: selectedRx.id,
-        patientId: selectedRx.patientId,
-        locationId: selectedLocationId,
-        items: itemsToDispense,
-      });
+      const dispRes = await pharmacyApi.dispense(
+        {
+          prescriptionId: selectedRx.id,
+          patientId: selectedRx.patientId,
+          locationId: selectedLocationId,
+          items: itemsToDispense,
+        },
+        dispenseIdempKeyRef.current
+      );
 
+      const newRxStatus = dispRes?.data?.status || 'DISPENSED';
+      setQueue((prev) =>
+        newRxStatus === 'DISPENSED'
+          ? prev.filter((r) => r.id !== selectedRx.id)
+          : prev.map((r) => (r.id === selectedRx.id ? { ...r, status: newRxStatus } : r))
+      );
       setIsDispenseOpen(false);
-      addToast({ title: 'Success', description: 'Prescription dispensed successfully', variant: 'success' });
+      addToast({
+        title: 'Success',
+        description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
+        variant: 'success',
+      });
       await fetchQueue();
     } catch (err: any) {
       const msg = err?.message || 'Dispensing failed';
       setModalError(msg);
       addToast({ title: 'Dispense Failed', description: msg, variant: 'error' });
     } finally {
+      dispenseLockRef.current = false;
       setIsSubmitting(false);
     }
   };

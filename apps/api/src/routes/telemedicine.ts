@@ -132,6 +132,8 @@ router.get('/join/:token', authRateLimiter, async (req, res, next) => {
         appointmentDate: session.appointment?.appointmentDate,
         startTime: session.appointment?.startTime,
         videoUrl: `${VIDEO_BASE_URL}/${session.roomName}`,
+        videoConfigured: VIDEO_PROVIDER_CONFIGURED,
+        videoProvider: VIDEO_PROVIDER_CONFIGURED ? 'CUSTOM' : 'JITSI_FALLBACK',
       },
     });
   } catch (err) {
@@ -411,10 +413,18 @@ router.post('/:id/cancel', requirePermission('telemedicine.update'), async (req,
       return next(AppError.badRequest('A completed session cannot be cancelled'));
     }
 
-    const updated = await req.prismaTenant.telemedicineSession.update({
-      where: { id: session.id },
-      data: { status: 'CANCELLED' },
-      include: sessionInclude,
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (session.appointmentId) {
+        await tx.appointment.update({
+          where: { id: session.appointmentId },
+          data: { status: 'CANCELLED' },
+        }).catch(() => {});
+      }
+      return tx.telemedicineSession.update({
+        where: { id: session.id },
+        data: { status: 'CANCELLED' },
+        include: sessionInclude,
+      });
     });
 
     res.json({ success: true, data: mapSession(updated) });
@@ -456,7 +466,7 @@ router.post('/:id/reschedule', requirePermission('telemedicine.update'), async (
 
     const updated = await req.prismaTenant.telemedicineSession.update({
       where: { id: session.id },
-      data: { status: 'SCHEDULED' },
+      data: { status: session.consentGiven ? 'WAITING' : 'SCHEDULED' },
       include: sessionInclude,
     });
 

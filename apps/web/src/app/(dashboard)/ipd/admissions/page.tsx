@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
@@ -273,7 +274,7 @@ export default function AdmissionsPage() {
                       <td className="px-6 py-4 font-mono font-medium text-text text-xs">
                         {adm.admissionNumber}
                         <span className="text-text-muted block font-sans">
-                          {new Date(adm.admissionDate).toLocaleDateString()}
+                          {formatDateIN(adm.admissionDate)}
                         </span>
                       </td>
                       <td className="px-6 py-4">

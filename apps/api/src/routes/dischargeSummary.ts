@@ -4,6 +4,7 @@ import PDFDocument from 'pdfkit';
 import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { notificationService } from '../services/notifications';
+import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
 
 const router = Router();
 
@@ -109,7 +110,6 @@ router.get(
           ? {
               OR: [
                 { admissionNumber: { contains: rawSearch, mode: 'insensitive' as const } },
-                { dischargeSummary: { is: { summaryNumber: { contains: rawSearch, mode: 'insensitive' as const } } } },
                 {
                   patient: {
                     is: {
@@ -137,10 +137,14 @@ router.get(
             }
           : {};
 
+      const branchScope =
+        req.branchId && req.branchId !== 'all' ? { branchId: req.branchId } : {};
+
       const admissions = await req.prismaTenant.admission.findMany({
         where: {
           tenantId,
           status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED', 'DISCHARGED'] },
+          ...branchScope,
           ...(patientId ? { patientId } : {}),
           ...searchWhere,
         },
@@ -670,64 +674,29 @@ router.post(
         throw AppError.badRequest('Discharge summary must be approved and finalized before discharging the patient');
       }
 
-      const currentAdm = await req.prismaTenant.admission.findFirst({
-        where: { id: summary.admissionId, tenantId: req.tenantId! },
-        select: { id: true, status: true, admissionDate: true, encounterId: true },
+      const result = await finalizeAdmissionDischarge({
+        prismaTenant: req.prismaTenant,
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        admissionId: summary.admissionId,
+        fallbackBranchId: req.branchId && req.branchId !== 'all' ? req.branchId : undefined,
+        dischargeDateOverride: summary.dischargeDate,
       });
-      if (!currentAdm) throw AppError.notFound('Admission not found');
-      if (currentAdm.status === 'DISCHARGED') {
+
+      if (result.alreadyDischarged) {
         return res.json({
           success: true,
           alreadyDischarged: true,
           message: 'Patient is already discharged',
+          data: result,
         });
       }
-      if (currentAdm.status === 'CANCELLED') {
-        throw AppError.badRequest('Cannot finalize discharge for a cancelled admission');
-      }
-      if (
-        summary.dischargeDate &&
-        new Date(summary.dischargeDate).getTime() < new Date(currentAdm.admissionDate).getTime()
-      ) {
-        throw AppError.badRequest(
-          'Discharge date and time cannot be earlier than admission date and time',
-          'DISCHARGE_BEFORE_ADMISSION'
-        );
-      }
 
-      const now = new Date();
-      const updatedAdm = await req.prismaTenant.admission.update({
-        where: { id: summary.admissionId },
-        data: { status: 'DISCHARGED', actualDischargeDate: summary.dischargeDate || now },
-        select: { id: true, encounterId: true },
+      res.json({
+        success: true,
+        message: 'Patient discharged and bed released',
+        data: result,
       });
-      if (updatedAdm?.encounterId) {
-        await req.prismaTenant.encounter.update({
-          where: { id: updatedAdm.encounterId },
-          data: { status: 'COMPLETED', endTime: now },
-        });
-      }
-
-      const activeAllocs = await req.prismaTenant.bedAllocation.findMany({
-        where: { admissionId: summary.admissionId, endTime: null },
-      });
-      for (const alloc of activeAllocs) {
-        await req.prismaTenant.bedAllocation.update({
-          where: { id: alloc.id },
-          data: { endTime: now, status: 'RELEASED' },
-        });
-        await req.prismaTenant.bed.update({
-          where: { id: alloc.bedId },
-          data: { status: 'CLEANING' },
-        });
-      }
-
-      await req.prismaTenant.dischargePlan.updateMany({
-        where: { admissionId: summary.admissionId },
-        data: { status: 'COMPLETED' },
-      });
-
-      res.json({ success: true, message: 'Patient discharged and bed released' });
     } catch (error) {
       next(error);
     }
@@ -786,6 +755,8 @@ export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any)
       doc.text(`• ${m.medicineName} — ${m.dosage}, ${m.frequency}, ${m.route}, for ${m.duration}${m.instructions ? ` (${m.instructions})` : ''}`);
     }
     doc.moveDown(0.4);
+  } else if (summary.medications) {
+    section('Discharge Medications', summary.medications);
   }
 
   if (summary.instructions) {
@@ -798,6 +769,8 @@ export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any)
       'Follow-Up Plan',
       `${summary.followUp.followUpDate ? new Date(summary.followUp.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'As advised'} — ${summary.followUp.doctorName || ''} ${summary.followUp.instructions || ''}`
     );
+  } else if (summary.followUpPlan) {
+    section('Follow-Up Plan', summary.followUpPlan);
   }
 
   const encBills = summary.admission?.encounter?.bills || [];

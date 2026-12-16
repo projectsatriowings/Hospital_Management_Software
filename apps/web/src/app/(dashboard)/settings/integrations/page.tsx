@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Activity, CheckCircle2, AlertTriangle, RefreshCw, Settings2, PlugZap, Clock, Server } from 'lucide-react';
@@ -288,7 +289,7 @@ export default function HospitalIntegrationsPage() {
                   <span className="text-[11px] text-text-muted flex items-center gap-1">
                     <Clock className="w-3 h-3" />
                     {item.lastCheckedAt
-                      ? `Checked ${new Date(item.lastCheckedAt).toLocaleString()}${
+                      ? `Checked ${formatDateTimeIN(item.lastCheckedAt)}${
                           typeof item.latencyMs === 'number' ? ` (${item.latencyMs}ms)` : ''
                         }`
                       : 'Never health-checked'}

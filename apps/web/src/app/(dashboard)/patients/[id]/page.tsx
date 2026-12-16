@@ -981,7 +981,7 @@ export default function PatientDetailPage({
                         Estimated (~{calculateAgeFromDob(patient.dateOfBirth) ?? '?'} yrs)
                       </span>
                     ) : (
-                      new Date(patient.dateOfBirth).toLocaleDateString()
+                      formatDateIN(patient.dateOfBirth)
                     )}
                   </dd>
                 </div>
@@ -1120,7 +1120,7 @@ export default function PatientDetailPage({
                         </Badge>
                       </div>
                       <p className="text-xs text-text-muted mt-1">
-                        Doctor: Dr. {enc.doctor?.user?.firstName} {enc.doctor?.user?.lastName} • Date: {new Date(enc.startTime).toLocaleDateString()}
+                        Doctor: Dr. {enc.doctor?.user?.firstName} {enc.doctor?.user?.lastName} • Date: {formatDateIN(enc.startTime)}
                       </p>
                       {enc.diagnoses?.length > 0 && (
                         <div className="flex items-center gap-1.5 mt-2">

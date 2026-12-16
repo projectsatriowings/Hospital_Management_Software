@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck,
@@ -957,8 +958,8 @@ export default function PatientPortalPage() {
                         <div key={a.id} className="p-3 rounded-lg border border-border bg-surface-subtle text-xs flex items-center justify-between gap-2">
                           <div>
                             <div className="font-semibold text-text">
-                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
-                              {a.startTime ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }) : ''}
+                              {formatDateIN(a.appointmentDate)} ·{' '}
+                              {a.startTime ? formatTimeIN(a.startTime) : ''}
                             </div>
                             <div className="text-text-muted">
                               {a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor'} · {a.department?.name || 'General'}
@@ -1030,7 +1031,7 @@ export default function PatientPortalPage() {
                   <div>
                     <span className="text-text-muted">Date of Birth</span>
                     <div className="font-semibold text-text mt-0.5">
-                      {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'N/A'}
+                      {patient.dateOfBirth ? formatDateIN(patient.dateOfBirth) : 'N/A'}
                     </div>
                   </div>
                   <div>
@@ -1184,12 +1185,7 @@ export default function PatientPortalPage() {
                         <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-40 overflow-y-auto p-1 border border-border rounded-lg">
                           {portalSlots.map((slot) => {
                             const selected = bookForm.selectedStartTime === slot.startTime;
-                            const label = new Date(slot.startTime).toLocaleTimeString('en-IN', {
-                              timeZone: 'Asia/Kolkata',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              hour12: false,
-                            });
+                            const label = formatTimeIN(slot.startTime);
                             return (
                               <button
                                 key={slot.startTime}
@@ -1261,9 +1257,9 @@ export default function PatientPortalPage() {
                           <div className="font-semibold text-text flex items-center gap-2">
                             <Clock className="w-3.5 h-3.5 text-brand" />
                             <span>
-                              {new Date(a.appointmentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} ·{' '}
+                              {formatDateIN(a.appointmentDate)} ·{' '}
                               {a.startTime
-                                ? new Date(a.startTime).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+                                ? formatTimeIN(a.startTime)
                                 : ''}
                             </span>
                             {a.doctor?.user && (
@@ -1328,7 +1324,7 @@ export default function PatientPortalPage() {
                         <div key={enc.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                           <div className="flex items-center justify-between">
                             <div className="font-semibold text-text">
-                              {new Date(enc.startTime).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · {enc.type}
+                              {formatDateIN(enc.startTime)} · {enc.type}
                               {enc.doctor?.user
                                 ? ` — Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}`
                                 : ''}
@@ -1383,7 +1379,7 @@ export default function PatientPortalPage() {
                       <div key={fu.id} className="border border-border rounded-lg p-3 text-xs flex justify-between items-center gap-2">
                         <div>
                           <div className="font-semibold text-text">
-                            {new Date(fu.followUpDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            {formatDateIN(fu.followUpDate)}
                             {fu.doctor?.user ? ` — Dr. ${fu.doctor.user.firstName} ${fu.doctor.user.lastName}` : ''}
                           </div>
                           {fu.reason && <div className="text-text-muted">{fu.reason}</div>}
@@ -1415,7 +1411,7 @@ export default function PatientPortalPage() {
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-semibold text-text">
                               {adm.admissionNumber} · Admitted{' '}
-                              {new Date(adm.admissionDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                              {formatDateIN(adm.admissionDate)}
                               {activeBed ? ` · ${activeBed.ward?.name || ''} ${activeBed.bedNumber}` : ''}
                             </span>
                             <Badge variant={adm.status === 'DISCHARGED' ? 'stable' : 'info'} size="sm">
@@ -1463,9 +1459,7 @@ export default function PatientPortalPage() {
                               {(ds.dischargeDate || adm.actualDischargeDate) && (
                                 <div>
                                   <span className="text-text-muted">Discharged (IST):</span>{' '}
-                                  {new Date(ds.dischargeDate || adm.actualDischargeDate).toLocaleString('en-IN', {
-                                    timeZone: 'Asia/Kolkata',
-                                  })}
+                                  {formatDateTimeIN(ds.dischargeDate || adm.actualDischargeDate)}
                                 </div>
                               )}
                               {ds.dischargeCondition && (
@@ -1498,9 +1492,7 @@ export default function PatientPortalPage() {
                                 <div>
                                   <span className="text-text-muted">Follow-Up Plan:</span>{' '}
                                   {ds.followUp.followUpDate
-                                    ? new Date(ds.followUp.followUpDate).toLocaleDateString('en-IN', {
-                                        timeZone: 'Asia/Kolkata',
-                                      })
+                                    ? formatDateIN(ds.followUp.followUpDate)
                                     : 'As advised'}
                                   {ds.followUp.doctorName ? ` — ${ds.followUp.doctorName}` : ''}
                                   {ds.followUp.instructions ? ` (${ds.followUp.instructions})` : ''}
@@ -1547,7 +1539,7 @@ export default function PatientPortalPage() {
                       <div key={rx.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-text">
-                            {new Date(rx.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            {formatDateIN(rx.createdAt)}
                             {rx.doctor?.user
                               ? ` — Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`
                               : ''}
@@ -1624,7 +1616,7 @@ export default function PatientPortalPage() {
                             <span>Verified by: {l.verifiedByName || 'Pathologist'}</span>
                             <span>
                               {l.verifiedAt
-                                ? new Date(l.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+                                ? formatDateTimeIN(l.verifiedAt)
                                 : ''}
                             </span>
                           </div>
@@ -1655,7 +1647,7 @@ export default function PatientPortalPage() {
                               <div className="text-[11px] text-text-muted">
                                 {rad.hospitalName ? `${rad.hospitalName} · ` : ''}
                                 {rad.report?.reportedAt
-                                  ? new Date(rad.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+                                  ? formatDateTimeIN(rad.report.reportedAt)
                                   : ''}
                               </div>
                             )}
@@ -1712,7 +1704,7 @@ export default function PatientPortalPage() {
                         <div>
                           <div className="font-mono font-semibold text-text">{b.billNumber}</div>
                           <div className="text-text-muted">
-                            {new Date(b.billDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })} · Total: ₹
+                            {formatDateIN(b.billDate)} · Total: ₹
                             {Number(b.grossTotal || 0).toFixed(2)} · Paid: ₹
                             {Number(b.paidAmount || 0).toFixed(2)}
                           </div>
@@ -1750,7 +1742,7 @@ export default function PatientPortalPage() {
                             {c.purpose || c.consentType || 'Data Consent'}
                           </div>
                           <div className="text-text-muted">
-                            Granted: {new Date(c.grantedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            Granted: {formatDateIN(c.grantedAt)}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1819,7 +1811,7 @@ export default function PatientPortalPage() {
                         <div className="font-semibold text-text">{n.title}</div>
                         <div className="text-text-muted">{n.message}</div>
                         <div className="text-[11px] text-text-muted">
-                          {new Date(n.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                          {formatDateTimeIN(n.createdAt)} IST
                         </div>
                       </div>
                       {!n.isRead && portalToken && (

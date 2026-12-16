@@ -97,6 +97,15 @@ export default function AnalyticsDashboardPage() {
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
+  useEffect(() => {
+    branchesApi
+      .getAllowedBranches()
+      .then((r) => {
+        if (Array.isArray(r?.data)) setBranches(r.data);
+      })
+      .catch(() => {});
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
@@ -109,13 +118,6 @@ export default function AnalyticsDashboardPage() {
       };
 
       const tasks: Promise<any>[] = [];
-      if (branches.length === 0) {
-        tasks.push(
-          branchesApi.getAllowedBranches().then((r) => {
-            if (Array.isArray(r?.data)) setBranches(r.data);
-          }).catch(() => {})
-        );
-      }
       tasks.push(
         departmentsApi
           .getDepartments({ ...(branchId ? { branchId } : {}) })
@@ -132,7 +134,13 @@ export default function AnalyticsDashboardPage() {
           analyticsApi.getExecutive(filterParams).then((r) => {
             setExecutive(r.data);
           }),
-          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+          analyticsApi
+            .getTrends(14, {
+              ...(branchId ? { branchId } : {}),
+              ...(departmentId ? { departmentId } : {}),
+            })
+            .then((r) => setTrends(r.data || []))
+            .catch(() => {})
         );
       } else if (activeTab === 'financial') {
         tasks.push(
@@ -160,7 +168,13 @@ export default function AnalyticsDashboardPage() {
       } else if (activeTab === 'forecasts') {
         tasks.push(
           analyticsApi.getForecasts(14, 7).then((r) => setForecasts(r.data)),
-          analyticsApi.getTrends(14).then((r) => setTrends(r.data || [])).catch(() => {})
+          analyticsApi
+            .getTrends(14, {
+              ...(branchId ? { branchId } : {}),
+              ...(departmentId ? { departmentId } : {}),
+            })
+            .then((r) => setTrends(r.data || []))
+            .catch(() => {})
         );
       } else if (activeTab === 'builder') {
         tasks.push(
@@ -179,7 +193,7 @@ export default function AnalyticsDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity, branches.length]);
+  }, [activeTab, fromDate, toDate, branchId, departmentId, granularity]);
 
   useEffect(() => {
     loadData();
@@ -477,6 +491,34 @@ export default function AnalyticsDashboardPage() {
         </div>
       </div>
 
+      {(branchId || departmentId) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-brand/30 bg-brand/5 text-xs text-text">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-brand">Active Filter:</span>
+            {branchId && (
+              <Badge variant="outline">
+                Branch: {branches.find((b) => b.id === branchId)?.name || branchId}
+              </Badge>
+            )}
+            {departmentId && (
+              <Badge variant="outline">
+                Department: {departments.find((d) => d.id === departmentId)?.name || departmentId}
+              </Badge>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setBranchId('');
+              setDepartmentId('');
+            }}
+            className="text-brand font-semibold hover:underline"
+          >
+            Clear Filters
+          </button>
+        </div>
+      )}
+
       {/* Navigation Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-border pb-3">
         {[
@@ -515,6 +557,21 @@ export default function AnalyticsDashboardPage() {
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {!loading && activeTab === 'executive' && (
         <div className="space-y-6">
+          {departmentId &&
+            (hosp.totalRegisteredPatients ?? 0) === 0 &&
+            (hosp.appointmentsCount ?? 0) === 0 &&
+            (hosp.completedConsultations ?? 0) === 0 &&
+            (hosp.currentAdmissions ?? 0) === 0 &&
+            (finOv.totalBilledRevenue ?? 0) === 0 &&
+            (finOv.totalCollectedRevenue ?? 0) === 0 && (
+              <div className="p-3 rounded-xl border border-border bg-surface-subtle text-xs text-text-muted">
+                No activity recorded for{' '}
+                <strong className="text-text">
+                  {departments.find((d) => d.id === departmentId)?.name || 'selected department'}
+                </strong>{' '}
+                in the selected date range. Showing 0 across department KPIs.
+              </div>
+            )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">

@@ -63,6 +63,11 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
               className
             )}
             {...props}
+            lang={
+              props.type === 'date' || props.type === 'datetime-local'
+                ? props.lang ?? 'en-IN'
+                : props.lang
+            }
           />
           {rightAdornment && (
             <div className="absolute right-3 flex items-center text-muted">

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -1148,12 +1149,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label="Select hospital branch"
                 className="w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md bg-surface-subtle hover:bg-surface-raised border border-border text-xs text-text transition-colors focus-visible:ring-2 focus-visible:ring-brand"
               >
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
                   {!branchReady ? (
                     <span className="h-3.5 w-28 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
                   ) : (
-                    <span className="truncate text-[11px] font-medium">{resolvedBranchLabel}</span>
+                    <span className="truncate text-[11px] font-medium" title={resolvedBranchLabel}>{resolvedBranchLabel}</span>
                   )}
                 </div>
                 <ChevronDown className="w-3 h-3 text-text-muted shrink-0" aria-hidden="true" />
@@ -1196,9 +1197,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                         // Trigger immediate badges update and page refresh
                         window.location.reload();
                       }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      title={branch.displayName}
                     >
-                      <span className="truncate text-[11px]">{branch.displayName}</span>
+                      <span className="truncate text-[11px] min-w-0 flex-1">{branch.displayName}</span>
                       {selectedBranch.id === branch.id && (
                         <Check className="w-3 h-3 text-brand" aria-hidden="true" />
                       )}
@@ -1698,13 +1700,26 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setIsNotificationsOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsNotificationsOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      platformServiceApi
+                        .getNotifications()
+                        .then((r) => {
+                          if (Array.isArray(r?.data)) setInAppNotifs(r.data);
+                        })
+                        .catch(() => {});
+                    }
+                    return next;
+                  });
+                }}
                 aria-expanded={isNotificationsOpen}
-                aria-label={`View clinical alerts (${badges.criticalAlerts} alerts)`}
+                aria-label={`View clinical alerts (${badges.criticalAlerts + inAppNotifs.filter((n) => !n.isRead).length} alerts)`}
                 className="relative p-2 rounded-md text-text-muted hover:text-text hover:bg-surface-subtle transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
-                {badges.criticalAlerts > 0 && (
+                {(badges.criticalAlerts > 0 || inAppNotifs.some((n) => !n.isRead)) && (
                   <motion.span
                     variants={clinicalAlertPulseVariants}
                     initial="initial"
@@ -1722,6 +1737,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   badges.lab +
                   badges.queue +
                   unreadNotifs.length;
+                const hasAnyItems = totalNotifs > 0 || inAppNotifs.length > 0;
                 return (
                 <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
                   <div className="flex items-center justify-between border-b border-border pb-2">
@@ -1734,7 +1750,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     </Badge>
                   </div>
                   <div className="space-y-1.5 text-xs">
-                    {totalNotifs === 0 ? (
+                    {!hasAnyItems ? (
                       <div className="p-3 text-center text-text-muted text-xs">
                         All queues and clinical alerts are clear.
                       </div>
@@ -1795,7 +1811,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                               <div className="flex items-start justify-between gap-2">
                                 <Link
                                   href={targetHref}
-                                  onClick={() => setIsNotificationsOpen(false)}
+                                  onClick={() => {
+                                    setIsNotificationsOpen(false);
+                                    if (!n.isRead) {
+                                      void platformServiceApi.markNotificationRead(n.id).catch(() => {});
+                                      setInAppNotifs((prev) =>
+                                        prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                      );
+                                    }
+                                  }}
                                   className="font-semibold hover:underline flex-1"
                                 >
                                   {n.title}
@@ -1819,7 +1843,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               </div>
                               <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
                               <div className="text-[10px] opacity-75 mt-0.5">
-                                {new Date(n.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
+                                {formatDateTimeIN(n.createdAt)} IST
                               </div>
                             </div>
                           );

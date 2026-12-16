@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { housekeepingApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
@@ -265,7 +266,7 @@ export default function HousekeepingDashboard() {
                         : 'Unassigned'}
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {new Date(t.requestedTime).toLocaleString()}
+                      {formatDateTimeIN(t.requestedTime)}
                     </td>
                     <td className="px-5 py-4">
                       <span

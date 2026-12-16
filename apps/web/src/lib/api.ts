@@ -109,16 +109,20 @@ function getStoredBranchId(): string | null {
 async function refreshSession(): Promise<boolean> {
   if (refreshSessionPromise) return refreshSessionPromise;
   refreshSessionPromise = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
     try {
       const refreshRes = await fetch(API_BASE + '/auth/refresh', {
         method: 'POST',
         credentials: 'include',
+        signal: controller?.signal,
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
         body: JSON.stringify({}),
       });
+      if (timer) clearTimeout(timer);
       const refreshJson = await refreshRes.json().catch(() => ({}));
       if (refreshRes.ok) {
         if (refreshJson.data?.accessToken) {
@@ -128,6 +132,7 @@ async function refreshSession(): Promise<boolean> {
       }
       return false;
     } catch {
+      if (timer) clearTimeout(timer);
       return false;
     } finally {
       refreshSessionPromise = null;
@@ -170,9 +175,17 @@ async function request<T = any>(
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : '/' + endpoint;
   const url = API_BASE + cleanEndpoint;
 
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : 10_000);
-  const controller = !fetchOptions.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const method = (fetchOptions.method || 'GET').toUpperCase();
+  const isMutation = method !== 'GET' && method !== 'HEAD';
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 25_000 : 15_000);
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
+  const externalSignal = fetchOptions.signal;
+  const onExternalAbort = () => controller?.abort();
+  if (externalSignal && controller) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   const timeoutTimer = controller
     ? setTimeout(() => {
         timedOut = true;
@@ -184,11 +197,12 @@ async function request<T = any>(
     const res = await fetch(url, {
       cache: 'no-store',
       ...fetchOptions,
-      signal: fetchOptions.signal ?? controller?.signal,
+      signal: controller?.signal ?? externalSignal,
       credentials: 'include',
       headers,
     });
     if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
 
     const json = await res.json().catch(() => ({}));
 
@@ -469,7 +483,15 @@ export const patientsApi = {
     const objectUrl = window.URL.createObjectURL(blob);
 
     if (isView) {
-      window.open(objectUrl, '_blank');
+      const win = window.open(objectUrl, '_blank');
+      if (!win) {
+        const a = document.createElement('a');
+        a.href = objectUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
     } else {
       const a = document.createElement('a');
       a.href = objectUrl;
@@ -2110,8 +2132,11 @@ export const analyticsApi = {
       lastUpdated: string;
     }>('/analytics/my-day'),
   getMisPack: async () => request('/analytics/mis-pack'),
-  getTrends: async (days: number = 7) => request('/analytics/trends?days=' + days),
-  getFinancial: async (params?: { from?: string; to?: string; branchId?: string; granularity?: string }) => {
+  getTrends: async (days: number = 7, params?: { branchId?: string; departmentId?: string }) => {
+    const qs = new URLSearchParams(toCleanParams({ days, ...(params || {}) })).toString();
+    return request('/analytics/trends?' + qs);
+  },
+  getFinancial: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string; granularity?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/financial' + (qs === '?' ? '' : qs));
   },

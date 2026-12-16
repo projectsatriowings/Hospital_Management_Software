@@ -17,7 +17,7 @@ function openRadiologyPrintWindow(study: any, hospitalName: string) {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
   const fmtDt = (d: any) =>
-    d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—';
+    d ? formatDateTimeIN(d) : '—';
   const html = `<!doctype html>
 <html>
 <head>
@@ -228,15 +228,7 @@ export default function RadiologyWorklist() {
     if (!value) return '—';
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '—';
-    return `${d.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    })} IST`;
+    return `${formatDateTimeIN(d)} IST`;
   };
 
   const loadWorklist = async (silent = false) => {
@@ -262,7 +254,8 @@ export default function RadiologyWorklist() {
       setStudies((prev) =>
         prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
       );
-      void loadWorklist();
+      setOrderBanner('Study marked In Progress.');
+      void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to update study status.');
     }
@@ -373,7 +366,8 @@ export default function RadiologyWorklist() {
         )
       );
       setReportingStudy(null);
-      void loadWorklist();
+      setOrderBanner('Diagnostic report saved.');
+      void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to save diagnostic report.');
     }
@@ -796,10 +790,10 @@ export default function RadiologyWorklist() {
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
                   <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
                   {viewingStudy.report?.reportedAt && (
-                    <div><span className="font-semibold text-text-muted">Reported:</span> {new Date(viewingStudy.report.reportedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+                    <div><span className="font-semibold text-text-muted">Reported:</span> {formatDateTimeIN(viewingStudy.report.reportedAt)}</div>
                   )}
                   {viewingStudy.report?.verifiedAt && (
-                    <div><span className="font-semibold text-text-muted">Verified:</span> {new Date(viewingStudy.report.verifiedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</div>
+                    <div><span className="font-semibold text-text-muted">Verified:</span> {formatDateTimeIN(viewingStudy.report.verifiedAt)}</div>
                   )}
                   {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
                     <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>

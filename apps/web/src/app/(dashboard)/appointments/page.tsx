@@ -1191,10 +1191,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}
@@ -1325,10 +1322,7 @@ function AppointmentsContent() {
                           : 'bg-surface border-border text-text hover:bg-surface-subtle'
                       }`}
                     >
-                      {new Date(slot.startTime).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatTimeIN(slot.startTime)}
                     </button>
                   );
                 })}
@@ -1488,10 +1482,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}
@@ -1526,10 +1517,7 @@ function AppointmentsContent() {
                         : 'bg-surface border-border text-text hover:bg-surface-subtle'
                     }`}
                   >
-                    {new Date(slot.startTime).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    {formatTimeIN(slot.startTime)}
                   </button>
                 );
               })}
@@ -1603,10 +1591,7 @@ function AppointmentsContent() {
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
                 {bookForm.appointmentDate} at{' '}
-                {new Date(existingSameDay.startTime).toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}.
+                {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
           })()}

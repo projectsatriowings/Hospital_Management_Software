@@ -8,6 +8,7 @@ import {
   ModuleResolver,
   getCanonicalCatalog,
 } from '@enterprise-hms/modules';
+import { getExecutiveOverview, getFinancialAnalytics } from '../apps/api/src/services/analyticsService';
 
 describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
   it('1. restrictPersonName strips digits to match backend PERSON_NAME_REGEX', () => {
@@ -61,5 +62,66 @@ describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
     });
     expect(txMock.patient.create).toHaveBeenCalledTimes(1);
     expect(count).toBe(1);
+  });
+
+  it('4. getExecutiveOverview and getFinancialAnalytics scope patient, appointment, and revenue queries by departmentId', async () => {
+    const patientCount = vi.fn().mockResolvedValue(0);
+    const appointmentCount = vi.fn().mockResolvedValue(0);
+    const billAggregate = vi.fn().mockResolvedValue({ _sum: { grossTotal: 0, paidAmount: 0, totalDiscount: 0 } });
+    const billFindMany = vi.fn().mockResolvedValue([]);
+    const prismaTenantMock: any = {
+      patient: { count: patientCount },
+      appointment: { count: appointmentCount },
+      encounter: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
+      admission: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
+      bed: { count: vi.fn().mockResolvedValue(0) },
+      bill: { aggregate: billAggregate, findMany: billFindMany },
+      refund: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
+      payment: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
+      claim: { aggregate: vi.fn().mockResolvedValue({ _sum: { claimedAmount: 0, approvedAmount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
+      housekeepingTask: { count: vi.fn().mockResolvedValue(0) },
+      inventoryBatch: { findMany: vi.fn().mockResolvedValue([]) },
+      product: { findMany: vi.fn().mockResolvedValue([]) },
+      purchaseRequest: { count: vi.fn().mockResolvedValue(0) },
+      purchaseOrder: { count: vi.fn().mockResolvedValue(0) },
+      employee: { count: vi.fn().mockResolvedValue(0) },
+      attendance: { count: vi.fn().mockResolvedValue(0) },
+      leaveRequest: { count: vi.fn().mockResolvedValue(0) },
+      payslip: { aggregate: vi.fn().mockResolvedValue({ _sum: { netPay: 0 } }) },
+      queue: { findMany: vi.fn().mockResolvedValue([]) },
+      investigationOrder: { findMany: vi.fn().mockResolvedValue([]) },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+      systemSetting: { findMany: vi.fn().mockResolvedValue([]) },
+      journalLine: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    const exec = await getExecutiveOverview(prismaTenantMock, 't-1', { departmentId: 'dept-gen' });
+    expect(exec.hospitalOverview.totalRegisteredPatients).toBe(0);
+    expect(exec.financialOverview.totalBilledRevenue).toBe(0);
+    expect(patientCount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            { appointments: { some: { departmentId: 'dept-gen' } } },
+          ]),
+        }),
+      })
+    );
+    expect(billAggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          encounter: { departmentId: 'dept-gen' },
+        }),
+      })
+    );
+
+    await getFinancialAnalytics(prismaTenantMock, 't-1', { departmentId: 'dept-gen' });
+    expect(billFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          encounter: { departmentId: 'dept-gen' },
+        }),
+      })
+    );
   });
 });

@@ -12,6 +12,7 @@ import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
+import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 
@@ -1656,104 +1657,24 @@ router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admission
 // POST /api/v1/ipd/admissions/:id/discharge (Final discharge & Automated Housekeeping Trigger)
 router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
   try {
-    const userId = req.user!.userId;
-    const admission = await req.prismaTenant.admission.findFirst({
-      where: { id: req.params.id },
-      include: {
-        bedAllocations: { where: { status: 'ACTIVE' }, include: { bed: { include: { ward: true } } } },
-        encounter: { include: { bills: true } },
-      },
-    });
-
-    if (!admission) throw AppError.notFound('Admission not found');
-    assertAdmissionActive(admission, 'discharge patient');
-
-    // Enforce billing clearance strictly on the server (never trust client bypass flags)
-    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
-    if (!clearance.cleared) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          code: 'BILLING_CLEARANCE_REQUIRED',
-          message: `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
-          outstandingBills: clearance.outstandingBills,
-        },
-      });
-    }
-
-    const now = new Date();
-    const allocatedBeds = admission.bedAllocations;
-
-    const discharged = await req.prismaTenant.$transaction(async (tx: any) => {
-      // Atomically claim admission before releasing beds and creating housekeeping tasks
-      const claimed = await tx.admission.updateMany({
-        where: { id: admission.id, status: { notIn: ['DISCHARGED', 'CANCELLED'] } },
-        data: { status: 'DISCHARGED', actualDischargeDate: now },
-      });
-      if (claimed.count === 0) {
-        throw AppError.conflict('Patient is already discharged or cancelled', 'ALREADY_DISCHARGED');
-      }
-
-      // Release all active beds and set to CLEANING
-      for (const alloc of allocatedBeds) {
-        await tx.bedAllocation.update({
-          where: { id: alloc.id },
-          data: { status: 'RELEASED', endTime: now, releasedById: userId },
-        });
-
-        await tx.bed.update({
-          where: { id: alloc.bedId },
-          data: { status: 'CLEANING' },
-        });
-
-        const branchId = admission.branchId || alloc.bed?.ward?.branchId || req.branchId;
-        if (!branchId) {
-          throw AppError.badRequest('Cannot schedule terminal cleaning without an admission branch');
-        }
-
-        await tx.housekeepingTask.create({
-          data: {
-            tenantId: req.tenantId!,
-            branchId,
-            locationRef: alloc.bed.id,
-            locationType: 'WARD',
-            taskType: 'TERMINAL',
-            priority: 'HIGH',
-            status: 'REQUESTED',
-            requestedTime: now,
-          },
-        });
-      }
-
-      // Close encounter if open
-      if (admission.encounterId) {
-        await tx.encounter.update({
-          where: { id: admission.encounterId },
-          data: { status: 'COMPLETED', endTime: now },
-        });
-      }
-
-      // Mark admission DISCHARGED
-      return tx.admission.update({
-        where: { id: admission.id },
-        data: {
-          status: 'DISCHARGED',
-          actualDischargeDate: now,
-        },
-        include: {
-          patient: true,
-          dischargeSummary: true,
-        },
-      });
+    const result = await finalizeAdmissionDischarge({
+      prismaTenant: req.prismaTenant,
+      tenantId: req.tenantId!,
+      userId: req.user!.userId,
+      admissionId: req.params.id,
+      fallbackBranchId: req.branchId && req.branchId !== 'all' ? req.branchId : undefined,
     });
 
     res.json({
       success: true,
-      message: 'Inpatient discharged successfully; bed scheduled for terminal cleaning',
+      alreadyDischarged: result.alreadyDischarged,
+      message: result.alreadyDischarged
+        ? 'Patient is already discharged'
+        : 'Inpatient discharged successfully; bed scheduled for terminal cleaning',
       data: {
-        admission: discharged,
-        releasedBeds: allocatedBeds.map((a: any) => a.bed.bedNumber),
-        housekeepingTriggered: true,
+        admission: result.admission,
+        releasedBeds: result.releasedBeds,
+        housekeepingTriggered: result.housekeepingTriggered,
       },
     });
   } catch (error) {

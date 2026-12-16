@@ -1738,18 +1738,32 @@ router.get('/trends', requirePermission('analytics.view'), async (req, res, next
   try {
     const tenantId = req.tenantId!;
     const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 90);
+    const branchId = typeof req.query.branchId === 'string' && req.query.branchId.trim() ? req.query.branchId.trim() : undefined;
+    const departmentId = typeof req.query.departmentId === 'string' && req.query.departmentId.trim() ? req.query.departmentId.trim() : undefined;
     const startDate = new Date();
     startDate.setUTCDate(startDate.getUTCDate() - days + 1);
     startDate.setUTCHours(0, 0, 0, 0);
 
+    const branchFilter = branchId ? { branchId } : {};
+    const deptFilter = departmentId ? { departmentId } : {};
+    const billDeptFilter = departmentId ? { encounter: { departmentId } } : {};
+
     const [encounters, bills, payments] = await Promise.all([
-      req.prismaTenant.encounter.findMany({ where: { tenantId, createdAt: { gte: startDate } }, select: { createdAt: true } }),
+      req.prismaTenant.encounter.findMany({
+        where: { tenantId, ...branchFilter, ...deptFilter, createdAt: { gte: startDate } },
+        select: { createdAt: true },
+      }),
       req.prismaTenant.bill.findMany({
-        where: { tenantId, status: { not: 'CANCELLED' }, billDate: { gte: startDate } },
+        where: { tenantId, status: { not: 'CANCELLED' }, ...branchFilter, ...billDeptFilter, billDate: { gte: startDate } },
         select: { billDate: true, grossTotal: true },
       }),
       req.prismaTenant.payment.findMany({
-        where: { tenantId, status: 'SUCCESS', paymentDate: { gte: startDate } },
+        where: {
+          tenantId,
+          status: 'SUCCESS',
+          ...(branchId || departmentId ? { bill: { ...branchFilter, ...billDeptFilter } } : {}),
+          paymentDate: { gte: startDate },
+        },
         select: { paymentDate: true, amount: true },
       }),
     ]);

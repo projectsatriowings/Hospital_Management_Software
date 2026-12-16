@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { ambulanceApi, patientsApi, encountersApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
@@ -361,7 +362,7 @@ export default function AmbulanceDashboard() {
                       {tr.patient ? `${tr.patient.firstName} ${tr.patient.lastName}` : 'Direct Call / Unregistered'}
                     </td>
                     <td className="px-5 py-4 font-mono text-text-muted">
-                      {new Date(tr.dispatchTime).toLocaleString()}
+                      {formatDateTimeIN(tr.dispatchTime)}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${ tr.status ==='COMPLETED'

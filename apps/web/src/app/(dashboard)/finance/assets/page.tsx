@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Wrench,
@@ -473,7 +474,7 @@ export default function BiomedicalAssetsDashboard() {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-mono text-xs">
-                        {task.scheduledDate || task.createdAt ? new Date(task.scheduledDate || task.createdAt).toLocaleDateString() : '—'}
+                        {task.scheduledDate || task.createdAt ? formatDateIN(task.scheduledDate || task.createdAt) : '—'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${ task.status ==='COMPLETED' ? 'bg-stable-bg text-stable-text' :

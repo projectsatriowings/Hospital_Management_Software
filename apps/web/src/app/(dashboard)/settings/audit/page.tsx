@@ -20,7 +20,10 @@ export default function HospitalAuditLogsPage() {
     total: 0,
   });
 
+  const reqSeqRef = React.useRef(0);
+
   const loadLogs = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
@@ -31,19 +34,24 @@ export default function HospitalAuditLogsPage() {
         page,
         limit: 50,
       });
+      if (seq !== reqSeqRef.current) return;
       setLogs(Array.isArray(res?.data) ? res.data : []);
       if (res?.pagination) {
         setPagination(res.pagination);
       }
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setError(err?.message || 'Failed to load audit logs.');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [search, actionFilter, sortOrder, page]);
 
   useEffect(() => {
-    loadLogs();
+    const timer = setTimeout(() => {
+      void loadLogs();
+    }, 250);
+    return () => clearTimeout(timer);
   }, [loadLogs]);
 
   return (

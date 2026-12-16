@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { KeyRound, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
@@ -376,10 +377,10 @@ export default function PlatformLicensesPage() {
                         {l.enabledModulesCount ?? l.modules?.length ?? 0} enabled
                       </td>
                       <td className="px-4 py-3">
-                        <div>{l.expiresAt ? new Date(l.expiresAt).toLocaleDateString() : '—'}</div>
+                        <div>{l.expiresAt ? formatDateIN(l.expiresAt) : '—'}</div>
                         {l.issuedAt && (
                           <div className="text-[11px] text-text-muted">
-                            Issued {new Date(l.issuedAt).toLocaleDateString()}
+                            Issued {formatDateIN(l.issuedAt)}
                           </div>
                         )}
                       </td>

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Search,
@@ -626,12 +627,7 @@ export default function UsersPage() {
                       </td>
                       <td className="px-6 py-3.5 text-text-muted font-mono text-[11px]">
                         {user.lastLoginAt
-                          ? new Date(user.lastLoginAt).toLocaleDateString([], {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
+                          ? formatDateIN(user.lastLoginAt)
                           : 'Never'}
                       </td>
                       <td className="px-6 py-3.5 text-right space-x-3">

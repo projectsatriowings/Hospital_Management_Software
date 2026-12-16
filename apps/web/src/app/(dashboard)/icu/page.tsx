@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { HeartPulse, RefreshCw, AlertTriangle, BedDouble, Activity, Plus } from 'lucide-react';
@@ -299,7 +300,7 @@ export default function IcuPage() {
                 {flowsheets.map((f) => (
                   <tr key={f.id} className="hover:bg-surface-subtle/50">
                     <td className="px-4 py-3 font-mono text-[11px] text-text">
-                      {new Date(f.recordTime || f.createdAt).toLocaleString()}
+                      {formatDateTimeIN(f.recordTime || f.createdAt)}
                     </td>
                     <td className="px-4 py-3 text-[11px]">{patientByEncounter.get(f.encounterId) || `${f.encounterId?.slice(0, 8)}…`}</td>
                     <td className="px-4 py-3">

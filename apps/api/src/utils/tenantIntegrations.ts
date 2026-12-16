@@ -388,7 +388,7 @@ export async function listTenantIntegrations(
       name: 'FHIR R4 DiagnosticReport API',
       category: 'Interoperability',
       priority: 9,
-      status: 'ACTIVE',
+      status: resolveHealth('fhir').lastCheckedAt ? 'ACTIVE' : 'CONFIGURED',
       source: 'BUILT_IN',
       endpoint: '/api/v1/fhir/DiagnosticReport',
       notes: 'Verified lab & radiology reports exposed via authenticated FHIR R4 endpoint.',

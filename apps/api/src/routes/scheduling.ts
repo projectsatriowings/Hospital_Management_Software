@@ -6,6 +6,7 @@ import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { notificationService } from '../services/notifications';
 
 const router = Router();
@@ -1008,6 +1009,7 @@ const handleReschedule = async (req: any, res: any, next: any) => {
       },
     });
 
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1040,6 +1042,7 @@ const handleCancel = async (req: any, res: any, next: any) => {
       },
     });
 
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1303,7 +1306,11 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       throw AppError.conflict('Patient is already checked in for this appointment');
     }
 
-    const checkInTz = await resolveHospitalTimeZone(req, appointment.branchId);
+    const [checkInTz, existingForAppt, tokenPrefix] = await Promise.all([
+      resolveHospitalTimeZone(req, appointment.branchId),
+      req.prismaTenant.queue.findFirst({ where: { appointmentId: appointment.id } }),
+      getTokenPrefix(req),
+    ]);
     const todayKey = todayInTimeZone(checkInTz);
     const apptDateKey = new Intl.DateTimeFormat('en-CA', {
       timeZone: checkInTz,
@@ -1319,9 +1326,6 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       );
     }
 
-    const existingForAppt = await req.prismaTenant.queue.findFirst({
-      where: { appointmentId: appointment.id },
-    });
     if (existingForAppt) {
       const [updatedAppt, updatedQueue] = await req.prismaTenant.$transaction([
         req.prismaTenant.appointment.update({
@@ -1335,6 +1339,7 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
           include: { patient: true, doctor: { include: { user: true } }, department: true },
         }),
       ]);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       return res.json({
         success: true,
         message: `Patient checked in with token ${updatedQueue.queueNumber}`,
@@ -1346,8 +1351,7 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       });
     }
 
-    const today = await hospitalQueueDate(req, appointment.branchId);
-    const tokenPrefix = await getTokenPrefix(req);
+    const today = new Date(`${todayKey}T00:00:00.000Z`);
 
     const { created: queueEntry, updatedAppointment } = await req.prismaTenant.$transaction(async (tx: any) => {
       // Compute next token number for this doctor and branch today
@@ -1398,6 +1402,7 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       return { created, updatedAppointment };
     });
 
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.status(200).json({
       success: true,
       message: `Patient checked in with token ${queueEntry.queueNumber}`,
@@ -1725,6 +1730,7 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
       return q;
     });
 
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       data: updated,
@@ -1745,8 +1751,10 @@ router.get('/queue/display', async (req, res, next) => {
         ? req.branchId
         : undefined;
     const today = await hospitalQueueDate(req, effectiveBranchId);
+    const endOfDay = new Date(today);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
-    const where: any = { queueDate: today };
+    const where: any = { queueDate: { gte: today, lte: endOfDay } };
     if (effectiveBranchId) where.branchId = effectiveBranchId;
 
     const [calling, waiting, completed] = await Promise.all([
@@ -1757,7 +1765,7 @@ router.get('/queue/display', async (req, res, next) => {
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
           department: { select: { name: true } },
         },
-        orderBy: { calledTime: 'desc' },
+        orderBy: [{ calledTime: { sort: 'desc', nulls: 'last' } }, { checkInTime: 'desc' }],
         take: 5,
       }),
       req.prismaTenant.queue.findMany({

@@ -706,6 +706,7 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             },
           },
           dischargeSummary: {
+            where: { status: { in: ['COMPLETED', 'AMENDED'] } },
             include: {
               medicationItems: true,
               instructions: true,
@@ -780,6 +781,7 @@ router.get('/me/discharge-summaries/:id/pdf', authenticatePatient, async (req: a
       where: {
         id: req.params.id,
         tenantId: session.tenantId,
+        status: { in: ['COMPLETED', 'AMENDED'] },
         admission: { patientId: session.patientId },
       },
       include: {

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatTimeIN, formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import { Volume2, Clock, Users } from 'lucide-react';
 import { schedulingApi } from '@/lib/api';
@@ -60,10 +61,10 @@ export default function QueueTvDisplayPage() {
         <div className="text-right">
           <div className="flex items-center gap-2 text-3xl font-semibold tabular-nums">
             <Clock className="w-7 h-7 text-text-muted" />
-            {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            {formatTimeIN(now)}
           </div>
           <p className="text-text-muted text-base">
-            {now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}
+            {formatDateIN(now)}
           </p>
         </div>
       </div>
@@ -134,7 +135,7 @@ export default function QueueTvDisplayPage() {
         <p className="mt-6 text-text-subtle text-base">
           Please wait for your token number to be called.
           {lastUpdated
-            ? ` · Updated ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+            ? ` · Updated ${formatTimeIN(lastUpdated)}`
             : ''}
         </p>
       </div>
