@@ -4,6 +4,7 @@ import path from 'node:path';
 import { HOSPITAL_ADMIN_PERMISSIONS } from '../apps/api/src/utils/hospitalPermissions';
 import { STANDARD_ROLE_PERMISSIONS } from '../apps/api/src/utils/standardRoles';
 import { CsvImportService, normalizeBloodGroup } from '../apps/api/src/services/csv-import';
+import { parseDateInputIN } from '../apps/web/src/lib/dateFormat';
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -97,5 +98,29 @@ describe('Strict Fix Regressions (Issues 1-10)', () => {
     const counter = readRepoFile('packages/ui/src/NumberCounter.tsx');
     expect(counter).not.toContain('requestAnimationFrame');
     expect(counter).toContain("toLocaleString('en-IN')");
+  });
+
+  it('Strict Next: OT AuditLog uses entity/after, SystemSetting omits invalid scope, and Implants modal lists saved implants', () => {
+    const otApi = readRepoFile('apps/api/src/routes/ot.ts');
+    expect(otApi).toContain("entity: 'OTProcedureNote'");
+    expect(otApi).not.toContain("entityType: 'OTProcedureNote'");
+    expect(otApi).not.toContain("scope: 'hospital'");
+
+    const otPage = readRepoFile('apps/web/src/app/(dashboard)/operations/ot/page.tsx');
+    expect(otPage).toContain('implantSchedule.implants');
+  });
+
+  it('Strict Next: Lab worklist TO_VALIDATE excludes VERIFIED and IPD bed status permits ipd.beds.allocate', () => {
+    const labApi = readRepoFile('apps/api/src/routes/laboratory.ts');
+    expect(labApi).toContain("whereClause.status = { not: 'VERIFIED' }");
+
+    const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
+    expect(ipdApi).toContain("'ipd.beds.allocate'");
+  });
+
+  it('Strict Next: parseDateInputIN accepts both DD/MM/YYYY and YYYY-MM-DD and rejects invalid dates', () => {
+    expect(parseDateInputIN('23/12/2026')).toBe('2026-12-23');
+    expect(parseDateInputIN('2026-12-20')).toBe('2026-12-20');
+    expect(parseDateInputIN('31/02/2026')).toBeNull();
   });
 });

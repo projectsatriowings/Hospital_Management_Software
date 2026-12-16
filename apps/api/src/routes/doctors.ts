@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { AppError } from '../utils/errors';

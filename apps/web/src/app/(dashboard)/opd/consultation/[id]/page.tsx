@@ -1,6 +1,6 @@
 'use client';
 
-import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN, parseDateInputIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -366,8 +366,9 @@ export default function ConsultationWorkspacePage({
     setFollowUpError(null);
     setFollowUpSuccess(null);
 
-    if (!followUpForm.followUpDate) {
-      setFollowUpError('Please select a follow-up date.');
+    const normalizedFollowUpDate = parseDateInputIN(followUpForm.followUpDate);
+    if (!normalizedFollowUpDate) {
+      setFollowUpError('Please enter a valid follow-up date (DD/MM/YYYY or YYYY-MM-DD).');
       return;
     }
     if (!followUpForm.reason.trim()) {
@@ -378,7 +379,7 @@ export default function ConsultationWorkspacePage({
     try {
       setSavingFollowUp(true);
       await opdApi.createFollowUp(encounterId, {
-        followUpDate: new Date(followUpForm.followUpDate).toISOString(),
+        followUpDate: new Date(`${normalizedFollowUpDate}T09:00:00+05:30`).toISOString(),
         reason: followUpForm.reason.trim(),
         instructions: followUpForm.instructions.trim() || undefined,
       });

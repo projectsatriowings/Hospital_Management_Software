@@ -768,12 +768,19 @@ export default function LaboratoryWorklist() {
               </Button>
               <Button
                 type="button"
-                onClick={() =>
-                  laboratoryApi.downloadReportPdf(
-                    viewingReportItem.sample.id,
-                    `LabReport-${viewingReportItem.sample.sampleId || viewingReportItem.sample.id}.pdf`
-                  )
-                }
+                onClick={async () => {
+                  try {
+                    await laboratoryApi.downloadReportPdf(
+                      viewingReportItem.sample.id,
+                      `LabReport-${viewingReportItem.sample.sampleId || viewingReportItem.sample.id}.pdf`
+                    );
+                  } catch (err: any) {
+                    setFeedback({
+                      type: 'error',
+                      text: err?.message || 'Failed to download laboratory report PDF',
+                    });
+                  }
+                }}
               >
                 <Download className="w-3.5 h-3.5 mr-1.5" />
                 Download PDF

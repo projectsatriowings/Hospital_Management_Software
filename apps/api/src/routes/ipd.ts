@@ -334,7 +334,7 @@ const BedStatusSchema = z.object({
 });
 router.patch(
   '/beds/:id/status',
-  requireAnyPermission(['ipd.beds.create', 'ipd.nursing.create', 'ipd.admissions.edit']),
+  requireAnyPermission(['ipd.beds.create', 'ipd.nursing.create', 'ipd.admissions.edit', 'ipd.beds.allocate']),
   async (req, res, next) => {
     try {
       const { status } = BedStatusSchema.parse(req.body);

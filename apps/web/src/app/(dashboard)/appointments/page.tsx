@@ -32,7 +32,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { validateDateRange } from '@/lib/validation';
-import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN, parseDateInputIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
@@ -277,10 +277,18 @@ function AppointmentsContent() {
   // Fetch available slots when booking modal is open and doctor/date changes
   useEffect(() => {
     if (!isBookOpen || !bookForm.doctorId || !bookForm.appointmentDate) return;
+    const normalizedDate = parseDateInputIN(bookForm.appointmentDate);
+    if (!normalizedDate) {
+      setBookSlots([]);
+      setSlotMessage('Enter a valid date (DD/MM/YYYY or YYYY-MM-DD).');
+      return;
+    }
     let active = true;
     setLoadingBookSlots(true);
+    setBookSlots([]);
+    setSlotMessage(null);
     schedulingApi
-      .getSlots(bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId || undefined)
+      .getSlots(bookForm.doctorId, normalizedDate, bookForm.branchId || undefined)
       .then((res: any) => {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];

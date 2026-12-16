@@ -31,17 +31,22 @@ export default function PlatformModulesPage() {
         setSelectedTenantId(list[0].tenantId);
         setEnabledMods(list[0].enabledModules || ['foundation']);
         setSavedMsg(null);
-      } else if (selectedTenantId && !list.some((c: any) => c.tenantId === selectedTenantId)) {
-        setSelectedTenantId('');
-        setEnabledMods([]);
-        setSavedMsg(null);
+      } else {
+        setSelectedTenantId((prev) => {
+          if (prev && !list.some((c: any) => c.tenantId === prev)) {
+            setEnabledMods([]);
+            setSavedMsg(null);
+            return '';
+          }
+          return prev;
+        });
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load modules');
     } finally {
       setLoading(false);
     }
-  }, [customerSearch, selectedTenantId]);
+  }, [customerSearch]);
 
   const resolvedPreview = useMemo(() => {
     const byId = new Map(modules.map((m) => [m.id, m]));

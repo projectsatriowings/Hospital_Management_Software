@@ -48,3 +48,34 @@ export function formatStatusLabel(status?: string | null, fallback = '—'): str
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
 }
+
+/**
+ * Parse either YYYY-MM-DD (from <input type="date">) or DD/MM/YYYY (typed Indian date)
+ * into canonical YYYY-MM-DD, returning null if invalid.
+ */
+export function parseDateInputIN(value: string | null | undefined): string | null {
+  const raw = (value || '').trim();
+  if (!raw) return null;
+  let y: number;
+  let m: number;
+  let d: number;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  const inMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(raw);
+  if (isoMatch) {
+    y = Number(isoMatch[1]);
+    m = Number(isoMatch[2]);
+    d = Number(isoMatch[3]);
+  } else if (inMatch) {
+    d = Number(inMatch[1]);
+    m = Number(inMatch[2]);
+    y = Number(inMatch[3]);
+  } else {
+    return null;
+  }
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}

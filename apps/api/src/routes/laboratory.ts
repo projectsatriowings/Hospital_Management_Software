@@ -499,12 +499,14 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
         whereClause.status = 'ORDERED';
       } else if (status === 'IN_PROCESS') {
         whereClause.status = 'SAMPLE_COLLECTED';
+        whereClause.labSample = { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } };
       } else if (status === 'TO_VALIDATE') {
-        whereClause.labSample = { status: { in: ['TESTED', 'CRITICAL'] } };
+        whereClause.status = { not: 'VERIFIED' };
+        whereClause.labSample = { is: { status: { in: ['TESTED', 'CRITICAL'] } } };
       } else if (status === 'COMPLETED') {
         whereClause.status = 'VERIFIED';
       } else if (status === 'CRITICAL') {
-        whereClause.labSample = { status: 'CRITICAL' };
+        whereClause.labSample = { is: { status: 'CRITICAL' } };
       } else {
         whereClause.status = String(status);
       }
