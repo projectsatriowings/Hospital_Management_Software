@@ -31,6 +31,32 @@ export default function InsuranceDashboard() {
   const [claimError, setClaimError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  const canSettleClaims = React.useMemo(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (!raw) return true;
+      const u = JSON.parse(raw);
+      const perms: string[] = Array.isArray(u?.permissions) ? u.permissions : [];
+      const roles: string[] = Array.isArray(u?.roles) ? u.roles : [];
+      if (
+        perms.includes('*') ||
+        perms.includes('insurance.claims.settle') ||
+        perms.includes('insurance.*')
+      ) {
+        return true;
+      }
+      return (
+        roles.includes('Hospital Admin') ||
+        roles.includes('Billing Clerk') ||
+        roles.includes('Super Admin') ||
+        roles.includes('System Administrator')
+      );
+    } catch {
+      return true;
+    }
+  }, []);
+
   // Settle Claim Modal
   const [isSettleOpen, setIsSettleOpen] = useState(false);
   const [activeClaim, setActiveClaim] = useState<any | null>(null);
@@ -281,7 +307,7 @@ export default function InsuranceDashboard() {
                         Adjudicate
                       </Button>
                     )}
-                    {['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) && (
+                    {canSettleClaims && ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) && (
                       <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
                         Settle
                       </Button>

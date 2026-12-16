@@ -63,9 +63,9 @@ export default function PrescriptionQueuePage() {
     }, 5000);
   }, []);
 
-  const fetchQueue = useCallback(async () => {
+  const fetchQueue = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const [queueRes, locsRes, itemsRes] = await Promise.all([
         pharmacyApi.getQueue(),
@@ -81,9 +81,9 @@ export default function PrescriptionQueuePage() {
         setSelectedLocationId((prev) => prev || preferredLoc.id);
       }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load prescription queue');
+      if (!silent) setError(err?.message || 'Failed to load prescription queue');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -211,7 +211,7 @@ export default function PrescriptionQueuePage() {
         description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
         variant: 'success',
       });
-      await fetchQueue();
+      await fetchQueue(true);
     } catch (err: any) {
       const msg = err?.message || 'Dispensing failed';
       setModalError(msg);

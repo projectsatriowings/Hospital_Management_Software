@@ -344,6 +344,38 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
   }
 }
 
+const PERMISSION_LABELS: Record<string, string> = {
+  'scheduling.appointments.create': 'book or confirm appointments',
+  'scheduling.appointments.update': 'modify or cancel appointments',
+  'scheduling.queue.manage': 'manage the OPD queue or check in patients',
+  'scheduling.schedules.manage': 'manage doctor schedules',
+  'ipd.rounds.create': 'document doctor round notes',
+  'ipd.nursing.create': 'record nursing assessments or intake/output',
+  'ipd.nursing.administer': 'administer MAR medications',
+  'ipd.medication.create': 'prescribe inpatient medications',
+  'ipd.admissions.create': 'admit inpatients',
+  'ipd.admissions.edit': 'save discharge summaries or finalize discharge',
+  'opd.consultation.create': 'conduct OPD consultations',
+  'opd.prescriptions.create': 'sign OPD prescriptions',
+  'pharmacy.dispense': 'dispense prescriptions',
+  'billing.payments.create': 'record payments',
+  'ot.notes.create': 'record operative notes',
+};
+
+export function formatPermissionDeniedMessage(permissionCodes: string | string[]): string {
+  const codes = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
+  const primary = codes[0] || '';
+  const mapped = PERMISSION_LABELS[primary];
+  if (mapped) {
+    return `You do not have permission to ${mapped}. Please contact your Hospital Administrator.`;
+  }
+  const parts = primary.split('.').filter(Boolean);
+  const actionWord = parts.length >= 2 ? parts[parts.length - 1].replace(/_/g, ' ') : 'perform this action';
+  const domainWord = parts.length >= 2 ? parts.slice(0, -1).join(' ').replace(/_/g, ' ') : '';
+  const phrase = domainWord ? `${actionWord} in ${domainWord}` : actionWord;
+  return `You do not have permission to ${phrase}. Please contact your Hospital Administrator.`;
+}
+
 export function requirePermission(permissionCode: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -405,7 +437,7 @@ export function requirePermission(permissionCode: string) {
         )
         .catch(() => {});
       return next(
-        AppError.forbidden(`Missing required permission: "${permissionCode}"`)
+        AppError.forbidden(formatPermissionDeniedMessage(permissionCode))
       );
     }
 
@@ -448,7 +480,7 @@ export function requireAnyPermission(permissionCodes: string[]) {
         )
         .catch(() => {});
       return next(
-        AppError.forbidden(`Missing required permission: one of "${permissionCodes.join(', ')}"`)
+        AppError.forbidden(formatPermissionDeniedMessage(permissionCodes))
       );
     }
 

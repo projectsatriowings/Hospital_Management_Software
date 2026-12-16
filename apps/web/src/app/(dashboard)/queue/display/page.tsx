@@ -24,16 +24,21 @@ export default function QueueTvDisplayPage() {
   const hospitalName = profileName || fallbackHospitalName;
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadBoard = useCallback(async () => {
     try {
-      const res = await schedulingApi.getDisplayBoard();
+      const selectedBranch =
+        typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
+      const branchParam = selectedBranch && selectedBranch !== 'all' ? selectedBranch : undefined;
+      const res = await schedulingApi.getDisplayBoard(branchParam);
       if (res?.data?.displayBoard) {
         setBoard(res.data.displayBoard);
         setLastUpdated(new Date());
+        setLoadError(null);
       }
-    } catch {
-      // Keep showing the last good board on network hiccups
+    } catch (err: any) {
+      setLoadError(err?.message || 'Unable to refresh token display');
     }
   }, []);
 

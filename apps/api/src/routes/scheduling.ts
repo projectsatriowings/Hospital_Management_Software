@@ -1794,9 +1794,9 @@ router.get('/queue/display', async (req, res, next) => {
     const boardData = {
       nowCalling: calling.map((c: any) => ({
         token: c.queueNumber,
-        patientName: `${c.patient.firstName} ${c.patient.lastName.slice(0, 1)}.`,
-        doctorName: `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}`,
-        room: c.department.name,
+        patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
+        doctorName: c.doctor?.user ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}` : 'Doctor',
+        room: c.department?.name || 'OPD',
         status: c.status,
         calledAt: c.calledTime,
       })),

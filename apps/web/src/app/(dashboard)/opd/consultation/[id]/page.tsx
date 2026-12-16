@@ -264,11 +264,16 @@ export default function ConsultationWorkspacePage({
     }
     try {
       setSavingVitals(true);
-      await opdApi.recordVitals(encounterId, vitals);
+      const vitalsRes = await opdApi.recordVitals(encounterId, vitals);
       dirtyVitalsRef.current = false;
       setDirtyVitals(false);
+      if (vitalsRes?.data) {
+        setEncounter((prev: any) =>
+          prev ? { ...prev, vitals: [vitalsRes.data, ...(prev.vitals || [])] } : prev
+        );
+      }
       setFeedback({ type: 'success', message: 'Vitals saved successfully.' });
-      await loadEncounter(true);
+      void loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to save vitals: ${err.message}` });
     } finally {
@@ -294,13 +299,30 @@ export default function ConsultationWorkspacePage({
       const saveRes = await opdApi.recordSoap(encounterId, soap);
       dirtySoapRef.current = false;
       setDirtySoap(false);
-      if (saveRes?.data?.clinicalHistory) {
+      if (saveRes?.data) {
         setEncounter((prev: any) =>
-          prev ? { ...prev, clinicalHistory: saveRes.data.clinicalHistory } : prev
+          prev
+            ? {
+                ...prev,
+                clinicalHistory: {
+                  ...(prev.clinicalHistory || {}),
+                  chiefComplaint: saveRes.data.chiefComplaint ?? soap.chiefComplaint,
+                  historyOfPresent: saveRes.data.historyOfPresent ?? soap.historyOfPresent,
+                  pastMedical: saveRes.data.pastMedical ?? soap.pastMedical,
+                  pastSurgical: saveRes.data.pastSurgical ?? soap.pastSurgical,
+                },
+                ...(saveRes.data.examination
+                  ? { examinations: [saveRes.data.examination, ...(prev.examinations || [])] }
+                  : {}),
+                ...(saveRes.data.planNote
+                  ? { notes: [saveRes.data.planNote, ...(prev.notes || [])] }
+                  : {}),
+              }
+            : prev
         );
       }
       setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
-      await loadEncounter(true);
+      void loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to save SOAP notes: ${err.message}` });
     } finally {
@@ -317,15 +339,20 @@ export default function ConsultationWorkspacePage({
     }
     try {
       setSavingDiagnosis(true);
-      await opdApi.addDiagnosis(encounterId, {
+      const diagRes = await opdApi.addDiagnosis(encounterId, {
         ...diagnosis,
         diagnosisCode: diagnosis.diagnosisCode.trim() || undefined,
         description: diagnosis.description.trim(),
       });
+      if (diagRes?.data) {
+        setEncounter((prev: any) =>
+          prev ? { ...prev, diagnoses: [diagRes.data, ...(prev.diagnoses || [])] } : prev
+        );
+      }
       setDiagnosis({ diagnosisCode: '', description: '', type: 'PRIMARY' });
       setDirtyDiagnosis(false);
       setFeedback({ type: 'success', message: 'Diagnosis documented.' });
-      await loadEncounter(true);
+      void loadEncounter(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Failed to add diagnosis: ${err.message}` });
     } finally {
@@ -375,33 +402,57 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'error', message: 'Popup blocked. Please allow popups to print.' });
       return;
     }
+    win.document.open();
     win.document.write('<p style="font-family:Arial,sans-serif;padding:24px;">Loading prescription &amp; summary...</p>');
+    win.document.close();
     setPrintingSummary(true);
     try {
       const res = await opdApi.getPrintSummary(encounterId);
       const r: any = (res as any)?.printableReport || res?.data || {};
-      const rxRows = (r.prescriptions || [])
-        .flatMap((p: any) => p.items || [])
+      const rawPrescriptions =
+        Array.isArray(r.prescriptions) && r.prescriptions.length > 0
+          ? r.prescriptions
+          : encounter?.prescriptions || [];
+      const rxItems = rawPrescriptions.flatMap((p: any) =>
+        Array.isArray(p?.items) ? p.items : p ? [p] : []
+      );
+      const rxRows = rxItems
         .map(
           (it: any) =>
-            `<tr><td>${it.medicineName}</td><td>${it.dosage || ''}</td><td>${it.frequency || ''}</td><td>${it.duration || ''}</td><td>${it.instructions || ''}</td></tr>`
+            `<tr><td>${it.medicationName || it.drugName || it.medicineName || 'Medication'}${it.strength ? ` (${it.strength})` : ''}</td><td>${it.dosage || ''}</td><td>${it.frequency || ''}</td><td>${it.duration || ''}</td><td>${it.instructions || ''}</td></tr>`
         )
         .join('');
-      const diagRows = (r.diagnoses || [])
-        .map((d: any) => `<li>${d.description} ${d.icdCode ? `(${d.icdCode})` : ''}</li>`)
+      const diagRows = (r.diagnoses || encounter?.diagnoses || [])
+        .map((d: any) => `<li>${d.description} ${d.icdCode || d.diagnosisCode ? `(${d.icdCode || d.diagnosisCode})` : ''}</li>`)
         .join('');
+      const patientName = r.patient?.name || r.patientName || encounter?.patientBanner?.name || '';
+      const patientMrn = r.patient?.mrn || r.mrn || encounter?.patientBanner?.mrn || '';
+      const doctorName =
+        r.doctor?.name ||
+        r.doctorName ||
+        (encounter?.doctor?.user
+          ? `Dr. ${encounter.doctor.user.firstName || ''} ${encounter.doctor.user.lastName || ''}`.trim()
+          : '');
+      const consultDate = r.consultationDate ? formatDateIN(new Date(r.consultationDate)) : formatDateIN(new Date());
+      win.document.open();
       win.document.write(`<!doctype html><html><head><title>OPD Prescription & Summary</title>
         <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}h1,h2{margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}.meta{font-size:12px;color:#444;margin-bottom:16px}</style>
         </head><body>
         <h1>OPD Consultation &amp; Prescription</h1>
-        <div class="meta"><strong>Patient:</strong> ${r.patientName || encounter?.patientBanner?.name || ''} (${r.mrn || encounter?.patientBanner?.mrn || ''}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${r.doctorName || ''} &nbsp;|&nbsp; <strong>Date:</strong> ${formatDateIN(new Date())}</div>
+        <div class="meta"><strong>Patient:</strong> ${patientName} (${patientMrn}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${doctorName || 'Attending Physician'} &nbsp;|&nbsp; <strong>Date:</strong> ${consultDate}</div>
         ${diagRows ? `<h2>Diagnoses</h2><ul>${diagRows}</ul>` : ''}
         <h2>Prescriptions</h2>
         ${rxRows ? `<table><thead><tr><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Instructions</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p>No medicines prescribed.</p>'}
         <script>window.onload=function(){window.print();}</script></body></html>`);
       win.document.close();
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to load printable summary' });
+      const msg = err?.message || 'Failed to load printable summary';
+      setFeedback({ type: 'error', message: msg });
+      try {
+        win.document.open();
+        win.document.write(`<p style="font-family:Arial,sans-serif;padding:24px;color:#b91c1c;">${msg}</p>`);
+        win.document.close();
+      } catch {}
     } finally {
       setPrintingSummary(false);
     }

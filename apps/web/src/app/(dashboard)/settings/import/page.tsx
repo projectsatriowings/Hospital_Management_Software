@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   FileText,
   RotateCcw,
+  Download,
 } from 'lucide-react';
 import { platformApi } from '@/lib/api';
 
@@ -156,6 +157,13 @@ export default function CsvImportPage() {
           }}
           className="w-full font-mono text-xs p-3 border border-border rounded-lg bg-surface-subtle/50 focus:bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
         />
+        {domain === 'patients' && (
+          <p className="text-xs text-text-muted">
+            Valid values — <span className="font-medium text-text">gender</span>: MALE, FEMALE, OTHER ·{' '}
+            <span className="font-medium text-text">dateOfBirth</span>: YYYY-MM-DD ·{' '}
+            <span className="font-medium text-text">bloodGroup</span>: A+, A-, B+, B-, AB+, AB-, O+, O- (also accepts A_POSITIVE, B_POSITIVE, etc.)
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-surface-subtle hover:bg-surface-raised text-xs font-medium text-text cursor-pointer">
@@ -237,10 +245,35 @@ export default function CsvImportPage() {
           <div className="p-4 space-y-4">
             {report.errors.length > 0 ? (
               <div className="space-y-2">
-                <h4 className="text-xs font-semibold text-critical-text uppercase flex items-center gap-1">
-                  <AlertTriangle className="w-4 h-4" />
-                  Validation Discrepancies ({report.errors.length})
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-critical-text uppercase flex items-center gap-1">
+                    <AlertTriangle className="w-4 h-4" />
+                    Validation Discrepancies ({report.errors.length})
+                  </h4>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const header = 'row,field,value,message';
+                      const lines = report.errors.map((err: any) =>
+                        [err.row, err.field, err.value ?? '', err.message]
+                          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+                          .join(',')
+                      );
+                      const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `import-errors-${domain}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" />
+                    Download Error Report
+                  </Button>
+                </div>
                 <div className="border border-critical-border rounded-lg overflow-hidden">
                   <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs text-text-muted">

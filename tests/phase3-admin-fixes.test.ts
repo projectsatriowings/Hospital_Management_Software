@@ -124,4 +124,18 @@ describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
       })
     );
   });
+
+  it('5. CsvImportService.validateCsv flags duplicate primary keys within the CSV', () => {
+    const service = new CsvImportService();
+    const csv = [
+      'mrn,firstName,lastName,gender,dateOfBirth,mobile',
+      'MRN-100,Asha,Devi,FEMALE,1990-01-01,9876543210',
+      'MRN-100,Ravi,Kumar,MALE,1991-02-02,9876543211',
+    ].join('\n');
+    const report = service.validateCsv('patients', csv);
+    expect(report.totalRows).toBe(2);
+    expect(report.validRows).toBe(1);
+    expect(report.invalidRows).toBe(1);
+    expect(report.errors.some((e) => e.row === 3 && e.field === 'mrn' && /Duplicate/i.test(e.message))).toBe(true);
+  });
 });

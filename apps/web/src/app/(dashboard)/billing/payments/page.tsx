@@ -179,7 +179,13 @@ export default function PaymentsList() {
                     )}
                     <button
                       type="button"
-                      onClick={() => billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`)}
+                      onClick={async () => {
+                        try {
+                          await billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`);
+                        } catch (err: any) {
+                          setFeedback({ type: 'error', text: err?.message || 'Failed to download receipt PDF' });
+                        }
+                      }}
                       className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />

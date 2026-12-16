@@ -9,6 +9,7 @@ export interface CommandPaletteProps {
   items: CommandItem[];
   placeholder?: string;
   onQueryChange?: (query: string) => void;
+  isSearching?: boolean;
 }
 
 export function CommandPalette({
@@ -17,6 +18,7 @@ export function CommandPalette({
   items,
   placeholder = 'Type a command, module, or search term...',
   onQueryChange,
+  isSearching = false,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -135,7 +137,9 @@ export function CommandPalette({
         <div className="max-h-80 overflow-y-auto p-2 space-y-3">
           {filteredItems.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted">
-              No matching commands or navigation routes found.
+              {isSearching
+                ? 'Searching records...'
+                : 'No matching commands or navigation routes found.'}
             </div>
           ) : (
             Object.entries(groupedItems).map(([category, catItems]) => (

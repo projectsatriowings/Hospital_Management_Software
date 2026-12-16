@@ -516,7 +516,13 @@ export default function InvoicesList() {
                     </Button>
                     <button
                       type="button"
-                      onClick={() => billingApi.downloadInvoicePdf(b.id, `Invoice-${b.billNumber}.pdf`)}
+                      onClick={async () => {
+                        try {
+                          await billingApi.downloadInvoicePdf(b.id, `Invoice-${b.billNumber}.pdf`);
+                        } catch (err: any) {
+                          setActionMsg({ type: 'error', text: err?.message || 'Failed to download invoice PDF' });
+                        }
+                      }}
                       className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />

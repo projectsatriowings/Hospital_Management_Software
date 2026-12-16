@@ -105,6 +105,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'insurance.policies.read',
   'insurance.claims.read',
   'insurance.claims.manage',
+  'insurance.claims.settle',
   'finance.ledger.view',
   'finance.journals.post',
   'assets.manage',

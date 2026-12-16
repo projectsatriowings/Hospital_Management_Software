@@ -3,7 +3,7 @@
 import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
 
@@ -21,6 +21,11 @@ export default function AdmissionsPage() {
   const [selectedBedId, setSelectedBedId] = useState('');
   const [submittingAlloc, setSubmittingAlloc] = useState(false);
   const [allocError, setAllocError] = useState('');
+  const [transferringAdm, setTransferringAdm] = useState<any | null>(null);
+  const [transferBedId, setTransferBedId] = useState('');
+  const [transferReason, setTransferReason] = useState('');
+  const [submittingTransfer, setSubmittingTransfer] = useState(false);
+  const [transferError, setTransferError] = useState('');
 
   // New Admission Modal
   const [showNewModal, setShowNewModal] = useState(false);
@@ -146,9 +151,17 @@ export default function AdmissionsPage() {
       setSelectedPatientId('');
       setNewAdmissionBedId('');
       setReason('');
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/analytics');
       await loadAdmissions();
     } catch (err: any) {
       setNewError(err.message || 'Failed to create admission');
+      if (err?.code === 'BED_CONFLICT' || /available|occupied/i.test(err?.message || '')) {
+        ipdApi
+          .getBeds({ status: 'AVAILABLE' })
+          .then((r) => setNewModalBeds(r.data || []))
+          .catch(() => {});
+      }
     } finally {
       setSubmittingNew(false);
     }
@@ -325,6 +338,29 @@ export default function AdmissionsPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
+                        {bed && adm.status === 'ADMITTED' && (can('ipd.admissions.edit') || can('ipd.beds.allocate')) && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setTransferringAdm(adm);
+                              setTransferBedId('');
+                              setTransferReason('');
+                              setTransferError('');
+                              setFetchingBeds(true);
+                              try {
+                                const res = await ipdApi.getBeds({ status: 'AVAILABLE' });
+                                setAvailableBeds(res.data || []);
+                              } catch {
+                                setTransferError('Failed to fetch available beds.');
+                              } finally {
+                                setFetchingBeds(false);
+                              }
+                            }}
+                            className="inline-flex items-center text-xs font-semibold text-brand hover:underline bg-brand/10 px-2.5 py-1.5 rounded-lg border border-brand/20"
+                          >
+                            Transfer
+                          </button>
+                        )}
                         <Link
                           href={`/ipd/chart/${adm.id}`}
                           className="inline-flex items-center text-xs font-semibold text-info hover:text-info-text bg-info-bg px-3 py-1.5 rounded-lg border border-info-border"
@@ -450,13 +486,15 @@ export default function AdmissionsPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Allocate Bed (Optional)</label>
+                <label className="block text-xs font-medium text-text mb-1">
+                  Assign Bed Immediately (sets status ADMITTED)
+                </label>
                 <Select
                   value={newAdmissionBedId}
                   onChange={(e) => setNewAdmissionBedId(e.target.value)}
                   className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
                 >
-                  <option value="">-- Bed Allocation Later (Bed Pending) --</option>
+                  <option value="">-- Request Admission Only (Bed Pending / REQUESTED) --</option>
                   {newModalBeds.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.bedNumber} ({b.ward?.name || 'Ward'} • {b.bedType})
@@ -519,6 +557,86 @@ export default function AdmissionsPage() {
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
                 >
                   {submittingNew ? 'Creating...' : 'Create Admission'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {transferringAdm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h2 className="text-base font-bold text-text">Transfer Patient Bed</h2>
+            <p className="text-xs text-text-muted">
+              Move {transferringAdm.patient?.firstName} {transferringAdm.patient?.lastName} ({transferringAdm.admissionNumber}) to another available bed.
+            </p>
+            {transferError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {transferError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!transferBedId || submittingTransfer) return;
+                try {
+                  setSubmittingTransfer(true);
+                  setTransferError('');
+                  await ipdApi.transfer(transferringAdm.id, {
+                    toBedId: transferBedId,
+                    reason: transferReason.trim() || undefined,
+                  });
+                  setTransferringAdm(null);
+                  await loadAdmissions();
+                } catch (err: any) {
+                  setTransferError(err?.message || 'Failed to transfer bed');
+                } finally {
+                  setSubmittingTransfer(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Target Available Bed *</label>
+                <select
+                  value={transferBedId}
+                  onChange={(e) => setTransferBedId(e.target.value)}
+                  disabled={fetchingBeds}
+                  required
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                >
+                  <option value="">{fetchingBeds ? 'Loading available beds...' : 'Select an available bed...'}</option>
+                  {availableBeds.map((b: any) => (
+                    <option key={b.id} value={b.id}>
+                      {b.ward?.name || 'Ward'} — {b.bedNumber} ({b.bedType})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Transfer Reason</label>
+                <input
+                  type="text"
+                  value={transferReason}
+                  onChange={(e) => setTransferReason(e.target.value)}
+                  placeholder="Optional transfer reason..."
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setTransferringAdm(null)}
+                  className="px-4 py-2 border border-border rounded-lg text-sm text-text hover:bg-surface-subtle"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingTransfer || !transferBedId}
+                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
+                >
+                  {submittingTransfer ? 'Transferring...' : 'Confirm Transfer'}
                 </button>
               </div>
             </form>
