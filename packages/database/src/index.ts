@@ -21,6 +21,8 @@ function getPooledDatabaseUrl(): string | undefined {
 
 const resolvedDbUrl = getPooledDatabaseUrl();
 
+const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 200);
+
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
@@ -32,14 +34,27 @@ export const prisma =
     log:
       process.env.NODE_ENV === 'development'
         ? [
-            { level: 'query', emit: 'stdout' },
+            { level: 'query', emit: 'event' },
             { level: 'warn', emit: 'stdout' },
             { level: 'error', emit: 'event' },
           ]
-        : [{ level: 'error', emit: 'event' }],
+        : [
+            { level: 'query', emit: 'event' },
+            { level: 'error', emit: 'event' },
+          ],
   });
 
 if (!globalForPrisma.prisma) {
+  (prisma as any).$on('query', (e: { duration?: number; query?: string }) => {
+    const duration = e?.duration ?? 0;
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      (duration >= SLOW_QUERY_THRESHOLD_MS || process.env.LOG_ALL_QUERIES === 'true')
+    ) {
+      const sql = (e?.query || '').replace(/\s+/g, ' ').slice(0, 180);
+      console.warn(`[SLOW-QUERY] ${duration}ms ${sql}`);
+    }
+  });
   (prisma as any).$on('error', (e: { message?: string }) => {
     const msg = e?.message ?? '';
     // Neon serverless Postgres closes idle pooled sockets; Prisma reconnects transparently.

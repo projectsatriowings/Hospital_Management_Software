@@ -130,12 +130,14 @@ export default function LaboratoryDashboard() {
       </div>
 
       {error && (
-        <div className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm">
-          {error}
+        <div role="alert" className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={loadData}>Retry</Button>
         </div>
       )}
 
       {/* KPI Cards */}
+      {!(error && samples.length === 0) && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <div className="flex items-center justify-between">
@@ -185,6 +187,7 @@ export default function LaboratoryDashboard() {
           )}
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Critical Alerts Banner Board */}

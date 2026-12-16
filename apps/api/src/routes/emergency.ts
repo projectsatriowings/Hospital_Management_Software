@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 
 const router = Router();
@@ -409,34 +410,42 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
   try {
     const tenantId = req.tenantId!;
     const now = new Date();
+    const { page, limit, skip } = parsePagination(req.query, 50, 100);
 
-    const encounters = await req.prismaTenant.encounter.findMany({
-      where: {
-        tenantId,
-        type: 'EMERGENCY',
-        status: { in: ['OPEN', 'IN_PROGRESS'] },
-        // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
-        admission: { is: null },
-      },
-      include: {
-        patient: {
-          select: {
-            id: true,
-            mrn: true,
-            firstName: true,
-            lastName: true,
-            gender: true,
-            dateOfBirth: true,
-            allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
-            alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+    const where = {
+      tenantId,
+      type: 'EMERGENCY',
+      status: { in: ['OPEN', 'IN_PROGRESS'] },
+      // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
+      admission: { is: null },
+    };
+
+    const [encounters, total] = await Promise.all([
+      req.prismaTenant.encounter.findMany({
+        where,
+        include: {
+          patient: {
+            select: {
+              id: true,
+              mrn: true,
+              firstName: true,
+              lastName: true,
+              gender: true,
+              dateOfBirth: true,
+              allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
+              alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+            },
           },
+          triageAssessment: true,
+          vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
+          doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
         },
-        triageAssessment: true,
-        vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
-        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-      },
-      orderBy: { startTime: 'asc' },
-    });
+        orderBy: { startTime: 'asc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.encounter.count({ where }),
+    ]);
 
     // Priority rank mapping: RED is highest urgency
     const priorityWeight: Record<string, number> = {
@@ -518,6 +527,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
           green: board.filter((p: any) => p.priority === 'GREEN').length,
           blue: board.filter((p: any) => p.priority === 'BLUE').length,
         },
+        pagination: buildPaginationMeta(page, limit, total),
       },
     });
   } catch (error) {
