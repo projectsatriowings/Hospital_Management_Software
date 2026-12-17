@@ -43,12 +43,24 @@ export default function IcuPage() {
     try {
       setLoading(true);
       setError(null);
-      const [flowRes, admRes] = await Promise.all([
+      const [flowRes, admRes] = await Promise.allSettled([
         icuApi.getFlowsheets(),
-        ipdApi.getAdmissions({ status: 'ADMITTED' }).catch(() => ({ data: [] })),
+        ipdApi.getAdmissions({ status: 'ACTIVE' }),
       ]);
-      setFlowsheets(Array.isArray(flowRes?.data) ? flowRes.data : []);
-      setAdmissions(Array.isArray(admRes?.data) ? admRes.data : []);
+      const errors: string[] = [];
+      if (flowRes.status === 'fulfilled') {
+        setFlowsheets(Array.isArray(flowRes.value?.data) ? flowRes.value.data : []);
+      } else {
+        errors.push((flowRes.reason as any)?.message || 'Failed to load ICU flowsheets');
+      }
+      if (admRes.status === 'fulfilled') {
+        setAdmissions(Array.isArray(admRes.value?.data) ? admRes.value.data : []);
+      } else {
+        errors.push((admRes.reason as any)?.message || 'Failed to load active admissions');
+      }
+      if (errors.length > 0) {
+        setError(errors.join(' · '));
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load ICU monitoring data');
     } finally {
@@ -140,7 +152,12 @@ export default function IcuPage() {
             <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Button variant="primary" size="sm" onClick={() => setRecordOpen(true)} disabled={admissions.length === 0}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setRecordOpen(true)}
+            disabled={!admissions.some((a) => Boolean(a.encounterId))}
+          >
             <Plus className="w-4 h-4 mr-1.5" />
             Record Observation
           </Button>
@@ -244,7 +261,7 @@ export default function IcuPage() {
           {loading ? (
             <Skeleton className="h-8 w-14 mt-1.5" />
           ) : (
-            <div className="text-2xl font-bold font-mono text-text mt-1">{admissions.length}</div>
+            <div className="text-2xl font-bold font-mono text-text mt-1">{error && admissions.length === 0 ? '—' : admissions.length}</div>
           )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
@@ -252,7 +269,7 @@ export default function IcuPage() {
           {loading ? (
             <Skeleton className="h-8 w-14 mt-1.5" />
           ) : (
-            <div className="text-2xl font-bold font-mono text-text mt-1">{flowsheets.length}</div>
+            <div className="text-2xl font-bold font-mono text-text mt-1">{error && flowsheets.length === 0 ? '—' : flowsheets.length}</div>
           )}
         </div>
         <div className="bg-surface border border-border rounded-xl p-4">
@@ -262,7 +279,7 @@ export default function IcuPage() {
           {loading ? (
             <Skeleton className="h-8 w-14 mt-1.5" />
           ) : (
-            <div className="text-2xl font-bold font-mono text-critical-text mt-1">{criticalCount}</div>
+            <div className="text-2xl font-bold font-mono text-critical-text mt-1">{error && flowsheets.length === 0 ? '—' : criticalCount}</div>
           )}
         </div>
       </div>

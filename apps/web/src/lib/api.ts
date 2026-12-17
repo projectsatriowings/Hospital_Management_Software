@@ -1179,6 +1179,22 @@ export const pharmacyApi = {
       body: JSON.stringify(data),
     });
   },
+
+  createIndent: async (data: {
+    prescriptionId: string;
+    prescriptionItemId?: string;
+    medicineName: string;
+    requestedQty: number;
+    patientId?: string;
+    patientName?: string;
+    prescriberName?: string;
+    notes?: string;
+  }) => {
+    return request('/pharmacy/indents', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
 };
 
 // ==========================================

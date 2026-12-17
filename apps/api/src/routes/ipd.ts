@@ -676,6 +676,75 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
   }
 });
 
+// Shared admission list select & serializer used across IPD Admissions, Overview, Rounds & ICU
+export const ADMISSION_LIST_SELECT = {
+  id: true,
+  tenantId: true,
+  hospitalId: true,
+  branchId: true,
+  patientId: true,
+  encounterId: true,
+  departmentId: true,
+  attendingDocId: true,
+  admissionNumber: true,
+  admissionType: true,
+  admissionSource: true,
+  admissionDate: true,
+  expectedDischargeDate: true,
+  actualDischargeDate: true,
+  status: true,
+  reason: true,
+  patient: {
+    select: {
+      id: true,
+      mrn: true,
+      firstName: true,
+      lastName: true,
+      gender: true,
+      mobile: true,
+      bloodGroup: true,
+    },
+  },
+  department: { select: { id: true, name: true } },
+  attendingDoctor: {
+    select: {
+      id: true,
+      specialization: true,
+      user: { select: { firstName: true, lastName: true } },
+    },
+  },
+  bedAllocations: {
+    where: { status: 'ACTIVE' },
+    select: {
+      id: true,
+      bedId: true,
+      status: true,
+      bed: {
+        select: {
+          id: true,
+          bedNumber: true,
+          bedType: true,
+          ward: { select: { id: true, name: true } },
+          room: { select: { id: true, roomNumber: true } },
+        },
+      },
+    },
+  },
+} as const;
+
+export function serializeAdmission(adm: any) {
+  if (!adm) return adm;
+  return {
+    ...adm,
+    patient: adm.patient
+      ? {
+          ...adm.patient,
+          bloodGroup: formatBloodGroup(adm.patient.bloodGroup) || adm.patient.bloodGroup || null,
+        }
+      : adm.patient,
+  };
+}
+
 // GET /api/v1/ipd/admissions (List active or historical admissions)
 router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, res, next) => {
   try {
@@ -699,43 +768,7 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
     const [admissions, total] = await Promise.all([
       req.prismaTenant.admission.findMany({
         where,
-        select: {
-          id: true,
-          tenantId: true,
-          hospitalId: true,
-          branchId: true,
-          patientId: true,
-          departmentId: true,
-          attendingDocId: true,
-          admissionNumber: true,
-          admissionType: true,
-          admissionSource: true,
-          admissionDate: true,
-          expectedDischargeDate: true,
-          actualDischargeDate: true,
-          status: true,
-          reason: true,
-          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true, bloodGroup: true } },
-          department: { select: { id: true, name: true } },
-          attendingDoctor: { select: { id: true, specialization: true, user: { select: { firstName: true, lastName: true } } } },
-          bedAllocations: {
-            where: { status: 'ACTIVE' },
-            select: {
-              id: true,
-              bedId: true,
-              status: true,
-              bed: {
-                select: {
-                  id: true,
-                  bedNumber: true,
-                  bedType: true,
-                  ward: { select: { id: true, name: true } },
-                  room: { select: { id: true, roomNumber: true } },
-                },
-              },
-            },
-          },
-        },
+        select: ADMISSION_LIST_SELECT,
         orderBy: { admissionDate: 'desc' },
         skip,
         take: limit,
@@ -745,7 +778,7 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
 
     res.json({
       success: true,
-      data: admissions,
+      data: admissions.map(serializeAdmission),
       pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error) {
