@@ -23,9 +23,34 @@ import {
   ArrowLeft,
   RefreshCw,
 } from 'lucide-react';
-import { pharmacyApi, inventoryApi } from '@/lib/api';
+import { pharmacyApi, inventoryApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+
+function medCore(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules|syp|syrup|inj|drops)\b/gi, ' ')
+    .replace(/\b(tab|tablet|tablets|cap|capsule|capsules|syrup|inj|injection|drops|ointment|cream|gel)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function medMatchesProduct(prescribedName: string, productName: string, genericName?: string | null): boolean {
+  const m = medCore(prescribedName);
+  const p = medCore(productName);
+  const g = medCore(genericName || '');
+  if (!m) return false;
+  const mTokens = m.split(/\s+/).filter((t) => t.length >= 4);
+  const check = (cand: string) => {
+    if (!cand) return false;
+    if (cand === m) return true;
+    if (cand.length >= 4 && m.length >= 4 && (cand.includes(m) || m.includes(cand))) return true;
+    const cTokens = cand.split(/\s+/).filter((t) => t.length >= 4);
+    return mTokens.some((mt) => cTokens.includes(mt));
+  };
+  return check(p) || check(g);
+}
 
 export default function PrescriptionQueuePage() {
   const { can, ready: permsReady } = usePermissions();
@@ -37,6 +62,7 @@ export default function PrescriptionQueuePage() {
 
   // Dispensing Modal State
   const [isDispenseOpen, setIsDispenseOpen] = useState(false);
+  const [openingDispenseId, setOpeningDispenseId] = useState<string | null>(null);
   const [selectedRx, setSelectedRx] = useState<any | null>(null);
   const [locations, setLocations] = useState<any[]>([]);
   const [products, setProducts] = useState<any[]>([]);
@@ -92,12 +118,14 @@ export default function PrescriptionQueuePage() {
   }, [fetchQueue]);
 
   const handleOpenDispense = async (rx: any) => {
+    if (openingDispenseId) return;
+    setOpeningDispenseId(rx.id);
     setModalError(null);
     dispenseLockRef.current = false;
     dispenseIdempKeyRef.current =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
-        : `disp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        : `disp-${Date.now()}-${rx.id}`;
     try {
       const detail = await pharmacyApi.getPrescription(rx.id);
       const rxData = detail?.data;
@@ -137,6 +165,8 @@ export default function PrescriptionQueuePage() {
       const msg = err?.message || 'Failed to load prescription details';
       setError(msg);
       addToast({ title: 'Error', description: msg, variant: 'error' });
+    } finally {
+      setOpeningDispenseId(null);
     }
   };
 
@@ -211,6 +241,9 @@ export default function PrescriptionQueuePage() {
         description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
         variant: 'success',
       });
+      invalidateClientGetCache('/pharmacy');
+      invalidateClientGetCache('/billing');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await fetchQueue(true);
     } catch (err: any) {
       const msg = err?.message || 'Dispensing failed';
@@ -336,9 +369,15 @@ export default function PrescriptionQueuePage() {
 
                   <td className="px-5 py-3 text-right">
                     {canDispense ? (
-                      <Button variant="primary" size="sm" onClick={() => handleOpenDispense(rx)}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={openingDispenseId === rx.id}
+                        disabled={openingDispenseId === rx.id}
+                        onClick={() => handleOpenDispense(rx)}
+                      >
                         <Pill className="w-3.5 h-3.5 mr-1" />
-                        Dispense
+                        {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
                       </Button>
                     ) : (
                       <span className="text-xs text-text-muted">Pharmacist role required</span>
@@ -409,6 +448,9 @@ export default function PrescriptionQueuePage() {
                 {selectedRx.items?.map((item: any) => {
                   const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '', productId: '' };
                   const activeProductId = formItem.productId || item.productId || '';
+                  const matchingProducts = products.filter((p: any) =>
+                    medMatchesProduct(item.medicationName || item.drugName || '', p.name || '', p.generic?.name)
+                  );
                   const linkedProd = activeProductId ? products.find((p: any) => p.id === activeProductId) : null;
                   const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
                   const locationBatches = allItemBatches.filter(
@@ -416,15 +458,18 @@ export default function PrescriptionQueuePage() {
                   );
                   const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
                   const hasStock = locationBatches.length > 0;
+                  const alreadyComplete = item.remainingQuantity === 0 && (item.quantity || 0) > 0;
                   
                   return (
                     <div key={item.id} className="p-3 bg-surface border border-border rounded-lg text-sm">
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 mb-3">
                         <div>
                           <span className="font-bold text-text">{item.medicationName || item.drugName}</span>
-                          {!activeProductId && (
-                            <Badge variant="warning" className="ml-2">Needs Product Link</Badge>
-                          )}
+                          {alreadyComplete ? (
+                            <Badge variant="stable" className="ml-2">Already Dispensed</Badge>
+                          ) : !activeProductId ? (
+                            <Badge variant="critical" className="ml-2">Not in Stock</Badge>
+                          ) : null}
                           <div className="text-xs text-text-muted mt-1">
                             {item.dosage} &bull; {item.frequency} &bull; {item.duration}
                           </div>
@@ -442,24 +487,25 @@ export default function PrescriptionQueuePage() {
                             label="Dispense Qty"
                             type="number"
                             min="0"
+                            max={item.remainingQuantity !== null && item.remainingQuantity !== undefined ? item.remainingQuantity : undefined}
                             value={formItem.quantity}
                             onChange={(e) => setDispenseFormItems(prev => ({
                               ...prev,
                               [item.id]: { ...prev[item.id], quantity: e.target.value }
                             }))}
-                            disabled={!activeProductId}
+                            disabled={!activeProductId || alreadyComplete || !hasStock}
                           />
                         </div>
                       </div>
 
-                      {!item.productId && (
+                      {!item.productId && matchingProducts.length > 0 && (
                         <div className="mb-2">
                           <Select
-                            label="Link Inventory Product"
+                            label="Matching Inventory SKU"
                             value={activeProductId}
                             onChange={(e) => {
                               const nextProdId = e.target.value;
-                              const prod = products.find((p: any) => p.id === nextProdId);
+                              const prod = matchingProducts.find((p: any) => p.id === nextProdId);
                               const hasStockInCurrent = (prod?.batches || []).some((b: any) => b.locationId === selectedLocationId);
                               const nextLocId = !hasStockInCurrent && prod?.recommendedLocationId ? prod.recommendedLocationId : selectedLocationId;
                               if (nextLocId && nextLocId !== selectedLocationId) {
@@ -472,8 +518,8 @@ export default function PrescriptionQueuePage() {
                               }));
                             }}
                             options={[
-                              { value: '', label: products.length > 0 ? '-- Select Inventory Product --' : 'No medicines in catalog yet — add in Inventory' },
-                              ...products.map((p: any) => {
+                              { value: '', label: '-- Select Matching SKU --' },
+                              ...matchingProducts.map((p: any) => {
                                 const locQty = (p.batches || [])
                                   .filter((b: any) => !selectedLocationId || b.locationId === selectedLocationId)
                                   .reduce((s: number, b: any) => s + (b.availableQty || 0), 0);
@@ -505,21 +551,19 @@ export default function PrescriptionQueuePage() {
                             ]}
                           />
                         </div>
-                      ) : (
+                      ) : !alreadyComplete ? (
                         <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center justify-between gap-2">
                           <span className="flex items-center">
                             <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
-                            {products.length === 0
-                              ? 'Medicine catalog is empty. Add medicines and receive stock in Inventory before dispensing.'
-                              : !activeProductId
-                              ? 'Select an inventory product above or add this medicine in Inventory.'
+                            {!activeProductId
+                              ? 'Not in stock — order / purchase indent required. Substitution with another medicine requires doctor approval.'
                               : `Out of stock in selected location (Location stock: ${locationStock}, Total across locations: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
                           </span>
                           <Link href="/inventory" className="font-semibold underline shrink-0">
-                            Inventory &rarr;
+                            Order / Indent &rarr;
                           </Link>
                         </div>
-                      )}
+                      ) : null}
                     </div>
                   );
                 })}

@@ -136,17 +136,7 @@ export default function TelemedicinePage() {
     }
   };
 
-  if (loading && sessions.length === 0) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-10 w-64" />
-        <Skeleton className="h-40 w-full" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    );
-  }
-
-  if (error) {
+  if (error && sessions.length === 0) {
     return <ErrorState title="Could not load telemedicine" message={error} onRetry={() => loadData(false)} />;
   }
 
@@ -178,6 +168,14 @@ export default function TelemedicinePage() {
           Refresh
         </Button>
       </div>
+
+      {loading && sessions.length === 0 ? (
+        <div className="space-y-4">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-36 w-full" />
+        </div>
+      ) : (
+        <>
 
       {actionError && (
         <div className="p-3 rounded-xl bg-critical-bg text-critical-text border border-critical-border text-sm">
@@ -453,6 +451,8 @@ export default function TelemedicinePage() {
           ))
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -419,9 +419,8 @@ export default function DoctorSchedulePage() {
           <form onSubmit={handleSubmitLeave} className="bg-surface border border-border rounded-xl p-5 space-y-4">
             <h2 className="text-sm font-bold text-text">Request Leave</h2>
             <div className="grid grid-cols-2 gap-3">
-              <Input
+              <DateInput
                 label="From Date *"
-                type="date"
                 required
                 value={fromDate}
                 onChange={(e) => {
@@ -431,9 +430,8 @@ export default function DoctorSchedulePage() {
                   }
                 }}
               />
-              <Input
+              <DateInput
                 label="To Date *"
-                type="date"
                 required
                 disabled={leaveCategory === 'HALF_DAY'}
                 min={fromDate || undefined}
@@ -711,8 +709,8 @@ export default function DoctorSchedulePage() {
               {editModalLeave.status === 'APPROVED' ? 'Request Leave Amendment' : 'Edit Pending Leave'}
             </h3>
             <div className="grid grid-cols-2 gap-3">
-              <Input label="From Date *" type="date" value={editFrom} onChange={(e) => setEditFrom(e.target.value)} />
-              <Input label="To Date *" type="date" min={editFrom} value={editTo} onChange={(e) => setEditTo(e.target.value)} />
+              <DateInput label="From Date *" value={editFrom} onChange={(e) => setEditFrom(e.target.value)} />
+              <DateInput label="To Date *" min={editFrom} value={editTo} onChange={(e) => setEditTo(e.target.value)} />
             </div>
             <div>
               <label className="block text-xs font-medium text-text mb-1">Leave Type</label>

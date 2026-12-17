@@ -18,7 +18,7 @@ import {
   FolderPlus,
 } from 'lucide-react';
 import { medicalDocumentsApi, patientsApi } from '@/lib/api';
-import { Badge, Button, Dialog, EmptyState, Input, Select, Skeleton, Textarea } from '@enterprise-hms/ui';
+import { Badge, Button, DateInput, Dialog, EmptyState, Input, Select, Skeleton, Textarea } from '@enterprise-hms/ui';
 
 export default function MedicalDocumentsPage() {
   const [loading, setLoading] = useState(true);
@@ -340,8 +340,8 @@ export default function MedicalDocumentsPage() {
             { value: 'ALL', label: 'All Statuses' },
           ]}
         />
-        <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-        <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        <DateInput placeholder="From (dd/mm/yyyy)" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+        <DateInput placeholder="To (dd/mm/yyyy)" value={toDate} onChange={(e) => setToDate(e.target.value)} />
       </div>
 
       {/* Document Listing Table */}
@@ -482,9 +482,8 @@ export default function MedicalDocumentsPage() {
               placeholder="e.g. Chest X-Ray Report"
               required
             />
-            <Input
+            <DateInput
               label="Document Date *"
-              type="date"
               value={uploadForm.documentDate}
               onChange={(e) => setUploadForm({ ...uploadForm, documentDate: e.target.value })}
               required

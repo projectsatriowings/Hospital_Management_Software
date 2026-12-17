@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import {
   Button,
   Badge,
+  DateInput,
   Input,
   Select,
   TableSkeletonRows,
@@ -449,9 +450,8 @@ export default function QueueBoardPage() {
 
       {/* Filter Bar */}
       <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-        <Input
+        <DateInput
           label="Queue Date"
-          type="date"
           value={dateFilter}
           onChange={(e) => setDateFilter(e.target.value)}
         />

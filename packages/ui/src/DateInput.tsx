@@ -119,10 +119,14 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
 
     const [display, setDisplay] = useState<string>(() => isoToDdMmYyyy(normalizedIso));
     const [internalError, setInternalError] = useState<string | null>(null);
+    const lastEmittedIsoRef = useRef<string>(normalizedIso);
 
     useEffect(() => {
-      const nextDisplay = isoToDdMmYyyy(normalizedIso);
-      setDisplay(nextDisplay);
+      if (normalizedIso === lastEmittedIsoRef.current) {
+        return;
+      }
+      lastEmittedIsoRef.current = normalizedIso;
+      setDisplay(isoToDdMmYyyy(normalizedIso));
       if (normalizedIso) {
         setInternalError(null);
       }
@@ -141,13 +145,22 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
       return null;
     };
 
+    const emitValue = (iso: string) => {
+      if (iso === lastEmittedIsoRef.current && iso === normalizedIso) return;
+      lastEmittedIsoRef.current = iso;
+      emitSyntheticChange(onChange, iso, name, visibleInputRef.current);
+    };
+
     const handleTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const masked = maskDdMmYyyy(e.target.value);
+      const raw = e.target.value.trim();
+      // Allow direct paste/typing of YYYY-MM-DD (e.g. 1990-12-16)
+      const isoPaste = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const masked = isoPaste ? `${isoPaste[3]}/${isoPaste[2]}/${isoPaste[1]}` : maskDdMmYyyy(raw);
       setDisplay(masked);
 
       if (masked === '') {
         setInternalError(null);
-        emitSyntheticChange(onChange, '', name, visibleInputRef.current);
+        emitValue('');
         return;
       }
 
@@ -155,17 +168,23 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
         const iso = parseDdMmYyyyToIso(masked);
         if (!iso) {
           setInternalError('Enter a valid date (dd/mm/yyyy)');
+          emitValue('');
           return;
         }
         const rangeErr = validateRange(iso);
         if (rangeErr) {
           setInternalError(rangeErr);
+          emitValue('');
           return;
         }
         setInternalError(null);
-        emitSyntheticChange(onChange, iso, name, visibleInputRef.current);
+        emitValue(iso);
       } else {
         setInternalError(null);
+        // Clear any stale parent date while user is mid-edit so old default isn't silently submitted
+        if (lastEmittedIsoRef.current !== '') {
+          emitValue('');
+        }
       }
     };
 
@@ -174,9 +193,11 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
         const iso = parseDdMmYyyyToIso(display);
         if (!iso) {
           setInternalError('Enter a valid date (dd/mm/yyyy)');
+          emitValue('');
         } else {
           const rangeErr = validateRange(iso);
           setInternalError(rangeErr);
+          emitValue(rangeErr ? '' : iso);
         }
       } else {
         setInternalError(null);

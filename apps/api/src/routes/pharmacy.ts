@@ -56,6 +56,40 @@ const ReturnMedicationSchema = z.object({
   ).min(1, 'At least one returned item is required'),
 });
 
+// Helper to normalize medicine name (strip strength/form tokens) and prevent unsafe substitution
+function normalizeMedCore(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules|syp|syrup|inj|drops)\b/gi, ' ')
+    .replace(/\b(tab|tablet|tablets|cap|capsule|capsules|syrup|inj|injection|drops|ointment|cream|gel)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function doesMedicineMatchProduct(
+  prescribedName: string,
+  productName: string,
+  genericName?: string | null
+): boolean {
+  const medCore = normalizeMedCore(prescribedName);
+  const prodCore = normalizeMedCore(productName);
+  const genCore = normalizeMedCore(genericName || '');
+  if (!medCore || (!prodCore && !genCore)) return false;
+
+  const medTokens = medCore.split(/\s+/).filter((t) => t.length >= 3);
+  const checkCandidate = (cand: string) => {
+    if (!cand) return false;
+    if (cand === medCore) return true;
+    if (cand.length >= 4 && medCore.length >= 4 && (cand.includes(medCore) || medCore.includes(cand))) {
+      return true;
+    }
+    const candTokens = cand.split(/\s+/).filter((t) => t.length >= 4);
+    return medTokens.some((mt) => mt.length >= 4 && candTokens.includes(mt));
+  };
+
+  return checkCandidate(prodCore) || checkCandidate(genCore);
+}
+
 // GET /api/v1/pharmacy/queue (Prescription Queue)
 router.get('/queue', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']), async (req, res, next) => {
   try {
@@ -340,24 +374,65 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
       let patientId = body.patientId;
       let rxEncounterId: string | undefined;
+      let rxRecord: any = null;
+      const priorDispensedByProductId = new Map<string, number>();
+      const priorDispensedByMedItemId = new Map<string, number>();
+
       if (body.prescriptionId) {
-        const rx = await tx.prescription.findFirst({
+        rxRecord = await tx.prescription.findFirst({
           where: { id: body.prescriptionId, tenantId },
+          include: {
+            items: true,
+            dispensings: {
+              where: { status: { not: 'CANCELLED' } },
+              include: {
+                items: {
+                  select: {
+                    productId: true,
+                    quantity: true,
+                    product: { select: { name: true, generic: { select: { name: true } } } },
+                  },
+                },
+              },
+            },
+          },
         });
-        if (!rx) {
+        if (!rxRecord) {
           throw AppError.notFound('Prescription not found');
         }
-        if (rx.status === 'DISPENSED' || rx.status === 'CANCELLED') {
+        if (rxRecord.status === 'DISPENSED' || rxRecord.status === 'CANCELLED') {
           throw AppError.conflict(
-            `Prescription is already in status "${rx.status}" and cannot be dispensed again`,
+            `Prescription is already in status "${rxRecord.status}" and cannot be dispensed again`,
             'PRESCRIPTION_ALREADY_DISPENSED'
           );
         }
-        if (patientId && rx.patientId !== patientId) {
+        if (patientId && rxRecord.patientId !== patientId) {
           throw AppError.badRequest('Prescription does not belong to the specified patient');
         }
-        patientId = rx.patientId;
-        rxEncounterId = rx.encounterId;
+        patientId = rxRecord.patientId;
+        rxEncounterId = rxRecord.encounterId;
+
+        for (const disp of rxRecord.dispensings || []) {
+          for (const di of disp.items || []) {
+            if (di.productId) {
+              priorDispensedByProductId.set(
+                di.productId,
+                (priorDispensedByProductId.get(di.productId) || 0) + (di.quantity || 0)
+              );
+            }
+            const pName = di.product?.name || '';
+            const gName = di.product?.generic?.name || null;
+            const matchedItem = (rxRecord.items || []).find((ri: any) =>
+              doesMedicineMatchProduct(ri.medicationName, pName, gName)
+            );
+            if (matchedItem) {
+              priorDispensedByMedItemId.set(
+                matchedItem.id,
+                (priorDispensedByMedItemId.get(matchedItem.id) || 0) + (di.quantity || 0)
+              );
+            }
+          }
+        }
       }
 
       if (!patientId) {
@@ -384,8 +459,34 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       for (const item of body.items) {
         const product = await tx.product.findFirst({
           where: { tenantId, id: item.productId },
+          include: { generic: { select: { name: true } } },
         });
         if (!product) throw AppError.notFound(`Product with ID ${item.productId} not found`);
+
+        if (rxRecord) {
+          const matchedRxItem = (rxRecord.items || []).find((ri: any) =>
+            doesMedicineMatchProduct(ri.medicationName, product.name, product.generic?.name)
+          );
+          if (!matchedRxItem) {
+            throw AppError.badRequest(
+              `Unsafe substitution blocked: "${product.name}" does not match any prescribed medicine in this Rx. Obtain doctor approval before substituting.`,
+              'PRESCRIPTION_PRODUCT_MISMATCH'
+            );
+          }
+          const prescribedQty = Number(matchedRxItem.quantity || 0);
+          const alreadyDispensed = Math.max(
+            priorDispensedByMedItemId.get(matchedRxItem.id) || 0,
+            priorDispensedByProductId.get(product.id) || 0
+          );
+          if (prescribedQty > 0 && alreadyDispensed + item.quantity > prescribedQty) {
+            throw AppError.conflict(
+              `Cannot dispense ${item.quantity} unit(s) of "${matchedRxItem.medicationName}": prescribed ${prescribedQty}, already dispensed ${alreadyDispensed}, remaining ${Math.max(0, prescribedQty - alreadyDispensed)}.`,
+              'OVER_DISPENSE_BLOCKED'
+            );
+          }
+          priorDispensedByMedItemId.set(matchedRxItem.id, alreadyDispensed + item.quantity);
+          priorDispensedByProductId.set(product.id, (priorDispensedByProductId.get(product.id) || 0) + item.quantity);
+        }
 
         let targetBatch: any = null;
         if (item.batchId) {

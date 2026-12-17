@@ -18,7 +18,7 @@ import { dischargeSummaryApi } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { usePermissions } from '@/lib/permissions';
-import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
+import { Badge, Button, DateInput, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 const CATEGORIES = [
@@ -507,8 +507,16 @@ export default function DischargeSummaryPage() {
             className="pl-9"
           />
         </div>
-        <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-        <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        <DateInput
+          placeholder="From (dd/mm/yyyy)"
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+        />
+        <DateInput
+          placeholder="To (dd/mm/yyyy)"
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+        />
       </div>
 
       {/* Patient Table */}
@@ -675,18 +683,33 @@ export default function DischargeSummaryPage() {
               options={DISCHARGE_TYPES}
               disabled={form.isLocked}
             />
-            <Input
-              label="Discharge Date & Time (IST) *"
-              type="datetime-local"
-              value={form.dischargeDate || ''}
-              min={adm?.admissionDate ? toIstDateTimeLocal(new Date(adm.admissionDate)) : undefined}
-              error={formErrors.dischargeDate}
-              onChange={(e) => {
-                setForm({ ...form, dischargeDate: e.target.value });
-                if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
-              }}
-              disabled={form.isLocked}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <DateInput
+                label="Discharge Date (dd/mm/yyyy) *"
+                value={String(form.dischargeDate || '').slice(0, 10)}
+                min={adm?.admissionDate ? toIstDateTimeLocal(new Date(adm.admissionDate)).slice(0, 10) : undefined}
+                error={formErrors.dischargeDate}
+                onChange={(e) => {
+                  const datePart = e.target.value;
+                  const timePart = String(form.dischargeDate || '').slice(11, 16) || '12:00';
+                  setForm({ ...form, dischargeDate: datePart ? `${datePart}T${timePart}` : '' });
+                  if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
+                }}
+                disabled={form.isLocked}
+              />
+              <Input
+                label="Discharge Time (IST) *"
+                type="time"
+                value={String(form.dischargeDate || '').slice(11, 16) || '12:00'}
+                onChange={(e) => {
+                  const datePart = String(form.dischargeDate || '').slice(0, 10) || toIstDateTimeLocal().slice(0, 10);
+                  const timePart = e.target.value || '12:00';
+                  setForm({ ...form, dischargeDate: `${datePart}T${timePart}` });
+                  if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
+                }}
+                disabled={form.isLocked}
+              />
+            </div>
           </div>
 
           {/* Type-specific documentation */}
@@ -861,7 +884,7 @@ export default function DischargeSummaryPage() {
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">G. Follow-up & H. Doctor Authorization</h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="Follow-up Date" type="date" value={form.followUpDate || ''} onChange={(e) => setForm({ ...form, followUpDate: e.target.value })} disabled={form.isLocked} />
+              <DateInput label="Follow-up Date" value={form.followUpDate || ''} onChange={(e) => setForm({ ...form, followUpDate: e.target.value })} disabled={form.isLocked} />
               <Input label="Follow-up Doctor" value={form.followUpDoctor || ''} onChange={(e) => setForm({ ...form, followUpDoctor: e.target.value })} disabled={form.isLocked} />
               <Input label="Department" value={form.followUpDepartment || ''} onChange={(e) => setForm({ ...form, followUpDepartment: e.target.value })} disabled={form.isLocked} />
               <Input label="Doctor Reg. Number" value={form.doctorRegNumber || ''} onChange={(e) => setForm({ ...form, doctorRegNumber: e.target.value })} disabled={form.isLocked} />

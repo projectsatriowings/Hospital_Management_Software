@@ -12,6 +12,8 @@ import {
   assertRepeatAllowedOrReject,
 } from '../utils/orderDeduplication';
 import { defaultEventBus } from '@enterprise-hms/modules';
+import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import multer from 'multer';
 
 const router = Router();
@@ -52,6 +54,14 @@ const RecordVitalsSchema = z
     spo2: z.number().min(50).max(100).optional(), // %
     height: z.number().min(20).max(260).optional(), // cm
     weight: z.number().min(0.5).max(500).optional(), // kg
+    onOxygen: z.boolean().optional(),
+    spo2Scale: z.enum(['SCALE_1', 'SCALE_2']).optional(),
+    consciousness: z
+      .preprocess(
+        (val) => (val === 'CVPU' ? 'CONFUSION' : val),
+        z.enum(['ALERT', 'CONFUSION', 'VOICE', 'PAIN', 'UNRESPONSIVE'])
+      )
+      .optional(),
   })
   .refine(
     (data) => {
@@ -362,7 +372,7 @@ router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd
           mrn: existingEncounter.patient.mrn,
           name: `${existingEncounter.patient.firstName} ${existingEncounter.patient.lastName}`,
           gender: existingEncounter.patient.gender,
-          bloodGroup: existingEncounter.patient.bloodGroup,
+          bloodGroup: formatBloodGroup(existingEncounter.patient.bloodGroup) || existingEncounter.patient.bloodGroup,
           mobile: existingEncounter.patient.mobile,
           allergies: existingEncounter.patient.allergies?.map((a: any) => a.allergen) || [],
           alerts: existingEncounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],
@@ -422,7 +432,7 @@ router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd
       mrn: encounter.patient.mrn,
       name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
       gender: encounter.patient.gender,
-      bloodGroup: encounter.patient.bloodGroup,
+      bloodGroup: formatBloodGroup(encounter.patient.bloodGroup) || encounter.patient.bloodGroup,
       mobile: encounter.patient.mobile,
       allergies: encounter.patient.allergies?.map((a: any) => a.allergen) || [],
       alerts: encounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],
@@ -533,7 +543,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       age,
       gender: p.gender,
       mobile: p.mobile || null,
-      bloodGroup: p.bloodGroup || 'Unknown',
+      bloodGroup: formatBloodGroup(p.bloodGroup, 'Unknown'),
       allergyStatus: p.allergyStatus || 'NOT_ASSESSED',
       allergies: p.allergies.filter((a: any) => a.status === 'ACTIVE').map((a: any) => a.allergen),
       alerts: p.alerts.filter((al: any) => al.isActive).map((al: any) => al.description),
@@ -557,6 +567,18 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       encounterId: encounter.id,
     };
 
+    const latestVitalsNews2 =
+      encounter.vitals && encounter.vitals[0]
+        ? calculateNews2({
+            respRate: encounter.vitals[0].respiratoryRate,
+            spo2: encounter.vitals[0].spo2,
+            bpSystolic: encounter.vitals[0].bpSystolic,
+            pulse: encounter.vitals[0].pulse,
+            temperature: encounter.vitals[0].temperature,
+            consciousness: 'ALERT',
+          })
+        : null;
+
     res.json({
       success: true,
       data: {
@@ -564,6 +586,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
         clinicalHistory: resolvedClinicalHistory,
         patientBanner,
         voiceConsent,
+        latestVitalsNews2,
       },
     });
   } catch (error) {
@@ -575,7 +598,7 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
 router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.create', 'opd.vitals.create']), async (req, res, next) => {
   try {
     const data = RecordVitalsSchema.parse(req.body);
-    await assertOpenEncounter(req, req.params.id);
+    const encounter = await assertOpenEncounter(req, req.params.id);
 
     let bmi: number | undefined;
     if (data.height && data.weight && data.height > 0) {
@@ -599,9 +622,46 @@ router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.cr
       },
     });
 
+    const hasNews2Params =
+      data.respiratoryRate !== undefined ||
+      data.spo2 !== undefined ||
+      data.bpSystolic !== undefined ||
+      data.pulse !== undefined ||
+      data.temperature !== undefined ||
+      data.consciousness !== undefined;
+
+    const news2 = hasNews2Params
+      ? calculateNews2({
+          respRate: data.respiratoryRate,
+          spo2: data.spo2,
+          spo2Scale: data.spo2Scale,
+          onOxygen: data.onOxygen,
+          bpSystolic: data.bpSystolic,
+          pulse: data.pulse,
+          temperature: data.temperature,
+          consciousness: data.consciousness || 'ALERT',
+        })
+      : null;
+
+    if (news2 && (news2.score >= 5 || news2.redFlag)) {
+      await triggerNews2EscalationAlert({
+        prismaTenant: req.prismaTenant,
+        tenantId: req.tenantId!,
+        patientId: encounter.patientId,
+        userId: req.user!.userId,
+        news2,
+        source: 'OPD_VITALS',
+        encounterId: encounter.id,
+      });
+    }
+
     res.status(201).json({
       success: true,
-      data: vitals,
+      data: {
+        ...vitals,
+        news2,
+        alertTriggered: Boolean(news2 && (news2.score >= 5 || news2.redFlag)),
+      },
     });
   } catch (error) {
     next(error);
@@ -1708,7 +1768,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
           gender: encounter.patient.gender,
           mobile: encounter.patient.mobile,
-          bloodGroup: encounter.patient.bloodGroup,
+          bloodGroup: formatBloodGroup(encounter.patient.bloodGroup) || encounter.patient.bloodGroup,
         },
         consultationDate: encounter.startTime,
         vitals: encounter.vitals[0] || null,
@@ -1763,7 +1823,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
       mrn: encounter.patient.mrn,
       name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
       gender: encounter.patient.gender,
-      bloodGroup: encounter.patient.bloodGroup,
+      bloodGroup: formatBloodGroup(encounter.patient.bloodGroup) || encounter.patient.bloodGroup,
       mobile: encounter.patient.mobile,
       allergies: encounter.patient.allergies?.map((a: any) => a.allergen) || [],
       alerts: encounter.patient.alerts?.map((a: any) => a.description || a.message || a.alertType) || [],

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ipdApi, patientsApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { formatDateTimeIN } from '@/lib/dateFormat';
+import { formatBloodGroup } from '@/lib/validation';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function IpdDashboard() {
@@ -320,7 +321,7 @@ export default function IpdDashboard() {
                       <td className="px-4 py-3">
                         <div className="font-medium text-text">{patientName}</div>
                         <div className="text-xs text-text-muted">
-                          MRN: {adm.patient?.mrn || 'N/A'} • {adm.patient?.gender} • {adm.patient?.bloodGroup || 'Blood Group Unspecified'}
+                          MRN: {adm.patient?.mrn || 'N/A'} • {adm.patient?.gender} • {formatBloodGroup(adm.patient?.bloodGroup, 'Blood Group Unspecified')}
                         </div>
                       </td>
                       <td className="px-4 py-3">

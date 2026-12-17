@@ -9,6 +9,7 @@ import {
   Badge,
   Tabs,
   Dialog,
+  DateInput,
   Input,
   Select,
   Textarea,
@@ -48,6 +49,7 @@ import { formatDateIN } from '@/lib/dateFormat';
 import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
+  formatBloodGroup,
   calculateAgeFromDob,
   validatePersonName,
   validateIndianMobile,
@@ -279,7 +281,7 @@ export default function PatientDetailPage({
       dateOfBirth: patient.dateOfBirth
         ? new Date(patient.dateOfBirth).toISOString().slice(0, 10)
         : '',
-      bloodGroup: patient.bloodGroup || '',
+      bloodGroup: formatBloodGroup(patient.bloodGroup),
       maritalStatus: patient.maritalStatus || '',
       preferredLanguage: patient.preferredLanguage || '',
       mobile: patient.mobile && patient.mobile !== '0000000000' ? patient.mobile : '',
@@ -789,7 +791,7 @@ export default function PatientDetailPage({
     name: `${patient.firstName} ${patient.lastName}`,
     gender: patient.gender,
     ageYears: age,
-    bloodGroup: patient.bloodGroup || undefined,
+    bloodGroup: formatBloodGroup(patient.bloodGroup) || undefined,
     mobile: patient.mobile,
     allergyStatus: patient.allergyStatus,
     allergies: (patient.allergies || [])
@@ -988,7 +990,7 @@ export default function PatientDetailPage({
                 <div>
                   <dt className="text-text-muted">Gender / Blood Group</dt>
                   <dd className="font-medium text-text mt-0.5">
-                    {patient.gender === 'UNKNOWN' ? 'Unknown' : patient.gender} &bull; {patient.bloodGroup || 'Unknown'}
+                    {patient.gender === 'UNKNOWN' ? 'Unknown' : patient.gender} &bull; {formatBloodGroup(patient.bloodGroup, 'Unknown')}
                   </dd>
                 </div>
                 <div>
@@ -2050,9 +2052,8 @@ export default function PatientDetailPage({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div>
-              <Input
+              <DateInput
                 label="Date of Birth *"
-                type="date"
                 max={new Date().toISOString().slice(0, 10)}
                 value={editForm.dateOfBirth}
                 onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}

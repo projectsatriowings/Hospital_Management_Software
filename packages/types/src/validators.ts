@@ -18,6 +18,54 @@ export const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
 export const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as const;
 export type BloodGroup = (typeof BLOOD_GROUPS)[number];
 
+const LEGACY_BLOOD_GROUP_MAP: Record<string, BloodGroup> = {
+  A_POSITIVE: 'A+',
+  A_POS: 'A+',
+  'A POSITIVE': 'A+',
+  'A+': 'A+',
+  A_NEGATIVE: 'A-',
+  A_NEG: 'A-',
+  'A NEGATIVE': 'A-',
+  'A-': 'A-',
+  B_POSITIVE: 'B+',
+  B_POS: 'B+',
+  'B POSITIVE': 'B+',
+  'B+': 'B+',
+  B_NEGATIVE: 'B-',
+  B_NEG: 'B-',
+  'B NEGATIVE': 'B-',
+  'B-': 'B-',
+  AB_POSITIVE: 'AB+',
+  AB_POS: 'AB+',
+  'AB POSITIVE': 'AB+',
+  'AB+': 'AB+',
+  AB_NEGATIVE: 'AB-',
+  AB_NEG: 'AB-',
+  'AB NEGATIVE': 'AB-',
+  'AB-': 'AB-',
+  O_POSITIVE: 'O+',
+  O_POS: 'O+',
+  'O POSITIVE': 'O+',
+  'O+': 'O+',
+  O_NEGATIVE: 'O-',
+  O_NEG: 'O-',
+  'O NEGATIVE': 'O-',
+  'O-': 'O-',
+};
+
+/**
+ * Normalizes legacy enum-style blood groups (e.g. `B_POSITIVE` -> `B+`).
+ * Returns `fallback` (default `''`) for empty/unknown values.
+ */
+export function formatBloodGroup(value: unknown, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const upper = trimmed.toUpperCase().replace(/\s*([+-])$/, '$1');
+  if (upper === 'UNKNOWN' || upper === 'UNSPECIFIED' || upper === 'N/A') return fallback;
+  return LEGACY_BLOOD_GROUP_MAP[upper] || trimmed;
+}
+
 // ==========================================
 // SANITIZATION & NORMALIZATION HELPERS
 // ==========================================

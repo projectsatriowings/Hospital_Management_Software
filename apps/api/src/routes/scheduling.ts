@@ -502,7 +502,8 @@ router.get('/slots', requirePermission('scheduling.appointments.read'), async (r
         if (bookedCount >= 1 + session.maxOverbooking) status = 'BOOKED';
         else if (bookedCount > 0) status = 'OVERBOOKING_AVAILABLE';
 
-        const isPast = current <= nowMs;
+        const todayIst = todayInTimeZone(timeZone);
+        const isPast = date < todayIst ? true : date > todayIst ? false : current <= nowMs;
         slots.push({
           startTime: new Date(current).toISOString(),
           endTime: new Date(slotEndMs).toISOString(),

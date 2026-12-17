@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import {
   DataTable,
   Button,
+  DateInput,
   Input,
   Select,
   Badge,
@@ -86,11 +87,24 @@ interface SlotItem {
   isPast?: boolean;
 }
 
-// Calendar date in the browser's timezone (toISOString() would give the UTC date,
-// which is "yesterday" in India before 05:30)
+// Calendar date in hospital IST timezone
 function localDateStr(d: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function currentIstHm(offsetMins = 5): string {
+  const d = new Date(Date.now() + offsetMins * 60_000);
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
 }
 
 function isSlotSelectable(s: SlotItem): boolean {
@@ -98,7 +112,7 @@ function isSlotSelectable(s: SlotItem): boolean {
 }
 
 function toLocalIso(dateStr: string, hm: string): string {
-  const d = new Date(`${dateStr}T${hm}:00`);
+  const d = new Date(`${dateStr}T${hm}:00+05:30`);
   return Number.isNaN(d.getTime()) ? `${dateStr}T${hm}:00.000Z` : d.toISOString();
 }
 
@@ -167,8 +181,8 @@ function AppointmentsContent() {
   // Slots for booking & rescheduling
   const [bookSlots, setBookSlots] = useState<SlotItem[]>([]);
   const [loadingBookSlots, setLoadingBookSlots] = useState(false);
-  const [bookStartHm, setBookStartHm] = useState('09:00');
-  const [bookEndHm, setBookEndHm] = useState('09:15');
+  const [bookStartHm, setBookStartHm] = useState(() => currentIstHm(5));
+  const [bookEndHm, setBookEndHm] = useState(() => currentIstHm(20));
 
   const [rescheduleSlots, setRescheduleSlots] = useState<SlotItem[]>([]);
   const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
@@ -977,9 +991,8 @@ function AppointmentsContent() {
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
         />
-        <Input
+        <DateInput
           label="Date"
-          type="date"
           value={dateFilter}
           onChange={(e) => setDateFilter(e.target.value)}
         />
@@ -1265,9 +1278,8 @@ function AppointmentsContent() {
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <Input
+            <DateInput
               label="Appointment Date"
-              type="date"
               required
               min={bookForm.type === 'WALK_IN' ? undefined : todayStr}
               value={bookForm.appointmentDate}
@@ -1492,9 +1504,8 @@ function AppointmentsContent() {
               </div>
             ) : null;
           })()}
-          <Input
+          <DateInput
             label="New Date"
-            type="date"
             required
             value={rescheduleDate}
             onChange={(e) => setRescheduleDate(e.target.value)}

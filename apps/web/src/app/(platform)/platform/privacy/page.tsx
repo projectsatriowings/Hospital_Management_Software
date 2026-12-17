@@ -199,17 +199,22 @@ export default function PlatformPrivacyPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ovRes, incRes, spRes, dpaRes] = await Promise.allSettled([
-        platformAdminApi.getPrivacyOverview(),
+      const secondaryPromise = Promise.allSettled([
         platformAdminApi.getIncidents(),
         platformAdminApi.getSubprocessors(),
         platformAdminApi.getDpas(),
       ]);
 
       const errors: string[] = [];
-      if (ovRes.status === 'fulfilled') setOverview(ovRes.value?.data || null);
-      else errors.push(ovRes.reason?.message || 'Overview failed');
+      try {
+        const ovRes = await platformAdminApi.getPrivacyOverview();
+        setOverview(ovRes?.data || null);
+      } catch (err: any) {
+        errors.push(err?.message || 'Overview failed');
+      }
+      setLoading(false);
 
+      const [incRes, spRes, dpaRes] = await secondaryPromise;
       if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
       else errors.push(incRes.reason?.message || 'Incidents failed');
 
@@ -224,7 +229,6 @@ export default function PlatformPrivacyPage() {
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load platform DPDP governance data');
-    } finally {
       setLoading(false);
     }
   };

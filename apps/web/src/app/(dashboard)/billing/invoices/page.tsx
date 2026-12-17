@@ -2,12 +2,13 @@
 
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
-import { billingApi, patientsApi } from '@/lib/api';
+import { billingApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
-import { Button, Badge, Dialog, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
+import { Button, Badge, Dialog, Input, Select, TableSkeletonRows, ToastContainer } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 export default function InvoicesList() {
   const { can } = usePermissions();
@@ -15,6 +16,14 @@ export default function InvoicesList() {
   const canEdit = can('billing.bills.edit');
   const [bills, setBills] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const pushToast = (variant: ToastVariant, title: string, description?: string) => {
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
+    setToasts((prev) => [...prev, { id, variant, title, description }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  };
   const [filterStatus, setFilterStatus] = useState('');
   const [filterType, setFilterType] = useState('');
   const [search, setSearch] = useState('');
@@ -294,17 +303,27 @@ export default function InvoicesList() {
     }
   };
 
+  const [finalizingId, setFinalizingId] = useState<string | null>(null);
+
   const handleFinalize = async (billId: string) => {
+    if (finalizingId) return;
     try {
+      setFinalizingId(billId);
       setActionMsg(null);
       await billingApi.finalizeBill(billId);
       setBills((prev) =>
         prev.map((b) => (b.id === billId ? { ...b, status: 'INVOICED' } : b))
       );
       setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
+      pushToast('success', 'Invoice finalized', 'Bill is now finalized and ready for payment collection.');
+      invalidateClientGetCache('/billing');
       void loadBills();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message || 'Finalization failed' });
+      const msg = err.message || 'Finalization failed';
+      setActionMsg({ type: 'error', text: msg });
+      pushToast('error', 'Finalization failed', msg);
+    } finally {
+      setFinalizingId(null);
     }
   };
 
@@ -479,8 +498,14 @@ export default function InvoicesList() {
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
                     {b.status === 'DRAFT' && can('billing.bills.finalize') && (
-                      <Button variant="secondary" size="sm" onClick={() => handleFinalize(b.id)}>
-                        Finalize
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        isLoading={finalizingId === b.id}
+                        disabled={finalizingId === b.id}
+                        onClick={() => handleFinalize(b.id)}
+                      >
+                        {finalizingId === b.id ? 'Finalizing...' : 'Finalize'}
                       </Button>
                     )}
                     {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && (
@@ -915,6 +940,11 @@ export default function InvoicesList() {
           </div>
         ) : null}
       </Dialog>
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
     </div>
   );
 }

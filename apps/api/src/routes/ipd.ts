@@ -12,11 +12,10 @@ import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
-import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
+import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import { calculateNews2 } from '@enterprise-hms/types';
 export { calculateNews2 };
-import { enforceLicenseQuota } from '../utils/licenseQuota';
-import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 
 const router = Router();
 
@@ -62,10 +61,7 @@ const CreateAdmissionSchema = z.object({
   departmentId: z.string().optional(),
   admittingDocId: z.string().optional(),
   attendingDocId: z.string().optional(),
-  bedId: z
-    .string()
-    .optional()
-    .transform((v) => (v && v.trim() ? v.trim() : undefined)),
+  bedId: z.string().optional(),
   expectedDischargeDate: z.string().optional(),
   branchId: z.string().optional(),
   hospitalId: z.string().optional(),
@@ -75,17 +71,6 @@ const AllocateBedSchema = z.object({
   bedId: z.string().min(1, 'Bed ID is required'),
   reason: z.string().optional(),
 });
-
-// Canonical admission status sets shared across registry, census, nursing, and discharge
-const NON_DISCHARGED_ADMISSION_STATUSES = [
-  'REQUESTED',
-  'APPROVED',
-  'ADMITTED',
-  'TRANSFERRED',
-  'DISCHARGE_PLANNED',
-] as const;
-
-const IN_BED_ADMISSION_STATUSES = ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] as const;
 
 const NursingAssessmentSchema = z.object({
   idempotencyKey: z.string().min(1).max(128).optional(),
@@ -160,19 +145,16 @@ function assertAdmissionActive(admission: any, action: string) {
   }
 }
 
-function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZone = DEFAULT_HOSPITAL_TIMEZONE): Date[] {
+function resolveScheduledTimes(frequency: string, customTimes?: string[]): Date[] {
   const now = new Date();
-  const todayStr = todayInTimeZone(timeZone, now);
   if (customTimes && customTimes.length > 0) {
     return customTimes.map((t) => {
       const parsed = new Date(t);
       if (!Number.isNaN(parsed.getTime())) return parsed;
       const [hh, mm] = t.split(':').map(Number);
-      if (!Number.isNaN(hh)) {
-        const hhmm = `${String(hh).padStart(2, '0')}:${String(Number.isNaN(mm) ? 0 : mm).padStart(2, '0')}`;
-        return zonedWallTimeToUtc(todayStr, hhmm, timeZone);
-      }
-      return now;
+      const d = new Date(now);
+      if (!Number.isNaN(hh)) d.setHours(hh, Number.isNaN(mm) ? 0 : mm, 0, 0);
+      return d;
     });
   }
   const freq = frequency.trim().toUpperCase();
@@ -188,7 +170,11 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZo
   } else {
     hours = [9, 14, 21];
   }
-  return hours.map((hr) => zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone));
+  return hours.map((hr) => {
+    const d = new Date(now);
+    d.setHours(hr, 0, 0, 0);
+    return d;
+  });
 }
 
 const AdministerMarSchema = z.object({
@@ -469,8 +455,6 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
       }
     }
 
-    const occupancyRate = totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
-
     res.json({
       success: true,
       data: {
@@ -480,14 +464,13 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         availableBeds,
         cleaningBeds,
         maintenanceBeds,
-        occupancyRate,
         metrics: {
           totalBeds,
           occupiedBeds,
           availableBeds,
           cleaningBeds,
           maintenanceBeds,
-          occupancyRatePercent: occupancyRate,
+          occupancyRatePercent: totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0,
         },
       },
     });
@@ -552,6 +535,24 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
       departmentId = dept.id;
     }
 
+    // Resolve or create encounter
+    let encounterId = body.encounterId;
+    if (!encounterId) {
+      const enc = await req.prismaTenant.encounter.create({
+        data: {
+          tenantId,
+          hospitalId: hospitalId!,
+          branchId: branchId!,
+          departmentId,
+          doctorId,
+          patientId: body.patientId,
+          type: 'IPD',
+          status: 'IN_PROGRESS',
+        },
+      });
+      encounterId = enc.id;
+    }
+
     const admissionNumber = generateAdmissionNumber();
 
     const admission = await req.prismaTenant.$transaction(async (tx: any) => {
@@ -569,42 +570,8 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
           data: { status: 'OCCUPIED' },
         });
         if (claimed.count === 0) {
-          const alternatives = await tx.bed.findMany({
-            where: {
-              status: 'AVAILABLE',
-              id: { not: body.bedId },
-              ward: { tenantId, ...(branchId ? { branchId } : {}) },
-            },
-            include: { ward: { select: { name: true } } },
-            orderBy: { bedNumber: 'asc' },
-            take: 5,
-          });
-          const altText =
-            alternatives.length > 0
-              ? `Available alternatives: ${alternatives.map((b: any) => `${b.bedNumber} (${b.ward?.name || 'Ward'})`).join(', ')}.`
-              : 'No other available beds in this branch.';
-          throw AppError.conflict(
-            `Bed ${targetBed.bedNumber} is no longer available (${targetBed.status}). ${altText}`,
-            'BED_CONFLICT'
-          );
+          throw AppError.conflict(`Bed ${targetBed.bedNumber} is no longer available`, 'BED_CONFLICT');
         }
-      }
-
-      let encounterId = body.encounterId;
-      if (!encounterId) {
-        const enc = await tx.encounter.create({
-          data: {
-            tenantId,
-            hospitalId: hospitalId!,
-            branchId: branchId!,
-            departmentId,
-            doctorId,
-            patientId: body.patientId,
-            type: 'IPD',
-            status: 'IN_PROGRESS',
-          },
-        });
-        encounterId = enc.id;
       }
 
       const created = await tx.admission.create({
@@ -643,36 +610,7 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         });
       }
 
-      await tx.auditLog.create({
-        data: {
-          tenantId,
-          userId,
-          action: 'IPD_ADMISSION_CREATED',
-          entity: 'Admission',
-          entityId: created.id,
-          after: {
-            admissionNumber: created.admissionNumber,
-            patientId: created.patientId,
-            branchId: created.branchId,
-            bedId: body.bedId || null,
-            status: created.status,
-          },
-        },
-      });
-
-      return tx.admission.findUniqueOrThrow({
-        where: { id: created.id },
-        include: {
-          patient: true,
-          department: true,
-          admittingDoctor: { include: { user: true } },
-          attendingDoctor: { include: { user: true } },
-          bedAllocations: {
-            where: { status: 'ACTIVE' },
-            include: { bed: { include: { ward: true, room: true } } },
-          },
-        },
-      });
+      return created;
     });
 
     res.status(201).json({
@@ -689,20 +627,9 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
 router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { status, patientId, branchId, includeDischarged } = req.query;
+    const { status, patientId } = req.query;
     const where: any = { tenantId };
-
-    if (branchId) {
-      where.branchId = String(branchId);
-    }
-
-    if (status && String(status).toUpperCase() !== 'ALL') {
-      where.status = String(status);
-    } else if (!status && includeDischarged !== 'true') {
-      // Return all non-discharged admissions by default regardless of role
-      where.status = { in: [...NON_DISCHARGED_ADMISSION_STATUSES] };
-    }
-
+    if (status) where.status = String(status);
     if (patientId) where.patientId = String(patientId);
 
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
@@ -716,18 +643,14 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
           hospitalId: true,
           branchId: true,
           patientId: true,
-          encounterId: true,
           departmentId: true,
-          admittingDocId: true,
-          attendingDocId: true,
+          attendingDoctorId: true,
           admissionNumber: true,
           admissionType: true,
-          admissionSource: true,
           admissionDate: true,
-          expectedDischargeDate: true,
-          actualDischargeDate: true,
+          dischargeDate: true,
           status: true,
-          reason: true,
+          chiefComplaint: true,
           patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true } },
           department: { select: { id: true, name: true } },
           attendingDoctor: { select: { id: true, specialization: true, user: { select: { firstName: true, lastName: true } } } },
@@ -736,12 +659,10 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
             select: {
               id: true,
               bedId: true,
-              status: true,
               bed: {
                 select: {
                   id: true,
                   bedNumber: true,
-                  bedType: true,
                   ward: { select: { id: true, name: true } },
                   room: { select: { id: true, roomNumber: true } },
                 },
@@ -902,7 +823,7 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
   try {
     const tenantId = req.tenantId!;
     const admissions = await req.prismaTenant.admission.findMany({
-      where: { tenantId, status: { in: [...IN_BED_ADMISSION_STATUSES] } },
+      where: { tenantId, status: 'ADMITTED' },
       include: {
         patient: {
           include: {
@@ -1039,6 +960,17 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
       (item: any) => normalizeVitalsForDedupe(item.vitalSigns) === targetVitalsKey
     );
     if (dbDuplicate) {
+      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+          userId,
+          news2,
+          source: 'IPD_NURSING',
+          admissionId: admission.id,
+        });
+      }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
           assessmentId: dbDuplicate.id,
@@ -1071,6 +1003,17 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
         },
         include: { nurse: { select: { firstName: true, lastName: true } } },
       });
+      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+          userId,
+          news2,
+          source: 'IPD_NURSING',
+          admissionId: admission.id,
+        });
+      }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
           assessmentId: assessment.id,
@@ -1648,24 +1591,104 @@ router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admission
 // POST /api/v1/ipd/admissions/:id/discharge (Final discharge & Automated Housekeeping Trigger)
 router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
   try {
-    const result = await finalizeAdmissionDischarge({
-      prismaTenant: req.prismaTenant,
-      tenantId: req.tenantId!,
-      userId: req.user!.userId,
-      admissionId: req.params.id,
-      fallbackBranchId: req.branchId && req.branchId !== 'all' ? req.branchId : undefined,
+    const userId = req.user!.userId;
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { id: req.params.id },
+      include: {
+        bedAllocations: { where: { status: 'ACTIVE' }, include: { bed: { include: { ward: true } } } },
+        encounter: { include: { bills: true } },
+      },
+    });
+
+    if (!admission) throw AppError.notFound('Admission not found');
+    assertAdmissionActive(admission, 'discharge patient');
+
+    // Enforce billing clearance strictly on the server (never trust client bypass flags)
+    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
+    if (!clearance.cleared) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'BILLING_CLEARANCE_REQUIRED',
+          message: `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
+          outstandingBills: clearance.outstandingBills,
+        },
+      });
+    }
+
+    const now = new Date();
+    const allocatedBeds = admission.bedAllocations;
+
+    const discharged = await req.prismaTenant.$transaction(async (tx: any) => {
+      // Atomically claim admission before releasing beds and creating housekeeping tasks
+      const claimed = await tx.admission.updateMany({
+        where: { id: admission.id, status: { notIn: ['DISCHARGED', 'CANCELLED'] } },
+        data: { status: 'DISCHARGED', actualDischargeDate: now },
+      });
+      if (claimed.count === 0) {
+        throw AppError.conflict('Patient is already discharged or cancelled', 'ALREADY_DISCHARGED');
+      }
+
+      // Release all active beds and set to CLEANING
+      for (const alloc of allocatedBeds) {
+        await tx.bedAllocation.update({
+          where: { id: alloc.id },
+          data: { status: 'RELEASED', endTime: now, releasedById: userId },
+        });
+
+        await tx.bed.update({
+          where: { id: alloc.bedId },
+          data: { status: 'CLEANING' },
+        });
+
+        const branchId = admission.branchId || alloc.bed?.ward?.branchId || req.branchId;
+        if (!branchId) {
+          throw AppError.badRequest('Cannot schedule terminal cleaning without an admission branch');
+        }
+
+        await tx.housekeepingTask.create({
+          data: {
+            tenantId: req.tenantId!,
+            branchId,
+            locationRef: alloc.bed.id,
+            locationType: 'WARD',
+            taskType: 'TERMINAL',
+            priority: 'HIGH',
+            status: 'REQUESTED',
+            requestedTime: now,
+          },
+        });
+      }
+
+      // Close encounter if open
+      if (admission.encounterId) {
+        await tx.encounter.update({
+          where: { id: admission.encounterId },
+          data: { status: 'COMPLETED', endTime: now },
+        });
+      }
+
+      // Mark admission DISCHARGED
+      return tx.admission.update({
+        where: { id: admission.id },
+        data: {
+          status: 'DISCHARGED',
+          actualDischargeDate: now,
+        },
+        include: {
+          patient: true,
+          dischargeSummary: true,
+        },
+      });
     });
 
     res.json({
       success: true,
-      alreadyDischarged: result.alreadyDischarged,
-      message: result.alreadyDischarged
-        ? 'Patient is already discharged'
-        : 'Inpatient discharged successfully; bed scheduled for terminal cleaning',
+      message: 'Inpatient discharged successfully; bed scheduled for terminal cleaning',
       data: {
-        admission: result.admission,
-        releasedBeds: result.releasedBeds,
-        housekeepingTriggered: result.housekeepingTriggered,
+        admission: discharged,
+        releasedBeds: allocatedBeds.map((a: any) => a.bed.bedNumber),
+        housekeepingTriggered: true,
       },
     });
   } catch (error) {

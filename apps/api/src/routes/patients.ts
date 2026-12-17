@@ -2,11 +2,12 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
 import { parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { invalidateSidebarBadgesCache } from './platform';
 import {
   personNameSchema,
   indianMobileSchema,
@@ -18,6 +19,7 @@ import {
   isFutureDate,
   maskAadhaar,
   BLOOD_GROUPS,
+  formatBloodGroup,
   AADHAAR_REGEX,
   PERSON_NAME_REGEX,
   INDIAN_MOBILE_REGEX,
@@ -55,11 +57,13 @@ const PatientBaseFieldsSchema = z.object({
       .optional()
   ),
   gender: z.string().trim().min(1, 'Gender is required'),
-  bloodGroup: z
-    .enum(BLOOD_GROUPS)
-    .optional()
-    .nullable()
-    .or(z.literal('').transform(() => undefined)),
+  bloodGroup: z.preprocess(
+    (v) => {
+      if (v === '' || v === null || v === undefined) return undefined;
+      return formatBloodGroup(v) || v;
+    },
+    z.enum(BLOOD_GROUPS).optional().nullable()
+  ),
   maritalStatus: z.string().optional(),
   mobile: indianMobileSchema('Mobile number'),
   alternatePhone: z
@@ -438,9 +442,14 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
       });
     }
 
+    const normalizedPatients = patients.map((p: any) => ({
+      ...p,
+      bloodGroup: formatBloodGroup(p.bloodGroup) || p.bloodGroup,
+    }));
+
     res.json({
       success: true,
-      data: patients,
+      data: normalizedPatients,
       meta: {
         page,
         limit,
@@ -841,7 +850,10 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
 
     res.json({
       success: true,
-      data: patient,
+      data: {
+        ...patient,
+        bloodGroup: formatBloodGroup(patient.bloodGroup) || patient.bloodGroup,
+      },
     });
   } catch (error) {
     next(error);
@@ -1179,7 +1191,16 @@ router.post('/:id/alerts', requirePermission('patients.update'), async (req, res
 });
 
 // PATCH /api/v1/patients/:id/alerts/:alertId/resolve (Acknowledge / resolve patient safety alert)
-router.patch('/:id/alerts/:alertId/resolve', requirePermission('patients.update'), async (req, res, next) => {
+router.patch(
+  '/:id/alerts/:alertId/resolve',
+  requireAnyPermission([
+    'patients.update',
+    'ipd.nursing.create',
+    'ipd.rounds.create',
+    'opd.consultation.create',
+    'opd.vitals.create',
+  ]),
+  async (req, res, next) => {
   try {
     const existing = await req.prismaTenant.patientAlert.findFirst({
       where: { id: req.params.alertId, patientId: req.params.id },
@@ -1202,6 +1223,8 @@ router.patch('/:id/alerts/:alertId/resolve', requirePermission('patients.update'
         after: { isActive: false, resolutionNote: req.body?.resolutionNote || null },
       },
     });
+
+    invalidateSidebarBadgesCache(req.tenantId!);
 
     res.json({ success: true, data: updated });
   } catch (error) {

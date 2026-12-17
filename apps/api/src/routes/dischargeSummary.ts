@@ -5,6 +5,7 @@ import { authenticateToken, requireAnyPermission, requireModule } from '../middl
 import { AppError } from '../utils/errors';
 import { notificationService } from '../services/notifications';
 import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
+import { DEFAULT_HOSPITAL_TIMEZONE, zonedWallTimeToUtc } from '../utils/hospitalTime';
 
 const router = Router();
 
@@ -99,10 +100,19 @@ router.get(
       const tenantId = req.tenantId!;
       const category = String(req.query.category || 'all').toLowerCase();
       const rawSearch = String(req.query.search || '').trim();
-      const search = rawSearch.toLowerCase();
       const patientId = String(req.query.patientId || '').trim();
-      const fromDate = req.query.fromDate ? new Date(String(req.query.fromDate)) : null;
-      const toDate = req.query.toDate ? new Date(String(req.query.toDate)) : null;
+      const rawFromDate = String(req.query.fromDate || '').trim();
+      const rawToDate = String(req.query.toDate || '').trim();
+      const fromDate = rawFromDate
+        ? /^\d{4}-\d{2}-\d{2}$/.test(rawFromDate)
+          ? zonedWallTimeToUtc(rawFromDate, '00:00', DEFAULT_HOSPITAL_TIMEZONE)
+          : new Date(rawFromDate)
+        : null;
+      const toDate = rawToDate
+        ? /^\d{4}-\d{2}-\d{2}$/.test(rawToDate)
+          ? new Date(zonedWallTimeToUtc(rawToDate, '23:59', DEFAULT_HOSPITAL_TIMEZONE).getTime() + 59_999)
+          : new Date(rawToDate)
+        : null;
 
       const searchTokens = rawSearch.split(/\s+/).filter(Boolean);
       const searchWhere =
@@ -115,6 +125,7 @@ router.get(
                     is: {
                       OR: [
                         { mrn: { contains: rawSearch, mode: 'insensitive' as const } },
+                        { mobile: { contains: rawSearch, mode: 'insensitive' as const } },
                         { firstName: { contains: rawSearch, mode: 'insensitive' as const } },
                         { lastName: { contains: rawSearch, mode: 'insensitive' as const } },
                         ...(searchTokens.length > 1
@@ -223,16 +234,29 @@ router.get(
           };
         })
         .filter((row: any) => {
-          if (search) {
-            const fullName = `${row.patient?.firstName || ''} ${row.patient?.lastName || ''}`.toLowerCase();
-            const mrn = (row.patient?.mrn || '').toLowerCase();
-            const admNo = (row.admissionNumber || '').toLowerCase();
-            if (!fullName.includes(search) && !mrn.includes(search) && !admNo.includes(search)) return false;
+          if (searchTokens.length > 0) {
+            const haystack = [
+              row.patient?.firstName || '',
+              row.patient?.lastName || '',
+              row.patient?.mrn || '',
+              row.patient?.mobile || '',
+              row.admissionNumber || '',
+            ]
+              .join(' ')
+              .toLowerCase();
+            if (!searchTokens.every((tok) => haystack.includes(tok.toLowerCase()))) {
+              return false;
+            }
           }
-          if (fromDate && new Date(row.admissionDate) < fromDate) return false;
-          if (toDate) {
-            const end = new Date(toDate);
-            end.setHours(23, 59, 59, 999);
+          if (fromDate && !Number.isNaN(fromDate.getTime()) && new Date(row.admissionDate) < fromDate) return false;
+          if (toDate && !Number.isNaN(toDate.getTime())) {
+            const end = /^\d{4}-\d{2}-\d{2}$/.test(rawToDate)
+              ? toDate
+              : (() => {
+                  const d = new Date(toDate);
+                  d.setHours(23, 59, 59, 999);
+                  return d;
+                })();
             if (new Date(row.admissionDate) > end) return false;
           }
           return true;

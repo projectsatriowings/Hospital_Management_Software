@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Button,
   Badge,
+  DateInput,
   Dialog,
   Input,
   Select,
@@ -768,9 +769,8 @@ export default function InventoryDashboard() {
               onChange={(e) => setBatchForm({ ...batchForm, batchNumber: e.target.value })}
               required
             />
-            <Input
-              label="Expiry Date"
-              type="date"
+            <DateInput
+              label="Expiry Date *"
               value={batchForm.expiryDate}
               onChange={(e) => setBatchForm({ ...batchForm, expiryDate: e.target.value })}
               required

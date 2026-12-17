@@ -11,7 +11,25 @@ export interface PatientBannerProps {
   onConfirmNKDA?: () => void;
 }
 
+const LEGACY_BG_MAP: Record<string, string> = {
+  A_POSITIVE: 'A+',
+  A_NEGATIVE: 'A-',
+  B_POSITIVE: 'B+',
+  B_NEGATIVE: 'B-',
+  AB_POSITIVE: 'AB+',
+  AB_NEGATIVE: 'AB-',
+  O_POSITIVE: 'O+',
+  O_NEGATIVE: 'O-',
+};
+
+function displayBloodGroup(bg?: string): string {
+  if (!bg) return '';
+  const trimmed = bg.trim();
+  return LEGACY_BG_MAP[trimmed.toUpperCase()] || trimmed;
+}
+
 export function PatientBanner({ patient, className, actions, onConfirmNKDA }: PatientBannerProps) {
+  const normalizedBloodGroup = displayBloodGroup(patient.bloodGroup);
   const ageDisplay = patient.ageYears
     ? `${patient.ageYears}y`
     : patient.dateOfBirth
@@ -43,9 +61,9 @@ export function PatientBanner({ patient, className, actions, onConfirmNKDA }: Pa
               <span className="text-xs font-medium text-muted capitalize">
                 {(patient.gender || 'UNKNOWN').toLowerCase()} &bull; <span className="tabular-nums">{ageDisplay}</span>
               </span>
-              {patient.bloodGroup && (
+              {normalizedBloodGroup && normalizedBloodGroup.toUpperCase() !== 'UNKNOWN' && (
                 <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-critical-bg text-critical-text tabular-nums">
-                  {patient.bloodGroup}
+                  {normalizedBloodGroup}
                 </span>
               )}
             </div>
