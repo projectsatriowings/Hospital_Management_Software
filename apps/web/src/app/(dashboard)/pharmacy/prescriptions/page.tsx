@@ -69,7 +69,9 @@ export default function PrescriptionQueuePage() {
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
+  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string; skipReason?: string }>>({});
+  const [creatingIndentId, setCreatingIndentId] = useState<string | null>(null);
+  const [createdIndents, setCreatedIndents] = useState<Record<string, string>>({});
   const dispenseLockRef = React.useRef(false);
   const dispenseIdempKeyRef = React.useRef<string>('');
 
@@ -161,12 +163,21 @@ export default function PrescriptionQueuePage() {
                 return pname === medLabel || (medLabel.length >= 3 && (pname.includes(medLabel) || medLabel.includes(pname)));
               })
             : null;
+        const resolvedProductId = item.productId || fallbackProd?.id || '';
+        const effectiveBatches = (item.fefoBatches?.length > 0 ? item.fefoBatches : fallbackProd?.batches) || [];
+        const effectiveLocBatches = effectiveBatches.filter(
+          (b: any) => !stockedLocationId || b.locationId === stockedLocationId
+        );
+        const locStock = effectiveLocBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+        const canDispenseLine = Boolean(resolvedProductId) && locStock > 0 && defaultQty > 0;
         initial[item.id] = {
-          quantity: defaultQty,
-          batchId: locBatches[0]?.id || '',
-          productId: item.productId || fallbackProd?.id || '',
+          quantity: canDispenseLine ? Math.min(defaultQty, locStock) : 0,
+          batchId: effectiveLocBatches[0]?.id || '',
+          productId: resolvedProductId,
+          skipReason: canDispenseLine ? '' : 'not-in-stock-indent',
         };
       });
+      setCreatedIndents({});
       setDispenseFormItems(initial);
       setIsDispenseOpen(true);
     } catch (err: any) {
@@ -194,22 +205,24 @@ export default function PrescriptionQueuePage() {
       const itemsToDispense = [];
       
       for (const item of selectedRx.items || []) {
-        const formItem = dispenseFormItems[item.id] || { quantity: item.quantity || 1, batchId: '', productId: item.productId || '' };
-        const qty = parseInt(String(formItem.quantity), 10);
+        const formItem = dispenseFormItems[item.id] || { quantity: 0, batchId: '', productId: item.productId || '' };
+        const qty = parseInt(String(formItem.quantity || 0), 10);
         const resolvedProductId = formItem.productId || item.productId;
-        
+        const linkedProd = resolvedProductId && !item.productId ? products.find((p: any) => p.id === resolvedProductId) : null;
+        const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
+        const locationBatches = allItemBatches.filter((b: any) => b.locationId === selectedLocationId);
+        const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+
+        // Per-line skip for non-stock / indent items so mixed Rx in-stock lines dispense cleanly
+        if (!resolvedProductId || locationStock <= 0 || qty <= 0) {
+          continue;
+        }
+
         if (qty > 0) {
            const medLabel = item.medicationName || item.drugName || 'Medication';
-           if (!resolvedProductId) {
-              throw new Error(`Select an inventory product for "${medLabel}" before dispensing.`);
-           }
-           const linkedProd = !item.productId ? products.find((p: any) => p.id === resolvedProductId) : null;
-           const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
-           const locationBatches = allItemBatches.filter((b: any) => b.locationId === selectedLocationId);
            const batch = formItem.batchId
              ? locationBatches.find((b: any) => b.id === formItem.batchId)
              : locationBatches[0];
-           const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
            if (locationStock < qty || (batch && qty > batch.availableQty && locationBatches.length === 1)) {
               throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${batch ? batch.availableQty : locationStock}, Requested: ${qty}`);
            }
@@ -408,6 +421,17 @@ export default function PrescriptionQueuePage() {
         isOpen={isDispenseOpen}
         onClose={() => setIsDispenseOpen(false)}
         title="Fulfill Prescription (FEFO Batch Picking)"
+        maxWidth="2xl"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={handleConfirmDispense} disabled={isSubmitting}>
+              {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
+            </Button>
+          </>
+        }
       >
         {selectedRx && (
           <div className="space-y-4">
@@ -564,16 +588,65 @@ export default function PrescriptionQueuePage() {
                           />
                         </div>
                       ) : !alreadyComplete ? (
-                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center justify-between gap-2">
+                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex flex-wrap items-center justify-between gap-2">
                           <span className="flex items-center">
                             <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
                             {!activeProductId
-                              ? 'Not in stock — order / purchase indent required. Substitution with another medicine requires doctor approval.'
-                              : `Out of stock in selected location (Location stock: ${locationStock}, Total across locations: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
+                              ? 'Skipped (not-in-stock-indent) — order / purchase indent required. Substitution requires doctor approval.'
+                              : `Skipped (not-in-stock-indent in selected location: ${locationStock}, Total: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
                           </span>
-                          <Link href="/inventory" className="font-semibold underline shrink-0">
-                            Order / Indent &rarr;
-                          </Link>
+                          {createdIndents[item.id] ? (
+                            <span className="font-mono font-semibold text-stable-text">
+                              Indent {createdIndents[item.id]}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={creatingIndentId === item.id}
+                              onClick={async () => {
+                                try {
+                                  setCreatingIndentId(item.id);
+                                  const medName = item.medicationName || item.drugName || 'Medication';
+                                  const reqQty = Math.max(1, Number(item.remainingQuantity ?? item.quantity ?? 1));
+                                  const patientName = selectedRx.patient
+                                    ? `${selectedRx.patient.firstName} ${selectedRx.patient.lastName}`.trim()
+                                    : undefined;
+                                  const prescriberName = selectedRx.doctor?.user
+                                    ? `Dr. ${selectedRx.doctor.user.firstName} ${selectedRx.doctor.user.lastName}`.trim()
+                                    : undefined;
+                                  const res = await pharmacyApi.createIndent({
+                                    prescriptionId: selectedRx.id,
+                                    prescriptionItemId: item.id,
+                                    medicineName: medName,
+                                    requestedQty: reqQty,
+                                    patientId: selectedRx.patientId,
+                                    patientName,
+                                    prescriberName,
+                                  });
+                                  const indentId = res?.data?.indentId;
+                                  if (indentId) {
+                                    setCreatedIndents((prev) => ({ ...prev, [item.id]: indentId }));
+                                    addToast({
+                                      title: `Indent ${indentId} Created`,
+                                      description: `${medName} × ${reqQty} for ${patientName || 'Patient'}`,
+                                      variant: 'success',
+                                    });
+                                  }
+                                } catch (err: any) {
+                                  addToast({
+                                    title: 'Indent Failed',
+                                    description: err?.message || 'Could not create indent',
+                                    variant: 'error',
+                                  });
+                                } finally {
+                                  setCreatingIndentId(null);
+                                }
+                              }}
+                              className="font-semibold underline shrink-0 cursor-pointer"
+                            >
+                              {creatingIndentId === item.id ? 'Creating Indent...' : 'Create Prefilled Indent →'}
+                            </button>
+                          )}
                         </div>
                       ) : null}
                     </div>
@@ -587,15 +660,6 @@ export default function PrescriptionQueuePage() {
                 {modalError}
               </div>
             )}
-
-            <div className="flex justify-end space-x-3 pt-3 border-t border-border">
-              <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={handleConfirmDispense} disabled={isSubmitting}>
-                {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
-              </Button>
-            </div>
           </div>
         )}
       </Dialog>

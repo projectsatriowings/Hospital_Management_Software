@@ -14,6 +14,7 @@ router.use(requireModule('emergency'));
 
 // Zod Schemas
 const FastRegisterSchema = z.object({
+  patientId: z.string().uuid().optional(),
   firstName: z.string().default('Unknown'),
   lastName: z.string().optional().default(''),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).default('UNKNOWN'),
@@ -95,32 +96,42 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
     }
 
     const body = FastRegisterSchema.parse(req.body);
-    const mrn = generateEmergencyMrn();
 
-    // 1. Create Patient (never fabricate DOB, phone, or gender)
-    const hasEstimatedAge = body.estimatedAge !== undefined && Number.isFinite(body.estimatedAge);
-    const approxDob = hasEstimatedAge
-      ? new Date(Date.UTC(new Date().getFullYear() - body.estimatedAge!, 0, 1))
-      : null;
-    const cleanMobile = body.mobile && body.mobile.replace(/\D/g, '').length >= 10
-      ? body.mobile.replace(/\D/g, '').slice(-10)
-      : null;
+    // 1. Link existing patient if patientId provided (no duplicate MRN), else create fast-track patient
+    let patient: any = null;
+    if (body.patientId) {
+      patient = await req.prismaTenant.patient.findFirst({
+        where: { id: body.patientId, tenantId },
+      });
+      if (!patient) {
+        throw AppError.notFound('Selected patient not found in this hospital');
+      }
+    } else {
+      const mrn = generateEmergencyMrn();
+      const hasEstimatedAge = body.estimatedAge !== undefined && Number.isFinite(body.estimatedAge);
+      const approxDob = hasEstimatedAge
+        ? new Date(Date.UTC(new Date().getFullYear() - body.estimatedAge!, 0, 1))
+        : null;
+      const cleanMobile = body.mobile && body.mobile.replace(/\D/g, '').length >= 10
+        ? body.mobile.replace(/\D/g, '').slice(-10)
+        : null;
 
-    const patient = await req.prismaTenant.patient.create({
-      data: {
-        tenantId,
-        hospitalId,
-        mrn,
-        firstName: body.firstName?.trim() || 'Unknown',
-        lastName: body.lastName.trim(),
-        gender: body.gender || 'UNKNOWN',
-        dateOfBirth: approxDob,
-        isApproximateDob: true,
-        mobile: cleanMobile,
-        registrationSource: 'EMERGENCY_FAST_TRACK',
-        status: 'ACTIVE',
-      },
-    });
+      patient = await req.prismaTenant.patient.create({
+        data: {
+          tenantId,
+          hospitalId,
+          mrn,
+          firstName: body.firstName?.trim() || 'Unknown',
+          lastName: body.lastName.trim(),
+          gender: body.gender || 'UNKNOWN',
+          dateOfBirth: approxDob,
+          isApproximateDob: true,
+          mobile: cleanMobile,
+          registrationSource: 'EMERGENCY_FAST_TRACK',
+          status: 'ACTIVE',
+        },
+      });
+    }
 
     // 2. Find or create ER Department
     let erDept = await req.prismaTenant.department.findFirst({

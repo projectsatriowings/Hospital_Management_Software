@@ -552,7 +552,7 @@ export default function UsersPage() {
               </select>
             </div>
             <span className="text-xs text-text-muted font-medium">
-              {pagination.total || filteredUsers.length} users total
+              {pagination.total || filteredUsers.length} {(pagination.total || filteredUsers.length) === 1 ? 'user' : 'users'} total
             </span>
           </div>
 
@@ -669,7 +669,7 @@ export default function UsersPage() {
           {pagination.totalPages > 1 && (
             <div className="px-6 py-3 border-t border-border bg-surface-subtle/30 flex items-center justify-between text-xs text-text-muted">
               <span>
-                Page {pagination.page} of {pagination.totalPages} ({pagination.total} users)
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} {pagination.total === 1 ? 'user' : 'users'})
               </span>
               <div className="flex items-center gap-2">
                 <Button
@@ -715,7 +715,7 @@ export default function UsersPage() {
                 </div>
                 {role.description && <p className="text-xs text-text-muted">{role.description}</p>}
                 <div className="text-[11px] text-text-muted pt-1">
-                  {role.userCount ?? 0} users · {role.permissions?.length ?? 0} permissions
+                  {role.userCount ?? 0} {(role.userCount ?? 0) === 1 ? 'user' : 'users'} · {role.permissions?.length ?? 0} permissions
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border">

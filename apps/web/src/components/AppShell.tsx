@@ -1853,7 +1853,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               </div>
                               <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
                               <div className="text-[10px] opacity-75 mt-0.5">
-                                {formatDateTimeIN(n.createdAt)} IST
+                                {formatDateTimeIN(n.createdAt)}
                               </div>
                             </div>
                           );

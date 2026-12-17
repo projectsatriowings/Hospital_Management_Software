@@ -394,8 +394,13 @@ function AppointmentsContent() {
     };
   }, [isRescheduleOpen, selectedAppointment, rescheduleDate]);
 
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+
   const loadAppointments = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    loadAbortRef.current = controller;
     try {
       setLoading(true);
       setError(null);
@@ -406,10 +411,10 @@ function AppointmentsContent() {
         branchId: branchFilter || undefined,
         search: searchFilter || undefined,
       });
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller?.signal.aborted) return;
       setAppointments(res.data || []);
     } catch (err: any) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || controller?.signal.aborted) return;
       setError(err.message || 'Failed to load appointments');
     } finally {
       if (seq === loadSeqRef.current) {
@@ -419,8 +424,11 @@ function AppointmentsContent() {
   }, [dateFilter, statusFilter, doctorFilter, branchFilter, searchFilter]);
 
   useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
+    const timer = setTimeout(() => {
+      void loadAppointments();
+    }, dateFilter ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [loadAppointments, dateFilter]);
 
   const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
