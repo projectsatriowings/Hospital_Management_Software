@@ -188,12 +188,12 @@ describe('Wave 1 — Security & Access Control Hardening', () => {
     expect(dlRes.status).toBe(403);
   });
 
-  it('requires tenantCode on patient portal auth and enforces rate limiting', async () => {
+  it('allows tenantCode-less patient portal auth and enforces invalid-credential rejection', async () => {
     const missingTenant = await request(app).post('/api/v1/patient-portal/auth/login').send({
-      mrn: 'MRN-0001',
+      mrn: 'NONEXISTENT-MRN-0001',
       password: 'Password123',
     });
-    expect(missingTenant.status).toBe(400);
+    expect(missingTenant.status).toBe(401);
 
     const badLogin = await request(app).post('/api/v1/patient-portal/auth/login').send({
       tenantCode,

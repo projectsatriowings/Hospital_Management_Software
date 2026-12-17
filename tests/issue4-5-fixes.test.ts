@@ -221,4 +221,13 @@ describe('Pending Enterprise HMS Fixes (P0 Admissions/ICU, Pharmacy Mixed-Rx/Ind
     expect(teleRoute).toContain('TELEMEDICINE_CONSENT_RECORDED');
     expect(teleRoute).toContain('recordingConsent');
   });
+
+  it('Patient Portal Sign In hides Hospital Code and allows login without tenantCode', () => {
+    const portalPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/portal/page.tsx'), 'utf8');
+    expect(portalPage).toContain("if (mode !== 'login' && !tenantCode.trim())");
+    expect(portalPage).toContain("{!hospitalLocked && mode !== 'login' && (");
+
+    const portalApi = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/patientPortal.ts'), 'utf8');
+    expect(portalApi).toContain('tenantCode: z.string().optional()');
+  });
 });

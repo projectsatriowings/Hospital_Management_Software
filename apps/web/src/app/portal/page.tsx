@@ -287,7 +287,7 @@ export default function PatientPortalPage() {
     setError(null);
     setNotice(null);
     try {
-      if (!tenantCode.trim()) {
+      if (mode !== 'login' && !tenantCode.trim()) {
         setError('Please enter your Hospital Code (e.g. QAHMS-01).');
         setLoading(false);
         return;
@@ -316,7 +316,7 @@ export default function PatientPortalPage() {
             password,
           })
           : await patientPortalApi.login({
-            tenantCode: tenantCode.trim(),
+            ...(tenantCode.trim() ? { tenantCode: tenantCode.trim() } : {}),
             identifier: identifier.trim(),
             password,
           });
@@ -567,7 +567,7 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && (
+            {!hospitalLocked && mode !== 'login' && (
               <div>
                 <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
                 <div className="flex gap-2">

@@ -37,7 +37,7 @@ const LoginPortalSchema = z
     identifier: z.string().min(2).optional(),
     mrn: z.string().min(2).optional(),
     password: z.string().min(1),
-    tenantCode: z.string().min(2, 'Hospital organization code is required'),
+    tenantCode: z.string().optional(),
   })
   .refine((d) => Boolean((d.identifier || d.mrn)?.trim()), {
     message: 'MRN, email, or mobile number is required',
@@ -452,48 +452,97 @@ router.post('/auth/login', authRateLimiter, async (req, res, next) => {
   try {
     const body = LoginPortalSchema.parse(req.body);
     const loginId = (body.identifier || body.mrn || '').trim();
-    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${loginId.toLowerCase()}`;
+    const rawTenantCode = body.tenantCode?.trim();
+    const lockKey = `portal:${(rawTenantCode || 'global').toLowerCase()}:${loginId.toLowerCase()}`;
     authService.checkAccountLockout(lockKey);
 
-    const tenant = await prisma.tenant.findFirst({
-      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
-    });
-    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid credentials');
-    }
-    await assertPortalModuleNotDisabled(tenant.id);
-
     const cleanMobile = loginId.replace(/\D/g, '').slice(-10);
-    const patient = await prisma.patient.findFirst({
-      where: {
-        tenantId: tenant.id,
-        OR: [
-          { mrn: { equals: loginId, mode: 'insensitive' } },
-          { email: { equals: loginId, mode: 'insensitive' } },
-          ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
-        ],
-      },
-    });
-    if (!patient) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid credentials');
+    const identifierFilter = [
+      { mrn: { equals: loginId, mode: 'insensitive' as const } },
+      { email: { equals: loginId, mode: 'insensitive' as const } },
+      ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
+    ];
+
+    let patient: any = null;
+
+    if (rawTenantCode) {
+      const tenant = await prisma.tenant.findFirst({
+        where: { code: { equals: rawTenantCode, mode: 'insensitive' } },
+      });
+      if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+      await assertPortalModuleNotDisabled(tenant.id);
+
+      patient = await prisma.patient.findFirst({
+        where: {
+          tenantId: tenant.id,
+          OR: identifierFilter,
+        },
+      });
+      if (!patient) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+
+      const acctSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId: patient.tenantId, key: `portal_acct_${patient.id}` },
+      });
+      if (!acctSetting) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid MRN or password');
+      }
+
+      const account = JSON.parse(acctSetting.value);
+      const valid = await authService.verifyPassword(body.password, account.passwordHash);
+      if (!valid) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid MRN or password');
+      }
+    } else {
+      const candidates = await prisma.patient.findMany({
+        where: {
+          OR: identifierFilter,
+        },
+        take: 15,
+      });
+
+      const verifiedMatches: any[] = [];
+      for (const cand of candidates) {
+        const activeTenant = await prisma.tenant.findFirst({
+          where: { id: cand.tenantId, isActive: true, status: { notIn: ['SUSPENDED', 'INACTIVE'] } },
+          select: { id: true },
+        });
+        if (!activeTenant) continue;
+
+        const acctSetting = await prisma.systemSetting.findFirst({
+          where: { tenantId: cand.tenantId, key: `portal_acct_${cand.id}` },
+        });
+        if (!acctSetting) continue;
+        try {
+          const account = JSON.parse(acctSetting.value);
+          if (await authService.verifyPassword(body.password, account.passwordHash)) {
+            verifiedMatches.push(cand);
+          }
+        } catch {
+          // Ignore malformed account setting
+        }
+      }
+
+      if (verifiedMatches.length === 0) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+      if (verifiedMatches.length > 1) {
+        throw AppError.conflict(
+          'Multiple hospital accounts match these credentials. Please open your hospital portal link.'
+        );
+      }
+      patient = verifiedMatches[0];
+      await assertPortalModuleNotDisabled(patient.tenantId);
     }
 
-    const acctSetting = await prisma.systemSetting.findFirst({
-      where: { tenantId: patient.tenantId, key: `portal_acct_${patient.id}` },
-    });
-    if (!acctSetting) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid MRN or password');
-    }
-
-    const account = JSON.parse(acctSetting.value);
-    const valid = await authService.verifyPassword(body.password, account.passwordHash);
-    if (!valid) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid MRN or password');
-    }
     authService.resetFailedAttempts(lockKey);
 
     const token = signPatientToken({
