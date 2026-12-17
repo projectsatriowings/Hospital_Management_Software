@@ -514,10 +514,11 @@ function AppointmentsContent() {
         setFeedback({ type: 'success', message: msg });
         showToast('Patient checked in', msg, 'success');
         invalidateClientGetCache('/scheduling');
+        invalidateClientGetCache('/analytics');
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new Event('hms:refresh-badges'));
         }
-        await loadAppointments();
+        void loadAppointments();
       } catch (err: any) {
         const msg = `Check-in failed: ${err?.message || 'Unable to check in patient'}`;
         setFeedback({ type: 'error', message: msg });

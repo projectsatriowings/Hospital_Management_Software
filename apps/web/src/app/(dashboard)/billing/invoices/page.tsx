@@ -317,6 +317,9 @@ export default function InvoicesList() {
       setActionMsg({ type: 'success', text: 'Invoice finalized successfully' });
       pushToast('success', 'Invoice finalized', 'Bill is now finalized and ready for payment collection.');
       invalidateClientGetCache('/billing');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       void loadBills();
     } catch (err: any) {
       const msg = err.message || 'Finalization failed';

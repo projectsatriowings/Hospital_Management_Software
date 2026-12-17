@@ -10,6 +10,8 @@ import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
 import { roundMoney } from '../utils/money';
 import { notificationService } from '../services/notifications';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import {
   findOrderIdempotencyReplay,
   recordOrderIdempotencyKey,
@@ -778,6 +780,9 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
     } catch {
       // Non-blocking notification
     }
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,

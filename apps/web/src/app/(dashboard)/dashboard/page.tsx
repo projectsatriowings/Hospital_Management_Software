@@ -482,40 +482,40 @@ function HospitalOverviewDashboard({
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <StatCard
             label="Active Branches"
-            value={ho?.activeBranches ?? 0}
-            subValue={`of ${ho?.totalBranches ?? 0} total`}
+            value={ho ? ho.activeBranches : null}
+            subValue={ho ? `of ${ho.totalBranches} total` : undefined}
             icon={Building2}
             loading={loading}
             badge="Branches"
           />
           <StatCard
             label="Active Departments"
-            value={ho?.activeDepartments ?? 0}
-            subValue={`of ${ho?.totalDepartments ?? 0} total`}
+            value={ho ? ho.activeDepartments : null}
+            subValue={ho ? `of ${ho.totalDepartments} total` : undefined}
             icon={Layers}
             loading={loading}
             badge="Units"
           />
           <StatCard
             label="Active Staff"
-            value={ho?.activeStaff ?? 0}
-            subValue={`of ${ho?.totalStaff ?? 0} total`}
+            value={ho ? ho.activeStaff : null}
+            subValue={ho ? `of ${ho.totalStaff} total` : undefined}
             icon={Users}
             loading={loading}
             badge="Staff"
           />
           <StatCard
             label="Active Users"
-            value={ho?.activeUsers ?? 0}
-            subValue={`of ${ho?.totalUsers ?? 0} accounts`}
+            value={ho ? ho.activeUsers : null}
+            subValue={ho ? `of ${ho.totalUsers} accounts` : undefined}
             icon={UserCheck}
             loading={loading}
             badge="Users"
           />
           <StatCard
             label="RBAC Roles"
-            value={ho?.activeRoles ?? 0}
-            subValue={`${enabledModules?.length ?? 0} enabled modules`}
+            value={ho ? ho.activeRoles : null}
+            subValue={enabledModules ? `${enabledModules.length} enabled modules` : undefined}
             icon={ShieldCheck}
             loading={loading}
             badge="Security"
@@ -818,7 +818,7 @@ function StatCard({
   badge,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   subValue?: string;
   icon: any;
   loading: boolean;
@@ -844,7 +844,7 @@ function StatCard({
         ) : (
           <>
             <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
-              <NumberCounter value={value} />
+              {value === null ? '—' : <NumberCounter value={value} />}
             </div>
             {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
           </>

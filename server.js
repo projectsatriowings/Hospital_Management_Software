@@ -57,7 +57,7 @@ nextApp
     process.on('SIGINT', () => shutdown('SIGINT'));
 
     // Only start BullMQ worker when Redis is configured; otherwise the API uses InMemoryWorkerSimulator.
-    if (process.env.REDIS_URL && process.env.REDIS_URL.startsWith('redis://')) {
+    if (process.env.REDIS_URL && (process.env.REDIS_URL.startsWith('redis://') || process.env.REDIS_URL.startsWith('rediss://'))) {
       require('./apps/worker/dist/index.js');
     }
   })

@@ -242,8 +242,16 @@ export default function RadiologyWorklist() {
       setStudies(Array.isArray(list) ? list : []);
       if (res.pacsConfigured !== undefined) setPacsConfigured(res.pacsConfigured);
     } catch (err: any) {
-      setStudies([]);
-      setError(err?.message || 'Failed to load radiology worklist.');
+      if (!silent) {
+        setStudies((prev) => {
+          if (prev.length === 0) {
+            setError(err?.message || 'Failed to load radiology worklist.');
+          } else {
+            setActionError(err?.message || 'Failed to refresh radiology worklist.');
+          }
+          return prev;
+        });
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -437,8 +445,16 @@ export default function RadiologyWorklist() {
             : s
         )
       );
+      setViewingStudy((prev: any) =>
+        prev?.id === studyId
+          ? { ...prev, status: 'VERIFIED', report: prev.report ? { ...prev.report, status: 'VERIFIED' } : prev.report }
+          : prev
+      );
       setOrderBanner('Radiology report signed & verified.');
-      void loadWorklist();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
+      void loadWorklist(true);
     } catch (err: any) {
       setActionError(err.message || 'Failed to verify radiology report.');
     } finally {

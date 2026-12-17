@@ -209,7 +209,7 @@ class WorkerManager {
 
   constructor() {
     const redisUrl = process.env.REDIS_URL;
-    if (redisUrl && redisUrl.startsWith('redis://')) {
+    if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
       try {
         this.queue = new BullMQQueueAdapter(redisUrl);
       } catch (err) {

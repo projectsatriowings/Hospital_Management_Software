@@ -6,7 +6,7 @@ import { entitlementService } from '../services/entitlementService';
 import { roundMoney } from '../utils/money';
 import { AppError } from '../utils/errors';
 import { resolveHospitalTimeZone, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
-import { getOrSetCache, tenantCacheKey } from '../services/cacheService';
+import { cacheGet, cacheSet, getOrSetCache, tenantCacheKey } from '../services/cacheService';
 import {
   parseAnalyticsFilter,
   getCachedAnalytics,
@@ -176,7 +176,7 @@ router.get('/my-day', async (req, res, next) => {
 
     const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
     if (process.env.NODE_ENV !== 'test' && req.query.fresh !== '1') {
-      const cached = getCachedAnalytics<any>(tenantId, cacheKey);
+      const cached = await cacheGet<any>(tenantCacheKey(tenantId, 'analytics', cacheKey));
       if (cached) {
         return res.json({ success: true, data: cached });
       }
@@ -483,7 +483,7 @@ router.get('/my-day', async (req, res, next) => {
     };
 
     if (process.env.NODE_ENV !== 'test') {
-      setCachedAnalytics(tenantId, cacheKey, payload, 2_000);
+      await cacheSet(tenantCacheKey(tenantId, 'analytics', cacheKey), payload, 30);
     }
 
     res.json({
@@ -529,7 +529,7 @@ router.get(
 
       const dashCacheKey = `dashboard:${scopedHospitalId || 'all'}:${scopedBranchId || 'all'}:${hasDeptFilter ? rawDeptId : 'all'}:${String(req.query.from || '')}:${String(req.query.to || '')}:${isAdminOrAnalytics ? 'admin' : req.user!.userId}`;
       if (process.env.NODE_ENV !== 'test') {
-        const cachedDash = getCachedAnalytics<any>(tenantId, dashCacheKey);
+        const cachedDash = await cacheGet<any>(tenantCacheKey(tenantId, 'analytics', dashCacheKey));
         if (cachedDash) {
           return res.json({ success: true, data: cachedDash });
         }
@@ -1416,7 +1416,7 @@ router.get(
       };
 
       if (process.env.NODE_ENV !== 'test') {
-        setCachedAnalytics(tenantId, dashCacheKey, dashboardPayload, 2_000);
+        await cacheSet(tenantCacheKey(tenantId, 'analytics', dashCacheKey), dashboardPayload, 45);
       }
 
       res.json({
@@ -1604,9 +1604,11 @@ router.get('/mis-pack', requirePermission('analytics.view'), async (req, res, ne
   try {
     const tenantId = req.tenantId!;
     const cacheKey = 'mis-pack';
-    const cached = getCachedAnalytics<any>(tenantId, cacheKey);
-    if (cached) {
-      return res.json({ success: true, data: cached, cached: true });
+    if (process.env.NODE_ENV !== 'test') {
+      const cached = await cacheGet<any>(tenantCacheKey(tenantId, 'analytics', cacheKey));
+      if (cached) {
+        return res.json({ success: true, data: cached, cached: true });
+      }
     }
 
     const [departments, allEncountersForDept, billItemsWithDept, topMedsRaw, topLabsRaw, doctorRaw, encCount, activeAdmissions, bedsTotal, bedsOccupied, queueWaitRows] =
@@ -1726,7 +1728,9 @@ router.get('/mis-pack', requirePermission('analytics.view'), async (req, res, ne
       },
     };
 
-    setCachedAnalytics(tenantId, cacheKey, payload);
+    if (process.env.NODE_ENV !== 'test') {
+      await cacheSet(tenantCacheKey(tenantId, 'analytics', cacheKey), payload, 60);
+    }
     res.json({ success: true, data: payload });
   } catch (err) {
     next(err);
