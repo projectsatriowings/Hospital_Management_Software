@@ -3079,7 +3079,7 @@ export const patientPortalApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  login: async (data: { identifier?: string; mrn?: string; password: string; tenantCode: string }) =>
+  login: async (data: { identifier?: string; mrn?: string; password: string; tenantCode?: string }) =>
     request('/patient-portal/auth/login', {
       method: 'POST',
       body: JSON.stringify(data),
