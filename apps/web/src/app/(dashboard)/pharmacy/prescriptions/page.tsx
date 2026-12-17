@@ -117,6 +117,17 @@ export default function PrescriptionQueuePage() {
 
   useEffect(() => {
     fetchQueue();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void fetchQueue(true);
+      }
+    }, 10000);
+    const onFocus = () => void fetchQueue(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [fetchQueue]);
 
   const handleOpenDispense = async (rx: any) => {

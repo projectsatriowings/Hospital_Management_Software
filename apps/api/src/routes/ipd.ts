@@ -16,6 +16,7 @@ import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 export { calculateNews2 };
 
@@ -1378,6 +1379,9 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
       });
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+
     res.status(201).json({ success: true, data: fullOrder });
   } catch (error) {
     next(error);
@@ -1552,6 +1556,9 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
         },
       },
     });
+
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
 
     res.status(201).json({
       success: true,

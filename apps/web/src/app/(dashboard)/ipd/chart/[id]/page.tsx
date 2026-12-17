@@ -21,7 +21,15 @@ export default function IpdChartPage() {
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
   const [admission, setAdmission] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>('mar');
+  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('tab');
+      if (t && ['mar', 'nursing', 'intakeOutput', 'rounds', 'carePlans', 'discharge'].includes(t)) {
+        return t as 'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge';
+      }
+    }
+    return 'mar';
+  });
   
   // Data lists
   const [assessments, setAssessments] = useState<any[]>([]);
@@ -196,6 +204,17 @@ export default function IpdChartPage() {
 
   useEffect(() => {
     loadAllData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadAllData(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadAllData(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [id]);
 
   // Handle MAR 5-Rights Administration or Skip/Withhold

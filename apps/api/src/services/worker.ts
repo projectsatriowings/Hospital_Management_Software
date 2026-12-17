@@ -143,10 +143,12 @@ class BullMQQueueAdapter implements IWorkerQueue {
   private fallback = new InMemoryWorkerSimulator();
 
   constructor(redisUrl: string) {
+    const useTls = redisUrl.startsWith('rediss://');
     this.connection = new IORedis(redisUrl, {
       maxRetriesPerRequest: null,
-      connectTimeout: 1000,
+      connectTimeout: 5000,
       enableReadyCheck: true,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
       retryStrategy: (times) => Math.min(times * 1000, 15000),
     });
     this.connection.on('error', () => {

@@ -71,22 +71,35 @@ export default function NursingStationPage() {
     }, 4500);
   }, []);
 
-  const loadData = async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setLoadError(null);
       const res = await ipdApi.getNursingWorklist();
       setActiveAdmissions(res.data || []);
     } catch (err: any) {
-      setLoadError(err?.message || 'Failed to load nursing worklist data');
+      if (!silent) {
+        setLoadError(err?.message || 'Failed to load nursing worklist data');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => void loadData(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadData]);
 
   const filtered = activeAdmissions.filter((adm) => {
     const name = `${adm.patient?.firstName || ''} ${adm.patient?.lastName || ''}`.toLowerCase();
@@ -427,8 +440,14 @@ export default function NursingStationPage() {
                       </td>
                       <td className="px-6 py-4 align-top text-right space-y-2">
                         <Link
-                          href={`/ipd/chart/${adm.id}`}
+                          href={`/ipd/chart/${adm.id}?tab=mar`}
                           className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-brand hover:text-brand-hover bg-brand-bg px-3 py-1.5 rounded-lg border border-brand/20 transition-colors"
+                        >
+                          <Pill className="w-3.5 h-3.5" /> {medsCount > 0 ? `Administer MAR (${medsCount})` : 'Open MAR'}
+                        </Link>
+                        <Link
+                          href={`/ipd/chart/${adm.id}`}
+                          className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-text hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border transition-colors"
                         >
                           <FileText className="w-3.5 h-3.5" /> Open Chart
                         </Link>

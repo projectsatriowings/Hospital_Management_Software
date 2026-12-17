@@ -219,12 +219,20 @@ export default function RadiologyWorklist() {
   useEffect(() => {
     if (error) return;
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !reportingStudy &&
+        !schedulingStudy &&
+        !isOrderOpen &&
+        !imagesStudy &&
+        !viewingStudy
+      ) {
         void loadWorklist(true);
       }
     }, 4000);
     return () => clearInterval(timer);
-  }, [error]);
+  }, [error, reportingStudy, schedulingStudy, isOrderOpen, imagesStudy, viewingStudy]);
 
   const formatIst = (value?: string | null) => {
     if (!value) return '—';

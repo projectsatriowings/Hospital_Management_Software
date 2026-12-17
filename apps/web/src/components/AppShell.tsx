@@ -586,10 +586,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       void fetchBadges();
     };
     window.addEventListener('hms:refresh-badges', handleRefreshBadges);
-    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
+    window.addEventListener('focus', handleRefreshBadges);
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 15000); // 15s refresh
     return () => {
       isMounted = false;
       window.removeEventListener('hms:refresh-badges', handleRefreshBadges);
+      window.removeEventListener('focus', handleRefreshBadges);
       clearInterval(interval);
     };
   }, []);

@@ -125,12 +125,19 @@ export default function LaboratoryWorklist() {
     loadWorklist();
   }, [loadWorklist]);
 
-  // Auto-refresh every 60s
+  // Auto-refresh every 10s (silent, no skeleton flicker) + on window focus
   useEffect(() => {
     const interval = setInterval(() => {
-      loadWorklist();
-    }, 60000);
-    return () => clearInterval(interval);
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadWorklist(true);
+      }
+    }, 10000);
+    const onFocus = () => void loadWorklist(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadWorklist]);
 
   const handleOpenCollect = (item: any) => {

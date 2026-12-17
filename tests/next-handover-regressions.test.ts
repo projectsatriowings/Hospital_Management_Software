@@ -167,4 +167,32 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     expect(invPage).toContain('Invoice PDF downloaded:');
     expect(invPage).toContain('downloadingPdfId');
   });
+
+  it('Build 3d6a969 P0/P1: Redis TLS/5s timeout, Nursing direct MAR + auto-refresh, OT Promise.allSettled, Users perms lazy-load, TV cache, Check-In Next link', () => {
+    const workerSvc = readRepoFile('apps/api/src/services/worker.ts');
+    expect(workerSvc).toContain("const useTls = redisUrl.startsWith('rediss://');");
+    expect(workerSvc).toContain('connectTimeout: 5000');
+
+    const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
+    expect(ipdApi).toContain("invalidateTenantCache(req.tenantId!, 'sidebar-badges:');");
+
+    const nursingPage = readRepoFile('apps/web/src/app/(dashboard)/ipd/nursing/page.tsx');
+    expect(nursingPage).toContain('/ipd/chart/${adm.id}?tab=mar');
+    expect(nursingPage).toContain('Administer MAR');
+
+    const otPage = readRepoFile('apps/web/src/app/(dashboard)/operations/ot/page.tsx');
+    expect(otPage).toContain('Promise.allSettled([');
+
+    const usersPage = readRepoFile('apps/web/src/app/(dashboard)/users/page.tsx');
+    expect(usersPage).toContain("storedRoles.includes('Hospital Admin')");
+    expect(usersPage).toContain('ensurePermissionsLoaded');
+
+    const tvPage = readRepoFile('apps/web/src/app/(dashboard)/queue/display/page.tsx');
+    expect(tvPage).toContain('hms_tv_board_cache_');
+    expect(tvPage).toContain('Syncing live token display...');
+
+    const apptPage = readRepoFile('apps/web/src/app/(dashboard)/appointments/page.tsx');
+    expect(apptPage).toContain("nextHref: '/queue'");
+    expect(apptPage).toContain('Open Queue Board');
+  });
 });
