@@ -58,7 +58,7 @@ export default function IpdChartPage() {
     timeVerificationChecked: false,
   });
   const [marNotes, setMarNotes] = useState('');
-  const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'WITHHELD'>('GIVEN');
+  const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'DELAYED' | 'WITHHELD'>('GIVEN');
   const [marReason, setMarReason] = useState('');
   const [marSubmitting, setMarSubmitting] = useState(false);
 
@@ -233,6 +233,8 @@ export default function IpdChartPage() {
       setMsg({ type: 'success', text: successMsg });
       showToast(marStatus === 'GIVEN' ? 'Medication Administered' : `Dose ${marStatus}`, successMsg, 'success');
       setAdministerOrder(null);
+      invalidateClientGetCache('/ipd');
+      await loadAllData();
       setMarStatus('GIVEN');
       setMarReason('');
       setMarChecks({
@@ -679,7 +681,11 @@ export default function IpdChartPage() {
                     const pendingAdmins = admins.filter(
                       (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED' || a.status === 'PENDING'
                     );
-                    const nextPending = pendingAdmins[0];
+                    const nowMs = Date.now();
+                    const dueNowAdmins = pendingAdmins.filter(
+                      (a: any) => !a.scheduledTime || new Date(a.scheduledTime).getTime() <= nowMs + 30 * 60 * 1000 || a.status === 'DELAYED'
+                    );
+                    const nextPending = dueNowAdmins[0] || pendingAdmins[0];
                     const recordedAdmins = admins
                       .filter((a: any) => a.actualTime || ['GIVEN', 'MISSED', 'WITHHELD'].includes(a.status))
                       .sort(
@@ -688,6 +694,13 @@ export default function IpdChartPage() {
                           new Date(a.actualTime || a.scheduledTime || 0).getTime()
                       );
                     const lastRecorded = recordedAdmins[0];
+                    const lastNurseName = lastRecorded?.nurse
+                      ? `${lastRecorded.nurse.firstName || ''} ${lastRecorded.nurse.lastName || ''}`.trim()
+                      : '';
+                    const has5RightsProof = Boolean(
+                      lastRecorded?.status === 'GIVEN' &&
+                        (String(lastRecorded?.notes || '').includes('5-Rights') || lastRecorded?.actualTime)
+                    );
                     const canAdministerSlot =
                       canAdministerMar &&
                       order.status !== 'DISCONTINUED' &&
@@ -713,15 +726,26 @@ export default function IpdChartPage() {
                             <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
                               {givenCount} doses given
                             </span>
+                            {dueNowAdmins.length > 0 && (
+                              <span className="font-semibold text-critical-text bg-critical-bg px-2 py-0.5 rounded border border-critical-border">
+                                {dueNowAdmins.length} due now
+                              </span>
+                            )}
                             {missedOrWithheldCount > 0 && (
                               <span className="font-semibold text-warning-text bg-warning-bg px-2 py-0.5 rounded border border-warning-border">
                                 {missedOrWithheldCount} missed/held
+                              </span>
+                            )}
+                            {has5RightsProof && (
+                              <span className="font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded border border-info-border">
+                                5-Rights Verified
                               </span>
                             )}
                           </div>
                           {lastRecorded && (
                             <span className="text-text-muted block mt-1">
                               Last ({lastRecorded.status}): {formatTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)}
+                              {lastNurseName ? ` • By ${lastNurseName}` : ''}
                             </span>
                           )}
                           {nextPending?.scheduledTime && (
@@ -748,7 +772,7 @@ export default function IpdChartPage() {
                               }}
                               className="px-3 py-1.5 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
                             >
-                              Administer Dose
+                              {dueNowAdmins.length > 0 ? 'Administer Due Dose' : 'Administer Dose'}
                             </button>
                           ) : canAdministerMar ? (
                             <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
@@ -1382,10 +1406,11 @@ export default function IpdChartPage() {
                 <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
                 <Select
                   value={marStatus}
-                  onChange={(e) => setMarStatus(e.target.value as 'GIVEN' | 'MISSED' | 'WITHHELD')}
+                  onChange={(e) => setMarStatus(e.target.value as 'GIVEN' | 'MISSED' | 'DELAYED' | 'WITHHELD')}
                   className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
                 >
                   <option value="GIVEN">Administer Dose (GIVEN)</option>
+                  <option value="DELAYED">Delayed Dose (DELAYED)</option>
                   <option value="MISSED">Skipped / Patient Refused (MISSED)</option>
                   <option value="WITHHELD">Clinically Held (WITHHELD)</option>
                 </Select>

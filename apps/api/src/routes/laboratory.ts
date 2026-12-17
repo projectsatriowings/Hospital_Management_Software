@@ -218,10 +218,14 @@ const AcknowledgeCriticalSchema = z.object({
   notes: z.string().optional(),
 });
 
-function generateSampleId(): string {
+function generateSampleId(attempt = 0): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const rand = crypto.randomInt(1000, 10000);
-  return `LAB-${dateStr}-${rand}`;
+  if (attempt === 0) {
+    const rand = crypto.randomInt(1000, 10000);
+    return `LAB-${dateStr}-${rand}`;
+  }
+  const hexSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `LAB-${dateStr}-${hexSuffix}`;
 }
 
 export async function getUnacknowledgedCriticalAlertsCount(tenantId?: string, client?: any): Promise<number> {
@@ -601,6 +605,8 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       const q = String(search);
       whereClause.OR = [
         { testName: { contains: q, mode: 'insensitive' } },
+        { testCode: { contains: q, mode: 'insensitive' } },
+        { labSample: { is: { sampleId: { contains: q, mode: 'insensitive' } } } },
         { order: { patient: { firstName: { contains: q, mode: 'insensitive' } } } },
         { order: { patient: { lastName: { contains: q, mode: 'insensitive' } } } },
         { order: { patient: { mrn: { contains: q, mode: 'insensitive' } } } },
@@ -660,6 +666,8 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       sample: item.labSample
         ? {
             ...item.labSample,
+            barcode: item.labSample.sampleId,
+            sampleNumber: item.labSample.sampleId,
             results: (item.labSample.results || []).map((r: any) => ({
               ...r,
               parameterName:
@@ -981,7 +989,6 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
         );
       }
 
-      const sampleNumber = generateSampleId();
       const specimenName = body.specimenType || body.specimenTypeName || 'Whole Blood';
 
       let specimenType = await tx.specimenType.findFirst({
@@ -989,33 +996,54 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
       });
 
       if (!specimenType) {
-        const code = `SPEC-${specimenName.replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase()}-${Date.now().toString().slice(-4)}`;
-        specimenType = await tx.specimenType.create({
-          data: {
-            tenantId,
-            code,
-            name: specimenName,
-            status: 'ACTIVE',
-          },
-        });
+        const randTag = crypto.randomBytes(2).toString('hex').toUpperCase();
+        const code = `SPEC-${specimenName.replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase()}-${randTag}`;
+        try {
+          specimenType = await tx.specimenType.create({
+            data: {
+              tenantId,
+              code,
+              name: specimenName,
+              status: 'ACTIVE',
+            },
+          });
+        } catch (err: any) {
+          if (err?.code === 'P2002') {
+            specimenType = await tx.specimenType.findFirst({
+              where: { tenantId, name: { equals: specimenName, mode: 'insensitive' } },
+            });
+          }
+          if (!specimenType) throw err;
+        }
       }
 
-      const createdSample = await tx.labSample.create({
-        data: {
-          tenantId,
-          sampleId: sampleNumber,
-          orderItemId: orderItem.id,
-          patientId: orderItem.order.patientId,
-          specimenTypeId: specimenType.id,
-          collectedById: userId,
-          collectionTime: new Date(),
-          notes: body.collectionNotes || body.notes,
-          status: 'COLLECTED',
-        },
-        include: {
-          specimenType: true,
-        },
-      });
+      let sampleNumber = generateSampleId(0);
+      let createdSample: any = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        sampleNumber = generateSampleId(attempt);
+        try {
+          createdSample = await tx.labSample.create({
+            data: {
+              tenantId,
+              sampleId: sampleNumber,
+              orderItemId: orderItem.id,
+              patientId: orderItem.order.patientId,
+              specimenTypeId: specimenType.id,
+              collectedById: userId,
+              collectionTime: new Date(),
+              notes: body.collectionNotes || body.notes,
+              status: 'COLLECTED',
+            },
+            include: {
+              specimenType: true,
+            },
+          });
+          break;
+        } catch (err: any) {
+          if (err?.code === 'P2002' && attempt < 3) continue;
+          throw err;
+        }
+      }
 
       await tx.investigationOrderItem.update({
         where: { id: orderItem.id },
@@ -1031,6 +1059,9 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
 
       return { createdSample, sampleNumber };
     });
+
+    invalidateAnalyticsCache(tenantId);
+    invalidateTenantCache(tenantId, 'sidebar-badges:');
 
     res.status(201).json({
       success: true,
@@ -1072,10 +1103,16 @@ router.get('/samples', requirePermission('laboratory.samples.read'), async (req,
         results: true,
       },
       orderBy: { createdAt: 'desc' },
-      take: 50,
+      take: 100,
     });
 
-    res.json({ success: true, data: samples });
+    const mappedSamples = samples.map((s: any) => ({
+      ...s,
+      barcode: s.sampleId,
+      sampleNumber: s.sampleId,
+    }));
+
+    res.json({ success: true, data: mappedSamples });
   } catch (error) {
     next(error);
   }

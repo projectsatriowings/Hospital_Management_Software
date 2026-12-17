@@ -15,6 +15,8 @@ import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
 export { calculateNews2 };
 
 const router = Router();
@@ -145,19 +147,26 @@ function assertAdmissionActive(admission: any, action: string) {
   }
 }
 
-function resolveScheduledTimes(frequency: string, customTimes?: string[]): Date[] {
+function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZone = DEFAULT_HOSPITAL_TIMEZONE): Date[] {
   const now = new Date();
+  const todayStr = todayInTimeZone(timeZone, now);
   if (customTimes && customTimes.length > 0) {
     return customTimes.map((t) => {
       const parsed = new Date(t);
       if (!Number.isNaN(parsed.getTime())) return parsed;
       const [hh, mm] = t.split(':').map(Number);
-      const d = new Date(now);
-      if (!Number.isNaN(hh)) d.setHours(hh, Number.isNaN(mm) ? 0 : mm, 0, 0);
-      return d;
+      if (!Number.isNaN(hh)) {
+        const hhmm = `${String(hh).padStart(2, '0')}:${String(Number.isNaN(mm) ? 0 : mm).padStart(2, '0')}`;
+        return zonedWallTimeToUtc(todayStr, hhmm, timeZone);
+      }
+      return now;
     });
   }
   const freq = frequency.trim().toUpperCase();
+  if (/\b(PRN|SOS|AS\s*NEEDED)\b/.test(freq)) {
+    // On-demand PRN/SOS orders never pre-seed phantom overdue doses; they are logged on demand
+    return [];
+  }
   let hours: number[];
   if (freq === 'STAT' || freq === 'ONCE') {
     return [now];
@@ -170,11 +179,7 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[]): Date[
   } else {
     hours = [9, 14, 21];
   }
-  return hours.map((hr) => {
-    const d = new Date(now);
-    d.setHours(hr, 0, 0, 0);
-    return d;
-  });
+  return hours.map((hr) => zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone));
 }
 
 const AdministerMarSchema = z.object({
@@ -336,6 +341,7 @@ router.patch(
         );
       }
       const updated = await req.prismaTenant.bed.update({ where: { id: bed.id }, data: { status } });
+      invalidateAnalyticsCache(req.tenantId!);
       await req.prismaTenant.auditLog
         .create({
           data: {
@@ -464,6 +470,8 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
     let availableBeds = 0;
     let cleaningBeds = 0;
     let maintenanceBeds = 0;
+    let reservedBeds = 0;
+    let blockedBeds = 0;
 
     for (const w of wards) {
       for (const b of w.beds) {
@@ -472,9 +480,12 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         else if (b.status === 'AVAILABLE') availableBeds++;
         else if (b.status === 'CLEANING') cleaningBeds++;
         else if (b.status === 'MAINTENANCE') maintenanceBeds++;
+        else if (b.status === 'RESERVED') reservedBeds++;
+        else if (b.status === 'BLOCKED') blockedBeds++;
       }
     }
 
+    const operationalBeds = Math.max(0, totalBeds - blockedBeds - maintenanceBeds);
     const occupancyRatePercent = totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
 
     res.json({
@@ -482,19 +493,25 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
       data: {
         wards,
         totalBeds,
+        operationalBeds,
         occupiedBeds,
         availableBeds,
         cleaningBeds,
         maintenanceBeds,
+        reservedBeds,
+        blockedBeds,
         occupancyRate: occupancyRatePercent,
         activeAdmissionsCount,
         requestedAdmissionsCount,
         metrics: {
           totalBeds,
+          operationalBeds,
           occupiedBeds,
           availableBeds,
           cleaningBeds,
           maintenanceBeds,
+          reservedBeds,
+          blockedBeds,
           activeAdmissionsCount,
           requestedAdmissionsCount,
           occupancyRatePercent,
@@ -665,6 +682,8 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
 
       return resultAdmission;
     });
+
+    invalidateAnalyticsCache(tenantId);
 
     res.status(201).json({
       success: true,
@@ -889,7 +908,11 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
   try {
     const tenantId = req.tenantId!;
     const admissions = await req.prismaTenant.admission.findMany({
-      where: { tenantId, status: 'ADMITTED' },
+      where: {
+        tenantId,
+        status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        ...(req.branchId ? { branchId: req.branchId } : {}),
+      },
       include: {
         patient: {
           include: {
@@ -904,9 +927,9 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
         medicationOrders: {
           where: { status: 'ACTIVE' },
           include: {
-            administrations: { 
-              where: { status: 'SCHEDULED' },
-              orderBy: { scheduledTime: 'asc' } 
+            administrations: {
+              where: { status: { in: ['SCHEDULED', 'DELAYED'] } },
+              orderBy: { scheduledTime: 'asc' }
             }
           }
         },
@@ -1333,7 +1356,10 @@ router.get('/admissions/:id/medication-orders', requirePermission('ipd.medicatio
     const orders = await req.prismaTenant.medicationOrder.findMany({
       where: { admissionId: req.params.id },
       include: {
-        administrations: { orderBy: { scheduledTime: 'asc' } },
+        administrations: {
+          orderBy: { scheduledTime: 'asc' },
+          include: { nurse: { select: { id: true, firstName: true, lastName: true } } },
+        },
         doctor: { include: { user: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -1355,7 +1381,10 @@ router.get('/admissions/:id/mar', requirePermission('ipd.medication.read'), asyn
         medicationOrders: {
           orderBy: { createdAt: 'desc' },
           include: {
-            administrations: { orderBy: { scheduledTime: 'asc' } },
+            administrations: {
+              orderBy: { scheduledTime: 'asc' },
+              include: { nurse: { select: { id: true, firstName: true, lastName: true } } },
+            },
             doctor: { include: { user: true } },
           },
         },
@@ -1436,9 +1465,20 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
       );
     }
 
+    const verifiedRights =
+      body.status === 'GIVEN'
+        ? {
+            patientVerificationChecked: Boolean(body.patientVerificationChecked),
+            medicationVerificationChecked: Boolean(body.medicationVerificationChecked),
+            doseVerificationChecked: Boolean(body.doseVerificationChecked),
+            routeVerificationChecked: Boolean(body.routeVerificationChecked),
+            timeVerificationChecked: Boolean(body.timeVerificationChecked),
+          }
+        : null;
+
     const noteText =
       body.status === 'GIVEN'
-        ? body.notes || '5-Rights verified by licensed nurse (Patient, Drug, Dose, Route, Time)'
+        ? `[5-Rights Verified: Patient, Drug, Dose, Route, Time]${body.notes?.trim() ? ` ${body.notes.trim()}` : ''}`
         : `${body.status}: ${body.reason}${body.notes ? ` | ${body.notes}` : ''}`;
 
     const claim = await req.prismaTenant.medicationAdministration.updateMany({
@@ -1459,7 +1499,7 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
 
     const updated = await req.prismaTenant.medicationAdministration.findFirst({
       where: { id: adminRecord.id },
-      include: { order: true, nurse: { select: { firstName: true, lastName: true } } },
+      include: { order: true, nurse: { select: { id: true, firstName: true, lastName: true } } },
     });
 
     await req.prismaTenant.auditLog.create({
@@ -1469,7 +1509,12 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
         action: 'MAR_ADMINISTRATION',
         entity: 'MedicationAdministration',
         entityId: adminRecord.id,
-        after: { status: body.status, reason: body.reason || null },
+        after: {
+          status: body.status,
+          reason: body.reason || null,
+          verifiedRights,
+          verifiedAt: new Date().toISOString(),
+        },
       },
     });
 

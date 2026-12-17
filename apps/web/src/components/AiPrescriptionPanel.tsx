@@ -232,14 +232,17 @@ export default function AiPrescriptionPanel({
   };
 
   const toParsedItem = (raw: any): ParsedRxItem => {
+    const durationDays = typeof raw.durationDays === 'number' && raw.durationDays > 0 ? raw.durationDays : undefined;
+    const explicitQty = typeof raw.quantity === 'number' && raw.quantity > 0 ? Math.round(raw.quantity) : undefined;
     const item: ParsedRxItem = {
       medicationName: [raw.medicationName, raw.strength].filter(Boolean).join(' ').trim(),
       strength: raw.strength || undefined,
       dosage: raw.dosage || '',
       route: raw.route || '',
       frequency: raw.frequency || '',
-      duration: raw.duration || '',
-      durationDays: typeof raw.durationDays === 'number' ? raw.durationDays : undefined,
+      duration: raw.duration || (durationDays ? `${durationDays} days` : ''),
+      durationDays,
+      quantity: explicitQty,
       timing: raw.timing || '',
       instructions: raw.instructions || undefined,
     };

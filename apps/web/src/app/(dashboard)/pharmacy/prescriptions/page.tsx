@@ -153,10 +153,18 @@ export default function PrescriptionQueuePage() {
         const locBatches = (item.fefoBatches || []).filter(
           (b: any) => !stockedLocationId || b.locationId === stockedLocationId
         );
+        const medLabel = String(item.medicationName || item.drugName || '').trim().toLowerCase();
+        const fallbackProd =
+          !item.productId && medLabel
+            ? products.find((p: any) => {
+                const pname = String(p.name || '').toLowerCase();
+                return pname === medLabel || (medLabel.length >= 3 && (pname.includes(medLabel) || medLabel.includes(pname)));
+              })
+            : null;
         initial[item.id] = {
           quantity: defaultQty,
           batchId: locBatches[0]?.id || '',
-          productId: item.productId || '',
+          productId: item.productId || fallbackProd?.id || '',
         };
       });
       setDispenseFormItems(initial);
@@ -229,7 +237,8 @@ export default function PrescriptionQueuePage() {
         dispenseIdempKeyRef.current
       );
 
-      const newRxStatus = dispRes?.data?.status || 'DISPENSED';
+      const newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
+      const createdBillId = dispRes?.data?.billId || null;
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
           ? prev.filter((r) => r.id !== selectedRx.id)
@@ -238,7 +247,10 @@ export default function PrescriptionQueuePage() {
       setIsDispenseOpen(false);
       addToast({
         title: 'Success',
-        description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
+        description:
+          newRxStatus === 'PARTIALLY_DISPENSED'
+            ? `Partial dispense recorded${createdBillId ? ' and added to Billing invoice' : ''}`
+            : `Prescription dispensed successfully${createdBillId ? ' and added to Billing invoice' : ''}`,
         variant: 'success',
       });
       invalidateClientGetCache('/pharmacy');

@@ -197,8 +197,15 @@ export default function PlatformOverviewPage() {
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">PostgreSQL Database</div>
               <div className="mt-1 flex items-center gap-2">
-                <Badge variant={health?.database?.status === 'OPERATIONAL' ? 'stable' : 'critical'} size="sm">
-                  {health?.database?.status || 'UNKNOWN'}
+                <Badge
+                  variant={
+                    health?.database?.operational === 'OPERATIONAL' || health?.database?.status === 'connected'
+                      ? 'stable'
+                      : 'critical'
+                  }
+                  size="sm"
+                >
+                  {health?.database?.operational || (health?.database?.status === 'connected' ? 'OPERATIONAL' : 'UNKNOWN')}
                 </Badge>
                 {typeof health?.database?.latencyMs === 'number' && (
                   <span className="font-mono text-text">{health.database.latencyMs} ms</span>
@@ -206,9 +213,18 @@ export default function PlatformOverviewPage() {
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
-              <div className="text-text-muted">Queue / Redis / Storage</div>
-              <div className="mt-1 font-semibold text-text">
-                Redis: {health?.redis?.status || 'NOT_CONFIGURED'} · Queue: {health?.queue?.status || 'UNKNOWN'} · {health?.storage?.provider || 'LOCAL'}
+              <div className="text-text-muted">Queue / Cache / Storage</div>
+              <div className="mt-1 flex items-center gap-1.5 flex-wrap font-semibold text-text">
+                <Badge variant={health?.redis?.status === 'connected' ? 'stable' : health?.redis?.status === 'not_configured' ? 'info' : 'warning'} size="sm">
+                  {health?.redis?.status === 'connected'
+                    ? 'Redis Connected'
+                    : health?.redis?.status === 'not_configured'
+                    ? 'In-Memory Cache'
+                    : 'Redis Reconnecting'}
+                </Badge>
+                <span className="text-xs font-normal text-text-muted">
+                  Queue: {health?.queue?.status || 'UNKNOWN'} · {health?.storage?.provider || 'LOCAL'}
+                </span>
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">

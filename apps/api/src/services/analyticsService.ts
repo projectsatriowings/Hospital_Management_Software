@@ -1022,7 +1022,7 @@ export async function getIpdAnalytics(prismaTenant: any, tenantId: string, filte
     prismaTenant.admission.count({
       where: {
         tenantId,
-        status: 'ADMITTED',
+        status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
         ...branchFilter,
         ...deptFilter,
       },

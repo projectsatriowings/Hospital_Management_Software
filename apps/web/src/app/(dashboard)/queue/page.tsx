@@ -44,12 +44,22 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
 }
 
 function localDateStr(d = new Date()): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
 function buildFallbackBoard(items: any[]) {
   const calling = items
     .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
+    .sort((a: any, b: any) => {
+      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : a.consultStartTime ? new Date(a.consultStartTime).getTime() : 0;
+      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : b.consultStartTime ? new Date(b.consultStartTime).getTime() : 0;
+      return bTime - aTime;
+    })
     .slice(0, 5);
   const waiting = items.filter((w: any) => w.status === 'WAITING').slice(0, 10);
   const completed = items.filter((cmp: any) => cmp.status === 'COMPLETED').slice(0, 5);

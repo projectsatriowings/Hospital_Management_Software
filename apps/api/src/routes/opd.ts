@@ -1324,12 +1324,37 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
         ? [validatedData.notes, ...overrideNotes].filter(Boolean).join(' | ')
         : validatedData.notes;
 
+    let resolvedDoctorId = encounter.doctorId;
+    if (!resolvedDoctorId) {
+      const doctorScope: any = req.hospitalId
+        ? { branch: { hospitalId: req.hospitalId } }
+        : { branch: { hospital: { tenantId: req.tenantId } } };
+      const fallbackDoctor =
+        (req.user?.userId
+          ? await req.prismaTenant.doctor.findFirst({
+              where: { userId: req.user.userId, isActive: true, ...doctorScope },
+              select: { id: true },
+            })
+          : null) ||
+        (await req.prismaTenant.doctor.findFirst({
+          where: { isActive: true, ...doctorScope },
+          select: { id: true },
+        }));
+      if (!fallbackDoctor) {
+        throw AppError.badRequest(
+          'No active doctor profile is linked to this encounter or hospital for signing prescriptions.',
+          'DOCTOR_REQUIRED'
+        );
+      }
+      resolvedDoctorId = fallbackDoctor.id;
+    }
+
     const prescription = await req.prismaTenant.prescription.create({
       data: {
         tenantId: req.tenantId!,
         patientId: encounter.patientId,
         encounterId: encounter.id,
-        doctorId: encounter.doctorId,
+        doctorId: resolvedDoctorId,
         status: 'ACTIVE',
         notes: prescriptionNotes,
         items: {
@@ -1723,38 +1748,55 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     const encounter = await req.prismaTenant.encounter.findFirst({
       where: { id: req.params.id },
       include: {
-        patient: true,
+        patient: {
+          include: {
+            allergies: { where: { status: 'ACTIVE' } },
+          },
+        },
         doctor: { include: { user: true } },
         department: true,
         branch: { include: { hospital: true } },
         vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
         clinicalHistory: true,
-        examinations: true,
+        examinations: { orderBy: { createdAt: 'desc' }, take: 3 },
         diagnoses: true,
-        prescriptions: { include: { items: true } },
+        prescriptions: { orderBy: { createdAt: 'desc' }, include: { items: true } },
         investigations: { include: { items: true } },
         certificates: true,
+        notes: { orderBy: { createdAt: 'desc' } },
       },
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
-    const resolvedClinicalHistory =
-      rawHistory ||
-      (await req.prismaTenant.clinicalHistory.findFirst({
-        where: { encounterId: encounter.id },
-      }));
+    const [resolvedClinicalHistoryRaw, followUps] = await Promise.all([
+      Promise.resolve(
+        Array.isArray(encounter.clinicalHistory)
+          ? encounter.clinicalHistory[0] || null
+          : encounter.clinicalHistory
+      ).then((ch) =>
+        ch ||
+        req.prismaTenant.clinicalHistory.findFirst({
+          where: { encounterId: encounter.id },
+        })
+      ),
+      req.prismaTenant.followUp
+        .findMany({
+          where: { patientId: encounter.patientId, status: { not: 'CANCELLED' } },
+          orderBy: { followUpDate: 'asc' },
+          take: 5,
+        })
+        .catch(() => []),
+    ]);
+    const resolvedClinicalHistory = resolvedClinicalHistoryRaw;
 
     res.json({
       success: true,
       printableReport: {
         clinic: {
-          hospitalName: encounter.branch.hospital.name,
-          branchName: encounter.branch.name,
-          department: encounter.department.name,
+          hospitalName: encounter.branch?.hospital?.name || 'Hospital',
+          branchName: encounter.branch?.name || '',
+          department: encounter.department?.name || 'General OPD',
         },
         doctor: {
           name: encounter.doctor?.user
@@ -1767,15 +1809,20 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           mrn: encounter.patient.mrn,
           name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
           gender: encounter.patient.gender,
+          dateOfBirth: encounter.patient.dateOfBirth,
           mobile: encounter.patient.mobile,
           bloodGroup: formatBloodGroup(encounter.patient.bloodGroup) || encounter.patient.bloodGroup,
+          allergies: (encounter.patient.allergies || []).map((a: any) => a.allergen),
         },
         consultationDate: encounter.startTime,
         vitals: encounter.vitals[0] || null,
         clinicalHistory: resolvedClinicalHistory || null,
+        examinations: encounter.examinations || [],
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
+        followUps,
+        certificates: encounter.certificates || [],
         notes: encounter.notes || [],
       },
     });

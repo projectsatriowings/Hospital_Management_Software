@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { prisma } from '@enterprise-hms/database';
+import { prisma, getDbSlowQueryStats } from '@enterprise-hms/database';
 import { getBuildInfo, checkRedisStatus, BuildInfo } from './buildInfo';
 import { getCacheBackendStatus } from '../services/cacheService';
 
@@ -141,10 +141,13 @@ export interface SystemHealthSnapshot {
   };
   cache: ReturnType<typeof getCacheBackendStatus>;
   queue: {
-    status: 'OPERATIONAL' | 'DEGRADED' | 'NOT_CONFIGURED';
+    status: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED';
     backend: 'bullmq-redis' | 'inline-fallback';
     failedScheduledReports24h: number;
     failedIntegrations24h: number;
+  };
+  http?: {
+    slowRequestsLast15m: number;
   };
   disk: DiskMetrics;
   storage: {
@@ -221,8 +224,8 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
       .catch(() => 0),
   ]);
 
-  const queueStatus: 'OPERATIONAL' | 'DEGRADED' | 'NOT_CONFIGURED' = !process.env.REDIS_URL
-    ? 'NOT_CONFIGURED'
+  const queueStatus: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED' = !process.env.REDIS_URL
+    ? 'INLINE_FALLBACK'
     : redisRaw === 'CONNECTED'
       ? 'OPERATIONAL'
       : 'DEGRADED';
@@ -232,7 +235,9 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
   while (recentSlowEvents.length > 0 && pruneNow - recentSlowEvents[0] > SLOW_WINDOW_MS) {
     recentSlowEvents.shift();
   }
-  const slowQueriesLast15m = recentSlowEvents.length;
+  const slowRequestsLast15m = recentSlowEvents.length;
+  const dbSlowStats = getDbSlowQueryStats();
+  const slowQueriesLast15m = dbSlowStats.count15m;
   const slowQueryAlert = slowQueriesLast15m >= SLOW_OP_ALERT_COUNT;
 
   return {
@@ -250,6 +255,9 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
       latencyMs: dbLatencyMs,
       slowQueriesLast15m,
       slowQueryAlert,
+    },
+    http: {
+      slowRequestsLast15m,
     },
     redis: {
       configured: Boolean(process.env.REDIS_URL),

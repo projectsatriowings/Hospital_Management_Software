@@ -8,6 +8,7 @@ import { AppError } from '../utils/errors';
 import { parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { invalidateSidebarBadgesCache } from './platform';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
 import {
   personNameSchema,
   indianMobileSchema,
@@ -370,6 +371,9 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
 
     const where: any = {
       mergedIntoPatientId: null,
+      ...(!q && req.query.includeWalkIns !== 'true'
+        ? { OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }] }
+        : {}),
     };
 
     if (q) {
@@ -704,6 +708,9 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
         .catch(() => undefined);
     }
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: {
@@ -790,6 +797,9 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
       return merged;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.json({
       success: true,
       message: `Patient ${source.mrn} successfully merged into ${target.mrn}`,
@@ -817,7 +827,10 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
           include: {
             doctor: { include: { user: true } },
             diagnoses: true,
-            prescriptions: true,
+            prescriptions: {
+              orderBy: { createdAt: 'desc' },
+              include: { items: true },
+            },
           },
         },
         appointments: {
@@ -1156,6 +1169,9 @@ router.post('/:id/allergies', requirePermission('patients.update'), async (req, 
       return newAllergy;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: allergy,
@@ -1180,6 +1196,9 @@ router.post('/:id/alerts', requirePermission('patients.update'), async (req, res
         recordedById: req.user!.userId,
       },
     });
+
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
 
     res.status(201).json({
       success: true,
@@ -1331,6 +1350,9 @@ router.post('/:id/documents', requirePermission('patients.update'), async (req, 
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: doc,
@@ -1415,6 +1437,9 @@ router.post('/:id/consents', requirePermission('patients.update'), async (req, r
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: consent,
@@ -1445,7 +1470,7 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
 
     const canClinical = can('opd.consultation.read', 'opd.consultation.create', 'ipd.admissions.read');
 
-    const [histories, diagnoses, labSamples, studies, dispensings, surgeries, procedures, discharges, followUps] =
+    const [histories, diagnoses, labSamples, studies, dispensings, prescriptions, surgeries, procedures, discharges, followUps] =
       await Promise.all([
         canClinical && has('opd')
           ? safe(
@@ -1509,6 +1534,20 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
                 orderBy: { createdAt: 'desc' },
                 take: 50,
                 include: { items: { include: { product: { select: { name: true, strength: true } } } } },
+              }),
+              []
+            )
+          : [],
+        has('opd') && can('opd.prescriptions.read', 'opd.consultation.read', 'pharmacy.dispense', 'ipd.medication.read')
+          ? safe(
+              db.prescription.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+                include: {
+                  doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+                  items: true,
+                },
               }),
               []
             )
@@ -1648,6 +1687,24 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
                 ? `${i.product?.name || ''} ${i.product.strength}`.trim()
                 : i.product?.name || '',
             quantity: i.quantity,
+          })),
+        })),
+        prescriptions: (prescriptions as any[]).map((rx) => ({
+          id: rx.id,
+          prescriptionNumber: rx.prescriptionNumber || null,
+          encounterId: rx.encounterId,
+          date: rx.createdAt,
+          status: rx.status,
+          doctor: docName(rx.doctor),
+          items: (rx.items || []).map((it: any) => ({
+            id: it.id,
+            medicationName: it.medicationName,
+            strength: it.strength || null,
+            dosage: it.dosage,
+            route: it.route || null,
+            frequency: it.frequency,
+            duration: it.duration,
+            quantity: it.quantity ?? null,
           })),
         })),
         procedures: [

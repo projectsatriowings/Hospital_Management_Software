@@ -52,7 +52,7 @@ export default function PlatformActivityPage() {
       setLogs(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
-      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+      if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load platform activity');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);

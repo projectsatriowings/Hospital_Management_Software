@@ -123,7 +123,7 @@ router.get('/dashboard/summary', requirePermission('dashboard.view'), async (req
           db.admission.count({
             where: {
               ...branchScope,
-              status: 'ADMITTED',
+              status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
             },
           }),
           db.investigationOrderItem.count({
@@ -833,6 +833,36 @@ router.get(
               OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
               ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
               createdAt: dateRange,
+              ...(scopedBranchId || scopedDeptId
+                ? {
+                    OR: [
+                      {
+                        appointments: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        encounters: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        admissions: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                    ],
+                  }
+                : {}),
             },
           })
           : Promise.resolve(0),
@@ -844,6 +874,36 @@ router.get(
               OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
               ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
               createdAt: { gte: todayStart },
+              ...(scopedBranchId || scopedDeptId
+                ? {
+                    OR: [
+                      {
+                        appointments: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        encounters: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        admissions: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                    ],
+                  }
+                : {}),
             },
           })
           : Promise.resolve(0),
@@ -915,6 +975,7 @@ router.get(
                 tenantId,
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
                 ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
               },
             },
             _count: { _all: true },
@@ -1544,14 +1605,34 @@ router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) 
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
     const dateWhere = filter.from || filter.to ? { ...(filter.from ? { gte: filter.from } : {}), ...(filter.to ? { lte: filter.to } : {}) } : undefined;
 
-    const totalBeds = await req.prismaTenant.bed.count({ where: { ward: { tenantId } } });
+    const totalBeds = await req.prismaTenant.bed.count({
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
+    });
     const occupiedBeds = await req.prismaTenant.bed.count({
-      where: { status: 'OCCUPIED', ward: { tenantId } },
+      where: {
+        status: 'OCCUPIED',
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
     });
     const occupancyRate = totalBeds > 0 ? Number(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
 
     const activeAdmissions = await req.prismaTenant.admission.count({
-      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
+      where: {
+        tenantId,
+        status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        ...(filter.branchId ? { branchId: filter.branchId } : {}),
+        ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+      },
     });
 
     const today = new Date();
@@ -1730,7 +1811,7 @@ router.get('/mis-pack', requirePermission('analytics.view'), async (req, res, ne
           },
         }),
         req.prismaTenant.encounter.count({ where: { tenantId } }),
-        req.prismaTenant.admission.count({ where: { tenantId, status: 'ADMITTED' } }),
+        req.prismaTenant.admission.count({ where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } } }),
         req.prismaTenant.bed.count({ where: { ward: { tenantId } } }),
         req.prismaTenant.bed.count({ where: { status: 'OCCUPIED', ward: { tenantId } } }),
         req.prismaTenant.queue.findMany({
@@ -1937,11 +2018,39 @@ router.get(
   }
 );
 
+// Helper to read/write per-tenant cached analytics tab payloads cleanly
+async function cachedAnalyticsTab<T>(
+  tenantId: string,
+  tabKey: string,
+  query: Record<string, unknown>,
+  loader: () => Promise<T>,
+  ttlMs = 30_000
+): Promise<T> {
+  if (process.env.NODE_ENV === 'test' || query.fresh === '1') {
+    return loader();
+  }
+  const cacheSubKey = `${tabKey}:${JSON.stringify({
+    from: query.from || '',
+    to: query.to || '',
+    branchId: query.branchId || '',
+    departmentId: query.departmentId || '',
+    historyDays: query.historyDays || '',
+    forecastDays: query.forecastDays || '',
+  })}`;
+  const hit = getCachedAnalytics<T>(tenantId, cacheSubKey);
+  if (hit) return hit;
+  const fresh = await loader();
+  setCachedAnalytics(tenantId, cacheSubKey, fresh, ttlMs);
+  return fresh;
+}
+
 // GET /api/v1/analytics/patients
 router.get('/patients', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getPatientAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'patients', req.query as Record<string, unknown>, () =>
+      getPatientAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -1952,7 +2061,9 @@ router.get('/patients', requirePermission('analytics.view'), async (req, res, ne
 router.get('/opd', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getOpdAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'opd', req.query as Record<string, unknown>, () =>
+      getOpdAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -1963,7 +2074,9 @@ router.get('/opd', requirePermission('analytics.view'), async (req, res, next) =
 router.get('/ipd', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getIpdAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'ipd', req.query as Record<string, unknown>, () =>
+      getIpdAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -1974,7 +2087,9 @@ router.get('/ipd', requirePermission('analytics.view'), async (req, res, next) =
 router.get('/clinical-quality', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getClinicalQualityAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'clinical-quality', req.query as Record<string, unknown>, () =>
+      getClinicalQualityAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -1985,7 +2100,9 @@ router.get('/clinical-quality', requirePermission('analytics.view'), async (req,
 router.get('/diagnostics-detailed', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getDiagnosticsDetailedAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'diagnostics-detailed', req.query as Record<string, unknown>, () =>
+      getDiagnosticsDetailedAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -1997,9 +2114,12 @@ router.get('/specialized-departments', requirePermission('analytics.view'), asyn
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
     const includeDonorDetails = hasPermission(req, 'bloodbank.donors.read');
-    const data = await getSpecializedDepartmentsAnalytics(req.prismaTenant, req.tenantId!, filter, {
-      includeDonorDetails,
-    });
+    const data = await cachedAnalyticsTab(
+      req.tenantId!,
+      `specialized-departments:${includeDonorDetails ? 'full' : 'redacted'}`,
+      req.query as Record<string, unknown>,
+      () => getSpecializedDepartmentsAnalytics(req.prismaTenant, req.tenantId!, filter, { includeDonorDetails })
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -2010,7 +2130,9 @@ router.get('/specialized-departments', requirePermission('analytics.view'), asyn
 router.get('/inventory-procurement', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
-    const data = await getInventoryProcurementAnalytics(req.prismaTenant, req.tenantId!, filter);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'inventory-procurement', req.query as Record<string, unknown>, () =>
+      getInventoryProcurementAnalytics(req.prismaTenant, req.tenantId!, filter)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -2022,7 +2144,12 @@ router.get('/hr-assets', requirePermission('analytics.view'), async (req, res, n
   try {
     const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
     const includeSalaryDetails = hasPermission(req, 'hr.employees.manage') || hasPermission(req, 'finance.ledger.view');
-    const data = await getHrAssetsAnalytics(req.prismaTenant, req.tenantId!, filter, { includeSalaryDetails });
+    const data = await cachedAnalyticsTab(
+      req.tenantId!,
+      `hr-assets:${includeSalaryDetails ? 'full' : 'redacted'}`,
+      req.query as Record<string, unknown>,
+      () => getHrAssetsAnalytics(req.prismaTenant, req.tenantId!, filter, { includeSalaryDetails })
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -2034,7 +2161,9 @@ router.get('/forecasts', requirePermission('analytics.view'), async (req, res, n
   try {
     const historyDays = Number(req.query.historyDays) || 14;
     const forecastDays = Number(req.query.forecastDays) || 7;
-    const data = await getPredictiveForecasts(req.prismaTenant, req.tenantId!, historyDays, forecastDays);
+    const data = await cachedAnalyticsTab(req.tenantId!, 'forecasts', req.query as Record<string, unknown>, () =>
+      getPredictiveForecasts(req.prismaTenant, req.tenantId!, historyDays, forecastDays)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);

@@ -113,27 +113,28 @@ export default function OTDashboard() {
   const [priority, setPriority] = useState('ROUTINE');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
 
-  // WHO Checklist Modal
-  const [checklistSchedule, setChecklistSchedule] = useState<any>(null);
-  const [whoChecklist, setWhoChecklist] = useState({
-    patientIdentityConfirmed: true,
-    surgicalSiteMarked: true,
-    anaesthesiaMachineCheckComplete: true,
-    pulseOximeterFunctioning: true,
-    knownAllergiesReviewed: true,
-    difficultAirwayAssessed: true,
-    bloodLossRiskAssessed: true,
-    teamIntroduced: true,
-    verbalConfirmationPatientSiteProcedure: true,
-    anticipatedCriticalEventsReviewed: true,
-    antibioticProphylaxisGiven: true,
-    essentialImagingDisplayed: true,
-    procedureNameRecorded: true,
-    instrumentNeedleSpongeCountComplete: true,
-    specimenLabeledCorrectly: true,
+  // WHO Checklist Modal — always starts empty/unchecked so clinician manually verifies each step
+  const emptyWhoChecklist = {
+    patientIdentityConfirmed: false,
+    surgicalSiteMarked: false,
+    anaesthesiaMachineCheckComplete: false,
+    pulseOximeterFunctioning: false,
+    knownAllergiesReviewed: false,
+    difficultAirwayAssessed: false,
+    bloodLossRiskAssessed: false,
+    teamIntroduced: false,
+    verbalConfirmationPatientSiteProcedure: false,
+    anticipatedCriticalEventsReviewed: false,
+    antibioticProphylaxisGiven: false,
+    essentialImagingDisplayed: false,
+    procedureNameRecorded: false,
+    instrumentNeedleSpongeCountComplete: false,
+    specimenLabeledCorrectly: false,
     equipmentIssuesIdentified: false,
-    keyConcernsForRecoveryReviewed: true,
-  });
+    keyConcernsForRecoveryReviewed: false,
+  };
+  const [checklistSchedule, setChecklistSchedule] = useState<any>(null);
+  const [whoChecklist, setWhoChecklist] = useState(emptyWhoChecklist);
 
   // Procedure Note Modal
   const [noteSchedule, setNoteSchedule] = useState<any>(null);
@@ -351,6 +352,7 @@ export default function OTDashboard() {
       const res = await otApi.submitWhoChecklist(checklistSchedule.id, whoChecklist);
       setNotice({ type: 'success', text: res.message || 'WHO checklist certified' });
       setChecklistSchedule(null);
+      await loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to save checklist' });
     }
@@ -656,7 +658,15 @@ export default function OTDashboard() {
                           )}
                           {canUpdateSchedule && (
                             <button
-                              onClick={() => setChecklistSchedule(s)}
+                              onClick={() => {
+                                const saved = s.whoChecklist?.checklist;
+                                setWhoChecklist(
+                                  saved && typeof saved === 'object'
+                                    ? { ...emptyWhoChecklist, ...saved }
+                                    : { ...emptyWhoChecklist }
+                                );
+                                setChecklistSchedule(s);
+                              }}
                               className="px-2.5 py-1 bg-info-bg text-info-text hover:bg-info-bg rounded text-[11px] font-semibold border border-info-border"
                             >
                               WHO Checklist
@@ -991,7 +1001,7 @@ export default function OTDashboard() {
                     checked={whoChecklist.patientIdentityConfirmed}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, patientIdentityConfirmed: e.target.checked })}
                   />
-                  <span>Patient identity, site, and consent confirmed</span>
+                  <span>Patient identity, site, procedure, and consent confirmed</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -1007,7 +1017,39 @@ export default function OTDashboard() {
                     checked={whoChecklist.anaesthesiaMachineCheckComplete}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, anaesthesiaMachineCheckComplete: e.target.checked })}
                   />
-                  <span>Anaesthesia safety check complete</span>
+                  <span>Anaesthesia machine and medication safety check complete</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.pulseOximeterFunctioning}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, pulseOximeterFunctioning: e.target.checked })}
+                  />
+                  <span>Pulse oximeter on patient and functioning</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.knownAllergiesReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, knownAllergiesReviewed: e.target.checked })}
+                  />
+                  <span>Known allergies reviewed with team</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.difficultAirwayAssessed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, difficultAirwayAssessed: e.target.checked })}
+                  />
+                  <span>Difficult airway / aspiration risk assessed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.bloodLossRiskAssessed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, bloodLossRiskAssessed: e.target.checked })}
+                  />
+                  <span>Risk of &gt;500ml blood loss (or &gt;7ml/kg in children) assessed</span>
                 </label>
               </div>
 
@@ -1027,7 +1069,15 @@ export default function OTDashboard() {
                     checked={whoChecklist.verbalConfirmationPatientSiteProcedure}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, verbalConfirmationPatientSiteProcedure: e.target.checked })}
                   />
-                  <span>Verbal confirmation: patient, site, and procedure</span>
+                  <span>Verbal confirmation: patient, surgical site, and procedure</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.anticipatedCriticalEventsReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, anticipatedCriticalEventsReviewed: e.target.checked })}
+                  />
+                  <span>Anticipated critical events reviewed (surgeon, anaesthesia, nursing)</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -1035,7 +1085,15 @@ export default function OTDashboard() {
                     checked={whoChecklist.antibioticProphylaxisGiven}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, antibioticProphylaxisGiven: e.target.checked })}
                   />
-                  <span>Antibiotic prophylaxis given within last 60 minutes</span>
+                  <span>Antibiotic prophylaxis given within last 60 minutes (or N/A confirmed)</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.essentialImagingDisplayed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, essentialImagingDisplayed: e.target.checked })}
+                  />
+                  <span>Essential imaging displayed</span>
                 </label>
               </div>
 
@@ -1044,10 +1102,18 @@ export default function OTDashboard() {
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
+                    checked={whoChecklist.procedureNameRecorded}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, procedureNameRecorded: e.target.checked })}
+                  />
+                  <span>Name of procedure recorded as performed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
                     checked={whoChecklist.instrumentNeedleSpongeCountComplete}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, instrumentNeedleSpongeCountComplete: e.target.checked })}
                   />
-                  <span>Instrument, sponge, and needle counts correct</span>
+                  <span>Instrument, sponge, and needle counts complete</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -1056,6 +1122,22 @@ export default function OTDashboard() {
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, specimenLabeledCorrectly: e.target.checked })}
                   />
                   <span>Specimen labeled with patient MRN and name</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.keyConcernsForRecoveryReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, keyConcernsForRecoveryReviewed: e.target.checked })}
+                  />
+                  <span>Key concerns for post-op recovery and management reviewed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.equipmentIssuesIdentified}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, equipmentIssuesIdentified: e.target.checked })}
+                  />
+                  <span>Any equipment issues identified during surgery (optional flag)</span>
                 </label>
               </div>
 

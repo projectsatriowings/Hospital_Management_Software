@@ -612,17 +612,35 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             },
           },
         });
-        const totalPrescribedQty = (rxWithDispensings?.items || []).reduce(
-          (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 0),
+        const rxItems = rxWithDispensings?.items || [];
+        const totalPrescribedQty = rxItems.reduce(
+          (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 1),
           0
         );
-        const totalDispensedQty = (rxWithDispensings?.dispensings || []).reduce(
-          (sum: number, d: any) =>
-            sum + (d.items || []).reduce((s: number, di: any) => s + (di.quantity || 0), 0),
-          0
+        const dispensedByProduct = new Map<string, number>();
+        let totalDispensedQty = 0;
+        for (const d of rxWithDispensings?.dispensings || []) {
+          for (const di of d.items || []) {
+            const q = Number(di.quantity || 0);
+            totalDispensedQty += q;
+            if (di.productId) {
+              dispensedByProduct.set(di.productId, (dispensedByProduct.get(di.productId) || 0) + q);
+            }
+          }
+        }
+        const missingLinkedItem = rxItems.some(
+          (it: any) =>
+            it.productId &&
+            (dispensedByProduct.get(it.productId) || 0) < (it.quantity && it.quantity > 0 ? it.quantity : 1)
         );
+        const distinctRequired =
+          rxItems.length <= 1
+            ? rxItems.length
+            : new Set(rxItems.map((it: any) => it.productId || it.id)).size;
         nextPrescriptionStatus =
-          totalPrescribedQty > 0 && totalDispensedQty < totalPrescribedQty
+          missingLinkedItem ||
+          dispensedByProduct.size < distinctRequired ||
+          totalDispensedQty < totalPrescribedQty
             ? 'PARTIALLY_DISPENSED'
             : 'DISPENSED';
 
@@ -692,6 +710,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
       return {
         dispensing,
+        prescriptionStatus: nextPrescriptionStatus || 'DISPENSED',
         patientId,
         subtotal: totalAmount,
         taxAmount: totalTaxAmount,
@@ -714,6 +733,8 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         taxAmount: outcome.taxAmount,
         totalAmount: outcome.totalAmount,
         status: outcome.dispensing.status,
+        prescriptionStatus: outcome.prescriptionStatus,
+        billId: outcome.charge?.billId || null,
         items: outcome.items,
         charge: outcome.charge,
         receiptMode: outcome.charge?.receiptMode || 'INVOICE',

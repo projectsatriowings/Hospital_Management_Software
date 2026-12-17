@@ -207,7 +207,15 @@ async function request<T = any>(
     const json = await res.json().catch(() => ({}));
 
     if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
-      invalidateClientGetCache();
+      const domainRoot = '/' + (cleanEndpoint.split('/').filter(Boolean)[0] || '');
+      if (['/auth', '/settings', '/roles', '/users', '/tenants', '/licensing', '/hospitals', '/branches'].includes(domainRoot)) {
+        invalidateClientGetCache();
+      } else {
+        invalidateClientGetCache(domainRoot);
+        invalidateClientGetCache('/analytics');
+        invalidateClientGetCache('/billing');
+        invalidateClientGetCache('/patients');
+      }
     }
 
     if (!res.ok) {
@@ -257,7 +265,10 @@ async function request<T = any>(
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (error instanceof ApiClientError) throw error;
-    if (timedOut || error?.name === 'AbortError') {
+    if (!timedOut && (externalSignal?.aborted || error?.name === 'AbortError')) {
+      throw new ApiClientError('Request cancelled', 'REQUEST_ABORTED', 0);
+    }
+    if (timedOut) {
       throw new ApiClientError(
         `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s. Please check your connection and try again.`,
         'REQUEST_TIMEOUT',

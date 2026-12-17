@@ -1,9 +1,9 @@
+import './bootstrapEnv';
 import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
 import { ensurePermissionCatalog } from './utils/standardRoles';
 import { getEnv } from '@enterprise-hms/config';
@@ -63,13 +63,6 @@ import privacyRoutes from './routes/privacy';
 import telemedicineRoutes from './routes/telemedicine';
 import patientPortalRoutes from './routes/patientPortal';
 import approvalsRoutes from './routes/approvals';
-
-const rootEnv = path.resolve(__dirname, '../../../.env');
-if (fs.existsSync(rootEnv)) {
-  dotenv.config({ path: rootEnv });
-} else {
-  dotenv.config();
-}
 
 const env = getEnv();
 getJwtSecret();

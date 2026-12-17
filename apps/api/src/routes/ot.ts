@@ -402,26 +402,33 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
     });
 
     const anaesthesiaKeys = schedules.map((s: any) => `ot_anaesthesia_${s.id}`);
-    const anaesthesiaSettings = anaesthesiaKeys.length
+    const checklistKeys = schedules.map((s: any) => `ot_who_checklist_${s.id}`);
+    const settingRows = schedules.length
       ? await req.prismaTenant.systemSetting.findMany({
-          where: { tenantId: req.tenantId!, key: { in: anaesthesiaKeys } },
+          where: { tenantId: req.tenantId!, key: { in: [...anaesthesiaKeys, ...checklistKeys] } },
         })
       : [];
-    const anaesthesiaMap = new Map(
-      anaesthesiaSettings.map((st: any) => {
-        try {
-          return [st.key.replace('ot_anaesthesia_', ''), JSON.parse(st.value)];
-        } catch {
-          return [st.key.replace('ot_anaesthesia_', ''), null];
+    const anaesthesiaMap = new Map<string, any>();
+    const checklistMap = new Map<string, any>();
+    for (const st of settingRows as any[]) {
+      try {
+        const parsed = JSON.parse(st.value);
+        if (st.key.startsWith('ot_anaesthesia_')) {
+          anaesthesiaMap.set(st.key.replace('ot_anaesthesia_', ''), parsed);
+        } else if (st.key.startsWith('ot_who_checklist_')) {
+          checklistMap.set(st.key.replace('ot_who_checklist_', ''), parsed);
         }
-      })
-    );
+      } catch {
+        // ignore parse failure
+      }
+    }
 
     res.json({
       success: true,
       data: schedules.map((s: any) => ({
         ...s,
         anaesthesiaRecord: anaesthesiaMap.get(s.id) || null,
+        whoChecklist: checklistMap.get(s.id) || null,
       })),
     });
   } catch (error) {

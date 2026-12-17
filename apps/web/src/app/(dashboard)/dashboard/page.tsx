@@ -187,10 +187,14 @@ function HospitalOverviewDashboard({
     async (isManual = false) => {
       if (datePreset === 'custom') {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(customFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(customTo)) {
+          setLoading(false);
+          setRefreshing(false);
           return;
         }
         if (customFrom > customTo) {
           setError('Custom start date cannot be after end date.');
+          setLoading(false);
+          setRefreshing(false);
           return;
         }
       }

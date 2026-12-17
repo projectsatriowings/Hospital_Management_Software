@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
 
 const router = Router();
 
@@ -162,6 +163,7 @@ router.patch('/tasks/:id/complete', requirePermission('housekeeping.tasks.update
           data: { status: 'AVAILABLE' },
         });
         bedUpdated = true;
+        invalidateAnalyticsCache(req.tenantId!);
       }
     }
 

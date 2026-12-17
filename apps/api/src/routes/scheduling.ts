@@ -1053,6 +1053,9 @@ const handleReschedule = async (req: any, res: any, next: any) => {
       return { ...appt, queue: queueEntry };
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+
     res.json({
       success: true,
       data: updated,
@@ -1085,6 +1088,9 @@ const handleCancel = async (req: any, res: any, next: any) => {
         notes: `Cancelled: ${reason}. ${existing.notes || ''}`,
       },
     });
+
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
 
     res.json({
       success: true,
@@ -1598,6 +1604,9 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
       }).catch(() => {});
     }
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+
     res.status(201).json({
       success: true,
       message: `Patient checked in with token ${tokenNumber}`,
@@ -1639,18 +1648,17 @@ export function normalizeQueueDate(dateStr?: string): Date {
 }
 
 function buildDisplayBoardFromItems(items: any[]) {
-  const calling = items
+  const callingAll = items
     .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
     .sort((a: any, b: any) => {
-      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : 0;
-      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : 0;
+      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : a.consultStartTime ? new Date(a.consultStartTime).getTime() : 0;
+      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : b.consultStartTime ? new Date(b.consultStartTime).getTime() : 0;
       return bTime - aTime;
-    })
-    .slice(0, 5);
+    });
+  const calling = callingAll.slice(0, 5);
 
-  const waiting = items
-    .filter((w: any) => w.status === 'WAITING')
-    .slice(0, 10);
+  const waitingAll = items.filter((w: any) => w.status === 'WAITING');
+  const waiting = waitingAll.slice(0, 10);
 
   const completed = items
     .filter((cmp: any) => cmp.status === 'COMPLETED')
@@ -1662,6 +1670,8 @@ function buildDisplayBoardFromItems(items: any[]) {
     .slice(0, 5);
 
   return {
+    waitingCount: waitingAll.length,
+    calledCount: callingAll.length,
     nowCalling: calling.map((c: any) => ({
       token: c.queueNumber,
       patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
@@ -1748,8 +1758,9 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
     if (!existing) throw AppError.notFound('Queue entry not found');
 
     const ALLOWED_QUEUE_TRANSITIONS: Record<string, string[]> = {
-      WAITING: ['CALLED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
-      CALLED: ['IN_CONSULTATION', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
+      WAITING: ['CALLED', 'IN_CONSULTATION', 'SKIPPED', 'CANCELLED', 'NO_SHOW'],
+      CALLED: ['IN_CONSULTATION', 'COMPLETED', 'SKIPPED', 'CANCELLED', 'NO_SHOW', 'WAITING'],
+      SKIPPED: ['WAITING', 'CALLED', 'IN_CONSULTATION', 'CANCELLED', 'NO_SHOW'],
       IN_CONSULTATION: ['COMPLETED', 'CANCELLED'],
       COMPLETED: [],
       CANCELLED: [],
@@ -1772,6 +1783,9 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
       updateData.calledTime = now;
     } else if (status === 'IN_CONSULTATION') {
       updateData.consultStartTime = now;
+      if (!existing.calledTime) {
+        updateData.calledTime = now;
+      }
     } else if (status === 'COMPLETED') {
       updateData.consultEndTime = now;
     }
@@ -1807,6 +1821,9 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
       return q;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+
     res.json({
       success: true,
       data: updated,
@@ -1820,12 +1837,21 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
 router.get('/queue/display', async (req, res, next) => {
   try {
     const { branchId } = req.query as Record<string, string>;
-    const today = await hospitalQueueDate(req, branchId);
+    const effectiveBranchId =
+      branchId && branchId !== 'undefined' && branchId !== 'all'
+        ? branchId
+        : req.branchId && req.branchId !== 'all'
+        ? req.branchId
+        : undefined;
 
-    const where: any = { queueDate: today };
-    if (branchId) where.branchId = branchId;
+    const startOfDay = await hospitalQueueDate(req, effectiveBranchId);
+    const endOfDay = new Date(startOfDay);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
-    const [calling, waiting, completed, totalWaiting, branchRecord] = await Promise.all([
+    const where: any = { queueDate: { gte: startOfDay, lte: endOfDay } };
+    if (effectiveBranchId) where.branchId = effectiveBranchId;
+
+    const [callingRaw, waiting, completed, totalWaiting, totalCalled, branchRecord] = await Promise.all([
       req.prismaTenant.queue.findMany({
         where: { ...where, status: { in: ['CALLED', 'IN_CONSULTATION'] } },
         include: {
@@ -1833,8 +1859,8 @@ router.get('/queue/display', async (req, res, next) => {
           doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
           department: { select: { name: true } },
         },
-        orderBy: { calledTime: 'desc' },
-        take: 5,
+        orderBy: [{ calledTime: 'desc' }, { consultStartTime: 'desc' }],
+        take: 20,
       }),
       req.prismaTenant.queue.findMany({
         where: { ...where, status: 'WAITING' },
@@ -1858,16 +1884,26 @@ router.get('/queue/display', async (req, res, next) => {
         take: 5,
       }),
       req.prismaTenant.queue.count({ where: { ...where, status: 'WAITING' } }),
-      branchId
+      req.prismaTenant.queue.count({ where: { ...where, status: { in: ['CALLED', 'IN_CONSULTATION'] } } }),
+      effectiveBranchId
         ? req.prismaTenant.branch
-            .findFirst({ where: { id: branchId }, select: { id: true, name: true, code: true } })
+            .findFirst({ where: { id: effectiveBranchId }, select: { id: true, name: true, code: true } })
             .catch(() => null)
         : Promise.resolve(null),
     ]);
 
+    const calling = callingRaw
+      .sort((a: any, b: any) => {
+        const aTime = a.calledTime ? new Date(a.calledTime).getTime() : a.consultStartTime ? new Date(a.consultStartTime).getTime() : 0;
+        const bTime = b.calledTime ? new Date(b.calledTime).getTime() : b.consultStartTime ? new Date(b.consultStartTime).getTime() : 0;
+        return bTime - aTime;
+      })
+      .slice(0, 5);
+
     const boardData = {
       branchName: branchRecord?.name || null,
       waitingCount: totalWaiting,
+      calledCount: totalCalled,
       nowCalling: calling.map((c: any) => ({
         token: c.queueNumber,
         patientName: c.patient

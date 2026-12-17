@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Building2, GitBranch, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { Button, Badge, Input, Select, ErrorState } from '@enterprise-hms/ui';
 import { PinLocalitySelector } from '@/components/PinCodeLookup';
@@ -96,6 +96,7 @@ export default function PlatformBranchesPage() {
     return custs;
   }, []);
 
+  const customersLoadedRef = useRef(false);
   const load = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -110,18 +111,21 @@ export default function PlatformBranchesPage() {
           { tenantId: filterTenantId || undefined, search: q },
           controller.signal
         ),
-        customers.length === 0 ? loadCustomers(controller.signal) : Promise.resolve(customers),
+        !customersLoadedRef.current ? loadCustomers(controller.signal) : Promise.resolve(null),
       ]);
       if (seq !== reqSeqRef.current) return;
       setBranches(brRes.data || []);
-      if (customers.length === 0) setCustomers(custs);
+      if (custs !== null) {
+        customersLoadedRef.current = true;
+        setCustomers(custs);
+      }
     } catch (err: any) {
-      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+      if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load branches');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [filterTenantId, customerSearch, customers, loadCustomers]);
+  }, [filterTenantId, customerSearch, loadCustomers]);
 
   useEffect(() => {
     const t = setTimeout(load, 300);

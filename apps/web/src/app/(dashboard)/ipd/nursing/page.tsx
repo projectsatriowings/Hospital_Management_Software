@@ -191,11 +191,15 @@ export default function NursingStationPage() {
     }
   };
 
-  // KPIs
+  // KPIs — count due/overdue MAR doses (scheduled <= now + 30 min window or DELAYED)
+  const dueCutoffMs = Date.now() + 30 * 60 * 1000;
+  const isDueNow = (a: any) =>
+    a.status === 'DELAYED' || !a.scheduledTime || new Date(a.scheduledTime).getTime() <= dueCutoffMs;
+
   const totalMedsDue = filtered.reduce((acc, adm) => {
     let due = 0;
     adm.medicationOrders?.forEach((o: any) => {
-      due += o.administrations?.length || 0;
+      due += (o.administrations || []).filter(isDueNow).length;
     });
     return acc + due;
   }, 0);
@@ -311,7 +315,12 @@ export default function NursingStationPage() {
                   
                   const age = adm.patient?.dateOfBirth ? Math.floor((new Date().getTime() - new Date(adm.patient.dateOfBirth).getTime()) / 31557600000) : '?';
                   
-                  const medsCount = adm.medicationOrders?.reduce((acc: number, curr: any) => acc + (curr.administrations?.length || 0), 0) || 0;
+                  const medsCount =
+                    adm.medicationOrders?.reduce(
+                      (acc: number, curr: any) =>
+                        acc + (curr.administrations || []).filter(isDueNow).length,
+                      0
+                    ) || 0;
                   const ordersCount = adm.inpatientOrders?.length || 0;
                   
                   const activeAllergies = adm.patient?.allergies || [];

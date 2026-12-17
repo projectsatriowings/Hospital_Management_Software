@@ -62,16 +62,25 @@ export default function OrderTestsPanel({
   }, []);
 
   useEffect(() => {
+    let active = true;
     authApi
       .getCapabilities()
       .then((res: any) => {
+        if (!active) return;
         const m: string[] = res?.data?.enabledModules || [];
         setModules(m);
         if (m.includes('laboratory')) {
           loadCatalog();
+        } else {
+          setCatalogLoading(false);
         }
       })
-      .catch(() => null);
+      .catch(() => {
+        if (active) setCatalogLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [loadCatalog]);
 
   const matches = useMemo(() => {

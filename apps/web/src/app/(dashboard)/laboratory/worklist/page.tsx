@@ -13,8 +13,38 @@ export default function LaboratoryWorklist() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   
-  // Tabs and pagination
-  const [activeTab, setActiveTab] = useState('TO_COLLECT');
+  // Tabs and pagination (persist activeTab in URL ?tab= & sessionStorage so hard reload stays on the active stage)
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const urlTab = new URLSearchParams(window.location.search).get('tab');
+      if (urlTab && ['ALL', 'TO_COLLECT', 'IN_PROCESS', 'TO_VALIDATE', 'COMPLETED', 'CRITICAL'].includes(urlTab)) {
+        return urlTab;
+      }
+      try {
+        const storedTab = window.sessionStorage.getItem('hms_lab_worklist_tab');
+        if (storedTab && ['ALL', 'TO_COLLECT', 'IN_PROCESS', 'TO_VALIDATE', 'COMPLETED', 'CRITICAL'].includes(storedTab)) {
+          return storedTab;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return 'TO_COLLECT';
+  });
+  const handleTabChange = useCallback((next: string) => {
+    setActiveTab(next);
+    setPage(1);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem('hms_lab_worklist_tab', next);
+      } catch {
+        // ignore
+      }
+      const params = new URLSearchParams(window.location.search);
+      params.set('tab', next);
+      window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+    }
+  }, []);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [meta, setMeta] = useState<any>({ total: 0, totalPages: 1 });
@@ -122,15 +152,21 @@ export default function LaboratoryWorklist() {
       });
       const barcode = res?.data?.barcode || res?.data?.sampleNumber || res?.data?.sampleId;
       const targetId = selectedItem.id;
-      setItems((prev) =>
-        activeTab === 'TO_COLLECT'
-          ? prev.filter((w) => w.id !== targetId)
-          : prev.map((w) =>
-              w.id === targetId
-                ? { ...w, status: 'SAMPLE_COLLECTED', sample: res?.data || w.sample }
-                : w
-            )
-      );
+      const remainingCount = items.filter((w) => w.id !== targetId).length;
+      const autoSwitchToProcess = activeTab === 'TO_COLLECT' && remainingCount === 0;
+      if (autoSwitchToProcess) {
+        handleTabChange('IN_PROCESS');
+      } else {
+        setItems((prev) =>
+          activeTab === 'TO_COLLECT'
+            ? prev.filter((w) => w.id !== targetId)
+            : prev.map((w) =>
+                w.id === targetId
+                  ? { ...w, status: 'SAMPLE_COLLECTED', sample: res?.data || w.sample }
+                  : w
+              )
+        );
+      }
       setIsCollectOpen(false);
       setIsCollecting(false);
       setFeedback({
@@ -138,7 +174,7 @@ export default function LaboratoryWorklist() {
         text: barcode
           ? `Sample collected & accessioned! Assigned Barcode: ${barcode} (moved to In Process).`
           : 'Sample collected successfully (moved to In Process).',
-        nextTab: activeTab === 'TO_COLLECT' ? 'IN_PROCESS' : undefined,
+        nextTab: !autoSwitchToProcess && activeTab === 'TO_COLLECT' ? 'IN_PROCESS' : undefined,
       });
       invalidateClientGetCache('/laboratory');
       if (typeof window !== 'undefined') {
@@ -334,10 +370,7 @@ export default function LaboratoryWorklist() {
             {feedback.nextTab && (
               <button
                 type="button"
-                onClick={() => {
-                  setActiveTab(feedback.nextTab!);
-                  setPage(1);
-                }}
+                onClick={() => handleTabChange(feedback.nextTab!)}
                 className="text-xs font-semibold underline cursor-pointer"
               >
                 View Tab &rarr;
@@ -358,10 +391,7 @@ export default function LaboratoryWorklist() {
         {tabs.map((tab) => (
           <button
             key={tab.id}
-            onClick={() => {
-              setActiveTab(tab.id);
-              setPage(1);
-            }}
+            onClick={() => handleTabChange(tab.id)}
             className={`px-4 py-2.5 text-sm font-semibold transition-colors border-b-2 ${
               activeTab === tab.id
                 ? 'border-brand text-brand bg-surface'
@@ -466,7 +496,7 @@ export default function LaboratoryWorklist() {
                         {sample ? (
                           <div className="mb-1">
                             <span className="font-mono font-bold text-text text-xs bg-surface-subtle border border-border px-1.5 py-0.5 rounded flex items-center w-max gap-1">
-                              {sample.sampleId}
+                              {sample.barcode || sample.sampleId}
                             </span>
                           </div>
                         ) : (

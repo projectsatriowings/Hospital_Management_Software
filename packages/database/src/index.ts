@@ -35,7 +35,17 @@ function getPooledDatabaseUrl(): string | undefined {
 
 const resolvedDbUrl = getPooledDatabaseUrl();
 
-const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 200);
+const SLOW_QUERY_THRESHOLD_MS = Number(process.env.SLOW_QUERY_THRESHOLD_MS || 500);
+const SLOW_QUERY_WINDOW_MS = 15 * 60_000;
+const recentSlowDbQueries: number[] = [];
+
+export function getDbSlowQueryStats(): { count15m: number; thresholdMs: number } {
+  const now = Date.now();
+  while (recentSlowDbQueries.length > 0 && now - recentSlowDbQueries[0] > SLOW_QUERY_WINDOW_MS) {
+    recentSlowDbQueries.shift();
+  }
+  return { count15m: recentSlowDbQueries.length, thresholdMs: SLOW_QUERY_THRESHOLD_MS };
+}
 
 export const prisma =
   globalForPrisma.prisma ??
@@ -61,6 +71,13 @@ export const prisma =
 if (!globalForPrisma.prisma) {
   (prisma as any).$on('query', (e: { duration?: number; query?: string }) => {
     const duration = Number(e?.duration || 0);
+    if (duration >= SLOW_QUERY_THRESHOLD_MS) {
+      const now = Date.now();
+      recentSlowDbQueries.push(now);
+      while (recentSlowDbQueries.length > 0 && now - recentSlowDbQueries[0] > SLOW_QUERY_WINDOW_MS) {
+        recentSlowDbQueries.shift();
+      }
+    }
     if (
       process.env.NODE_ENV !== 'test' &&
       (duration >= SLOW_QUERY_THRESHOLD_MS || process.env.LOG_ALL_QUERIES === 'true')

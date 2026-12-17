@@ -73,7 +73,19 @@ export default function QueueTvDisplayPage() {
       <div className="flex items-center justify-between border-b border-border pb-5">
         <div>
           <h1 className="text-4xl font-bold tracking-tight">{headerTitle}</h1>
-          <p className="text-text-muted text-lg mt-1">OPD Token Display</p>
+          <div className="flex flex-wrap items-center gap-3 mt-1.5">
+            <p className="text-text-muted text-lg">OPD Token Display</p>
+            {board && (
+              <>
+                <span className="px-3 py-0.5 rounded-full text-sm font-semibold bg-stable-bg text-stable-text border border-stable-border">
+                  Calling: {board.calledCount ?? nowCalling.length}
+                </span>
+                <span className="px-3 py-0.5 rounded-full text-sm font-semibold bg-warning-bg text-warning-text border border-warning-border">
+                  Waiting: {board.waitingCount ?? nextTokens.length}
+                </span>
+              </>
+            )}
+          </div>
         </div>
         <div className="text-right">
           <div className="flex items-center gap-2 text-3xl font-semibold tabular-nums">
@@ -85,6 +97,12 @@ export default function QueueTvDisplayPage() {
           </p>
         </div>
       </div>
+
+      {loadError && (
+        <div className="mt-4 px-4 py-2 rounded-xl bg-critical-bg border border-critical-border text-critical-text text-sm font-medium">
+          {loadError}
+        </div>
+      )}
 
       {/* Now Calling */}
       <div className="flex-1 py-8">
