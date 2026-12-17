@@ -176,26 +176,49 @@ export default function OTDashboard() {
     complications: 'None',
   });
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true);
-      const [thRes, schRes, reqRes] = await Promise.all([
+      if (!silent) setLoading(true);
+      const [thRes, schRes, reqRes] = await Promise.allSettled([
         otApi.getTheatres(),
         otApi.getSchedules(),
         otApi.getRequests(),
       ]);
-      setTheatres(thRes.data || []);
-      setSchedules(schRes.data || []);
-      setRequests(reqRes.data || []);
+      if (thRes.status === 'fulfilled') setTheatres(thRes.value.data || []);
+      if (schRes.status === 'fulfilled') setSchedules(schRes.value.data || []);
+      if (reqRes.status === 'fulfilled') setRequests(reqRes.value.data || []);
+      if (thRes.status === 'rejected' && schRes.status === 'rejected') {
+        setNotice({
+          type: 'error',
+          text: (schRes.reason as any)?.message || 'Failed to load operating theatre schedules.',
+        });
+      }
     } catch (err: any) {
-      console.error('Failed to load OT data', err);
+      if (!silent) {
+        setNotice({ type: 'error', text: err?.message || 'Failed to load OT data' });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    const timer = setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !showScheduleModal &&
+        !showRequestModal &&
+        !checklistSchedule &&
+        !noteSchedule &&
+        !anaesthesiaSchedule &&
+        !implantSchedule
+      ) {
+        void loadData(true);
+      }
+    }, 15000);
+    return () => clearInterval(timer);
   }, []);
 
   const openNewRequestModal = async () => {
@@ -326,7 +349,7 @@ export default function OTDashboard() {
       setDirectProcedure('');
       setDirectDiagnosis('');
       setSelectedRequestId('');
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       const msg = err.message || 'Failed to schedule surgery';
       setScheduleModalError(msg);

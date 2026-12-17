@@ -135,7 +135,12 @@ function AppointmentsContent() {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    nextHref?: string;
+    nextLabel?: string;
+  } | null>(null);
 
   // Permissions (hydrated synchronously from session and refreshed from /auth/me)
   const { can } = usePermissions();
@@ -556,7 +561,7 @@ function AppointmentsContent() {
         );
         setCheckingInId(null);
         const msg = `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${tokenNumber || 'Issued'}`;
-        setFeedback({ type: 'success', message: msg });
+        setFeedback({ type: 'success', message: msg, nextHref: '/queue', nextLabel: 'Open Queue Board →' });
         showToast('Patient checked in', msg, 'success');
         invalidateClientGetCache('/scheduling');
         invalidateClientGetCache('/analytics');
@@ -1015,13 +1020,23 @@ function AppointmentsContent() {
             )}
             <span>{feedback.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs font-medium underline"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {feedback.nextHref && (
+              <Link
+                href={feedback.nextHref}
+                className="inline-flex items-center px-3 py-1 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-hover"
+              >
+                {feedback.nextLabel || 'Next Step →'}
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs font-medium underline"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 

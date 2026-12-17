@@ -100,7 +100,7 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     expect(healthUtil).toContain("INLINE_FALLBACK");
 
     const platformPage = readRepoFile('apps/web/src/app/(platform)/platform/page.tsx');
-    expect(platformPage).toContain("health?.database?.operational === 'OPERATIONAL'");
+    expect(platformPage).toContain("health?.database?.operational || health?.database?.status");
 
     const branchesPage = readRepoFile('apps/web/src/app/(platform)/platform/branches/page.tsx');
     expect(branchesPage).toContain('customersLoadedRef');
@@ -135,5 +135,64 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
     expect(ipdApi).toContain('reservedBeds');
     expect(ipdApi).toContain('blockedBeds');
+  });
+
+  it('Build 9d12677 P0/P1: TV priority parity, truthful health, MAR fresh dose, auto-refresh investigations/worklists, PDF confirm', () => {
+    const schedApi = readRepoFile('apps/api/src/routes/scheduling.ts');
+    expect(schedApi).toContain('QUEUE_PRIORITY_RANK');
+    expect(schedApi).toContain('sortWaitingItems');
+
+    const platAdmin = readRepoFile('apps/api/src/routes/platformAdmin.ts');
+    expect(platAdmin).toContain('operational: snapshot.database.operational');
+    expect(platAdmin).toContain('rawStatus: snapshot.redis.rawStatus');
+
+    const platPage = readRepoFile('apps/web/src/app/(platform)/platform/page.tsx');
+    expect(platPage).toContain('In-Memory Cache (No Redis)');
+    expect(platPage).not.toContain('Redis Reconnecting');
+
+    const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
+    expect(ipdApi).toContain('allowFreshDose');
+
+    const chartPage = readRepoFile('apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx');
+    expect(chartPage).toContain('Administer Fresh Dose');
+    expect(chartPage).toContain('loadAllData(true)');
+
+    const orderPanel = readRepoFile('apps/web/src/components/OrderTestsPanel.tsx');
+    expect(orderPanel).toContain('onOrderPlaced');
+
+    const radPage = readRepoFile('apps/web/src/app/(dashboard)/radiology/worklist/page.tsx');
+    expect(radPage).toContain("invalidateClientGetCache('/radiology')");
+
+    const invPage = readRepoFile('apps/web/src/app/(dashboard)/billing/invoices/page.tsx');
+    expect(invPage).toContain('Invoice PDF downloaded:');
+    expect(invPage).toContain('downloadingPdfId');
+  });
+
+  it('Build 3d6a969 P0/P1: Redis TLS/5s timeout, Nursing direct MAR + auto-refresh, OT Promise.allSettled, Users perms lazy-load, TV cache, Check-In Next link', () => {
+    const workerSvc = readRepoFile('apps/api/src/services/worker.ts');
+    expect(workerSvc).toContain("const useTls = redisUrl.startsWith('rediss://');");
+    expect(workerSvc).toContain('connectTimeout: 5000');
+
+    const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
+    expect(ipdApi).toContain("invalidateTenantCache(req.tenantId!, 'sidebar-badges:');");
+
+    const nursingPage = readRepoFile('apps/web/src/app/(dashboard)/ipd/nursing/page.tsx');
+    expect(nursingPage).toContain('/ipd/chart/${adm.id}?tab=mar');
+    expect(nursingPage).toContain('Administer MAR');
+
+    const otPage = readRepoFile('apps/web/src/app/(dashboard)/operations/ot/page.tsx');
+    expect(otPage).toContain('Promise.allSettled([');
+
+    const usersPage = readRepoFile('apps/web/src/app/(dashboard)/users/page.tsx');
+    expect(usersPage).toContain("storedRoles.includes('Hospital Admin')");
+    expect(usersPage).toContain('ensurePermissionsLoaded');
+
+    const tvPage = readRepoFile('apps/web/src/app/(dashboard)/queue/display/page.tsx');
+    expect(tvPage).toContain('hms_tv_board_cache_');
+    expect(tvPage).toContain('Syncing live token display...');
+
+    const apptPage = readRepoFile('apps/web/src/app/(dashboard)/appointments/page.tsx');
+    expect(apptPage).toContain("nextHref: '/queue'");
+    expect(apptPage).toContain('Open Queue Board');
   });
 });

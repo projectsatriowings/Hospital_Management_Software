@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { radiologyApi, patientsApi } from '@/lib/api';
+import { radiologyApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
@@ -219,12 +219,20 @@ export default function RadiologyWorklist() {
   useEffect(() => {
     if (error) return;
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !reportingStudy &&
+        !schedulingStudy &&
+        !isOrderOpen &&
+        !imagesStudy &&
+        !viewingStudy
+      ) {
         void loadWorklist(true);
       }
     }, 4000);
     return () => clearInterval(timer);
-  }, [error]);
+  }, [error, reportingStudy, schedulingStudy, isOrderOpen, imagesStudy, viewingStudy]);
 
   const formatIst = (value?: string | null) => {
     if (!value) return '—';
@@ -265,6 +273,8 @@ export default function RadiologyWorklist() {
         prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
       );
       setOrderBanner('Study marked In Progress.');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to update study status.');
@@ -328,7 +338,9 @@ export default function RadiologyWorklist() {
       );
       setIsOrderOpen(false);
       setOrderRepeatPrompt(null);
-      void loadWorklist();
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void loadWorklist(true);
     } catch (err: any) {
       if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
         setOrderRepeatPrompt({
@@ -355,7 +367,8 @@ export default function RadiologyWorklist() {
       setError(null);
       await radiologyApi.scheduleStudy(schedulingStudy.id, { scheduledTime: new Date(scheduleTime).toISOString() });
       setSchedulingStudy(null);
-      await loadWorklist();
+      invalidateClientGetCache('/radiology');
+      await loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to schedule study.');
     }
@@ -377,6 +390,8 @@ export default function RadiologyWorklist() {
       );
       setReportingStudy(null);
       setOrderBanner('Diagnostic report saved.');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to save diagnostic report.');
@@ -451,6 +466,7 @@ export default function RadiologyWorklist() {
           : prev
       );
       setOrderBanner('Radiology report signed & verified.');
+      invalidateClientGetCache('/radiology');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }

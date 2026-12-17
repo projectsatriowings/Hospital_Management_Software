@@ -262,6 +262,17 @@ export default function ConsultationWorkspacePage({
 
   useEffect(() => {
     loadEncounter();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadEncounter(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadEncounter(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadEncounter]);
 
   // Persist unsaved prescription draft in localStorage until signed or encounter closed
@@ -1387,7 +1398,12 @@ export default function ConsultationWorkspacePage({
 
           {/* Lab and scan orders for this visit */}
           {encounter?.patientId && !isClosed && (
-            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
+            <OrderTestsPanel
+              patientId={encounter.patientId}
+              encounterId={encounterId}
+              doctorId={encounter.doctorId}
+              onOrderPlaced={() => loadEncounter(true)}
+            />
           )}
         </div>
 

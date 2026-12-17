@@ -9,7 +9,16 @@ import { useHospitalProfile } from '@/lib/hospitalProfile';
 // Waiting-room TV display: open this page on the TV browser (staff login once).
 // Auto-refreshes every 10 seconds. Big tokens, readable from a distance.
 export default function QueueTvDisplayPage() {
-  const [board, setBoard] = useState<any>(null);
+  const [board, setBoard] = useState<any>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const selectedBranch = localStorage.getItem('hms_selected_branch_id') || 'all';
+        const cached = sessionStorage.getItem(`hms_tv_board_cache_${selectedBranch}`);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+    return null;
+  });
   const profileName = useHospitalProfile()?.name;
   const [fallbackHospitalName, setFallbackHospitalName] = useState<string>('Hospital');
   const [branchLabel, setBranchLabel] = useState<string>('');
@@ -43,11 +52,15 @@ export default function QueueTvDisplayPage() {
       const selectedBranch =
         typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
       const branchParam = selectedBranch && selectedBranch !== 'all' ? selectedBranch : undefined;
-      const res = await schedulingApi.getDisplayBoard(branchParam);
-      if (res?.data?.displayBoard) {
-        setBoard(res.data.displayBoard);
+      const res: any = await schedulingApi.getDisplayBoard(branchParam);
+      const nextBoard = res?.data?.displayBoard || res?.displayBoard;
+      if (nextBoard) {
+        setBoard(nextBoard);
         setLastUpdated(new Date());
         setLoadError(null);
+        try {
+          sessionStorage.setItem(`hms_tv_board_cache_${branchParam || 'all'}`, JSON.stringify(nextBoard));
+        } catch {}
       }
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to refresh token display');
@@ -58,9 +71,14 @@ export default function QueueTvDisplayPage() {
     loadBoard();
     const refresh = setInterval(loadBoard, 4000);
     const clock = setInterval(() => setNow(new Date()), 1000);
+    const onFocusOrStorage = () => void loadBoard();
+    window.addEventListener('focus', onFocusOrStorage);
+    window.addEventListener('storage', onFocusOrStorage);
     return () => {
       clearInterval(refresh);
       clearInterval(clock);
+      window.removeEventListener('focus', onFocusOrStorage);
+      window.removeEventListener('storage', onFocusOrStorage);
     };
   }, [loadBoard]);
 
@@ -113,7 +131,11 @@ export default function QueueTvDisplayPage() {
           </h2>
         </div>
 
-        {nowCalling.length === 0 ? (
+        {!board && !loadError ? (
+          <div className="h-64 flex items-center justify-center rounded-3xl border-2 border-dashed border-border">
+            <p className="text-2xl text-text-muted animate-pulse">Syncing live token display...</p>
+          </div>
+        ) : nowCalling.length === 0 ? (
           <div className="h-64 flex items-center justify-center rounded-3xl border-2 border-dashed border-border">
             <p className="text-3xl text-text-subtle">Please wait — tokens will appear here</p>
           </div>

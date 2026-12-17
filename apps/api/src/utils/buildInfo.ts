@@ -137,7 +137,7 @@ export async function checkRedisStatus(): Promise<'CONNECTED' | 'UNAVAILABLE' | 
         ? tls.connect({ host, port, servername: host })
         : net.createConnection({ host, port });
 
-      const timer = setTimeout(() => finish('UNAVAILABLE', socket), 400);
+      const timer = setTimeout(() => finish('UNAVAILABLE', socket), 2000);
       let buffer = '';
 
       const sendResp = (args: string[]) => {
