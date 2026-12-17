@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { emergencyApi } from '@/lib/api';
+import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 
 interface ErBoardPatient {
   encounterId: string;
@@ -86,6 +87,7 @@ export default function EmergencyDashboard() {
   // Fast-register Modal
   const [isFastRegOpen, setIsFastRegOpen] = useState(false);
   const [isSubmittingFastReg, setIsSubmittingFastReg] = useState(false);
+  const [linkedPatient, setLinkedPatient] = useState<SelectedPatient | null>(null);
   const [fastRegForm, setFastRegForm] = useState({
     firstName: 'Unknown',
     lastName: '',
@@ -146,10 +148,12 @@ export default function EmergencyDashboard() {
       setIsSubmittingFastReg(true);
       await emergencyApi.fastRegister({
         ...fastRegForm,
+        patientId: linkedPatient?.id || undefined,
         priority: fastRegForm.priority || undefined,
         estimatedAge: fastRegForm.estimatedAge ? parseInt(fastRegForm.estimatedAge, 10) : undefined,
       });
       setIsFastRegOpen(false);
+      setLinkedPatient(null);
       setFastRegForm({
         firstName: 'Unknown',
         lastName: '',
@@ -582,8 +586,26 @@ export default function EmergencyDashboard() {
       >
         <form onSubmit={handleFastRegister} className="space-y-4">
           <p className="text-xs text-text-muted">
-            Rapid intake for ambulance, walk-in, and unidentified emergency patients. An emergency MRN will be auto-generated.
+            Link an existing registered patient (keeps their MRN) or leave blank for fast-track walk-in intake.
           </p>
+
+          <PatientPicker
+            label="Link Existing Patient (Optional — prevents duplicate MRN)"
+            value={linkedPatient?.id}
+            selectedPatient={linkedPatient}
+            onSelect={(p) => {
+              setLinkedPatient(p);
+              if (p) {
+                setFastRegForm((prev) => ({
+                  ...prev,
+                  firstName: p.firstName || prev.firstName,
+                  lastName: p.lastName || '',
+                  gender: (p.gender as any) || prev.gender,
+                }));
+              }
+            }}
+            placeholder="Search by Name, MRN, or Mobile..."
+          />
 
           <div className="grid grid-cols-2 gap-3">
             <Input

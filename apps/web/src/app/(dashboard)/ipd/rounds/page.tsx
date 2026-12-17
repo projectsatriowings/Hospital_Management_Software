@@ -4,10 +4,11 @@ import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
-import { Select, Skeleton } from '@enterprise-hms/ui';
+import { ErrorState, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function DoctorRoundsPage() {
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [inpatients, setInpatients] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAdmission, setSelectedAdmission] = useState<any>(null);
@@ -22,10 +23,11 @@ export default function DoctorRoundsPage() {
   const loadData = async () => {
     try {
       setLoading(true);
-      const res = await ipdApi.getAdmissions({ status: 'ADMITTED' });
+      setError(null);
+      const res = await ipdApi.getAdmissions({ status: 'ACTIVE' });
       setInpatients(res.data || []);
     } catch (err: any) {
-      console.error('Failed to load doctor rounds data', err);
+      setError(err?.message || 'Failed to load active inpatients for rounds.');
     } finally {
       setLoading(false);
     }
@@ -107,6 +109,8 @@ export default function DoctorRoundsPage() {
         </div>
       )}
 
+      {error && <ErrorState title="Unable to load inpatient rounds" message={error} onRetry={loadData} />}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
@@ -114,7 +118,7 @@ export default function DoctorRoundsPage() {
           {loading ? (
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
-            <p className="text-2xl font-bold text-text mt-2">{inpatients.length}</p>
+            <p className="text-2xl font-bold text-text mt-2">{error ? '—' : inpatients.length}</p>
           )}
           <p className="text-xs text-text-muted mt-1">Currently admitted under care</p>
         </div>

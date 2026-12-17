@@ -1278,4 +1278,88 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
   }
 });
 
+const CreatePharmacyIndentSchema = z.object({
+  prescriptionId: z.string().min(1),
+  prescriptionItemId: z.string().optional(),
+  medicineName: z.string().min(1),
+  requestedQty: z.number().int().positive().max(10000),
+  patientId: z.string().optional(),
+  patientName: z.string().optional(),
+  prescriberName: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+// POST /api/v1/pharmacy/indents (Create prefilled procurement indent for non-stock Rx line)
+router.post('/indents', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreatePharmacyIndentSchema.parse(req.body);
+
+    const rx = await req.prismaTenant.prescription.findFirst({
+      where: { tenantId, id: body.prescriptionId },
+      select: {
+        id: true,
+        patientId: true,
+        patient: { select: { firstName: true, lastName: true, mrn: true } },
+        doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+      },
+    });
+    if (!rx) {
+      throw AppError.notFound('Prescription not found');
+    }
+
+    const now = new Date();
+    const ymd = now.toISOString().slice(0, 10).replace(/-/g, '');
+    const indentId = `IND-${ymd}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const patientName =
+      body.patientName ||
+      (rx.patient ? `${rx.patient.firstName} ${rx.patient.lastName}`.trim() : 'Unknown Patient');
+    const prescriberName =
+      body.prescriberName ||
+      (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`.trim() : 'Prescriber');
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'PHARMACY_INDENT_CREATED',
+        entity: 'Prescription',
+        entityId: rx.id,
+        after: {
+          indentId,
+          prescriptionId: rx.id,
+          prescriptionItemId: body.prescriptionItemId || null,
+          medicineName: body.medicineName,
+          requestedQty: body.requestedQty,
+          patientId: body.patientId || rx.patientId,
+          patientName,
+          prescriberName,
+          reason: 'not-in-stock-indent',
+          notes: body.notes || null,
+        },
+      },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Procurement indent ${indentId} created for ${body.medicineName}`,
+      data: {
+        indentId,
+        prescriptionId: rx.id,
+        prescriptionItemId: body.prescriptionItemId || null,
+        medicineName: body.medicineName,
+        requestedQty: body.requestedQty,
+        patientId: body.patientId || rx.patientId,
+        patientName,
+        prescriberName,
+        status: 'PENDING_PROCUREMENT',
+        createdAt: now.toISOString(),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;

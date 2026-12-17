@@ -112,9 +112,9 @@ describe('Issue 4 — Speed, Tenant-Scoped Cache, False Zeros & Retry', () => {
     }
   });
 
-  it('API client enforces 15s GET timeout and retries GET once on timeout/network failure', () => {
+  it('API client enforces bounded GET timeout and retries GET once on timeout/network failure', () => {
     const apiTs = fs.readFileSync(path.join(ROOT, 'apps/web/src/lib/api.ts'), 'utf8');
-    expect(apiTs).toContain('isMutation ? 25_000 : 15_000');
+    expect(apiTs).toContain('isMutation ? 20_000 : 12_000');
     expect(apiTs).toContain('if (isGet && !isGetRetried && !externalSignal?.aborted)');
   });
 
@@ -139,5 +139,86 @@ describe('Issue 4 — Speed, Tenant-Scoped Cache, False Zeros & Retry', () => {
     const migDir = path.join(ROOT, 'packages/database/prisma/migrations/20261217103000_add_issue4_composite_indexes');
     expect(fs.existsSync(path.join(migDir, 'migration.sql'))).toBe(true);
     expect(fs.existsSync(path.join(migDir, 'rollback.sql'))).toBe(true);
+  });
+});
+
+describe('Pending Enterprise HMS Fixes (P0 Admissions/ICU, Pharmacy Mixed-Rx/Indent, Alerts, ER, Date, Video)', () => {
+  it('IPD admissions serializer includes encounterId and ICU/Rounds never show 0 on error', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('export const ADMISSION_LIST_SELECT');
+    expect(ipdRoute).toContain('encounterId: true');
+    expect(ipdRoute).toContain('export function serializeAdmission');
+
+    const icuPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/icu/page.tsx'), 'utf8');
+    expect(icuPage).toContain("ipdApi.getAdmissions({ status: 'ACTIVE' })");
+    expect(icuPage).toContain('admissions.some((a) => Boolean(a.encounterId))');
+    expect(icuPage).toContain("error && admissions.length === 0 ? '—'");
+
+    const roundsPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/rounds/page.tsx'), 'utf8');
+    expect(roundsPage).toContain("error ? '—' : inpatients.length");
+    expect(roundsPage).toContain('<ErrorState');
+  });
+
+  it('Pharmacy mixed-Rx skips non-stock lines, creates prefilled IND-* indent, and uses sticky Dialog footer', () => {
+    const rxPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'),
+      'utf8'
+    );
+    expect(rxPage).toContain('not-in-stock-indent');
+    expect(rxPage).toContain('Create Prefilled Indent');
+    expect(rxPage).toContain('footer={');
+
+    const dialogUi = fs.readFileSync(path.join(ROOT, 'packages/ui/src/Dialog.tsx'), 'utf8');
+    expect(dialogUi).toContain('flex flex-col max-h-[92dvh]');
+    expect(dialogUi).toContain('shrink-0 flex flex-wrap');
+
+    const pharmRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmRoute).toContain("router.post('/indents'");
+    expect(pharmRoute).toContain('PHARMACY_INDENT_CREATED');
+  });
+
+  it('NEWS2 alerts include patient/MRN/bed/score/IST, dedupe unread bell alerts, and fix ISTIST + 1users', () => {
+    const news2Svc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/news2AlertService.ts'), 'utf8');
+    expect(news2Svc).toContain('patientName');
+    expect(news2Svc).toContain('patientMrn');
+    expect(news2Svc).toContain('bedLabel');
+    expect(news2Svc).toContain('Dedupe: mark prior unread NEWS2 notifications');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).not.toContain('formatDateTimeIN(n.createdAt)} IST');
+
+    const radPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/radiology/worklist/page.tsx'),
+      'utf8'
+    );
+    expect(radPage).not.toContain('`${formatDateTimeIN(d)} IST`');
+
+    const usersPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/users/page.tsx'), 'utf8');
+    expect(usersPage).toContain("=== 1 ? 'user' : 'users'");
+  });
+
+  it('ER fast-register links existing patient without duplicate MRN', () => {
+    const erRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/emergency.ts'), 'utf8');
+    expect(erRoute).toContain('patientId: z.string().uuid().optional()');
+    expect(erRoute).toContain('if (body.patientId)');
+
+    const erPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/emergency/page.tsx'),
+      'utf8'
+    );
+    expect(erPage).toContain('PatientPicker');
+    expect(erPage).toContain('patientId: linkedPatient?.id || undefined');
+  });
+
+  it('Appointments date filter aborts stale requests and Telemedicine audits recording consent', () => {
+    const apptPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/appointments/page.tsx'),
+      'utf8'
+    );
+    expect(apptPage).toContain('loadAbortRef.current?.abort()');
+
+    const teleRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/telemedicine.ts'), 'utf8');
+    expect(teleRoute).toContain('TELEMEDICINE_CONSENT_RECORDED');
+    expect(teleRoute).toContain('recordingConsent');
   });
 });

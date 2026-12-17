@@ -230,7 +230,7 @@ export default function RadiologyWorklist() {
     if (!value) return '—';
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '—';
-    return `${formatDateTimeIN(d)} IST`;
+    return formatDateTimeIN(d);
   };
 
   const loadWorklist = async (silent = false) => {

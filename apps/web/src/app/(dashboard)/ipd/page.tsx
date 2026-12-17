@@ -206,9 +206,11 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-text mt-2 tabular-nums">
-              {bedBoard?.activeAdmissionsCount ??
-                bedBoard?.occupiedBeds ??
-                admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
+              {errorMsg && !bedBoard && admissions.length === 0
+                ? '—'
+                : bedBoard?.activeAdmissionsCount ??
+                  bedBoard?.occupiedBeds ??
+                  admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">
@@ -224,7 +226,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-stable mt-2 tabular-nums">
-              {bedBoard?.availableBeds ?? 0}
+              {bedBoard ? bedBoard.availableBeds ?? 0 : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Ready for immediate intake</p>
@@ -236,7 +238,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-info mt-2 tabular-nums">
-              {`${bedBoard?.metrics?.occupancyRatePercent ?? bedBoard?.occupancyRate ?? 0}%`}
+              {bedBoard ? `${bedBoard.metrics?.occupancyRatePercent ?? bedBoard.occupancyRate ?? 0}%` : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Across all active wards</p>
@@ -248,7 +250,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-warning mt-2 tabular-nums">
-              {bedBoard?.cleaningBeds ?? 0}
+              {bedBoard ? bedBoard.cleaningBeds ?? 0 : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Housekeeping turnarounds pending</p>
