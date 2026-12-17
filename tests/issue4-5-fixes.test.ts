@@ -112,9 +112,9 @@ describe('Issue 4 — Speed, Tenant-Scoped Cache, False Zeros & Retry', () => {
     }
   });
 
-  it('API client enforces bounded GET timeout and retries GET once on timeout/network failure', () => {
+  it('API client enforces 15s GET timeout and retries GET once on timeout/network failure', () => {
     const apiTs = fs.readFileSync(path.join(ROOT, 'apps/web/src/lib/api.ts'), 'utf8');
-    expect(apiTs).toContain('isMutation ? 20_000 : 12_000');
+    expect(apiTs).toContain('isMutation ? 25_000 : 15_000');
     expect(apiTs).toContain('if (isGet && !isGetRetried && !externalSignal?.aborted)');
   });
 

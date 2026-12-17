@@ -399,52 +399,64 @@ router.get('/me', authenticateToken, async (req, res, next) => {
 // GET /api/v1/auth/capabilities
 router.get('/capabilities', authenticateToken, async (req, res, next) => {
   try {
-    const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
-    const capabilities = defaultResolver.getCapabilities(
-      enabledModules,
-      req.user!.permissions
-    );
-    const platformTenant =
-      Boolean((req as any).isPlatformTenant) && isPlatformAdminRole(req.user!.roles);
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { data: payload } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'auth:capabilities',
+      key: userId,
+      ttlSeconds: 60,
+      loader: async () => {
+        const enabledModules = await entitlementService.getTenantModules(tenantId);
+        const capabilities = defaultResolver.getCapabilities(
+          enabledModules,
+          req.user!.permissions
+        );
+        const platformTenant =
+          Boolean((req as any).isPlatformTenant) && isPlatformAdminRole(req.user!.roles);
 
-    let editionId = 'custom';
-    let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
-    if (!platformTenant) {
-      const enabledSet = new Set(enabledModules);
-      for (const preset of Object.values(EDITION_PRESETS)) {
-        const resolved = defaultResolver.resolveDependencies(preset.modules).enabled;
-        if (
-          resolved.length === enabledSet.size &&
-          resolved.every((m) => enabledSet.has(m))
-        ) {
-          editionId = preset.id;
-          editionName = preset.name;
-          break;
+        let editionId = 'custom';
+        let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
+        if (!platformTenant) {
+          const enabledSet = new Set(enabledModules);
+          for (const preset of Object.values(EDITION_PRESETS)) {
+            const resolved = defaultResolver.resolveDependencies(preset.modules).enabled;
+            if (
+              resolved.length === enabledSet.size &&
+              resolved.every((m) => enabledSet.has(m))
+            ) {
+              editionId = preset.id;
+              editionName = preset.name;
+              break;
+            }
+          }
+        } else {
+          editionId = 'platform-provider';
         }
-      }
-    } else {
-      editionId = 'platform-provider';
-    }
 
-    const canonicalCatalog = getCanonicalCatalog().map((m) => ({
-      id: m.id,
-      name: m.name,
-      description: m.description,
-      kind: m.kind,
-      status: m.status || 'ENABLED',
-      statusReason: m.statusReason,
-      enabledForTenant: m.id === 'foundation' || enabledModules.includes(m.id),
-    }));
+        const canonicalCatalog = getCanonicalCatalog().map((m) => ({
+          id: m.id,
+          name: m.name,
+          description: m.description,
+          kind: m.kind,
+          status: m.status || 'ENABLED',
+          statusReason: m.statusReason,
+          enabledForTenant: m.id === 'foundation' || enabledModules.includes(m.id),
+        }));
+
+        return {
+          ...capabilities,
+          catalogModules: canonicalCatalog,
+          isPlatformTenant: platformTenant,
+          editionId,
+          editionName,
+        };
+      },
+    });
 
     res.json({
       success: true,
-      data: {
-        ...capabilities,
-        catalogModules: canonicalCatalog,
-        isPlatformTenant: platformTenant,
-        editionId,
-        editionName,
-      },
+      data: payload,
     });
   } catch (err) {
     next(err);
