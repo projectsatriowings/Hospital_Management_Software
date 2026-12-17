@@ -255,7 +255,14 @@ async function request<T = any>(
     return json;
   } catch (error: any) {
     if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (error instanceof ApiClientError) throw error;
+    const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
+    const isGetRetried = Boolean((options as any)._getRetried);
+    if (isGet && !isGetRetried && !externalSignal?.aborted) {
+      await new Promise((r) => setTimeout(r, 300));
+      return request<T>(endpoint, { ...options, _getRetried: true } as any);
+    }
     if (timedOut || error?.name === 'AbortError') {
       throw new ApiClientError(
         `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s. Please check your connection and try again.`,
@@ -610,7 +617,7 @@ export const schedulingApi = {
     return request('/scheduling/slots?' + qs.toString());
   },
 
-  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string; search?: string }) => {
+  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string; search?: string; limit?: number; page?: number }) => {
     const cleanParams: Record<string, string> = {};
     if (params) {
       Object.entries(params).forEach(([key, val]) => {

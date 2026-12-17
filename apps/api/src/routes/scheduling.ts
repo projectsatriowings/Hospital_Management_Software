@@ -5,6 +5,8 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 
 const router = Router();
 
@@ -1402,6 +1404,9 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
 
       return { created, updatedAppointment };
     });
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(200).json({
       success: true,

@@ -63,7 +63,7 @@ export default function TelemedicinePage() {
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
-        schedulingApi.getAppointments({ type: 'VIDEO' }),
+        schedulingApi.getAppointments({ type: 'VIDEO', limit: 30 }),
       ]);
       const sessionList = sRes.data || [];
       const existingAppointmentIds = new Set(sessionList.map((s: any) => s.appointmentId).filter(Boolean));

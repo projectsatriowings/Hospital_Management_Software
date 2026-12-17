@@ -202,21 +202,42 @@ export default function HospitalPrivacyPage() {
     setTimeout(() => setToast(null), 5000);
   };
 
+  const loadTabData = async (targetTab: TabKey) => {
+    try {
+      if (targetTab === 'notice') {
+        const [noticesRes, dpaRes, incRes, whRes] = await Promise.allSettled([
+          privacyApi.getNotices(),
+          privacyApi.getDpa(),
+          privacyApi.getIncidents(),
+          privacyApi.getWebhookStatus(),
+        ]);
+        if (noticesRes.status === 'fulfilled') setNoticeHistory(Array.isArray(noticesRes.value?.data) ? noticesRes.value.data : []);
+        if (dpaRes.status === 'fulfilled') setDpa(dpaRes.value?.data || null);
+        if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
+        if (whRes.status === 'fulfilled') setWebhookStatus(whRes.value?.data || null);
+      } else if (targetTab === 'requests') {
+        const reqRes = await privacyApi.getRequests();
+        setRequests(Array.isArray(reqRes?.data) ? reqRes.data : []);
+      } else if (targetTab === 'retention') {
+        const [retRes, execRes] = await Promise.allSettled([
+          privacyApi.getRetentionPolicies(),
+          privacyApi.getRetentionExecutions(),
+        ]);
+        if (retRes.status === 'fulfilled') setPolicies(Array.isArray(retRes.value?.data) ? retRes.value.data : []);
+        if (execRes.status === 'fulfilled') setExecutions(Array.isArray(execRes.value?.data) ? execRes.value.data : []);
+      } else if (targetTab === 'audit') {
+        const auditRes = await privacyApi.getPrivacyAudit();
+        setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
+      }
+    } catch {
+      // Non-fatal tab secondary fetch
+    }
+  };
+
   const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const secondaryPromise = Promise.allSettled([
-        privacyApi.getNotices(),
-        privacyApi.getRequests(),
-        privacyApi.getRetentionPolicies(),
-        privacyApi.getRetentionExecutions(),
-        privacyApi.getPrivacyAudit(),
-        privacyApi.getDpa(),
-        privacyApi.getIncidents(),
-        privacyApi.getWebhookStatus(),
-      ]);
-
       const noticeRes = await privacyApi.getNotice();
       const n: PrivacyNotice | null = noticeRes?.data?.notice || null;
       setNotice(n);
@@ -233,16 +254,7 @@ export default function HospitalPrivacyPage() {
         });
       }
       setLoading(false);
-
-      const [noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes, whRes] = await secondaryPromise;
-      if (noticesRes.status === 'fulfilled') setNoticeHistory(Array.isArray(noticesRes.value?.data) ? noticesRes.value.data : []);
-      if (reqRes.status === 'fulfilled') setRequests(Array.isArray(reqRes.value?.data) ? reqRes.value.data : []);
-      if (retRes.status === 'fulfilled') setPolicies(Array.isArray(retRes.value?.data) ? retRes.value.data : []);
-      if (execRes.status === 'fulfilled') setExecutions(Array.isArray(execRes.value?.data) ? execRes.value.data : []);
-      if (auditRes.status === 'fulfilled') setAuditLogs(Array.isArray(auditRes.value?.data) ? auditRes.value.data : []);
-      if (dpaRes.status === 'fulfilled') setDpa(dpaRes.value?.data || null);
-      if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
-      if (whRes.status === 'fulfilled') setWebhookStatus(whRes.value?.data || null);
+      void loadTabData(activeTab);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load DPDP compliance settings');
       setLoading(false);
@@ -252,6 +264,12 @@ export default function HospitalPrivacyPage() {
   useEffect(() => {
     loadAll();
   }, []);
+
+  useEffect(() => {
+    if (!loading) {
+      void loadTabData(activeTab);
+    }
+  }, [activeTab]);
 
   const handlePublishNotice = async (e: React.FormEvent) => {
     e.preventDefault();

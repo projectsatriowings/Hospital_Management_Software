@@ -14,7 +14,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
-import { calculateNews2 } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
 export { calculateNews2 };
 
 const router = Router();
@@ -433,6 +433,10 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
           for (const a of b.allocations || []) {
             if (a.admission) {
               (a.admission as any).latestNews2 = latestByAdmission.get(a.admission.id) || null;
+              if (a.admission.patient?.bloodGroup) {
+                a.admission.patient.bloodGroup =
+                  formatBloodGroup(a.admission.patient.bloodGroup) || a.admission.patient.bloodGroup;
+              }
             }
           }
         }

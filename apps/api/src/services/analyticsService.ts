@@ -1,5 +1,6 @@
 import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
+import { invalidateTenantCache } from './cacheService';
 
 export interface AnalyticsFilter {
   from?: Date;
@@ -24,6 +25,8 @@ export function invalidateAnalyticsCache(tenantId: string) {
       analyticsCache.delete(key);
     }
   }
+  void invalidateTenantCache(tenantId, 'analytics');
+  void invalidateTenantCache(tenantId, 'dashboard');
 }
 
 export function getCachedAnalytics<T>(tenantId: string, key: string): T | null {

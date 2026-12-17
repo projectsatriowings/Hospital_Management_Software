@@ -503,9 +503,15 @@ export default function DischargeSummaryPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void fetchList();
+            }}
             placeholder="Search by Patient Name, UHID/MRN, or IP Admission No..."
-            className="pl-9"
+            className="pl-9 pr-20"
           />
+          {loading && items.length > 0 && (
+            <span className="absolute right-3 top-2.5 text-[11px] text-text-muted">Searching...</span>
+          )}
         </div>
         <DateInput
           placeholder="From (dd/mm/yyyy)"

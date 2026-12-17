@@ -18,6 +18,8 @@ import {
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache as invalidateTenantNs } from '../utils/tenantCache';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import {
   getPaymentGateway,
@@ -840,6 +842,9 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
 
       return finalizedBill;
     });
+
+    invalidateAnalyticsCache(tenantId);
+    void invalidateTenantNs(tenantId, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,

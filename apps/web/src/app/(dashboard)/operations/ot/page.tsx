@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
+import { formatBloodGroup } from '@/lib/validation';
 import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
@@ -543,7 +544,7 @@ export default function OTDashboard() {
                       <td className="px-5 py-4">
                         <strong className="text-text">{patient?.firstName} {patient?.lastName}</strong>
                         <span className="text-text-muted block text-[11px]">
-                          MRN: {patient?.mrn} • Blood: {patient?.bloodGroup || 'Unspecified'}
+                          MRN: {patient?.mrn} • Blood: {formatBloodGroup(patient?.bloodGroup, 'Unspecified')}
                         </span>
                       </td>
                       <td className="px-5 py-4">

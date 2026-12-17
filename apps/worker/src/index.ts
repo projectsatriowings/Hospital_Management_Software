@@ -171,7 +171,7 @@ export async function processJobPayload(jobName: string, data: any): Promise<any
 export function startWorker() {
   const redisUrl = process.env.REDIS_URL;
 
-  if (redisUrl && redisUrl.startsWith('redis://')) {
+  if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
     console.log(`[Worker] Connecting to Redis at ${redisUrl}...`);
     try {
       const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });
