@@ -66,6 +66,8 @@ export default function MedicalDocumentsPage() {
   // Preview modal
   const [previewDoc, setPreviewDoc] = useState<any | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewMime, setPreviewMime] = useState<string>('');
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
 
   // Edit metadata modal
@@ -171,46 +173,49 @@ export default function MedicalDocumentsPage() {
   };
 
   const openPreview = async (doc: any) => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewDoc(doc);
     setZoom(1);
     setPreviewUrl(null);
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
+    setPreviewError(null);
+    setPreviewMime(doc.mimeType || '');
     try {
-      const res = await fetch(medicalDocumentsApi.fileUrl(doc.id, false), {
-        credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) throw new Error('Failed to load file');
-      const blob = await res.blob();
+      const { blob, contentType } = await medicalDocumentsApi.fetchFileBlob(doc.id, false);
+      setPreviewMime(contentType || doc.mimeType || '');
       setPreviewUrl(URL.createObjectURL(blob));
-    } catch {
-      setError('Unable to preview document');
+    } catch (err: any) {
+      setPreviewError(err?.message || 'Unable to preview document');
     }
   };
 
   const handleDownload = async (doc: any) => {
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
-    const res = await fetch(medicalDocumentsApi.fileUrl(doc.id, true), {
-      credentials: 'include',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!res.ok) {
-      setError('Failed to download document');
-      return;
+    try {
+      const { blob } = await medicalDocumentsApi.fetchFileBlob(doc.id, true);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.fileName || `${doc.documentCode || 'document'}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to download document');
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = doc.fileName;
-    a.click();
-    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintPreview = () => {
+    if (!previewUrl) return;
+    const win = window.open(previewUrl, '_blank');
+    if (win) {
+      win.addEventListener('load', () => {
+        try {
+          win.print();
+        } catch {}
+      });
+    } else {
+      window.print();
+    }
   };
 
   const openHistory = async (doc: any) => {
@@ -538,6 +543,7 @@ export default function MedicalDocumentsPage() {
           if (previewUrl) URL.revokeObjectURL(previewUrl);
           setPreviewDoc(null);
           setPreviewUrl(null);
+          setPreviewError(null);
         }}
         title={previewDoc ? `${previewDoc.documentName} (${previewDoc.documentCode})` : 'Document Preview'}
       >
@@ -545,10 +551,10 @@ export default function MedicalDocumentsPage() {
           <div className="space-y-3 text-xs">
             <div className="flex justify-between items-center bg-surface-subtle p-2.5 rounded-lg border border-border">
               <div>
-                <span className="font-semibold">{previewDoc.fileName}</span> • {previewDoc.category?.name} / {previewDoc.documentType}
+                <span className="font-semibold">{previewDoc.fileName || previewDoc.documentName}</span> • {previewDoc.category?.name} / {previewDoc.documentType}
               </div>
               <div className="flex gap-1.5">
-                {previewDoc.mimeType?.startsWith('image/') && (
+                {previewMime.startsWith('image/') && (
                   <>
                     <Button size="sm" variant="outline" onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>
                       <ZoomOut className="w-3.5 h-3.5" />
@@ -558,7 +564,7 @@ export default function MedicalDocumentsPage() {
                     </Button>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={() => window.print()}>
+                <Button size="sm" variant="outline" onClick={handlePrintPreview} disabled={!previewUrl}>
                   <Printer className="w-3.5 h-3.5 mr-1" />
                   Print
                 </Button>
@@ -569,11 +575,18 @@ export default function MedicalDocumentsPage() {
               </div>
             </div>
             <div className="border border-border rounded-lg min-h-[360px] max-h-[65vh] overflow-auto flex items-center justify-center bg-surface-subtle p-2">
-              {!previewUrl ? (
+              {previewError ? (
+                <div className="text-center space-y-2 p-4">
+                  <p className="text-critical-text font-medium">{previewError}</p>
+                  <Button size="sm" variant="outline" onClick={() => void openPreview(previewDoc)}>
+                    Retry Preview
+                  </Button>
+                </div>
+              ) : !previewUrl ? (
                 <span className="text-text-muted">Loading preview...</span>
-              ) : previewDoc.mimeType === 'application/pdf' ? (
+              ) : previewMime.includes('pdf') ? (
                 <iframe src={previewUrl} className="w-full h-[60vh] rounded" title={previewDoc.documentName} />
-              ) : previewDoc.mimeType?.startsWith('image/') ? (
+              ) : previewMime.startsWith('image/') ? (
                 <img
                   src={previewUrl}
                   alt={previewDoc.documentName}
@@ -582,7 +595,7 @@ export default function MedicalDocumentsPage() {
                 />
               ) : (
                 <div className="text-center space-y-2">
-                  <p className="text-text-muted">Inline preview not supported for {previewDoc.mimeType}.</p>
+                  <p className="text-text-muted">Inline preview not supported for {previewMime || previewDoc.mimeType || 'this file type'}.</p>
                   <Button onClick={() => handleDownload(previewDoc)}>Download File</Button>
                 </div>
               )}

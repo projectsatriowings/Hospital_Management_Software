@@ -629,7 +629,15 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     }
 
     if (date && date !== 'undefined') {
-      const targetDate = new Date(date);
+      const trimmed = String(date).trim();
+      const inMatch = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(trimmed);
+      const isoStr = inMatch
+        ? `${inMatch[3]}-${inMatch[2].padStart(2, '0')}-${inMatch[1].padStart(2, '0')}`
+        : trimmed;
+      const targetDate = new Date(isoStr);
+      if (Number.isNaN(targetDate.getTime())) {
+        throw AppError.badRequest('Invalid appointment date filter. Expected DD/MM/YYYY or YYYY-MM-DD.');
+      }
       const startOfDay = new Date(targetDate);
       startOfDay.setUTCHours(0, 0, 0, 0);
       const endOfDay = new Date(targetDate);
@@ -847,10 +855,25 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
       throw AppError.conflict('This patient already has an appointment with this doctor at that time');
     }
 
+    const expectedDateKey = validatedData.appointmentDate.slice(0, 10);
+    const tz = await resolveHospitalTimeZone(req, branchId);
+    const startIstDateKey = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(slotStart);
+    if (startIstDateKey !== expectedDateKey) {
+      throw AppError.badRequest(
+        `Appointment slot date (${startIstDateKey}) does not match selected appointment date (${expectedDateKey}).`,
+        'APPOINTMENT_DATE_MISMATCH'
+      );
+    }
+
     const { overlappingCount } = await assertSlotBookable(req, {
       doctorId,
       branchId,
-      dateKey: validatedData.appointmentDate.slice(0, 10),
+      dateKey: expectedDateKey,
       slotStart,
       slotEnd,
       isWalkIn: validatedData.type === 'WALK_IN',
@@ -1752,7 +1775,7 @@ router.get('/queue/display', async (req, res, next) => {
     const where: any = { queueDate: today };
     if (branchId) where.branchId = branchId;
 
-    const [calling, waiting, completed] = await Promise.all([
+    const [calling, waiting, completed, totalWaiting, branchRecord] = await Promise.all([
       req.prismaTenant.queue.findMany({
         where: { ...where, status: { in: ['CALLED', 'IN_CONSULTATION'] } },
         include: {
@@ -1784,14 +1807,26 @@ router.get('/queue/display', async (req, res, next) => {
         orderBy: { consultEndTime: 'desc' },
         take: 5,
       }),
+      req.prismaTenant.queue.count({ where: { ...where, status: 'WAITING' } }),
+      branchId
+        ? req.prismaTenant.branch
+            .findFirst({ where: { id: branchId }, select: { id: true, name: true, code: true } })
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const boardData = {
+      branchName: branchRecord?.name || null,
+      waitingCount: totalWaiting,
       nowCalling: calling.map((c: any) => ({
         token: c.queueNumber,
-        patientName: `${c.patient.firstName} ${c.patient.lastName.slice(0, 1)}.`,
-        doctorName: `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}`,
-        room: c.department.name,
+        patientName: c.patient
+          ? `${c.patient.firstName || ''} ${c.patient.lastName ? c.patient.lastName.slice(0, 1) + '.' : ''}`.trim()
+          : 'Patient',
+        doctorName: c.doctor?.user
+          ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}`
+          : 'Consulting Doctor',
+        room: c.department?.name || 'OPD',
         status: c.status,
         calledAt: c.calledTime,
       })),

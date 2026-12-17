@@ -79,6 +79,23 @@ export default function PlatformBranchesPage() {
     return `${prefix}-${Date.now().toString().slice(-3)}`;
   };
 
+  const loadCustomers = useCallback(async (signal?: AbortSignal) => {
+    const firstPage = await platformAdminApi.getCustomers({ page: 1, limit: 200 }, signal);
+    let custs: any[] = [...(firstPage.data || [])];
+    const totalPages = Number(firstPage.meta?.totalPages || 1);
+    if (totalPages > 1) {
+      const restPages = await Promise.all(
+        Array.from({ length: totalPages - 1 }, (_, idx) =>
+          platformAdminApi.getCustomers({ page: idx + 2, limit: 200 }, signal)
+        )
+      );
+      for (const p of restPages) {
+        if (Array.isArray(p.data)) custs = custs.concat(p.data);
+      }
+    }
+    return custs;
+  }, []);
+
   const load = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -88,25 +105,23 @@ export default function PlatformBranchesPage() {
       setLoading(true);
       setError(null);
       const q = customerSearch.trim() || undefined;
-      const [brRes, custRes] = await Promise.all([
+      const [brRes, custs] = await Promise.all([
         platformAdminApi.getBranches(
           { tenantId: filterTenantId || undefined, search: q },
           controller.signal
         ),
-        platformAdminApi.getCustomers({ search: q, limit: 100 }, controller.signal),
+        customers.length === 0 ? loadCustomers(controller.signal) : Promise.resolve(customers),
       ]);
       if (seq !== reqSeqRef.current) return;
       setBranches(brRes.data || []);
-      const custs = custRes.data || [];
-      setCustomers(custs);
-      setTargetTenantId((prev) => (prev && !custs.some((c: any) => c.tenantId === prev) ? '' : prev));
+      if (customers.length === 0) setCustomers(custs);
     } catch (err: any) {
       if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load branches');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [filterTenantId, customerSearch]);
+  }, [filterTenantId, customerSearch, customers, loadCustomers]);
 
   useEffect(() => {
     const t = setTimeout(load, 300);

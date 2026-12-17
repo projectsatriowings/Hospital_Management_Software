@@ -86,7 +86,7 @@ export default function HospitalAuditLogsPage() {
           />
         </div>
         <Input
-          placeholder="Action filter (e.g. LOGIN, CREATED)..."
+          placeholder="Action filter (e.g. LOGIN, CLAIM SETTLED)..."
           value={actionFilter}
           onChange={(e) => {
             setActionFilter(e.target.value);
@@ -94,6 +94,19 @@ export default function HospitalAuditLogsPage() {
           }}
           className="sm:w-56"
         />
+        {(search || actionFilter) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearch('');
+              setActionFilter('');
+              setPage(1);
+            }}
+          >
+            Clear
+          </Button>
+        )}
         <select
           aria-label="Sort audit logs"
           value={sortOrder}
@@ -130,7 +143,7 @@ export default function HospitalAuditLogsPage() {
                 <th className="px-4 py-3">Actor</th>
                 <th className="px-4 py-3">Action</th>
                 <th className="px-4 py-3">Entity</th>
-                <th className="px-4 py-3">Record ID</th>
+                <th className="px-4 py-3">Details / Record</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -141,11 +154,12 @@ export default function HospitalAuditLogsPage() {
                   </td>
                   <td className="px-4 py-3 font-medium text-text">{log.actorName}</td>
                   <td className="px-4 py-3">
-                    <Badge variant="neutral">{log.action}</Badge>
+                    <Badge variant="neutral">{String(log.action || '').replace(/_/g, ' ')}</Badge>
                   </td>
                   <td className="px-4 py-3 text-text">{log.entity}</td>
-                  <td className="px-4 py-3 font-mono text-text-muted">
-                    {String(log.entityId || '').slice(0, 14)}
+                  <td className="px-4 py-3 text-text-muted">
+                    {log.details && <div className="font-medium text-text">{log.details}</div>}
+                    <div className="font-mono text-[11px]">{String(log.entityId || '').slice(0, 14)}</div>
                   </td>
                 </tr>
               ))}

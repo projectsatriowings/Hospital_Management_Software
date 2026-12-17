@@ -20,8 +20,8 @@ const CreateTheatreSchema = z.object({
 
 const CreateSurgeryRequestSchema = z.object({
   patientId: z.string().min(1, 'Patient ID is required'),
-  encounterId: z.string().min(1, 'Encounter ID is required'),
-  procedureName: z.string().min(1, 'Procedure name is required'),
+  encounterId: z.string().optional(),
+  procedureName: z.string().trim().min(1, 'Procedure name is required'),
   diagnosis: z.string().optional(),
   priority: z.enum(['ROUTINE', 'URGENT', 'EMERGENCY']).default('ROUTINE'),
   preferredDate: z.string().optional(),
@@ -81,10 +81,10 @@ const WhoSafetyChecklistSchema = z.object({
 
 const CreateProcedureNoteSchema = z.object({
   authorId: z.string().optional(),
-  preOpDiagnosis: z.string().min(1, 'Pre-op diagnosis is required'),
-  postOpDiagnosis: z.string().min(1, 'Post-op diagnosis is required'),
-  findings: z.string().min(1, 'Findings are required'),
-  procedureDetails: z.string().min(1, 'Procedure details are required'),
+  preOpDiagnosis: z.string().trim().min(1, 'Pre-op diagnosis is required'),
+  postOpDiagnosis: z.string().trim().min(1, 'Post-op diagnosis is required'),
+  findings: z.string().trim().min(1, 'Findings are required'),
+  procedureDetails: z.string().trim().min(1, 'Procedure details are required'),
   complications: z.string().optional(),
   bloodLoss: z.number().int().min(0).optional(),
 });
@@ -265,14 +265,46 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
       throw AppError.badRequest('A registered doctor is required to place a surgery request');
     }
 
+    let encounterId = data.encounterId;
+    if (!encounterId) {
+      const existingEncounter = await req.prismaTenant.encounter.findFirst({
+        where: { patientId: data.patientId, status: { in: ['WAITING', 'IN_PROGRESS', 'CHECKED_IN'] } },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (existingEncounter) {
+        encounterId = existingEncounter.id;
+      } else {
+        const [hosp, branch, dept] = await Promise.all([
+          req.prismaTenant.hospital.findFirst({ where: { isActive: true }, select: { id: true } }),
+          req.prismaTenant.branch.findFirst({ where: { isActive: true }, select: { id: true } }),
+          req.prismaTenant.department.findFirst({ where: { isActive: true }, select: { id: true } }),
+        ]);
+        if (!hosp || !branch || !dept) {
+          throw AppError.badRequest('Hospital, branch, and department are required to create a surgery request');
+        }
+        const createdEncounter = await req.prismaTenant.encounter.create({
+          data: {
+            tenantId,
+            hospitalId: hosp.id,
+            branchId: branch.id,
+            departmentId: dept.id,
+            patientId: data.patientId,
+            type: 'IPD',
+            status: 'IN_PROGRESS',
+          },
+        });
+        encounterId = createdEncounter.id;
+      }
+    }
+
     const request = await req.prismaTenant.surgeryRequest.create({
       data: {
         tenantId,
         patientId: data.patientId,
-        encounterId: data.encounterId,
+        encounterId,
         requestedById,
         procedureName: data.procedureName,
-        diagnosis: data.diagnosis,
+        diagnosis: data.diagnosis?.trim() || undefined,
         priority: data.priority,
         preferredDate: data.preferredDate ? new Date(data.preferredDate) : null,
         status: 'REQUESTED',
@@ -787,6 +819,14 @@ router.post('/schedules/:id/notes', requirePermission('ot.notes.create'), async 
     }
     if (!authorId) {
       throw AppError.badRequest('Doctor identity required for procedure note');
+    }
+
+    const schedule = await req.prismaTenant.surgerySchedule.findUnique({
+      where: { id: req.params.id },
+      select: { id: true },
+    });
+    if (!schedule) {
+      throw AppError.notFound('Surgery schedule not found');
     }
 
     const existingNote = await req.prismaTenant.oTProcedureNote.findFirst({

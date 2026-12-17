@@ -199,8 +199,6 @@ router.use(authenticateToken);
 router.use(requireModule('telemedicine'));
 // ---------------------------------------------------------------------------
 
-router.use(authenticateToken);
-
 // POST /api/v1/telemedicine - Create a teleconsult session for an appointment
 router.post('/', requirePermission('telemedicine.create'), async (req, res, next) => {
   try {

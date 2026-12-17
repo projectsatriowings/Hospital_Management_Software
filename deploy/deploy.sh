@@ -31,26 +31,37 @@ npm ci --prefer-offline
 echo "[deploy] Applying Prisma migrations..."
 npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma
 
-# 4. Stamp unique build version & IST/ISO timestamp so footer always updates
+# 4. Stamp unique build version & IST/ISO timestamp so footer and Next BUILD_ID always match
 NEW_COMMIT="$(git rev-parse --short HEAD)"
 BUILD_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 export BUILD_COMMIT="$NEW_COMMIT"
 export BUILD_DATE="$BUILD_TS"
+export APP_BUILD_VERSION="$NEW_COMMIT"
 export NEXT_PUBLIC_BUILD_COMMIT="$NEW_COMMIT"
+export NEXT_PUBLIC_BUILD_VERSION="$NEW_COMMIT"
 export NEXT_PUBLIC_BUILD_DATE="$BUILD_TS"
 
-echo "[deploy] Building apps with version ${NEW_COMMIT} (${BUILD_TS})..."
-npm run build
+echo "[deploy] Cleaning stale build outputs to guarantee zero mixed chunks..."
+rm -rf apps/web/.next apps/api/dist apps/worker/dist
 
-# 5. Reload PM2 with updated env
-echo "[deploy] Reloading PM2 processes..."
-pm2 reload ecosystem.config.cjs --update-env
+echo "[deploy] Building apps atomically with version ${NEW_COMMIT} (${BUILD_TS})..."
+npx turbo run build --force
 
-# 6. Verify /health & build version
-echo "[deploy] Verifying ${HEALTH_URL}..."
+ACTUAL_BUILD_ID="$(cat apps/web/.next/BUILD_ID 2>/dev/null || echo 'missing')"
+if [ "$ACTUAL_BUILD_ID" != "$NEW_COMMIT" ]; then
+  echo "[deploy] ERROR: Web BUILD_ID (${ACTUAL_BUILD_ID}) does not match commit (${NEW_COMMIT})!"
+  exit 1
+fi
+
+# 5. Restart PM2 unified server (fork mode) cleanly with updated env
+echo "[deploy] Restarting PM2 processes with single version ${NEW_COMMIT}..."
+pm2 restart ecosystem.config.cjs --update-env
+
+# 6. Verify /health, /api/v1/version, and Web SSR HTML all serve the single build commit
+echo "[deploy] Verifying ${HEALTH_URL} and /api/v1/version..."
 OK=0
-for i in $(seq 1 12); do
-  if curl -fsS "$HEALTH_URL" | grep -q "$NEW_COMMIT"; then
+for i in $(seq 1 15); do
+  if curl -fsS "$HEALTH_URL" | grep -q "$NEW_COMMIT" && curl -fsS "${HEALTH_URL%/health}/api/v1/version" | grep -q "$NEW_COMMIT"; then
     OK=1
     break
   fi
@@ -58,13 +69,14 @@ for i in $(seq 1 12); do
 done
 
 if [ "$OK" -ne 1 ]; then
-  echo "[deploy] ERROR: Health check or build commit verification failed! Rolling back to ${PREV_COMMIT}..."
+  echo "[deploy] ERROR: Health/version verification failed! Rolling back to ${PREV_COMMIT}..."
   git checkout "$PREV_COMMIT"
   export BUILD_COMMIT="$PREV_COMMIT"
   export NEXT_PUBLIC_BUILD_COMMIT="$PREV_COMMIT"
-  npm run build
-  pm2 reload ecosystem.config.cjs --update-env
+  rm -rf apps/web/.next apps/api/dist apps/worker/dist
+  npx turbo run build --force
+  pm2 restart ecosystem.config.cjs --update-env
   exit 1
 fi
 
-echo "[deploy] SUCCESS: Deployed commit ${NEW_COMMIT} (${BUILD_TS}) and verified /health."
+echo "[deploy] SUCCESS: Single build ${NEW_COMMIT} (${BUILD_TS}) verified across API, Web BUILD_ID, and /api/v1/version."

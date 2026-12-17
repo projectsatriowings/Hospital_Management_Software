@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
+import tls from 'tls';
 import { execSync } from 'child_process';
 
 export interface BuildInfo {
@@ -33,13 +34,37 @@ function resolvePackageVersion(): string {
   return '1.0.0';
 }
 
+function resolveNextBuildId(): string | null {
+  const candidates = [
+    path.resolve(__dirname, '../../../../apps/web/.next/BUILD_ID'),
+    path.resolve(__dirname, '../../../apps/web/.next/BUILD_ID'),
+    path.resolve(process.cwd(), 'apps/web/.next/BUILD_ID'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        const id = fs.readFileSync(candidate, 'utf8').trim();
+        if (id) return id.slice(0, 12);
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
 function resolveGitCommit(): string {
   const envCommit =
     process.env.BUILD_COMMIT ||
     process.env.GIT_COMMIT_SHA ||
-    process.env.NEXT_PUBLIC_BUILD_COMMIT;
+    process.env.NEXT_PUBLIC_BUILD_COMMIT ||
+    process.env.APP_BUILD_VERSION;
   if (envCommit && envCommit.trim()) {
     return envCommit.trim().slice(0, 12);
+  }
+  const nextBuildId = resolveNextBuildId();
+  if (nextBuildId) {
+    return nextBuildId;
   }
   try {
     return execSync('git rev-parse --short HEAD', {
@@ -78,32 +103,66 @@ export function getBuildInfo(): BuildInfo {
   return CACHED_BUILD_INFO;
 }
 
-/** Check Redis TCP connectivity if REDIS_URL is configured. */
+/** Check Redis PING connectivity (supporting redis:// and rediss://) if REDIS_URL is configured. */
 export async function checkRedisStatus(): Promise<'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED'> {
   if (!process.env.REDIS_URL) {
     return 'NOT_CONFIGURED';
   }
   return new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
+    let settled = false;
+    const finish = (status: 'CONNECTED' | 'UNAVAILABLE', socket?: net.Socket) => {
+      if (settled) return;
+      settled = true;
+      if (socket && !socket.destroyed) socket.destroy();
+      resolve(status);
+    };
     try {
       const parsed = new URL(process.env.REDIS_URL!);
+      const useTls = parsed.protocol === 'rediss:';
       const host = parsed.hostname || '127.0.0.1';
-      const port = Number(parsed.port || 6379);
-      const socket = net.createConnection({ host, port });
-      const timer = setTimeout(() => {
-        socket.destroy();
-        resolve('UNAVAILABLE');
-      }, 1000);
-      socket.on('connect', () => {
-        clearTimeout(timer);
-        socket.end();
-        resolve('CONNECTED');
+      const port = Number(parsed.port || (useTls ? 6380 : 6379));
+      const socket = useTls
+        ? tls.connect({ host, port, servername: host })
+        : net.createConnection({ host, port });
+
+      const timer = setTimeout(() => finish('UNAVAILABLE', socket), 1000);
+      let buffer = '';
+
+      const sendResp = (args: string[]) => {
+        const parts = [`*${args.length}`];
+        for (const a of args) {
+          parts.push(`$${Buffer.byteLength(a)}`, a);
+        }
+        socket.write(`${parts.join('\r\n')}\r\n`);
+      };
+
+      const onReady = () => {
+        if (parsed.password) {
+          const authArgs = parsed.username && parsed.username !== 'default'
+            ? ['AUTH', decodeURIComponent(parsed.username), decodeURIComponent(parsed.password)]
+            : ['AUTH', decodeURIComponent(parsed.password)];
+          sendResp(authArgs);
+        }
+        sendResp(['PING']);
+      };
+
+      socket.on(useTls ? 'secureConnect' : 'connect', onReady);
+      socket.on('data', (chunk) => {
+        buffer += chunk.toString('utf8');
+        if (buffer.includes('+PONG')) {
+          clearTimeout(timer);
+          finish('CONNECTED', socket);
+        } else if (buffer.includes('-ERR') || buffer.includes('-WRONGPASS') || buffer.includes('-NOAUTH')) {
+          clearTimeout(timer);
+          finish('UNAVAILABLE', socket);
+        }
       });
       socket.on('error', () => {
         clearTimeout(timer);
-        resolve('UNAVAILABLE');
+        finish('UNAVAILABLE', socket);
       });
     } catch {
-      resolve('UNAVAILABLE');
+      finish('UNAVAILABLE');
     }
   });
 }

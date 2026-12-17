@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import { formatBloodGroup } from '@/lib/validation';
 import { Select, Skeleton } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function IpdDashboard() {
   const { can } = usePermissions();
@@ -19,7 +20,6 @@ export default function IpdDashboard() {
 
   // Quick Admission Modal
   const [showAdmitModal, setShowAdmitModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [beds, setBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [selectedBedId, setSelectedBedId] = useState('');
@@ -69,14 +69,11 @@ export default function IpdDashboard() {
     setShowAdmitModal(true);
     setErrorMsg('');
     try {
-      const [ptsRes, bedsRes] = await Promise.all([
-        patientsApi.getAll({ limit: 50 }),
-        ipdApi.getBeds({ status: 'AVAILABLE' }),
-      ]);
-      setPatients(ptsRes.data || []);
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setBeds([]);
+      setErrorMsg(err?.message || 'Unable to load available beds.');
     }
   };
 
@@ -396,20 +393,12 @@ export default function IpdDashboard() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn} • {p.gender})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>

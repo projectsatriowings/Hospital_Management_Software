@@ -363,7 +363,7 @@ router.get('/duplicates', requirePermission('patients.read'), async (req, res, n
 // GET /api/v1/patients (Master Patient Index with search, filter, pagination)
 router.get('/', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const { page, limit, skip } = parsePagination(req.query, 20, 100);
     const q = (req.query.q as string)?.trim();
     const gender = req.query.gender as string;
     const status = req.query.status as string;
@@ -1519,7 +1519,20 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
                 where: { patientId },
                 orderBy: { createdAt: 'desc' },
                 take: 30,
-                include: { schedules: { select: { scheduledStart: true, actualEnd: true, status: true } } },
+                include: {
+                  schedules: {
+                    select: {
+                      scheduledStart: true,
+                      actualEnd: true,
+                      status: true,
+                      notes: {
+                        orderBy: { createdAt: 'desc' },
+                        take: 1,
+                        select: { preOpDiagnosis: true, postOpDiagnosis: true },
+                      },
+                    },
+                  },
+                },
               }),
               []
             )
@@ -1638,14 +1651,22 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
           })),
         })),
         procedures: [
-          ...(surgeries as any[]).map((s) => ({
-            id: s.id,
-            kind: 'SURGERY',
-            name: s.procedureName,
-            date: s.schedules?.[0]?.actualEnd || s.schedules?.[0]?.scheduledStart || s.createdAt,
-            status: s.schedules?.[0]?.status || s.status,
-            notes: s.diagnosis || null,
-          })),
+          ...(surgeries as any[]).map((s) => {
+            const latestNote = s.schedules?.[0]?.notes?.[0];
+            const diagParts = [
+              s.diagnosis ? `Request: ${s.diagnosis}` : null,
+              latestNote?.preOpDiagnosis ? `Pre-op: ${latestNote.preOpDiagnosis}` : null,
+              latestNote?.postOpDiagnosis ? `Post-op: ${latestNote.postOpDiagnosis}` : null,
+            ].filter(Boolean);
+            return {
+              id: s.id,
+              kind: 'SURGERY',
+              name: s.procedureName,
+              date: s.schedules?.[0]?.actualEnd || s.schedules?.[0]?.scheduledStart || s.createdAt,
+              status: s.schedules?.[0]?.status || s.status,
+              notes: diagParts.length > 0 ? diagParts.join(' · ') : null,
+            };
+          }),
           ...(procedures as any[]).map((p) => ({
             id: p.id,
             kind: 'PROCEDURE',

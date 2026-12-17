@@ -142,6 +142,7 @@ export default function ConsultationWorkspacePage({
   const [savingFollowUp, setSavingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [followUpSuccess, setFollowUpSuccess] = useState<string | null>(null);
+  const [followUpDateError, setFollowUpDateError] = useState<string | null>(null);
   const [followUpForm, setFollowUpForm] = useState({
     followUpDate: '',
     reason: '',
@@ -388,8 +389,8 @@ export default function ConsultationWorkspacePage({
     setFollowUpSuccess(null);
 
     const normalizedFollowUpDate = parseDateInputIN(followUpForm.followUpDate);
-    if (!normalizedFollowUpDate) {
-      setFollowUpError('Please enter a valid follow-up date (DD/MM/YYYY or YYYY-MM-DD).');
+    if (followUpDateError || !normalizedFollowUpDate) {
+      setFollowUpError(followUpDateError || 'Please enter a valid follow-up date (DD/MM/YYYY or YYYY-MM-DD).');
       return;
     }
     if (!followUpForm.reason.trim()) {
@@ -1692,6 +1693,8 @@ export default function ConsultationWorkspacePage({
                   <DateInput
                     label="Follow-up Date"
                     value={followUpForm.followUpDate}
+                    error={followUpDateError || undefined}
+                    onValidationChange={(state) => setFollowUpDateError(state.valid ? null : state.error)}
                     onChange={(e) =>
                       setFollowUpForm((prev) => ({ ...prev, followUpDate: e.target.value }))
                     }

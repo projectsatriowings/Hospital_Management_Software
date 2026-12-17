@@ -21,14 +21,19 @@ export default function QueueTvDisplayPage() {
         if (u?.tenantName) setFallbackHospitalName(u.tenantName);
       }
       const rawBranch = localStorage.getItem('hms_selected_branch');
-      if (rawBranch) {
-        const b = JSON.parse(rawBranch);
-        if (b?.name) setBranchLabel(b.name);
+      if (rawBranch && rawBranch !== 'All Branches') {
+        try {
+          const parsed = JSON.parse(rawBranch);
+          setBranchLabel(parsed?.name || parsed?.displayName || String(rawBranch));
+        } catch {
+          setBranchLabel(rawBranch);
+        }
       }
     } catch {}
   }, []);
   const hospitalName = profileName || fallbackHospitalName;
-  const headerTitle = branchLabel ? `${hospitalName} · ${branchLabel}` : hospitalName;
+  const effectiveBranch = board?.branchName || branchLabel;
+  const headerTitle = effectiveBranch ? `${hospitalName} · ${effectiveBranch}` : hospitalName;
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);

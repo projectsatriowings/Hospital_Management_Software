@@ -1,9 +1,9 @@
 'use client';
 
-import { formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import { FlaskConical, CheckCircle2, Download, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
-import { laboratoryApi } from '@/lib/api';
+import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
 
@@ -18,6 +18,7 @@ export default function LaboratoryWorklist() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [meta, setMeta] = useState<any>({ total: 0, totalPages: 1 });
+  const [tabCounts, setTabCounts] = useState<Record<string, number>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string; nextTab?: string } | null>(null);
   
   const tabs = [
@@ -59,16 +60,29 @@ export default function LaboratoryWorklist() {
   const loadWorklist = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await laboratoryApi.getWorklist({
-        status: activeTab === 'ALL' ? undefined : activeTab,
-        page,
-        limit,
-        search,
-        priority
-      });
+      const [res, statsRes] = await Promise.all([
+        laboratoryApi.getWorklist({
+          status: activeTab === 'ALL' ? undefined : activeTab,
+          page,
+          limit,
+          search,
+          priority,
+        }),
+        laboratoryApi.getStats().catch(() => null),
+      ]);
       if (res.data) {
         setItems(res.data);
         setMeta(res.meta || { total: 0, totalPages: 1 });
+      }
+      if (statsRes?.data) {
+        setTabCounts({
+          ALL: statsRes.data.all ?? 0,
+          TO_COLLECT: statsRes.data.toCollect ?? 0,
+          IN_PROCESS: statsRes.data.inProcess ?? 0,
+          TO_VALIDATE: statsRes.data.toValidate ?? 0,
+          COMPLETED: statsRes.data.completed ?? 0,
+          CRITICAL: statsRes.data.critical ?? 0,
+        });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
@@ -126,6 +140,10 @@ export default function LaboratoryWorklist() {
           : 'Sample collected successfully (moved to In Process).',
         nextTab: activeTab === 'TO_COLLECT' ? 'IN_PROCESS' : undefined,
       });
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       void loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Sample collection failed' });
@@ -163,11 +181,13 @@ export default function LaboratoryWorklist() {
           const ranges: any[] = param.ranges || [];
           const matchedRange =
             ranges.find((r: any) => String(r.gender || '').toUpperCase() === gender) ||
-            ranges.find((r: any) => String(r.gender || '').toUpperCase() === 'ALL') ||
+            ranges.find((r: any) => ['ALL', 'ANY'].includes(String(r.gender || '').toUpperCase())) ||
             ranges[0];
+          const minNormal = matchedRange?.minRange ?? matchedRange?.normalMin;
+          const maxNormal = matchedRange?.maxRange ?? matchedRange?.normalMax;
           const refRange =
-            matchedRange && matchedRange.normalMin != null && matchedRange.normalMax != null
-              ? `${matchedRange.normalMin} - ${matchedRange.normalMax}`
+            matchedRange && minNormal != null && maxNormal != null
+              ? `${minNormal} - ${maxNormal}`
               : '';
           return {
             parameterId: param.id,
@@ -214,6 +234,7 @@ export default function LaboratoryWorklist() {
       await laboratoryApi.enterResults(selectedItem.sample.id, payload);
       const targetId = selectedItem.id;
       const sampleId = selectedItem.sample.id;
+      const hasCriticalRow = payload.some((row) => String(row.flag || '').startsWith('CRITICAL'));
       setItems((prev) =>
         activeTab === 'IN_PROCESS'
           ? prev.filter((w) => w.id !== targetId)
@@ -224,7 +245,7 @@ export default function LaboratoryWorklist() {
                     sample: {
                       ...w.sample,
                       id: sampleId,
-                      status: paramFlag === 'CRITICAL' ? 'CRITICAL' : 'TESTED',
+                      status: hasCriticalRow ? 'CRITICAL' : 'TESTED',
                     },
                   }
                 : w
@@ -237,6 +258,10 @@ export default function LaboratoryWorklist() {
         text: `Result saved for ${selectedItem.testName} (${selectedItem.sample.sampleId}). Ready for validation.`,
         nextTab: activeTab === 'IN_PROCESS' ? 'TO_VALIDATE' : undefined,
       });
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       void loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Result entry failed' });
@@ -267,6 +292,10 @@ export default function LaboratoryWorklist() {
           : 'Laboratory report validated & authorized.',
         nextTab: activeTab === 'TO_VALIDATE' ? 'COMPLETED' : undefined,
       });
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       await loadWorklist();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Validation failed' });
@@ -340,6 +369,11 @@ export default function LaboratoryWorklist() {
             }`}
           >
             {tab.label}
+            {typeof tabCounts[tab.id] === 'number' && (
+              <span className="ml-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-surface-subtle text-text-muted">
+                {tabCounts[tab.id]}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -448,16 +482,16 @@ export default function LaboratoryWorklist() {
                           }
                           size="sm"
                         >
-                          {status}
+                          {formatStatusLabel(status)}
                         </Badge>
                       </td>
                       <td className="px-5 py-3.5 align-top text-right space-x-2 space-y-2">
-                        {!sample && can('laboratory.samples.collect') && (
+                        {(!sample || status === 'REJECTED') && can('laboratory.samples.collect') && (
                           <Button size="sm" onClick={() => handleOpenCollect(item)}>
-                            Collect Sample
+                            {status === 'REJECTED' ? 'Re-collect Sample' : 'Collect Sample'}
                           </Button>
                         )}
-                        {sample && status !== 'VERIFIED' && (
+                        {sample && status !== 'VERIFIED' && status !== 'REJECTED' && (
                           <>
                             {can('laboratory.results.enter') && (
                               <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>

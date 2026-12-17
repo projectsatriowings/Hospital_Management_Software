@@ -727,10 +727,13 @@ router.post(
   }
 );
 
-export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any) {
+export function renderDischargeSummaryPdf(res: any, summary: any, hospital: any, inline = false) {
   const doc = new PDFDocument({ size: 'A4', margin: 40 });
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="Discharge-Summary-${summary.admission.admissionNumber}.pdf"`);
+  res.setHeader(
+    'Content-Disposition',
+    `${inline ? 'inline' : 'attachment'}; filename="Discharge-Summary-${summary.admission.admissionNumber}.pdf"`
+  );
   doc.pipe(res);
 
   doc.fontSize(16).font('Helvetica-Bold').text(hospital?.name || 'Hospital Discharge Summary', { align: 'center' });

@@ -109,6 +109,17 @@ export default function AnalyticsDashboardPage() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    departmentsApi
+      .getDepartments({ ...(branchId ? { branchId } : {}) })
+      .then((r) => {
+        if (Array.isArray(r?.data)) {
+          setDepartments(r.data.map((d: any) => ({ id: d.id, name: d.name })));
+        }
+      })
+      .catch(() => {});
+  }, [branchId]);
+
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
@@ -121,16 +132,10 @@ export default function AnalyticsDashboardPage() {
       };
 
       const tasks: Promise<any>[] = [];
-      tasks.push(
-        departmentsApi
-          .getDepartments({ ...(branchId ? { branchId } : {}) })
-          .then((r) => {
-            if (Array.isArray(r?.data)) {
-              setDepartments(r.data.map((d: any) => ({ id: d.id, name: d.name })));
-            }
-          })
-          .catch(() => {})
-      );
+      const tabErrors: string[] = [];
+      const captureTabError = (label: string) => (err: any) => {
+        tabErrors.push(`${label}: ${err?.message || 'failed to load'}`);
+      };
 
       if (activeTab === 'executive') {
         tasks.push(
@@ -143,7 +148,7 @@ export default function AnalyticsDashboardPage() {
               ...(departmentId ? { departmentId } : {}),
             })
             .then((r) => setTrends(r.data || []))
-            .catch(() => {})
+            .catch(captureTabError('Trends'))
         );
       } else if (activeTab === 'financial') {
         tasks.push(
@@ -151,22 +156,22 @@ export default function AnalyticsDashboardPage() {
         );
       } else if (activeTab === 'clinical') {
         tasks.push(
-          analyticsApi.getPatients(filterParams).then((r) => setPatientData(r.data)).catch(() => {}),
-          analyticsApi.getOpd(filterParams).then((r) => setOpdData(r.data)).catch(() => {}),
-          analyticsApi.getIpd(filterParams).then((r) => setIpdData(r.data)).catch(() => {}),
-          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {})
+          analyticsApi.getPatients(filterParams).then((r) => setPatientData(r.data)).catch(captureTabError('Patients')),
+          analyticsApi.getOpd(filterParams).then((r) => setOpdData(r.data)).catch(captureTabError('OPD')),
+          analyticsApi.getIpd(filterParams).then((r) => setIpdData(r.data)).catch(captureTabError('IPD')),
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(captureTabError('Clinical Quality'))
         );
       } else if (activeTab === 'diagnostics') {
         tasks.push(
           analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data)),
-          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {}),
-          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {})
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(captureTabError('Clinical Quality')),
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(captureTabError('Specialized Depts'))
         );
       } else if (activeTab === 'operations') {
         tasks.push(
-          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {}),
-          analyticsApi.getInventoryProcurement(filterParams).then((r) => setInvProc(r.data)).catch(() => {}),
-          analyticsApi.getHrAssets(filterParams).then((r) => setHrAssets(r.data)).catch(() => {})
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(captureTabError('Specialized Depts')),
+          analyticsApi.getInventoryProcurement(filterParams).then((r) => setInvProc(r.data)).catch(captureTabError('Inventory')),
+          analyticsApi.getHrAssets(filterParams).then((r) => setHrAssets(r.data)).catch(captureTabError('HR & Assets'))
         );
       } else if (activeTab === 'forecasts') {
         tasks.push(
@@ -177,12 +182,12 @@ export default function AnalyticsDashboardPage() {
               ...(departmentId ? { departmentId } : {}),
             })
             .then((r) => setTrends(r.data || []))
-            .catch(() => {})
+            .catch(captureTabError('Trends'))
         );
       } else if (activeTab === 'builder') {
         tasks.push(
-          analyticsApi.getCustomReportRegistry().then((r) => setRegistry(r.data || {})).catch(() => {}),
-          analyticsApi.listCustomReports().then((r) => setSavedReports(r.data || [])).catch(() => {})
+          analyticsApi.getCustomReportRegistry().then((r) => setRegistry(r.data || {})).catch(captureTabError('Report Registry')),
+          analyticsApi.listCustomReports().then((r) => setSavedReports(r.data || [])).catch(captureTabError('Saved Reports'))
         );
       } else if (activeTab === 'schedules') {
         tasks.push(
@@ -191,6 +196,9 @@ export default function AnalyticsDashboardPage() {
       }
 
       await Promise.all(tasks);
+      if (tabErrors.length > 0) {
+        setError(tabErrors.join(' · '));
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load hospital analytics');
     } finally {
@@ -728,6 +736,51 @@ export default function AnalyticsDashboardPage() {
               <div className="mt-4 pt-3 border-t border-border text-xs text-muted-foreground">
                 GL Posted Revenue: ₹{fmtInr(financial.generalLedger.postedRevenue)} | GL Posted Expense: ₹{fmtInr(financial.generalLedger.postedExpense)}
                 {financial.generalLedger.note && <div className="mt-1 text-destructive">{financial.generalLedger.note}</div>}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Revenue by Bill Type</h3>
+              <div className="space-y-2 text-xs">
+                {Object.entries(financial.byBillType || {}).map(([type, info]: [string, any]) => (
+                  <div key={type} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground">{type} ({info.count})</span>
+                    <span className="font-medium text-foreground">₹{fmtInr(info.billed)} (Paid ₹{fmtInr(info.collected)})</span>
+                  </div>
+                ))}
+                {Object.keys(financial.byBillType || {}).length === 0 && (
+                  <div className="text-muted-foreground">No bill breakdown in range.</div>
+                )}
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Department Revenue</h3>
+              <div className="space-y-2 text-xs">
+                {(financial.byDepartment || []).slice(0, 8).map((d: any) => (
+                  <div key={d.department} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground truncate pr-2">{d.department}</span>
+                    <span className="font-medium text-foreground shrink-0">₹{fmtInr(d.billed)}</span>
+                  </div>
+                ))}
+                {(!financial.byDepartment || financial.byDepartment.length === 0) && (
+                  <div className="text-muted-foreground">No department revenue in range.</div>
+                )}
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Revenue by Service Module</h3>
+              <div className="space-y-2 text-xs">
+                {Object.entries(financial.byService || {}).map(([mod, amt]) => (
+                  <div key={mod} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground">{mod}</span>
+                    <span className="font-medium text-foreground">₹{fmtInr(amt)}</span>
+                  </div>
+                ))}
+                {Object.keys(financial.byService || {}).length === 0 && (
+                  <div className="text-muted-foreground">No service module breakdown in range.</div>
+                )}
               </div>
             </div>
           </div>

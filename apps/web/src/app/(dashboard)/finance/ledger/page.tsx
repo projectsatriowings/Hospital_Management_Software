@@ -19,7 +19,7 @@ import {
   ArrowDownLeft,
 } from 'lucide-react';
 import { financeApi } from '@/lib/api';
-import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
+import { DateInput, ErrorState, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function GeneralLedgerPage() {
   const [activeTab, setActiveTab] = useState<'journals' | 'accounts' | 'trialBalance' | 'aging'>('journals');
@@ -144,7 +144,7 @@ export default function GeneralLedgerPage() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error posting journal entry');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error posting journal entry');
     }
   };
 
@@ -161,7 +161,7 @@ export default function GeneralLedgerPage() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error creating account');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error creating account');
     }
   };
 
@@ -196,7 +196,7 @@ export default function GeneralLedgerPage() {
           </button>
           <button
             onClick={() => setIsNewJournalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-surface rounded-lg hover:bg-surface-raised shadow-sm"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-brand rounded-lg hover:bg-brand-hover shadow-sm"
           >
             <Plus className="w-4 h-4" />
             New Journal Entry
@@ -327,8 +327,11 @@ export default function GeneralLedgerPage() {
         </div>
       </div>
 
-      {/* Error Banner */}
-      {error && (
+      {/* Error Banner or Full Error State */}
+      {error && accounts.length === 0 && !loading ? (
+        <ErrorState title="Failed to load General Ledger" message={error} onRetry={loadData} />
+      ) : null}
+      {error && accounts.length > 0 && (
         <div className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text flex items-center justify-between">
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-critical" />
@@ -351,7 +354,7 @@ export default function GeneralLedgerPage() {
               </div>
               <button
                 onClick={() => setIsNewJournalOpen(true)}
-                className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg"
+                className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
               >
                 + Post Entry
               </button>
@@ -430,7 +433,7 @@ export default function GeneralLedgerPage() {
             </div>
             <button
               onClick={() => setIsNewAccountOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
             >
               <Plus className="w-3.5 h-3.5" />
               Add GL Account
@@ -796,7 +799,7 @@ export default function GeneralLedgerPage() {
                 <button
                   type="submit"
                   disabled={!isJournalBalanced}
-                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg shadow disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow disabled:opacity-50"
                 >
                   Post to Ledger
                 </button>

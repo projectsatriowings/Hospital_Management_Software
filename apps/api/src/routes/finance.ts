@@ -90,7 +90,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
     const tenantId = req.tenantId!;
     let accounts = await req.prismaTenant.chartOfAccount.findMany({
       where: { tenantId },
-      include: { children: true, parent: true, journalLines: { select: { debit: true, credit: true } } },
+      include: { children: true, parent: true },
       orderBy: { accountCode: 'asc' },
     });
 
@@ -98,14 +98,27 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
       await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },
-        include: { children: true, parent: true, journalLines: { select: { debit: true, credit: true } } },
+        include: { children: true, parent: true },
         orderBy: { accountCode: 'asc' },
       });
     }
 
+    const lineSums = await req.prismaTenant.journalLine.groupBy({
+      by: ['accountId'],
+      where: { journal: { tenantId } },
+      _sum: { debit: true, credit: true },
+    });
+    const sumByAccount = new Map<string, { debit: number; credit: number }>(
+      lineSums.map((row: any) => [
+        row.accountId,
+        { debit: Number(row._sum?.debit || 0), credit: Number(row._sum?.credit || 0) },
+      ])
+    );
+
     const mapped = accounts.map((acc: any) => {
-      const debitSum = roundMoney((acc.journalLines || []).reduce((s: number, l: any) => s + l.debit, 0));
-      const creditSum = roundMoney((acc.journalLines || []).reduce((s: number, l: any) => s + l.credit, 0));
+      const sums = sumByAccount.get(acc.id) || { debit: 0, credit: 0 };
+      const debitSum = roundMoney(sums.debit);
+      const creditSum = roundMoney(sums.credit);
       const isDebitNormal = acc.accountType === 'ASSET' || acc.accountType === 'EXPENSE';
       const currentBalance = roundMoney(isDebitNormal ? debitSum - creditSum : creditSum - debitSum);
       return {
@@ -282,7 +295,6 @@ router.get('/trial-balance', requirePermission('finance.ledger.view'), async (re
 
     let accounts = await req.prismaTenant.chartOfAccount.findMany({
       where: { tenantId, isActive: true },
-      include: { journalLines: true },
       orderBy: { accountCode: 'asc' },
     });
 
@@ -290,17 +302,29 @@ router.get('/trial-balance', requirePermission('finance.ledger.view'), async (re
       await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId, isActive: true },
-        include: { journalLines: true },
         orderBy: { accountCode: 'asc' },
       });
     }
+
+    const lineSums = await req.prismaTenant.journalLine.groupBy({
+      by: ['accountId'],
+      where: { journal: { tenantId } },
+      _sum: { debit: true, credit: true },
+    });
+    const sumByAccount = new Map<string, { debit: number; credit: number }>(
+      lineSums.map((row: any) => [
+        row.accountId,
+        { debit: Number(row._sum?.debit || 0), credit: Number(row._sum?.credit || 0) },
+      ])
+    );
 
     let grandTotalDebit = 0;
     let grandTotalCredit = 0;
 
     const rows = accounts.map((acc: any) => {
-      const debitSum = roundMoney(acc.journalLines.reduce((s: number, l: any) => s + l.debit, 0));
-      const creditSum = roundMoney(acc.journalLines.reduce((s: number, l: any) => s + l.credit, 0));
+      const sums = sumByAccount.get(acc.id) || { debit: 0, credit: 0 };
+      const debitSum = roundMoney(sums.debit);
+      const creditSum = roundMoney(sums.credit);
 
       grandTotalDebit = roundMoney(grandTotalDebit + debitSum);
       grandTotalCredit = roundMoney(grandTotalCredit + creditSum);

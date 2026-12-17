@@ -105,7 +105,7 @@ function PublicReportContent() {
               <div className="text-text-subtle text-xs uppercase font-semibold">Patient</div>
               <div className="font-semibold text-text">{patientName || '-'}</div>
               <div className="text-text-muted text-xs">
-                {report.patient?.mrn} {report.patient?.gender ? `· ${report.patient.gender}` : ''}
+                {report.patient?.mrn || report.patient?.mrnMasked || ''} {report.patient?.gender ? `· ${report.patient.gender}` : ''}
               </div>
             </div>
             <div>

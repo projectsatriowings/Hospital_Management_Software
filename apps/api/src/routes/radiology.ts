@@ -83,7 +83,14 @@ function generateStudyNumber(): string {
   return `RAD-${dateStr}-${rand}`;
 }
 
+const PACS_CACHE_TTL_MS = 60_000;
+const pacsConfigCache = new Map<string, { data: { baseUrl: string | null; isReachable: boolean }; expiresAt: number }>();
+
 async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ baseUrl: string | null; isReachable: boolean }> {
+  const cached = pacsConfigCache.get(tenantId);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data;
+  }
   try {
     const setting = await prismaTenant.systemSetting.findFirst({
       where: { tenantId, key: 'PACS_VIEWER_URL' },
@@ -97,7 +104,7 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
         const url = await validateSafeExternalUrl(baseUrl);
         safeBaseUrl = url.toString();
         const controller = new AbortController();
-        const id = setTimeout(() => controller.abort(), 1500);
+        const id = setTimeout(() => controller.abort(), 1200);
         try {
           const res = await fetch(url.origin, {
             method: 'HEAD',
@@ -115,7 +122,9 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
         isReachable = false;
       }
     }
-    return { baseUrl: safeBaseUrl, isReachable };
+    const result = { baseUrl: safeBaseUrl, isReachable };
+    pacsConfigCache.set(tenantId, { data: result, expiresAt: Date.now() + PACS_CACHE_TTL_MS });
+    return result;
   } catch {
     return { baseUrl: null, isReachable: false };
   }

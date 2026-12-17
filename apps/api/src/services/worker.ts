@@ -139,17 +139,58 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
 class BullMQQueueAdapter implements IWorkerQueue {
   private queue: Queue;
   private connection: IORedis;
+  private fallback = new InMemoryWorkerSimulator();
 
   constructor(redisUrl: string) {
-    this.connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });
+    this.connection = new IORedis(redisUrl, {
+      maxRetriesPerRequest: null,
+      connectTimeout: 2000,
+      enableReadyCheck: true,
+      retryStrategy: (times) => Math.min(times * 1000, 15000),
+    });
+    this.connection.on('error', () => {
+      // Prevent unhandled IORedis error events when Redis is unavailable; fallback handles queued jobs
+    });
     this.queue = new Queue('enterprise-hms-jobs', { connection: this.connection });
   }
 
-  isSimulator(): boolean {
+  private async isRedisReady(): Promise<boolean> {
+    if (this.connection.status === 'ready') return true;
+    if (this.connection.status === 'connecting' || this.connection.status === 'connect') {
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve(this.connection.status === 'ready');
+        }, 1200);
+        const onReady = () => {
+          clearTimeout(timer);
+          cleanup();
+          resolve(true);
+        };
+        const onFail = () => {
+          clearTimeout(timer);
+          cleanup();
+          resolve(false);
+        };
+        const cleanup = () => {
+          this.connection.off('ready', onReady);
+          this.connection.off('error', onFail);
+        };
+        this.connection.once('ready', onReady);
+        this.connection.once('error', onFail);
+      });
+    }
     return false;
   }
 
+  isSimulator(): boolean {
+    return this.connection.status !== 'ready';
+  }
+
   async enqueue(jobType: JobType, tenantId: string, payload: any): Promise<JobStatusResult> {
+    if (!(await this.isRedisReady())) {
+      return this.fallback.enqueue(jobType, tenantId, payload);
+    }
     const job = await this.queue.add(
       jobType,
       { jobType, tenantId, payload, createdAt: new Date().toISOString() },
@@ -166,8 +207,11 @@ class BullMQQueueAdapter implements IWorkerQueue {
   }
 
   async getJobStatus(jobId: string): Promise<JobStatusResult | null> {
+    if (!(await this.isRedisReady())) {
+      return this.fallback.getJobStatus(jobId);
+    }
     const job = await this.queue.getJob(jobId);
-    if (!job) return null;
+    if (!job) return this.fallback.getJobStatus(jobId);
 
     const state = await job.getState();
     return {
@@ -184,6 +228,9 @@ class BullMQQueueAdapter implements IWorkerQueue {
 
   async listJobs(tenantId?: string): Promise<JobStatusResult[]> {
     if (!tenantId) return [];
+    if (!(await this.isRedisReady())) {
+      return this.fallback.listJobs(tenantId);
+    }
     const jobs = await this.queue.getJobs(['waiting', 'active', 'completed', 'failed']);
     const results: JobStatusResult[] = [];
     for (const j of jobs) {

@@ -2,10 +2,27 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
+import { otApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
+import { formatStatusLabel } from '@/lib/dateFormat';
 import { formatBloodGroup } from '@/lib/validation';
 import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
+
+function cleanDiagnosisDisplay(raw?: string | null): { diagnosis: string; anaesthesiaTag: string | null } {
+  const text = String(raw || '').trim();
+  if (!text) return { diagnosis: '', anaesthesiaTag: null };
+  const match = text.match(/(?:^|\|\s*)Anaesthesia:\s*([A-Z_]+)/i);
+  const cleaned = text
+    .replace(/\s*\|\s*Anaesthesia:\s*[A-Z_]+/gi, '')
+    .replace(/\bAnaesthesia:\s*[A-Z_]+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return {
+    diagnosis: cleaned,
+    anaesthesiaTag: match ? formatStatusLabel(match[1]) : null,
+  };
+}
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
   const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
@@ -52,6 +69,7 @@ export default function OTDashboard() {
   const [selectedRequestId, setSelectedRequestId] = useState('');
   const [directPatientId, setDirectPatientId] = useState('');
   const [directProcedure, setDirectProcedure] = useState('');
+  const [directDiagnosis, setDirectDiagnosis] = useState('');
   const [directPriority, setDirectPriority] = useState<'ROUTINE' | 'URGENT' | 'EMERGENCY'>('ROUTINE');
   const [selectedOtId, setSelectedOtId] = useState('');
   const [surgeonUserId, setSurgeonUserId] = useState('');
@@ -73,7 +91,6 @@ export default function OTDashboard() {
 
   // New Request Modal
   const [showRequestModal, setShowRequestModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [procedureName, setProcedureName] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
@@ -167,36 +184,36 @@ export default function OTDashboard() {
   const openNewRequestModal = async () => {
     setShowRequestModal(true);
     setNotice(null);
-    try {
-      const res = await patientsApi.getAll({ limit: 50 });
-      setPatients(res.data || []);
-    } catch (err: any) {
-      console.error(err);
-    }
   };
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPatientId || !procedureName) {
+    if (!selectedPatientId || !procedureName.trim()) {
       setNotice({ type: 'error', text: 'Patient and procedure name are required' });
       return;
     }
 
     try {
       setRequestSubmitting(true);
-      // Find or create encounter
-      const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
+      let encounterId: string | undefined;
+      try {
+        const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
+        encounterId = encRes?.data?.encounterId;
+      } catch {
+        // Backend will resolve or create an active IPD encounter if none exists
+      }
 
       await otApi.createRequest({
         patientId: selectedPatientId,
-        encounterId: encRes.data.encounterId,
-        procedureName,
-        diagnosis,
+        encounterId,
+        procedureName: procedureName.trim(),
+        diagnosis: diagnosis.trim() || undefined,
         priority,
       });
 
       setNotice({ type: 'success', text: 'Surgery request created successfully' });
       setShowRequestModal(false);
+      setSelectedPatientId('');
       setProcedureName('');
       setDiagnosis('');
       await loadData();
@@ -215,11 +232,7 @@ export default function OTDashboard() {
     if (!selectedOtId && theatres.length > 0) setSelectedOtId(theatres[0].id);
     setShowScheduleModal(true);
     try {
-      const [patRes, docRes] = await Promise.all([
-        patients.length === 0 ? patientsApi.getAll({ limit: 50 }).catch(() => ({ data: [] })) : Promise.resolve({ data: patients }),
-        doctors.length === 0 ? schedulingApi.getDoctors().catch(() => ({ data: [] })) : Promise.resolve({ data: doctors }),
-      ]);
-      if (patRes?.data?.length) setPatients(patRes.data);
+      const docRes = doctors.length === 0 ? await schedulingApi.getDoctors().catch(() => ({ data: [] })) : { data: doctors };
       if (docRes?.data?.length) setDoctors(docRes.data);
     } catch {
       // ignore background dropdown load errors
@@ -252,6 +265,7 @@ export default function OTDashboard() {
           : {
               patientId: directPatientId,
               procedureName: directProcedure.trim(),
+              diagnosis: directDiagnosis.trim() || undefined,
               priority: directPriority,
             }),
         otId: selectedOtId,
@@ -287,6 +301,7 @@ export default function OTDashboard() {
       });
       setShowScheduleModal(false);
       setDirectProcedure('');
+      setDirectDiagnosis('');
       setSelectedRequestId('');
       await loadData();
     } catch (err: any) {
@@ -530,6 +545,8 @@ export default function OTDashboard() {
                     Math.round((new Date(s.scheduledEnd).getTime() - new Date(s.scheduledStart).getTime()) / 60000)
                   );
 
+                  const parsedDiag = cleanDiagnosisDisplay(s.request?.diagnosis);
+
                   return (
                     <tr key={s.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-4 font-mono">
@@ -549,7 +566,19 @@ export default function OTDashboard() {
                       </td>
                       <td className="px-5 py-4">
                         <strong className="text-info-text block">{s.request?.procedureName}</strong>
-                        <span className="text-text-muted text-[11px]">{s.request?.diagnosis || 'Elective procedure'}</span>
+                        <span className="text-text-muted text-[11px]">
+                          {parsedDiag.diagnosis || 'Elective procedure'}
+                        </span>
+                        {Array.isArray(s.notes) && s.notes[0] && (
+                          <span className="block text-[10px] text-text-muted mt-0.5">
+                            Pre-op: {s.notes[0].preOpDiagnosis} · Post-op: {s.notes[0].postOpDiagnosis}
+                          </span>
+                        )}
+                        {parsedDiag.anaesthesiaTag && (
+                          <span className="block text-[10px] text-text-muted mt-0.5">
+                            Anaesthesia: {parsedDiag.anaesthesiaTag}
+                          </span>
+                        )}
                       </td>
                       <td className="px-5 py-4">
                         {s.team && s.team.length > 0 ? (
@@ -573,7 +602,7 @@ export default function OTDashboard() {
                               : 'bg-info-bg text-info-text'
                           }`}
                         >
-                          {s.status}
+                          {formatStatusLabel(s.status)}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-right space-y-1">
@@ -605,10 +634,7 @@ export default function OTDashboard() {
                               setNoteSchedule(s);
                               setNoteError(null);
                               const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
-                              const cleanRequestDiag = (s.request?.diagnosis || '')
-                                .replace(/\s*\|\s*Anaesthesia:\s*[A-Z_]+/gi, '')
-                                .replace(/^Anaesthesia:\s*[A-Z_]+$/gi, '')
-                                .trim();
+                              const cleanRequestDiag = cleanDiagnosisDisplay(s.request?.diagnosis).diagnosis;
                               if (existingNote) {
                                 setNoteForm({
                                   preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
@@ -621,7 +647,7 @@ export default function OTDashboard() {
                               } else {
                                 setNoteForm({
                                   preOpDiagnosis: cleanRequestDiag,
-                                  postOpDiagnosis: cleanRequestDiag,
+                                  postOpDiagnosis: '',
                                   findings: '',
                                   procedureDetails: '',
                                   complications: 'None',
@@ -631,7 +657,7 @@ export default function OTDashboard() {
                             }}
                             className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
                           >
-                            Op Note
+                            {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note ✓' : 'Op Note'}
                           </button>
                           <button
                             onClick={() => {
@@ -740,20 +766,12 @@ export default function OTDashboard() {
               ) : (
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-xs font-medium text-text mb-1">Patient *</label>
-                    <Select
+                    <PatientPicker
+                      label="Patient"
                       value={directPatientId}
-                      onChange={(e) => setDirectPatientId(e.target.value)}
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      onSelect={(patient) => setDirectPatientId(patient?.id || '')}
                       required
-                    >
-                      <option value="">-- Choose Patient --</option>
-                      {patients.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.firstName} {p.lastName} ({p.mrn})
-                        </option>
-                      ))}
-                    </Select>
+                    />
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="col-span-2">
@@ -779,6 +797,16 @@ export default function OTDashboard() {
                         <option value="EMERGENCY">Emergency</option>
                       </Select>
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text mb-1">Pre-Op Diagnosis</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Acute appendicitis"
+                      value={directDiagnosis}
+                      onChange={(e) => setDirectDiagnosis(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    />
                   </div>
                 </div>
               )}
@@ -1135,20 +1163,12 @@ export default function OTDashboard() {
             </div>
             <form onSubmit={handleCreateRequest} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>

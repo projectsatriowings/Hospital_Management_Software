@@ -67,6 +67,16 @@ function signPatientToken(payload: PatientJwtPayload): string {
   return jwt.sign(payload, secret, { expiresIn: '24h' });
 }
 
+async function assertPortalModuleNotDisabled(tenantId: string) {
+  const explicit = await prisma.tenantEntitlement.findUnique({
+    where: { tenantId_moduleId: { tenantId, moduleId: 'patient_portal' } },
+    select: { enabled: true },
+  });
+  if (explicit && explicit.enabled === false) {
+    throw AppError.notFound('Patient Self-Service Portal is disabled for this hospital', 'MODULE_NOT_ENABLED');
+  }
+}
+
 async function authenticatePatient(req: any, _res: any, next: any) {
   try {
     const authHeader = req.headers.authorization;
@@ -85,6 +95,8 @@ async function authenticatePatient(req: any, _res: any, next: any) {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.forbidden('Hospital organization is inactive or suspended');
     }
+
+    await assertPortalModuleNotDisabled(decoded.tenantId);
 
     req.patientPortal = decoded;
     next();
@@ -136,6 +148,7 @@ router.get('/public/hospital-info', async (req, res, next) => {
     if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
@@ -169,6 +182,7 @@ router.post('/auth/register', authRateLimiter, async (req, res, next) => {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
@@ -318,6 +332,7 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const patient = await prisma.patient.findFirst({
       where: { mrn: body.mrn, tenantId: tenant.id },
@@ -428,6 +443,7 @@ router.post('/auth/login', authRateLimiter, async (req, res, next) => {
       authService.recordFailedLogin(lockKey);
       throw AppError.unauthorized('Invalid credentials');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const cleanMobile = loginId.replace(/\D/g, '').slice(-10);
     const patient = await prisma.patient.findFirst({

@@ -1,10 +1,10 @@
 'use client';
 
-import { formatTimeIN } from '@/lib/dateFormat';
+import { formatTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
-import { laboratoryApi } from '@/lib/api';
+import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
@@ -14,9 +14,11 @@ export default function LaboratoryDashboard() {
   const { can, ready: permsReady } = usePermissions();
   const canReadSamples = can('laboratory.samples.read');
   const canReadWorklist = can('laboratory.worklist.read');
-  const canReadResults = can('laboratory.results.verify') || can('laboratory.results.create');
+  const canReadResults =
+    can('laboratory.results.read') || can('laboratory.results.enter') || can('laboratory.validate');
   const [samples, setSamples] = useState<any[]>([]);
   const [worklist, setWorklist] = useState<any[]>([]);
+  const [stats, setStats] = useState<any>(null);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -32,11 +34,15 @@ export default function LaboratoryDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [sRes, wRes, cRes] = await Promise.all([
+      const [statsRes, sRes, wRes, cRes] = await Promise.all([
+        canReadWorklist || canReadSamples || canReadResults
+          ? laboratoryApi.getStats().catch(() => null)
+          : Promise.resolve(null),
         canReadSamples ? laboratoryApi.getSamples() : Promise.resolve({ data: [] }),
         canReadWorklist ? laboratoryApi.getWorklist({ limit: 100 }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
         canReadResults ? laboratoryApi.getCriticalResults().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       ]);
+      if (statsRes?.data) setStats(statsRes.data);
       if (sRes.data) setSamples(sRes.data);
       if (wRes.data) setWorklist(wRes.data);
       if (cRes.data) setCriticalResults(cRes.data);
@@ -70,6 +76,10 @@ export default function LaboratoryDashboard() {
         notes: ackNotes || undefined,
       });
       setIsAckOpen(false);
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
       loadData();
     } catch (err: any) {
       alert(err.message || 'Acknowledgment failed');
@@ -79,7 +89,15 @@ export default function LaboratoryDashboard() {
   };
 
   const handleShareReport = async (s: any) => {
-    const reportLink = `${window.location.origin}/report/${s.sampleId}`;
+    let reportLink = `${window.location.origin}/report/${encodeURIComponent(s.sampleId)}`;
+    try {
+      const linkRes = await laboratoryApi.getPublicReportLink(s.id);
+      if (linkRes?.data?.url) {
+        reportLink = `${window.location.origin}${linkRes.data.url}`;
+      }
+    } catch {
+      // fallback to basic report URL
+    }
     const hospitalName = (await loadHospitalProfile())?.name || 'Hospital';
     const patientName = `${s.patient?.firstName || ''} ${s.patient?.lastName || ''}`.trim() || 'Patient';
     const testName = s.orderItem?.testName || 'Laboratory';
@@ -96,17 +114,22 @@ export default function LaboratoryDashboard() {
     }
   };
 
-  const pendingCollection = Math.max(
-    samples.filter((s) => s.status === 'PENDING').length,
-    worklist.filter((w) => ['PENDING', 'ORDERED'].includes(w.status)).length
+  const pendingCollection =
+    stats?.toCollect ??
+    Math.max(
+      samples.filter((s) => s.status === 'PENDING').length,
+      worklist.filter((w) => ['PENDING', 'ORDERED'].includes(w.status)).length
+    );
+  const processing =
+    stats != null
+      ? Number(stats.inProcess || 0) + Number(stats.toValidate || 0)
+      : samples.filter((s) => ['PROCESSING', 'COLLECTED', 'TESTED', 'CRITICAL'].includes(s.status)).length;
+  const completed =
+    stats?.completed ?? samples.filter((s) => s.status === 'VERIFIED' || s.status === 'COMPLETED').length;
+  const pendingCritical = Math.max(
+    stats?.criticalAlertsPending ?? 0,
+    criticalResults.filter((c) => c.status === 'PENDING' || c.status === 'UNACKNOWLEDGED').length
   );
-  const processing = samples.filter((s) =>
-    ['PROCESSING', 'COLLECTED', 'TESTED', 'CRITICAL'].includes(s.status)
-  ).length;
-  const completed = samples.filter((s) => s.status === 'VERIFIED' || s.status === 'COMPLETED').length;
-  const pendingCritical = criticalResults.filter(
-    (c) => c.status === 'PENDING' || c.status === 'UNACKNOWLEDGED'
-  ).length;
 
   return (
     <div className="space-y-6">
@@ -254,7 +277,14 @@ export default function LaboratoryDashboard() {
         {/* Recent Diagnostic Samples */}
         <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
           <div className="p-4 border-b border-border bg-surface-subtle/60 flex justify-between items-center">
-            <h3 className="font-semibold text-text text-sm">Recent Samples & Reports</h3>
+            <div>
+              <h3 className="font-semibold text-text text-sm">Recent Samples & Reports</h3>
+              {samples.length > 0 && (
+                <p className="text-[11px] text-text-muted">
+                  Showing {Math.min(10, samples.length)} of {stats?.totalSamples ?? samples.length} samples ({completed} authorized)
+                </p>
+              )}
+            </div>
             <Link href="/laboratory/worklist" className="text-xs font-semibold text-info hover:text-info-text">
               Worklist &rarr;
             </Link>
@@ -268,7 +298,7 @@ export default function LaboratoryDashboard() {
                 <Skeleton className="h-12 w-full" />
               </div>
             ) : (
-              samples.slice(0, 6).map((s) => (
+              samples.slice(0, 10).map((s) => (
               <div key={s.id} className="p-4 hover:bg-surface-subtle/60 transition-colors flex justify-between items-center">
                 <div>
                   <div className="font-mono font-bold text-text text-sm">{s.sampleId}</div>
@@ -279,7 +309,7 @@ export default function LaboratoryDashboard() {
 
                 <div className="flex items-center space-x-3">
                   <Badge variant={s.status === 'VERIFIED' || s.status === 'COMPLETED' ? 'stable' : s.status === 'CRITICAL' ? 'critical' : s.status === 'PROCESSING' || s.status === 'TESTED' ? 'info' : 'warning'} size="sm">
-                    {s.status}
+                    {formatStatusLabel(s.status)}
                   </Badge>
 
                   {(s.status === 'COMPLETED' || s.status === 'VERIFIED') && (

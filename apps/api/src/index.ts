@@ -74,25 +74,7 @@ if (fs.existsSync(rootEnv)) {
 const env = getEnv();
 getJwtSecret();
 
-function resolveBuildVersion(): string {
-  if (process.env.APP_BUILD_VERSION) return process.env.APP_BUILD_VERSION;
-  try {
-    const gitHead = path.resolve(__dirname, '../../../.git/HEAD');
-    if (fs.existsSync(gitHead)) {
-      const head = fs.readFileSync(gitHead, 'utf8').trim();
-      if (head.startsWith('ref: ')) {
-        const refPath = path.resolve(__dirname, '../../../.git', head.slice(5));
-        if (fs.existsSync(refPath)) return fs.readFileSync(refPath, 'utf8').trim().slice(0, 7);
-      }
-      return head.slice(0, 7);
-    }
-  } catch {
-    // ignore
-  }
-  return '1.0.0';
-}
-
-export const BUILD_VERSION = resolveBuildVersion();
+export const BUILD_VERSION = getBuildInfo().commit;
 if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
   console.error(
     '⚠️  SECURITY: PLATFORM_LICENSE_PUBLIC_KEY is not set. Licenses are verified with the key embedded ' +
@@ -114,7 +96,9 @@ app.use('/api/v1/billing/payments/webhook', express.raw({ type: 'application/jso
 app.use(express.json({ limit: '10mb' }));
 app.use(requestIdMiddleware);
 app.use(timingMiddleware);
-app.use('/api/v1', (req, res, next) => (req.path === '/health' ? next() : apiRateLimiter(req, res, next)));
+app.use('/api/v1', (req, res, next) =>
+  req.path === '/health' || req.path === '/version' ? next() : apiRateLimiter(req, res, next)
+);
 
 // Liveness & infrastructure health check
 const healthHandler = async (req: express.Request, res: express.Response) => {
@@ -164,6 +148,20 @@ const healthHandler = async (req: express.Request, res: express.Response) => {
 };
 app.get('/health', healthHandler);
 app.get('/api/v1/health', healthHandler);
+
+const versionHandler = (_req: express.Request, res: express.Response) => {
+  const build = getBuildInfo();
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.json({
+    success: true,
+    version: build.version,
+    commit: build.commit,
+    buildDate: build.buildDate,
+    displayVersion: build.displayVersion,
+  });
+};
+app.get('/version', versionHandler);
+app.get('/api/v1/version', versionHandler);
 
 // Readiness check
 app.get('/ready', async (req, res) => {

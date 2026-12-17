@@ -11,6 +11,7 @@ export default function BillingDashboard() {
   const { can } = useUserPermissions();
   const [bills, setBills] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
+  const [summary, setSummary] = useState<any>(null);
   const [patients, setPatients] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,15 +31,15 @@ export default function BillingDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [billsRes, paymentsRes, patientsRes] = await Promise.all([
+      const [summaryRes, billsRes, paymentsRes] = await Promise.all([
+        billingApi.getSummary().catch(() => null),
         billingApi.getBills({ limit: 50 }),
         billingApi.getPayments(),
-        patientsApi.list({ limit: 50 }),
       ]);
 
+      if (summaryRes?.data) setSummary(summaryRes.data);
       if (billsRes.data) setBills(billsRes.data);
       if (paymentsRes.data) setPayments(paymentsRes.data);
-      if (patientsRes.data) setPatients(patientsRes.data);
     } catch (err: any) {
       setError(err.message || 'Failed to load billing metrics');
     } finally {
@@ -49,6 +50,16 @@ export default function BillingDashboard() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!isCreateOpen || patients.length > 0) return;
+    patientsApi
+      .list({ limit: 50 })
+      .then((res) => {
+        if (res?.data) setPatients(res.data);
+      })
+      .catch(() => { });
+  }, [isCreateOpen, patients.length]);
 
   const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,11 +87,22 @@ export default function BillingDashboard() {
     }
   };
 
-  const totalRevenue = payments
-    .filter((p) => !p.status || p.status === 'SUCCESS' || p.status === 'COMPLETED')
+  const fallbackCollected = payments
+    .filter((p) => p.paymentType !== 'ADVANCE' && (!p.status || p.status === 'SUCCESS' || p.status === 'COMPLETED'))
     .reduce((sum, p) => sum + (p.amount || 0), 0);
-  const totalOutstanding = bills.reduce((sum, b) => sum + (b.outstandingAmount || 0), 0);
+  const totalRevenue = Number(summary?.collectedRevenue ?? fallbackCollected);
+  const totalBilled = Number(
+    summary?.billedRevenue ??
+    bills.filter((b) => b.status !== 'CANCELLED').reduce((s, b) => s + (b.grossTotal || 0), 0)
+  );
+  const totalOutstanding = Number(
+    summary?.outstandingBalance ??
+    bills.filter((b) => b.status !== 'CANCELLED').reduce((sum, b) => sum + Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)), 0)
+  );
+  const totalInvoiceCount = Number(summary?.totalBills ?? bills.length);
   const draftBills = bills.filter((b) => b.status === 'DRAFT').length;
+  const fmtInr = (val: number) =>
+    Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   return (
     <div className="space-y-6">
@@ -119,10 +141,13 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Total Collections</span>
             <IndianRupee className="w-4 h-4 text-stable" />
           </div>
-          {loading && payments.length === 0 ? (
+          {loading && !summary && payments.length === 0 ? (
             <Skeleton className="h-9 w-32 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalRevenue.toFixed(2)}</p>
+            <>
+              <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{fmtInr(totalRevenue)}</p>
+              <p className="text-xs text-text-muted mt-1 tabular-nums">Billed: ₹{fmtInr(totalBilled)}</p>
+            </>
           )}
         </div>
 
@@ -131,22 +156,22 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Outstanding Receivables</span>
             <Clock className="w-4 h-4 text-warning" />
           </div>
-          {loading && bills.length === 0 ? (
+          {loading && !summary && bills.length === 0 ? (
             <Skeleton className="h-9 w-32 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{totalOutstanding.toFixed(2)}</p>
+            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{fmtInr(totalOutstanding)}</p>
           )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-text-muted uppercase">Recent Invoices</span>
+            <span className="text-xs font-semibold text-text-muted uppercase">Active Invoices</span>
             <FileText className="w-4 h-4 text-text-muted" />
           </div>
-          {loading && bills.length === 0 ? (
+          {loading && !summary && bills.length === 0 ? (
             <Skeleton className="h-9 w-16 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{bills.length}</p>
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{totalInvoiceCount}</p>
           )}
         </div>
 

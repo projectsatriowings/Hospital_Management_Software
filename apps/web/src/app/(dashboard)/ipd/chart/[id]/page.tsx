@@ -196,7 +196,7 @@ export default function IpdChartPage() {
 
   useEffect(() => {
     loadAllData();
-  }, [params.id]);
+  }, [id]);
 
   // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
@@ -462,8 +462,17 @@ export default function IpdChartPage() {
 
   if (!admission) {
     return (
-      <div className="p-12 text-center text-critical bg-surface rounded-xl border border-border">
-        Inpatient admission record not found.
+      <div className="p-12 text-center bg-surface rounded-xl border border-border space-y-3">
+        <p className="text-critical font-medium">
+          {msg?.type === 'error' ? msg.text : 'Inpatient admission record not found.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void loadAllData()}
+          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-border text-text hover:bg-surface-subtle"
+        >
+          Retry
+        </button>
       </div>
     );
   }

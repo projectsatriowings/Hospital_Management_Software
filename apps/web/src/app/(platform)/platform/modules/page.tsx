@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Boxes, RefreshCw, Save, CheckCircle2, Search } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Boxes, RefreshCw, Save, CheckCircle2, Search, X } from 'lucide-react';
 import { Button, Badge, Select, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
 export default function PlatformModulesPage() {
   const [customers, setCustomers] = useState<any[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [moduleSearch, setModuleSearch] = useState('');
   const [modules, setModules] = useState<any[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [enabledMods, setEnabledMods] = useState<string[]>([]);
@@ -15,38 +16,86 @@ export default function PlatformModulesPage() {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const selectedTenantIdRef = useRef('');
+  selectedTenantIdRef.current = selectedTenantId;
 
-  const loadAll = useCallback(async () => {
+  useEffect(() => {
+    platformAdminApi
+      .getModules()
+      .then((modRes) => {
+        setModules(modRes.data?.modules || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const loadAll = useCallback(async (opts?: { preserveSavedMsg?: boolean }) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     try {
       setLoading(true);
       setError(null);
-      const [custRes, modRes] = await Promise.all([
-        platformAdminApi.getCustomers({ search: customerSearch.trim() || undefined, limit: 100 }),
-        platformAdminApi.getModules(),
-      ]);
-      const list = custRes.data || [];
+      const searchVal = customerSearch.trim() || undefined;
+      const firstPage = await platformAdminApi.getCustomers(
+        { search: searchVal, page: 1, limit: 200 },
+        controller.signal
+      );
+      let list: any[] = [...(firstPage.data || [])];
+      const totalPages = Number(firstPage.meta?.totalPages || 1);
+      if (totalPages > 1) {
+        const restPages = await Promise.all(
+          Array.from({ length: totalPages - 1 }, (_, idx) =>
+            platformAdminApi.getCustomers(
+              { search: searchVal, page: idx + 2, limit: 200 },
+              controller.signal
+            )
+          )
+        );
+        for (const p of restPages) {
+          if (Array.isArray(p.data)) list = list.concat(p.data);
+        }
+      }
+      if (seq !== reqSeqRef.current) return;
       setCustomers(list);
-      setModules(modRes.data?.modules || []);
+      const currentSelected = selectedTenantIdRef.current;
       if (customerSearch.trim() && list.length === 1) {
-        setSelectedTenantId(list[0].tenantId);
-        setEnabledMods(list[0].enabledModules || ['foundation']);
-        setSavedMsg(null);
-      } else {
-        setSelectedTenantId((prev) => {
-          if (prev && !list.some((c: any) => c.tenantId === prev)) {
-            setEnabledMods([]);
-            setSavedMsg(null);
-            return '';
-          }
-          return prev;
-        });
+        const only = list[0];
+        setSelectedTenantId(only.tenantId);
+        setEnabledMods(only.enabledModules || ['foundation']);
+        if (!opts?.preserveSavedMsg && currentSelected !== only.tenantId) {
+          setSavedMsg(null);
+        }
+      } else if (currentSelected && !list.some((c: any) => c.tenantId === currentSelected)) {
+        setSelectedTenantId('');
+        setEnabledMods([]);
+        if (!opts?.preserveSavedMsg) setSavedMsg(null);
+      } else if (currentSelected) {
+        const updated = list.find((c: any) => c.tenantId === currentSelected);
+        if (updated && !opts?.preserveSavedMsg) {
+          setEnabledMods(updated.enabledModules || ['foundation']);
+        }
       }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load modules');
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [customerSearch]);
+
+  const filteredModules = useMemo(() => {
+    const q = moduleSearch.trim().toLowerCase();
+    if (!q) return modules;
+    return modules.filter((m) => {
+      const idText = String(m.id || '').toLowerCase();
+      const nameText = String(m.name || '').toLowerCase();
+      const descText = String(m.description || '').toLowerCase();
+      return idText.includes(q) || nameText.includes(q) || descText.includes(q);
+    });
+  }, [modules, moduleSearch]);
 
   const resolvedPreview = useMemo(() => {
     const byId = new Map(modules.map((m) => [m.id, m]));
@@ -96,7 +145,7 @@ export default function PlatformModulesPage() {
       const res = await platformAdminApi.updateCustomerModules(selectedTenantId, resolvedPreview.all);
       setEnabledMods(res.data?.enabledModules || resolvedPreview.all);
       setSavedMsg('Saved. Dependencies were resolved automatically. Staff see the change on their next page load.');
-      await loadAll();
+      await loadAll({ preserveSavedMsg: true });
     } catch (err: any) {
       setError(err.message || 'Failed to save module entitlements');
     } finally {
@@ -113,24 +162,37 @@ export default function PlatformModulesPage() {
             Configure customer-specific module entitlements with automatic dependency resolution.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadAll} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading}>
           <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
 
-      {error && <ErrorState title="Module Error" message={error} onRetry={loadAll} />}
+      {error && <ErrorState title="Module Error" message={error} onRetry={() => void loadAll()} />}
 
       <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full lg:max-w-2xl">
-            <Input
-              label="Search Organization"
-              leftAdornment={<Search className="w-4 h-4" />}
-              placeholder="Name, code, or city..."
-              value={customerSearch}
-              onChange={(e) => setCustomerSearch(e.target.value)}
-            />
+            <div className="relative">
+              <Input
+                label="Search Organization"
+                leftAdornment={<Search className="w-4 h-4" />}
+                placeholder="Name, code, or city..."
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                className="pr-8"
+              />
+              {customerSearch && (
+                <button
+                  type="button"
+                  aria-label="Clear organization search"
+                  onClick={() => setCustomerSearch('')}
+                  className="absolute right-2.5 bottom-2.5 text-text-muted hover:text-text cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <Select
               label="Select Customer Organization *"
               value={selectedTenantId}
@@ -192,8 +254,41 @@ export default function PlatformModulesPage() {
           </div>
         )}
 
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+          <div className="relative w-full sm:w-80">
+            <Input
+              placeholder="Filter modules by name or code (e.g. RIS, pharmacy)..."
+              leftAdornment={<Search className="w-4 h-4" />}
+              value={moduleSearch}
+              onChange={(e) => setModuleSearch(e.target.value)}
+              className="pr-8"
+            />
+            {moduleSearch && (
+              <button
+                type="button"
+                aria-label="Clear module filter"
+                onClick={() => setModuleSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <span className="text-xs text-text-muted">
+            Showing {filteredModules.length} of {modules.length} modules
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-          {modules.map((m) => {
+          {filteredModules.length === 0 ? (
+            <div className="col-span-full p-6 text-center text-xs text-text-muted border border-border rounded-lg">
+              No modules match &quot;{moduleSearch}&quot;.{' '}
+              <button type="button" onClick={() => setModuleSearch('')} className="text-brand underline ml-1">
+                Clear filter
+              </button>
+            </div>
+          ) : null}
+          {filteredModules.map((m) => {
             const isDeferred = m.status === 'DEFERRED' || m.status === 'COMING_SOON';
             const checked = !isDeferred && resolvedPreview.all.includes(m.id);
             const isAuto = !isDeferred && resolvedPreview.autoAdded.includes(m.id);

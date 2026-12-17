@@ -184,7 +184,10 @@ function HospitalOverviewDashboard({
       try {
         const bounds =
           datePreset === 'custom' && customFrom && customTo
-            ? { from: new Date(customFrom).toISOString(), to: new Date(`${customTo}T23:59:59.999Z`).toISOString() }
+            ? {
+                from: new Date(`${customFrom}T00:00:00.000+05:30`).toISOString(),
+                to: new Date(`${customTo}T23:59:59.999+05:30`).toISOString(),
+              }
             : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
         const { from, to } = bounds;
         const needMeta = isManual || !metaLoadedRef.current;

@@ -116,22 +116,26 @@ export default function EmergencyDashboard() {
     policeStation: '',
   });
 
-  const fetchBoard = useCallback(async () => {
+  const fetchBoard = useCallback(async (background = false) => {
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       setError(null);
       const res = await emergencyApi.getBoard();
-      setBoardData(res.data);
+      setBoardData(
+        res?.data && Array.isArray(res.data.patients)
+          ? res.data
+          : { counts: { red: 0, orange: 0, yellow: 0, green: 0, blue: 0, total: 0 }, patients: [] }
+      );
     } catch (err: any) {
-      setError(err?.message || 'Failed to load emergency tracking board');
+      if (!background) setError(err?.message || 'Failed to load emergency tracking board');
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchBoard();
-    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBoard(), 15000); // Polling every 15s for live board
+    fetchBoard(false);
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBoard(true), 15000); // Polling every 15s for live board
     return () => clearInterval(interval);
   }, [fetchBoard]);
 
@@ -400,7 +404,7 @@ export default function EmergencyDashboard() {
           <Skeleton className="h-10 w-full" />
         </div>
       ) : error ? (
-        <ErrorState title="Failed to load emergency board" message={error} onRetry={fetchBoard} />
+        <ErrorState title="Failed to load emergency board" message={error} onRetry={() => fetchBoard(false)} />
       ) : boardData.patients.length === 0 ? (
         <EmptyState
           title="No Active Emergency Patients"

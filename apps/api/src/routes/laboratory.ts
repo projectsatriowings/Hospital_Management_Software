@@ -12,6 +12,8 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { pdfService } from '../services/pdfService';
 import { notificationService } from '../services/notifications';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { roundMoney } from '../utils/money';
 import {
   findOrderIdempotencyReplay,
@@ -491,6 +493,73 @@ router.delete('/catalog/services/:id', requirePermission('laboratory.catalog.man
 // 1. LAB ORDERS & WORKLIST
 // =========================================================================
 
+// GET /api/v1/laboratory/stats — canonical tab, hub KPI, and critical alert counts
+router.get(
+  '/stats',
+  requireAnyPermission([
+    'laboratory.worklist.read',
+    'laboratory.samples.read',
+    'laboratory.results.read',
+    'laboratory.results.enter',
+    'laboratory.validate',
+  ]),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const base = { category: 'LABORATORY', order: { tenantId } };
+      const [
+        allCount,
+        toCollectCount,
+        inProcessCount,
+        toValidateCount,
+        completedCount,
+        criticalSampleCount,
+        criticalAlertsPending,
+        totalSamples,
+      ] = await Promise.all([
+        req.prismaTenant.investigationOrderItem.count({ where: base }),
+        req.prismaTenant.investigationOrderItem.count({ where: { ...base, status: 'ORDERED' } }),
+        req.prismaTenant.investigationOrderItem.count({
+          where: {
+            ...base,
+            status: 'SAMPLE_COLLECTED',
+            labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } },
+          },
+        }),
+        req.prismaTenant.investigationOrderItem.count({
+          where: {
+            ...base,
+            status: { not: 'VERIFIED' },
+            labSample: { is: { status: { in: ['TESTED', 'CRITICAL'] } } },
+          },
+        }),
+        req.prismaTenant.investigationOrderItem.count({ where: { ...base, status: 'VERIFIED' } }),
+        req.prismaTenant.investigationOrderItem.count({
+          where: { ...base, labSample: { is: { status: 'CRITICAL' } } },
+        }),
+        req.prismaTenant.criticalResult.count({ where: { tenantId, status: 'PENDING' } }),
+        req.prismaTenant.labSample.count({ where: { tenantId } }),
+      ]);
+
+      res.json({
+        success: true,
+        data: {
+          all: allCount,
+          toCollect: toCollectCount,
+          inProcess: inProcessCount,
+          toValidate: toValidateCount,
+          completed: completedCount,
+          critical: criticalSampleCount,
+          criticalAlertsPending: Math.max(criticalAlertsPending, criticalSampleCount),
+          totalSamples,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 // GET /api/v1/laboratory/worklist
 router.get('/worklist', requirePermission('laboratory.worklist.read'), async (req, res, next) => {
   try {
@@ -498,7 +567,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
     const { status, search, priority, page = '1', limit = '10' } = req.query;
 
     const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const limitNum = Math.min(50, Math.max(1, parseInt(String(limit), 10) || 20));
+    const limitNum = Math.min(100, Math.max(1, parseInt(String(limit), 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
     const whereClause: any = {
@@ -538,6 +607,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       ];
     }
 
+    const includePanels = !status || !['TO_COLLECT', 'COMPLETED'].includes(String(status));
     const [items, total] = await Promise.all([
       req.prismaTenant.investigationOrderItem.findMany({
         where: whereClause,
@@ -548,18 +618,22 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
               doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
             },
           },
-          service: {
-            include: {
-              panels: {
-                include: {
-                  parameter: {
-                    include: { ranges: true },
+          ...(includePanels
+            ? {
+                service: {
+                  include: {
+                    panels: {
+                      include: {
+                        parameter: {
+                          include: { ranges: true },
+                        },
+                      },
+                      orderBy: { displayOrder: 'asc' },
+                    },
                   },
                 },
-                orderBy: { displayOrder: 'asc' },
-              },
-            },
-          },
+              }
+            : {}),
           labSample: {
             include: {
               specimenType: true,
@@ -1116,12 +1190,21 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           }
         }
 
-        const isPanic = computedFlag
-          ? computedFlag.startsWith('CRITICAL')
-          : Boolean(r.isCritical || r.flag === 'CRITICAL');
+        const explicitCritical = Boolean(
+          r.isCritical ||
+            r.flag === 'CRITICAL' ||
+            r.flag === 'CRITICAL_LOW' ||
+            r.flag === 'CRITICAL_HIGH'
+        );
+        const isPanic = explicitCritical || Boolean(computedFlag && computedFlag.startsWith('CRITICAL'));
         if (isPanic) hasCritical = true;
 
-        const flagValue = computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
+        const flagValue =
+          explicitCritical && (!computedFlag || !computedFlag.startsWith('CRITICAL'))
+            ? r.flag === 'CRITICAL_LOW' || r.flag === 'CRITICAL_HIGH'
+              ? r.flag
+              : 'CRITICAL'
+            : computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
 
         const result = await tx.labResult.create({
           data: {
@@ -1186,42 +1269,83 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
 });
 
 // GET /api/v1/laboratory/critical-results (Tenant-isolated, DB-persisted)
-router.get('/critical-results', requireAnyPermission(['laboratory.results.enter', 'laboratory.results.read']), async (req, res, next) => {
-  try {
-    const tenantId = req.tenantId!;
-    const rows = await req.prismaTenant.criticalResult.findMany({
-      where: { tenantId, status: 'PENDING' },
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
-        orderItem: {
+router.get(
+  '/critical-results',
+  requireAnyPermission(['laboratory.results.enter', 'laboratory.results.read', 'laboratory.validate']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const [rows, criticalSamples] = await Promise.all([
+        req.prismaTenant.criticalResult.findMany({
+          where: { tenantId, status: 'PENDING' },
           include: {
-            labSample: { select: { id: true, sampleId: true } },
+            patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+            orderItem: {
+              include: {
+                labSample: { select: { id: true, sampleId: true } },
+              },
+            },
           },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+          orderBy: { createdAt: 'desc' },
+        }),
+        req.prismaTenant.labSample.findMany({
+          where: { tenantId, status: 'CRITICAL' },
+          include: {
+            patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+            orderItem: true,
+            results: {
+              where: { flag: { in: ['CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH'] } },
+              take: 3,
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
 
-    const mapped = rows.map((row: any) => ({
-      id: row.id,
-      tenantId: row.tenantId,
-      patientId: row.patientId,
-      patient: row.patient,
-      orderItemId: row.orderItemId,
-      sampleId: row.orderItem?.labSample?.id || null,
-      sampleBarcode: row.orderItem?.labSample?.sampleId || null,
-      resultValue: row.resultValue,
-      criticalMessage: row.resultValue,
-      status: 'UNACKNOWLEDGED',
-      rawStatus: row.status,
-      createdAt: row.createdAt,
-    }));
+      const coveredOrderItemIds = new Set(rows.map((r: any) => r.orderItemId).filter(Boolean));
+      const mapped = rows.map((row: any) => ({
+        id: row.id,
+        tenantId: row.tenantId,
+        patientId: row.patientId,
+        patient: row.patient,
+        orderItemId: row.orderItemId,
+        sampleId: row.orderItem?.labSample?.id || null,
+        sampleBarcode: row.orderItem?.labSample?.sampleId || null,
+        resultValue: row.resultValue,
+        criticalMessage: row.resultValue,
+        status: 'UNACKNOWLEDGED',
+        rawStatus: row.status,
+        createdAt: row.createdAt,
+      }));
 
-    res.json({ success: true, data: mapped });
-  } catch (error) {
-    next(error);
+      for (const s of criticalSamples) {
+        if (s.orderItemId && coveredOrderItemIds.has(s.orderItemId)) continue;
+        const firstCrit = s.results?.[0];
+        const summaryText = firstCrit
+          ? `${s.orderItem?.testName || 'Lab Result'}: ${firstCrit.value} ${firstCrit.unit || ''} (${firstCrit.flag})`.trim()
+          : `${s.orderItem?.testName || 'Lab Investigation'} flagged CRITICAL`;
+        mapped.push({
+          id: `sample-${s.id}`,
+          tenantId,
+          patientId: s.patientId,
+          patient: s.patient,
+          orderItemId: s.orderItemId,
+          sampleId: s.id,
+          sampleBarcode: s.sampleId,
+          resultValue: summaryText,
+          criticalMessage: summaryText,
+          status: 'UNACKNOWLEDGED',
+          rawStatus: 'PENDING',
+          createdAt: s.updatedAt || s.createdAt,
+        });
+      }
+
+      res.json({ success: true, data: mapped });
+    } catch (error) {
+      next(error);
+    }
   }
-});
+);
 
 // POST /api/v1/laboratory/critical-results/:id/acknowledge
 router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.results.enter'), async (req, res, next) => {
@@ -1355,6 +1479,8 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
     });
 
     const updatedSample = txResult.sample;
+    invalidateAnalyticsCache(tenantId);
+    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
     if (txResult.alreadyVerified) {
       const publicReportToken = signPublicReportToken(updatedSample.sampleId, tenantId);
       return res.json({

@@ -23,7 +23,7 @@ function getPooledDatabaseUrl(): string | undefined {
       changed = true;
     }
     if (!parsed.searchParams.has('connection_limit')) {
-      parsed.searchParams.set('connection_limit', process.env.DB_CONNECTION_LIMIT || '10');
+      parsed.searchParams.set('connection_limit', process.env.DB_CONNECTION_LIMIT || '20');
       changed = true;
     }
     return changed ? parsed.toString() : raw;

@@ -465,21 +465,29 @@ export const patientsApi = {
       return;
     }
 
-    const token = getStoredToken();
-    const tenantId = getStoredTenantId();
-
     const fullUrl = fileUrl.startsWith('http')
       ? fileUrl
       : API_BASE + (fileUrl.startsWith('/api/v1') ? fileUrl.replace(/^\/api\/v1/, '') : fileUrl.startsWith('/') ? fileUrl : '/' + fileUrl);
 
-    const res = await fetch(fullUrl, {
-      method: 'GET',
-      credentials: 'include',
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
-      },
-    });
+    const doFetch = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(fullUrl, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+      });
+    };
+
+    let res = await doFetch();
+    if (res.status === 401 && (await refreshSession())) {
+      res = await doFetch();
+    }
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
@@ -1187,6 +1195,11 @@ export const emergencyApi = {
 // ==========================================
 
 export const billingApi = {
+  getSummary: async (params?: { from?: string; to?: string; branchId?: string }) => {
+    const searchParams = new URLSearchParams(toCleanParams(params));
+    const qs = searchParams.toString();
+    return request('/billing/summary' + (qs ? '?' + qs : ''));
+  },
   getTariffs: async () => {
     return request('/billing/tariffs');
   },
@@ -1422,13 +1435,16 @@ export const insuranceApi = {
       body: JSON.stringify(data),
     });
   },
-  getClaims: async (params?: { status?: string; providerId?: string }) => {
+  getClaims: async (params?: { status?: string; providerId?: string; search?: string; page?: number; limit?: number }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
     return request('/insurance/claims' + (qs ? '?' + qs : ''));
   },
   getClaim: async (id: string) => {
     return request('/insurance/claims/' + id);
+  },
+  getClaimAudit: async (id: string) => {
+    return request(`/insurance/claims/${id}/audit`);
   },
   createClaim: async (data: any) => {
     return request('/insurance/claims', {
@@ -1458,6 +1474,9 @@ export const insuranceApi = {
 // ==========================================
 
 export const laboratoryApi = {
+  getStats: async () => {
+    return request('/laboratory/stats');
+  },
   getWorklist: async (params?: any) => {
     let qs = '';
     if (typeof params === 'string') {
@@ -1529,6 +1548,9 @@ export const laboratoryApi = {
   getReportPdfUrl: (sampleId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
     return `${base}/laboratory/samples/${sampleId}/report-pdf`;
+  },
+  getPublicReportLink: async (sampleId: string) => {
+    return request(`/laboratory/samples/${sampleId}/public-link`);
   },
   downloadReportPdf: async (sampleId: string, filename?: string) => {
     return patientsApi.downloadDocument(
@@ -2852,42 +2874,75 @@ export const medicalDocumentsApi = {
     return request(`/medical-documents${query}`);
   },
   upload: async (formData: FormData) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
-    const res = await fetch(`${base}/medical-documents/upload`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(`${API_BASE}/medical-documents/upload`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+        body: formData,
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json?.error?.message || 'Upload failed');
     return json;
   },
   uploadVersion: async (id: string, formData: FormData) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
-    const res = await fetch(`${base}/medical-documents/${encodeURIComponent(id)}/versions`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(`${API_BASE}/medical-documents/${encodeURIComponent(id)}/versions`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+        body: formData,
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json?.error?.message || 'Version upload failed');
     return json;
+  },
+  fetchFileBlob: async (id: string, download = false): Promise<{ blob: Blob; contentType: string }> => {
+    const url = `${API_BASE}/medical-documents/${encodeURIComponent(id)}/file${download ? '?download=1' : ''}`;
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || 'Failed to load document file');
+    }
+    const blob = await res.blob();
+    return { blob, contentType: res.headers.get('content-type') || blob.type || '' };
   },
   updateMetadata: async (id: string, data: any) =>
     request(`/medical-documents/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),

@@ -615,7 +615,7 @@ export default function PatientPortalPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD-MM-YYYY) *</label>
+                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD/MM/YYYY) *</label>
                   <Input
                     type="date"
                     value={dobInput}

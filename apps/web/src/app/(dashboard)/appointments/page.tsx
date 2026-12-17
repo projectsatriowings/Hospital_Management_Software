@@ -150,6 +150,9 @@ function AppointmentsContent() {
   // View & Filters
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [dateFilter, setDateFilter] = useState('');
+  const [dateFilterError, setDateFilterError] = useState<string | null>(null);
+  const [bookDateError, setBookDateError] = useState<string | null>(null);
+  const [rescheduleDateError, setRescheduleDateError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
@@ -290,16 +293,28 @@ function AppointmentsContent() {
 
   // Fetch available slots when booking modal is open and doctor/date changes
   useEffect(() => {
-    if (!isBookOpen || !bookForm.doctorId || !bookForm.appointmentDate) return;
+    if (!isBookOpen || !bookForm.doctorId) return;
     const normalizedDate = parseDateInputIN(bookForm.appointmentDate);
-    if (!normalizedDate) {
+    if (!bookForm.appointmentDate || !normalizedDate) {
+      setLoadingBookSlots(false);
       setBookSlots([]);
-      setSlotMessage('Enter a valid date (DD/MM/YYYY or YYYY-MM-DD).');
+      setBookForm((prev) =>
+        prev.startTime || prev.endTime ? { ...prev, startTime: '', endTime: '' } : prev
+      );
+      setSlotMessage(
+        bookDateError ||
+          (bookForm.appointmentDate
+            ? 'Enter a valid date (DD/MM/YYYY).'
+            : 'Enter an appointment date (DD/MM/YYYY) to view slots.')
+      );
       return;
     }
     let active = true;
     setLoadingBookSlots(true);
     setBookSlots([]);
+    setBookForm((prev) =>
+      prev.startTime || prev.endTime ? { ...prev, startTime: '', endTime: '' } : prev
+    );
     setSlotMessage(null);
     schedulingApi
       .getSlots(bookForm.doctorId, normalizedDate, bookForm.branchId || undefined)
@@ -333,17 +348,28 @@ function AppointmentsContent() {
     return () => {
       active = false;
     };
-  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId]);
+  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId, bookDateError]);
 
   // Fetch slots for reschedule modal
   useEffect(() => {
-    if (!isRescheduleOpen || !selectedAppointment?.doctorId || !rescheduleDate) return;
+    if (!isRescheduleOpen || !selectedAppointment?.doctorId) return;
+    const normalizedDate = parseDateInputIN(rescheduleDate);
+    if (!rescheduleDate || !normalizedDate) {
+      setLoadingRescheduleSlots(false);
+      setRescheduleSlots([]);
+      setRescheduleStartTime('');
+      setRescheduleEndTime('');
+      return;
+    }
     let active = true;
     setLoadingRescheduleSlots(true);
+    setRescheduleSlots([]);
+    setRescheduleStartTime('');
+    setRescheduleEndTime('');
     schedulingApi
       .getSlots(
         selectedAppointment.doctorId,
-        rescheduleDate,
+        normalizedDate,
         selectedAppointment.branchId || undefined
       )
       .then((res: any) => {
@@ -411,6 +437,12 @@ function AppointmentsContent() {
       return;
     }
 
+    const normalizedBookDate = parseDateInputIN(bookForm.appointmentDate);
+    if (bookDateError || !normalizedBookDate) {
+      setModalError(bookDateError || 'Please enter a valid appointment date (DD/MM/YYYY).');
+      return;
+    }
+
     if (bookSlots.length === 0 && bookForm.type !== 'WALK_IN') {
       setModalError(slotMessage || 'No slots are available on this date. Choose another date.');
       return;
@@ -426,11 +458,16 @@ function AppointmentsContent() {
     const startIso =
       bookSlots.length > 0
         ? bookForm.startTime
-        : toLocalIso(bookForm.appointmentDate, bookStartHm);
+        : toLocalIso(normalizedBookDate, bookStartHm);
     const endIso =
       bookSlots.length > 0
         ? bookForm.endTime
-        : toLocalIso(bookForm.appointmentDate, bookEndHm);
+        : toLocalIso(normalizedBookDate, bookEndHm);
+
+    if (localDateStr(new Date(startIso)) !== normalizedBookDate) {
+      setModalError('Selected time slot does not match the chosen appointment date. Please pick a slot for that date.');
+      return;
+    }
 
     const rangeErr = validateDateRange(startIso, endIso);
     if (rangeErr) {
@@ -452,7 +489,7 @@ function AppointmentsContent() {
         doctorId: bookForm.doctorId,
         departmentId: bookForm.departmentId,
         branchId: bookForm.branchId,
-        appointmentDate: bookForm.appointmentDate,
+        appointmentDate: normalizedBookDate,
         startTime: startIso,
         endTime: endIso,
         type: bookForm.type,
@@ -605,6 +642,12 @@ function AppointmentsContent() {
     if (!selectedAppointment || isSubmitting) return;
     setModalError(null);
 
+    const normalizedReschedDate = parseDateInputIN(rescheduleDate);
+    if (rescheduleDateError || !normalizedReschedDate) {
+      setModalError(rescheduleDateError || 'Please enter a valid reschedule date (DD/MM/YYYY).');
+      return;
+    }
+
     if (rescheduleSlots.length === 0 && selectedAppointment.type !== 'WALK_IN') {
       setModalError('No slots are available on this date. Choose another date.');
       return;
@@ -620,11 +663,16 @@ function AppointmentsContent() {
     const newStart =
       rescheduleSlots.length > 0
         ? rescheduleStartTime
-        : toLocalIso(rescheduleDate, rescheduleStartHm);
+        : toLocalIso(normalizedReschedDate, rescheduleStartHm);
     const newEnd =
       rescheduleSlots.length > 0
         ? rescheduleEndTime
-        : toLocalIso(rescheduleDate, rescheduleEndHm);
+        : toLocalIso(normalizedReschedDate, rescheduleEndHm);
+
+    if (localDateStr(new Date(newStart)) !== normalizedReschedDate) {
+      setModalError('Selected time slot does not match the chosen reschedule date.');
+      return;
+    }
 
     const rangeErr = validateDateRange(newStart, newEnd);
     if (rangeErr) {
@@ -639,7 +687,7 @@ function AppointmentsContent() {
     try {
       setIsSubmitting(true);
       await schedulingApi.rescheduleAppointment(selectedAppointment.id, {
-        newDate: rescheduleDate,
+        newDate: normalizedReschedDate,
         newStartTime: newStart,
         newEndTime: newEnd,
         reason: rescheduleReason.trim() || undefined,
@@ -995,7 +1043,9 @@ function AppointmentsContent() {
         <DateInput
           label="Date"
           value={dateFilter}
+          error={dateFilterError || undefined}
           onChange={(e) => setDateFilter(e.target.value)}
+          onValidationChange={(state) => setDateFilterError(state.valid ? null : state.error)}
         />
         <Select
           label="Status"
@@ -1284,7 +1334,17 @@ function AppointmentsContent() {
               required
               min={bookForm.type === 'WALK_IN' ? undefined : todayStr}
               value={bookForm.appointmentDate}
-              onChange={(e) => setBookForm({ ...bookForm, appointmentDate: e.target.value })}
+              error={bookDateError || undefined}
+              onValidationChange={(state) => setBookDateError(state.valid ? null : state.error)}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setBookForm((prev) => ({
+                  ...prev,
+                  appointmentDate: nextDate,
+                  startTime: '',
+                  endTime: '',
+                }));
+              }}
             />
             <Select
               label="Visit Type"
@@ -1485,22 +1545,24 @@ function AppointmentsContent() {
             </div>
           )}
           {(() => {
-            const pid = selectedPatient?.id || bookForm.patientId;
+            const pid = selectedAppointment?.patientId;
+            const docId = selectedAppointment?.doctorId;
             const existingSameDay =
-              pid && bookForm.doctorId && bookForm.appointmentDate
+              pid && docId && rescheduleDate
                 ? appointments.find(
                     (a) =>
+                      a.id !== selectedAppointment?.id &&
                       a.patientId === pid &&
-                      a.doctorId === bookForm.doctorId &&
+                      a.doctorId === docId &&
                       a.status !== 'CANCELLED' &&
                       a.status !== 'NO_SHOW' &&
-                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
+                      new Date(a.appointmentDate).toISOString().slice(0, 10) === rescheduleDate
                   )
                 : null;
             return existingSameDay ? (
               <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
                 Warning: This patient already has an appointment with this doctor on{' '}
-                {bookForm.appointmentDate} at{' '}
+                {formatDateIN(existingSameDay.appointmentDate)} at{' '}
                 {formatTimeIN(existingSameDay.startTime)}.
               </div>
             ) : null;
@@ -1509,7 +1571,13 @@ function AppointmentsContent() {
             label="New Date"
             required
             value={rescheduleDate}
-            onChange={(e) => setRescheduleDate(e.target.value)}
+            error={rescheduleDateError || undefined}
+            onValidationChange={(state) => setRescheduleDateError(state.valid ? null : state.error)}
+            onChange={(e) => {
+              setRescheduleDate(e.target.value);
+              setRescheduleStartTime('');
+              setRescheduleEndTime('');
+            }}
           />
           {loadingRescheduleSlots ? (
             <p className="text-xs text-text-muted">Loading available slots...</p>

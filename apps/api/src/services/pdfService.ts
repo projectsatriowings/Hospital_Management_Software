@@ -328,8 +328,13 @@ export class PdfService {
         referenceRange: r.referenceRange || '',
         flag: r.flag || 'NORMAL',
       })),
-      verifiedByName: `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim(),
-      criticalNotice: (rawSample.results || []).some((r: any) => r.flag === 'CRITICAL' || r.isCritical)
+      verifiedByName:
+        rawSample.status === 'VERIFIED' || rawSample.verifiedBy
+          ? `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim()
+          : 'Pending Pathologist Verification',
+      criticalNotice: (rawSample.results || []).some(
+        (r: any) => String(r.flag || '').startsWith('CRITICAL') || r.isCritical
+      )
         ? 'Values exceed panic safety thresholds. Attending physician notified.'
         : undefined,
     };
@@ -373,11 +378,12 @@ export class PdfService {
 
       doc.text(`Sample ID: ${data.sampleId}`, 230, infoY + 8);
       doc.text(`Specimen: ${data.specimenType}`, 230, infoY + 22);
-      doc.text(`Collected: ${collDateStr}`, 230, infoY + 36);
+      doc.text(`Test: ${rawSample.orderItem?.testName || 'Laboratory Panel'}`, 230, infoY + 36);
 
       doc.text(`Report ID: ${String(data.reportId).slice(0, 8).toUpperCase()}`, 400, infoY + 8);
-      doc.text(`Verified: ${verDateStr}`, 400, infoY + 22);
-      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 400, infoY + 36);
+      doc.text(`Collected: ${collDateStr}`, 400, infoY + 22);
+      doc.text(`Verified: ${rawSample.status === 'VERIFIED' ? verDateStr : 'Pending'}`, 400, infoY + 36);
+      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 50, infoY + 50);
 
       doc.moveDown(3);
 
@@ -401,6 +407,10 @@ export class PdfService {
       // Results Rows
       let rowY = tableY + 25;
       for (const res of data.results || []) {
+        if (rowY > 660) {
+          doc.addPage();
+          rowY = 50;
+        }
         const isAbnormal = res.flag && res.flag !== 'NORMAL';
         doc.font(isAbnormal ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
         doc.fillColor(isAbnormal ? '#b91c1c' : '#1e293b');

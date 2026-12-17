@@ -387,7 +387,7 @@ async function main() {
     'foundation', 'patients', 'scheduling', 'opd', 'emergency', 'ipd', 'icu', 'ot',
     'laboratory', 'radiology', 'pharmacy', 'inventory', 'procurement', 'billing',
     'insurance', 'bloodbank', 'cssd', 'dietary', 'housekeeping', 'ambulance',
-    'hr', 'finance', 'assets', 'crm', 'analytics',
+    'hr', 'finance', 'assets', 'crm', 'analytics', 'patient_portal',
   ];
   for (const moduleId of ALL_MODULE_IDS) {
     await prisma.tenantEntitlement.upsert({

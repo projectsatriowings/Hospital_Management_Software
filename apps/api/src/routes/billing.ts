@@ -9,6 +9,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
 import { roundMoney, calculateLineTotal, computeBillTotals, toPaise, fromPaise } from '../utils/money';
+import { loadReconciledRevenueMetrics } from '../utils/revenueReconciliation';
 import {
   DISCOUNT_APPROVAL_THRESHOLD_PERCENT,
   applyBillDiscount,
@@ -156,6 +157,16 @@ router.post('/payments/webhook', async (req, res) => {
 // Authentication and Module Enforcement
 router.use(authenticateToken);
 router.use(requireModule('billing'));
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.tenantId) {
+        invalidateAnalyticsCache(req.tenantId);
+      }
+    });
+  }
+  next();
+});
 
 // Validation Schemas
 const CreateBillSchema = z.object({
@@ -459,6 +470,40 @@ router.get('/charges', requirePermission('billing.tariffs.read'), async (req, re
 // 2. INVOICES & BILLS
 // =========================================================================
 
+// GET /api/v1/billing/summary — canonical revenue summary shared with Reports & Dashboard
+router.get(
+  '/summary',
+  requireAnyPermission(['billing.bills.read', 'billing.payments.read', 'billing.cashier']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { from, to, branchId } = req.query as Record<string, string>;
+      const parseBound = (val?: string, endOfDay = false): Date | undefined => {
+        if (!val || val === 'undefined' || val === 'null') return undefined;
+        const d = new Date(val);
+        if (Number.isNaN(d.getTime())) return undefined;
+        if (endOfDay && !val.includes('T')) {
+          d.setUTCHours(23, 59, 59, 999);
+        } else if (!val.includes('T')) {
+          d.setUTCHours(0, 0, 0, 0);
+        }
+        return d;
+      };
+      const resolvedBranchId = branchId && branchId !== 'all' ? branchId : req.branchId || undefined;
+      const summary = await loadReconciledRevenueMetrics(req.prismaTenant, tenantId, {
+        from: parseBound(from, false),
+        to: parseBound(to, true),
+        hospitalId: req.hospitalId || undefined,
+        branchId: resolvedBranchId,
+      });
+      res.json({ success: true, data: summary });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// GET /api/v1/billing/bills
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
@@ -473,7 +518,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     }
     if (real(billType)) where.billType = String(billType);
 
-    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 50);
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 200);
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -1683,19 +1728,24 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
 router.get('/payments', requirePermission('billing.payments.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const payments = await req.prismaTenant.payment.findMany({
-      where: { tenantId },
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
-        bill: { select: { id: true, billNumber: true, grossTotal: true } },
-        receivedBy: { select: { firstName: true, lastName: true } },
-        refunds: true,
-      },
-      orderBy: { paymentDate: 'desc' },
-      take: 50,
-    });
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
+    const [payments, total] = await Promise.all([
+      req.prismaTenant.payment.findMany({
+        where: { tenantId },
+        include: {
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+          bill: { select: { id: true, billNumber: true, grossTotal: true } },
+          receivedBy: { select: { firstName: true, lastName: true } },
+          refunds: true,
+        },
+        orderBy: { paymentDate: 'desc' },
+        take,
+        skip,
+      }),
+      req.prismaTenant.payment.count({ where: { tenantId } }),
+    ]);
 
-    res.json({ success: true, data: payments });
+    res.json({ success: true, data: payments, pagination: buildPaginationMeta(pageNum, take, total) });
   } catch (error) {
     next(error);
   }
@@ -1988,9 +2038,16 @@ router.post('/bills/:id/items/:itemId/reverse', requirePermission('billing.bills
         },
       });
 
+      const existingItemDisc = roundMoney(
+        bill.items.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)
+      );
+      const billLevelDisc = Math.max(0, roundMoney((bill.totalDiscount || 0) - existingItemDisc));
       const allItems = [...bill.items, reversalItem];
       const subTotal = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + i.quantity * i.unitPrice, 0)));
-      const totalDiscount = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)));
+      const totalDiscount = Math.max(
+        0,
+        roundMoney(billLevelDisc + allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0))
+      );
       const totalTax = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0)));
       const grossTotal = Math.max(0, roundMoney(subTotal - totalDiscount + totalTax));
       const paidAmount = roundMoney(bill.paidAmount || 0);

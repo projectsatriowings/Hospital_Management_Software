@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { ThemeProvider as NextThemesProvider } from 'next-themes';
+import { ChunkRecovery } from './ChunkRecovery';
 
 export function ThemeProvider({
   children,
@@ -15,6 +16,7 @@ export function ThemeProvider({
       disableTransitionOnChange
       {...props}
     >
+      <ChunkRecovery />
       {children}
     </NextThemesProvider>
   );

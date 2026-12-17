@@ -44,7 +44,7 @@ export default function IcuPage() {
       setLoading(true);
       setError(null);
       const [flowRes, admRes] = await Promise.all([
-        icuApi.getFlowsheets().catch(() => ({ data: [] })),
+        icuApi.getFlowsheets(),
         ipdApi.getAdmissions({ status: 'ADMITTED' }).catch(() => ({ data: [] })),
       ]);
       setFlowsheets(Array.isArray(flowRes?.data) ? flowRes.data : []);

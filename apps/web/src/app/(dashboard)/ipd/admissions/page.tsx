@@ -3,9 +3,10 @@
 import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function AdmissionsPage() {
   const { can } = useUserPermissions();
@@ -29,7 +30,6 @@ export default function AdmissionsPage() {
 
   // New Admission Modal
   const [showNewModal, setShowNewModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
@@ -108,14 +108,11 @@ export default function AdmissionsPage() {
     setNewError('');
     setNewAdmissionBedId('');
     try {
-      const [ptsRes, bedsRes] = await Promise.all([
-        patientsApi.getAll({ limit: 50 }),
-        ipdApi.getBeds({ status: 'AVAILABLE' }),
-      ]);
-      setPatients(ptsRes.data || []);
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setNewModalBeds([]);
+      setNewError(err?.message || 'Unable to load available beds.');
     }
   };
 
@@ -469,20 +466,12 @@ export default function AdmissionsPage() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>

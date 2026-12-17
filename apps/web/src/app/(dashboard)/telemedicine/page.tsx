@@ -63,7 +63,7 @@ export default function TelemedicinePage() {
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
-        schedulingApi.getAppointments({ type: 'VIDEO', limit: 30 }),
+        schedulingApi.getAppointments({ type: 'VIDEO', limit: 30 }).catch(() => ({ data: [] })),
       ]);
       const sessionList = sRes.data || [];
       const existingAppointmentIds = new Set(sessionList.map((s: any) => s.appointmentId).filter(Boolean));
@@ -426,7 +426,10 @@ export default function TelemedicinePage() {
                     size="sm"
                     variant="primary"
                     onClick={() => {
-                      if (!rescheduleDate || !rescheduleStart) return;
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !rescheduleStart) {
+                        setError('Enter a valid reschedule date (dd/mm/yyyy) and start time (IST).');
+                        return;
+                      }
                       const startIso = `${rescheduleDate}T${rescheduleStart}:00+05:30`;
                       const endMs = new Date(startIso).getTime() + 30 * 60 * 1000;
                       const endIso = new Date(endMs).toISOString();
