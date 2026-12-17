@@ -43,9 +43,10 @@ export default function QueueTvDisplayPage() {
       const selectedBranch =
         typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
       const branchParam = selectedBranch && selectedBranch !== 'all' ? selectedBranch : undefined;
-      const res = await schedulingApi.getDisplayBoard(branchParam);
-      if (res?.data?.displayBoard) {
-        setBoard(res.data.displayBoard);
+      const res: any = await schedulingApi.getDisplayBoard(branchParam);
+      const nextBoard = res?.data?.displayBoard || res?.displayBoard;
+      if (nextBoard) {
+        setBoard(nextBoard);
         setLastUpdated(new Date());
         setLoadError(null);
       }
@@ -58,9 +59,14 @@ export default function QueueTvDisplayPage() {
     loadBoard();
     const refresh = setInterval(loadBoard, 4000);
     const clock = setInterval(() => setNow(new Date()), 1000);
+    const onFocusOrStorage = () => void loadBoard();
+    window.addEventListener('focus', onFocusOrStorage);
+    window.addEventListener('storage', onFocusOrStorage);
     return () => {
       clearInterval(refresh);
       clearInterval(clock);
+      window.removeEventListener('focus', onFocusOrStorage);
+      window.removeEventListener('storage', onFocusOrStorage);
     };
   }, [loadBoard]);
 

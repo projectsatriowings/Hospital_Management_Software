@@ -87,8 +87,8 @@ export default function LaboratoryWorklist() {
 
   const [priority, setPriority] = useState('');
   
-  const loadWorklist = useCallback(async () => {
-    setLoading(true);
+  const loadWorklist = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [res, statsRes] = await Promise.all([
         laboratoryApi.getWorklist({
@@ -117,7 +117,7 @@ export default function LaboratoryWorklist() {
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [activeTab, page, limit, search, priority]);
 
@@ -180,7 +180,7 @@ export default function LaboratoryWorklist() {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
-      void loadWorklist();
+      void loadWorklist(true);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Sample collection failed' });
     } finally {
@@ -298,7 +298,7 @@ export default function LaboratoryWorklist() {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
-      void loadWorklist();
+      void loadWorklist(true);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Result entry failed' });
     } finally {
@@ -332,7 +332,7 @@ export default function LaboratoryWorklist() {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
-      await loadWorklist();
+      await loadWorklist(true);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Validation failed' });
     } finally {

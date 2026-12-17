@@ -555,7 +555,7 @@ function AppointmentsContent() {
           )
         );
         setCheckingInId(null);
-        const msg = `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${tokenNumber || 'Issued'}`;
+        const msg = `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${tokenNumber || 'Issued'} — Next: Open Queue Board to Call & Consult.`;
         setFeedback({ type: 'success', message: msg });
         showToast('Patient checked in', msg, 'success');
         invalidateClientGetCache('/scheduling');

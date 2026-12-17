@@ -1387,7 +1387,12 @@ export default function ConsultationWorkspacePage({
 
           {/* Lab and scan orders for this visit */}
           {encounter?.patientId && !isClosed && (
-            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
+            <OrderTestsPanel
+              patientId={encounter.patientId}
+              encounterId={encounterId}
+              doctorId={encounter.doctorId}
+              onOrderPlaced={() => loadEncounter(true)}
+            />
           )}
         </div>
 

@@ -137,9 +137,9 @@ export default function IpdChartPage() {
     items: [{ intervention: '', frequency: 'Q4H' }],
   });
 
-  const loadAllData = async () => {
+  const loadAllData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
         ipdApi.getAdmission(id),
         ipdApi.getNursingAssessments(id).catch(() => ({ data: [] })),
@@ -224,6 +224,7 @@ export default function IpdChartPage() {
       await ipdApi.administerMar(administerOrder.targetAdministrationId || administerOrder.id, {
         status: marStatus,
         ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
+        ...(administerOrder.isFreshDose ? { allowFreshDose: true } : {}),
         notes: marNotes,
       });
       const successMsg =
@@ -233,8 +234,6 @@ export default function IpdChartPage() {
       setMsg({ type: 'success', text: successMsg });
       showToast(marStatus === 'GIVEN' ? 'Medication Administered' : `Dose ${marStatus}`, successMsg, 'success');
       setAdministerOrder(null);
-      invalidateClientGetCache('/ipd');
-      await loadAllData();
       setMarStatus('GIVEN');
       setMarReason('');
       setMarChecks({
@@ -245,8 +244,9 @@ export default function IpdChartPage() {
         timeVerificationChecked: false,
       });
       setMarNotes('');
-      invalidateClientGetCache(`/ipd/admissions/${id}`);
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadAllData(true);
     } catch (err: any) {
       const errText = err.message || 'Administration check failed';
       setMsg({ type: 'error', text: errText });
@@ -327,7 +327,8 @@ export default function IpdChartPage() {
       setMsg({ type: 'success', text: 'Doctor round progress note recorded' });
       setShowRoundModal(false);
       setRoundForm({ clinicalStatus: 'IMPROVING', progressNote: '', assessment: '', plan: '' });
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to save round note' });
     } finally {
@@ -408,7 +409,8 @@ export default function IpdChartPage() {
       setMsg({ type: 'success', text: 'Medication order placed on MAR' });
       setShowMedModal(false);
       setMedForm({ medicationName: '', dose: '500 mg', route: 'ORAL', frequency: 'TID', instructions: 'Post meals' });
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to place order' });
     } finally {
@@ -774,11 +776,32 @@ export default function IpdChartPage() {
                             >
                               {dueNowAdmins.length > 0 ? 'Administer Due Dose' : 'Administer Dose'}
                             </button>
+                          ) : canAdministerMar &&
+                            order.status !== 'DISCONTINUED' &&
+                            order.status !== 'CANCELLED' &&
+                            admission?.status !== 'DISCHARGED' &&
+                            admission?.status !== 'CANCELLED' ? (
+                            <button
+                              onClick={() => {
+                                setAdministerOrder({ ...order, targetAdministrationId: order.id, isFreshDose: true });
+                                setMarStatus('GIVEN');
+                                setMarReason('');
+                                setMarNotes('');
+                                setMarChecks({
+                                  patientVerificationChecked: false,
+                                  medicationVerificationChecked: false,
+                                  doseVerificationChecked: false,
+                                  routeVerificationChecked: false,
+                                  timeVerificationChecked: false,
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-surface-subtle hover:bg-surface border border-border text-text rounded-lg text-xs font-semibold"
+                            >
+                              Administer Fresh Dose
+                            </button>
                           ) : canAdministerMar ? (
                             <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
-                              {admission?.status === 'DISCHARGED' || admission?.status === 'CANCELLED'
-                                ? 'Admission Closed'
-                                : 'All Doses Recorded'}
+                              Admission Closed
                             </span>
                           ) : (
                             <span className="text-xs text-text-muted">Nursing MAR</span>

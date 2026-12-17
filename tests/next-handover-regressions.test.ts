@@ -100,7 +100,7 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     expect(healthUtil).toContain("INLINE_FALLBACK");
 
     const platformPage = readRepoFile('apps/web/src/app/(platform)/platform/page.tsx');
-    expect(platformPage).toContain("health?.database?.operational === 'OPERATIONAL'");
+    expect(platformPage).toContain("health?.database?.operational || health?.database?.status");
 
     const branchesPage = readRepoFile('apps/web/src/app/(platform)/platform/branches/page.tsx');
     expect(branchesPage).toContain('customersLoadedRef');
@@ -135,5 +135,36 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
     expect(ipdApi).toContain('reservedBeds');
     expect(ipdApi).toContain('blockedBeds');
+  });
+
+  it('Build 9d12677 P0/P1: TV priority parity, truthful health, MAR fresh dose, auto-refresh investigations/worklists, PDF confirm', () => {
+    const schedApi = readRepoFile('apps/api/src/routes/scheduling.ts');
+    expect(schedApi).toContain('QUEUE_PRIORITY_RANK');
+    expect(schedApi).toContain('sortWaitingItems');
+
+    const platAdmin = readRepoFile('apps/api/src/routes/platformAdmin.ts');
+    expect(platAdmin).toContain('operational: snapshot.database.operational');
+    expect(platAdmin).toContain('rawStatus: snapshot.redis.rawStatus');
+
+    const platPage = readRepoFile('apps/web/src/app/(platform)/platform/page.tsx');
+    expect(platPage).toContain('In-Memory Cache (No Redis)');
+    expect(platPage).not.toContain('Redis Reconnecting');
+
+    const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
+    expect(ipdApi).toContain('allowFreshDose');
+
+    const chartPage = readRepoFile('apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx');
+    expect(chartPage).toContain('Administer Fresh Dose');
+    expect(chartPage).toContain('loadAllData(true)');
+
+    const orderPanel = readRepoFile('apps/web/src/components/OrderTestsPanel.tsx');
+    expect(orderPanel).toContain('onOrderPlaced');
+
+    const radPage = readRepoFile('apps/web/src/app/(dashboard)/radiology/worklist/page.tsx');
+    expect(radPage).toContain("invalidateClientGetCache('/radiology')");
+
+    const invPage = readRepoFile('apps/web/src/app/(dashboard)/billing/invoices/page.tsx');
+    expect(invPage).toContain('Invoice PDF downloaded:');
+    expect(invPage).toContain('downloadingPdfId');
   });
 });

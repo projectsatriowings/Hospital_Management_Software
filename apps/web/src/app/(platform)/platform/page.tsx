@@ -43,7 +43,43 @@ export default function PlatformOverviewPage() {
           organizationType: orgTypeFilter,
           status: statusFilter,
         }),
-        platformAdminApi.getHealth().catch(() => null),
+        platformAdminApi.getHealth().catch(async () => {
+          try {
+            const apiBase = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/$/, '');
+            const r = await fetch(`${apiBase}/health`, { credentials: 'include', cache: 'no-store' });
+            if (!r.ok) return null;
+            const h = await r.json();
+            return {
+              data: {
+                status: h.status,
+                build: {
+                  version: h.version,
+                  commit: h.commit,
+                  buildDate: h.buildDate,
+                  displayVersion: h.displayVersion,
+                },
+                uptime: { uptimeSeconds: h.uptimeSeconds ?? 0, memoryRssMb: h.memory?.rssMb ?? 0 },
+                database: {
+                  status: h.database === 'connected' ? 'OPERATIONAL' : 'UNAVAILABLE',
+                  operational: h.database === 'connected' ? 'OPERATIONAL' : 'UNAVAILABLE',
+                  connected: h.database === 'connected',
+                },
+                redis: {
+                  configured: h.redis !== 'not_configured',
+                  status: h.redis,
+                  rawStatus: String(h.redis || 'NOT_CONFIGURED').toUpperCase(),
+                },
+                queue: {
+                  status: h.queue === 'bullmq_redis' ? 'OPERATIONAL' : 'INLINE_FALLBACK',
+                },
+                disk: h.disk,
+                storage: { provider: 'LOCAL' },
+              },
+            };
+          } catch {
+            return null;
+          }
+        }),
       ]);
       if (seq !== requestSeqRef.current) return;
       setData(overviewRes.data);
@@ -197,16 +233,16 @@ export default function PlatformOverviewPage() {
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">PostgreSQL Database</div>
               <div className="mt-1 flex items-center gap-2">
-                <Badge
-                  variant={
-                    health?.database?.operational === 'OPERATIONAL' || health?.database?.status === 'connected'
-                      ? 'stable'
-                      : 'critical'
-                  }
-                  size="sm"
-                >
-                  {health?.database?.operational || (health?.database?.status === 'connected' ? 'OPERATIONAL' : 'UNKNOWN')}
-                </Badge>
+                {(() => {
+                  const dbStatus = String(health?.database?.operational || health?.database?.status || '').toUpperCase();
+                  const isOk = dbStatus === 'OPERATIONAL' || dbStatus === 'CONNECTED' || health?.database?.connected === true;
+                  const label = isOk ? 'OPERATIONAL' : health ? dbStatus || 'UNAVAILABLE' : 'PROBE_UNAVAILABLE';
+                  return (
+                    <Badge variant={isOk ? 'stable' : 'critical'} size="sm">
+                      {label}
+                    </Badge>
+                  );
+                })()}
                 {typeof health?.database?.latencyMs === 'number' && (
                   <span className="font-mono text-text">{health.database.latencyMs} ms</span>
                 )}
@@ -215,16 +251,40 @@ export default function PlatformOverviewPage() {
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">Queue / Cache / Storage</div>
               <div className="mt-1 flex items-center gap-1.5 flex-wrap font-semibold text-text">
-                <Badge variant={health?.redis?.status === 'connected' ? 'stable' : health?.redis?.status === 'not_configured' ? 'info' : 'warning'} size="sm">
-                  {health?.redis?.status === 'connected'
-                    ? 'Redis Connected'
-                    : health?.redis?.status === 'not_configured'
-                    ? 'In-Memory Cache'
-                    : 'Redis Reconnecting'}
-                </Badge>
-                <span className="text-xs font-normal text-text-muted">
-                  Queue: {health?.queue?.status || 'UNKNOWN'} · {health?.storage?.provider || 'LOCAL'}
-                </span>
+                {(() => {
+                  const rRaw = String(health?.redis?.rawStatus || health?.redis?.status || '').toUpperCase();
+                  const badgeVariant =
+                    rRaw === 'CONNECTED'
+                      ? 'stable'
+                      : rRaw === 'NOT_CONFIGURED'
+                      ? 'info'
+                      : 'warning';
+                  const badgeLabel =
+                    rRaw === 'CONNECTED'
+                      ? 'Redis Connected'
+                      : rRaw === 'NOT_CONFIGURED'
+                      ? 'In-Memory Cache (No Redis)'
+                      : health
+                      ? 'Redis Unavailable'
+                      : 'Health Probe Unavailable';
+                  const qStatus = String(health?.queue?.status || '').toUpperCase();
+                  const qLabel =
+                    qStatus === 'OPERATIONAL'
+                      ? 'BullMQ Redis'
+                      : qStatus === 'INLINE_FALLBACK'
+                      ? 'Inline Queue Fallback'
+                      : qStatus || 'UNKNOWN';
+                  return (
+                    <>
+                      <Badge variant={badgeVariant} size="sm">
+                        {badgeLabel}
+                      </Badge>
+                      <span className="text-xs font-normal text-text-muted">
+                        Queue: {qLabel} · {health?.storage?.provider || 'LOCAL'}
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">

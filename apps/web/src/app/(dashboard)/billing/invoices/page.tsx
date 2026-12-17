@@ -43,6 +43,8 @@ export default function InvoicesList() {
   const [advPatientId, setAdvPatientId] = useState('');
   const [advAmount, setAdvAmount] = useState('');
   const [advMethod, setAdvMethod] = useState<'CASH' | 'CARD' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [isSubmittingAdv, setIsSubmittingAdv] = useState(false);
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [patientBalances, setPatientBalances] = useState<Record<string, number>>({});
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -343,8 +345,9 @@ export default function InvoicesList() {
 
   const handleCreateAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!advPatientId || !advAmount) return;
+    if (!advPatientId || !advAmount || isSubmittingAdv) return;
     try {
+      setIsSubmittingAdv(true);
       setActionMsg(null);
       await billingApi.createAdvance({
         patientId: advPatientId,
@@ -354,9 +357,12 @@ export default function InvoicesList() {
       setIsAdvOpen(false);
       setAdvAmount('');
       setActionMsg({ type: 'success', text: 'Advance deposit collected successfully' });
+      pushToast('success', 'Advance collected', 'Advance deposit recorded successfully.');
       loadBills();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message || 'Failed to record advance' });
+    } finally {
+      setIsSubmittingAdv(false);
     }
   };
 
@@ -474,6 +480,12 @@ export default function InvoicesList() {
                     <span className="text-xs font-semibold px-2 py-0.5 rounded bg-surface-subtle text-text">
                       {b.billType}
                     </span>
+                    {Array.isArray(b.items) && b.items.length > 0 && (
+                      <div className="text-[11px] text-text-muted mt-1 truncate max-w-[200px]" title={b.items.map((it: any) => it.serviceName).filter(Boolean).join(', ')}>
+                        {b.items.slice(0, 2).map((it: any) => it.serviceName).filter(Boolean).join(', ')}
+                        {b.items.length > 2 ? ` +${b.items.length - 2}` : ''}
+                      </div>
+                    )}
                   </td>
                   <td className="px-5 py-3.5">
                     <Badge
@@ -544,17 +556,31 @@ export default function InvoicesList() {
                     </Button>
                     <button
                       type="button"
+                      disabled={downloadingPdfId === b.id}
                       onClick={async () => {
+                        if (downloadingPdfId) return;
+                        setDownloadingPdfId(b.id);
                         try {
-                          await billingApi.downloadInvoicePdf(b.id, `Invoice-${b.billNumber}.pdf`);
+                          const patSlug = `${b.patient?.firstName || ''}-${b.patient?.lastName || ''}`
+                            .trim()
+                            .replace(/[^a-zA-Z0-9-]+/g, '-')
+                            .replace(/^-|-$/g, '');
+                          const fileName = patSlug ? `Invoice-${b.billNumber}-${patSlug}.pdf` : `Invoice-${b.billNumber}.pdf`;
+                          await billingApi.downloadInvoicePdf(b.id, fileName);
+                          const confirmText = `Invoice PDF downloaded: ${fileName}`;
+                          setActionMsg({ type: 'success', text: confirmText });
+                          pushToast('success', 'Invoice PDF Ready', confirmText);
                         } catch (err: any) {
                           setActionMsg({ type: 'error', text: err?.message || 'Failed to download invoice PDF' });
+                          pushToast('error', 'PDF Download Failed', err?.message || 'Could not download invoice PDF');
+                        } finally {
+                          setDownloadingPdfId(null);
                         }
                       }}
-                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
+                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer disabled:opacity-50"
                     >
                       <Download className="w-3.5 h-3.5 mr-1" />
-                      PDF
+                      {downloadingPdfId === b.id ? 'Downloading...' : 'PDF'}
                     </button>
                     {whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b)) && (
                       <a
@@ -625,8 +651,8 @@ export default function InvoicesList() {
             </Select>
           </div>
           <div className="flex justify-end space-x-3 pt-3 border-t border-border">
-            <Button variant="secondary" type="button" onClick={() => setIsAdvOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={!advPatientId || !advAmount}>Collect Advance</Button>
+            <Button variant="secondary" type="button" onClick={() => setIsAdvOpen(false)} disabled={isSubmittingAdv}>Cancel</Button>
+            <Button type="submit" isLoading={isSubmittingAdv} disabled={isSubmittingAdv || !advPatientId || !advAmount}>Collect Advance</Button>
           </div>
         </form>
       </Dialog>

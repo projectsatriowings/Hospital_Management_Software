@@ -132,10 +132,10 @@ export default function QueueBoardPage() {
       .catch(() => {});
   }, []);
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (silent = false) => {
     const seq = ++requestSeqRef.current;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const qRes = await schedulingApi.getQueue({
         date: dateFilter || undefined,
@@ -152,7 +152,7 @@ export default function QueueBoardPage() {
       setError(msg);
       showToast('Queue sync failed', msg, 'error');
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !silent) {
         setLoading(false);
       }
     }
@@ -160,7 +160,7 @@ export default function QueueBoardPage() {
 
   useEffect(() => {
     loadQueue();
-    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(), 15000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(true), 15000);
     return () => clearInterval(interval);
   }, [loadQueue]);
 
@@ -190,7 +190,7 @@ export default function QueueBoardPage() {
       showToast('Queue updated', `Queue token updated to ${statusLabel}.`, 'success');
       invalidateClientGetCache('/scheduling');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
-      void loadQueue();
+      void loadQueue(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
       showToast('Queue update failed', err?.message || 'Please retry.', 'error');
@@ -325,7 +325,7 @@ export default function QueueBoardPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadQueue} isLoading={loading}>
+          <Button variant="outline" size="sm" onClick={() => loadQueue()} isLoading={loading}>
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Refresh Queue
           </Button>
