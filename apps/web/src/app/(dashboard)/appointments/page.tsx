@@ -859,7 +859,7 @@ function AppointmentsContent() {
                   </Button>
                 </>
               )}
-              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (() => {
+              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (() => {
                 const apptDateIst = apt.appointmentDate
                   ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
                   : '';
@@ -1084,12 +1084,14 @@ function AppointmentsContent() {
           ]}
         />
         <div className="flex items-center gap-2">
-          {(dateFilter || statusFilter || doctorFilter || branchFilter) && (
+          {(dateFilter || statusFilter || doctorFilter || branchFilter || searchInput) && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
+                setSearchInput('');
                 setDateFilter('');
+                setDateFilterError(null);
                 setStatusFilter('');
                 setDoctorFilter('');
                 setBranchFilter('');
@@ -1205,17 +1207,25 @@ function AppointmentsContent() {
                   </Button>
                 </>
               )}
-              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          isLoading={checkingInId === apt.id}
-                          disabled={checkingInId !== null}
-                          onClick={() => handleCheckIn(apt)}
-                        >
-                          Check In
-                        </Button>
-                      )}
+              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (() => {
+                const apptDateIst = apt.appointmentDate
+                  ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isFuture = Boolean(apptDateIst && apptDateIst > todayStr);
+                return (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="whitespace-nowrap shrink-0"
+                    isLoading={checkingInId === apt.id}
+                    disabled={checkingInId !== null || isFuture}
+                    title={isFuture ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}` : undefined}
+                    onClick={() => handleCheckIn(apt)}
+                  >
+                    Check In
+                  </Button>
+                );
+              })()}
                     </div>
                   </div>
                 ))}
@@ -1254,7 +1264,8 @@ function AppointmentsContent() {
                       a.doctorId === bookForm.doctorId &&
                       a.status !== 'CANCELLED' &&
                       a.status !== 'NO_SHOW' &&
-                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
+                      new Date(a.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) ===
+                        bookForm.appointmentDate
                   )
                 : null;
             return existingSameDay ? (
@@ -1660,27 +1671,6 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
-          {(() => {
-            const pid = selectedPatient?.id || bookForm.patientId;
-            const existingSameDay =
-              pid && bookForm.doctorId && bookForm.appointmentDate
-                ? appointments.find(
-                    (a) =>
-                      a.patientId === pid &&
-                      a.doctorId === bookForm.doctorId &&
-                      a.status !== 'CANCELLED' &&
-                      a.status !== 'NO_SHOW' &&
-                      new Date(a.appointmentDate).toISOString().slice(0, 10) === bookForm.appointmentDate
-                  )
-                : null;
-            return existingSameDay ? (
-              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
-                Warning: This patient already has an appointment with this doctor on{' '}
-                {bookForm.appointmentDate} at{' '}
-                {formatTimeIN(existingSameDay.startTime)}.
-              </div>
-            ) : null;
-          })()}
           <Input
             label="Cancellation Reason"
             required
@@ -1777,6 +1767,7 @@ function AppointmentsContent() {
                   variant="primary"
                   size="sm"
                   isLoading={confirmingId === availabilityModal.apt.id}
+                  disabled={confirmingId !== null}
                   onClick={async () => {
                     const apt = availabilityModal.apt;
                     setAvailabilityModal(null);

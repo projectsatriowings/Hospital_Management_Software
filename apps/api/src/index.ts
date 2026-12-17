@@ -88,6 +88,7 @@ app.use(
   cors({
     origin: Array.from(getTrustedOrigins()),
     credentials: true,
+    exposedHeaders: ['Content-Disposition'],
   })
 );
 // Razorpay webhook needs the raw body for signature verification

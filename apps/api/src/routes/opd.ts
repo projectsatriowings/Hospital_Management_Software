@@ -1776,6 +1776,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
+        notes: encounter.notes || [],
       },
     });
   } catch (error) {
@@ -1804,6 +1805,11 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         prescriptions: { include: { items: true } },
         investigations: { include: { items: true } },
         certificates: true,
+        notes: {
+          where: { noteType: { in: ['AMENDMENT', 'ASSESSMENT_PLAN'] } },
+          orderBy: { createdAt: 'desc' },
+          include: { author: { select: { id: true, firstName: true, lastName: true } } },
+        },
       },
     });
 
@@ -1850,6 +1856,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
         certificates: encounter.certificates || [],
+        notes: encounter.notes || [],
       },
     });
   } catch (error) {
@@ -1962,6 +1969,93 @@ const AmendmentSchema = z.object({
   section: z.enum(['SOAP', 'VITALS', 'DIAGNOSIS', 'PRESCRIPTION', 'GENERAL']).default('GENERAL'),
   reason: z.string().trim().min(5, 'Amendment reason must be at least 5 characters'),
   content: z.string().trim().min(3, 'Amendment content is required'),
+});
+
+// POST /api/v1/opd/encounters/:id/reopen (Reopen a completed encounter for authorized clinical corrections)
+router.post('/encounters/:id/reopen', requirePermission('opd.consultation.update'), async (req, res, next) => {
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const encounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: req.params.id },
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        doctor: { include: { user: true } },
+        department: true,
+      },
+    });
+    if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status !== 'COMPLETED') {
+      throw AppError.badRequest(
+        `Only COMPLETED encounters can be reopened (current status: ${encounter.status})`,
+        'ENCOUNTER_NOT_COMPLETED'
+      );
+    }
+
+    const reopenClaim = await req.prismaTenant.encounter.updateMany({
+      where: { id: encounter.id, status: 'COMPLETED' },
+      data: { status: 'IN_PROGRESS', endTime: null },
+    });
+    if (reopenClaim.count === 0) {
+      throw AppError.conflict('Encounter was already reopened or modified');
+    }
+
+    if (encounter.appointmentId) {
+      await req.prismaTenant.appointment
+        .updateMany({
+          where: { id: encounter.appointmentId, status: 'COMPLETED' },
+          data: { status: 'IN_CONSULTATION' },
+        })
+        .catch(() => {});
+      await req.prismaTenant.queue
+        .updateMany({
+          where: { appointmentId: encounter.appointmentId, status: 'COMPLETED' },
+          data: { status: 'IN_CONSULTATION', consultEndTime: null },
+        })
+        .catch(() => {});
+    }
+
+    if (reason) {
+      await req.prismaTenant.encounterNote
+        .create({
+          data: {
+            encounterId: encounter.id,
+            noteType: 'AMENDMENT',
+            content: `[REOPEN] ${reason}`,
+            authorId: req.user!.userId,
+          },
+        })
+        .catch(() => {});
+    }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId,
+        action: 'ENCOUNTER_REOPENED',
+        entity: 'Encounter',
+        entityId: encounter.id,
+        before: { status: 'COMPLETED' },
+        after: { status: 'IN_PROGRESS', reason: reason || null },
+      },
+    });
+
+    const updated = await req.prismaTenant.encounter.findFirst({
+      where: { id: encounter.id },
+      include: {
+        patient: true,
+        doctor: { include: { user: true } },
+        department: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Consultation encounter reopened for authorized clinical updates',
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // POST /api/v1/opd/encounters/:id/amendments (Authorized post-closure clinical addendum)

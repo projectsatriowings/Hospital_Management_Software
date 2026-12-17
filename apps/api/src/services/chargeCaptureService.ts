@@ -225,6 +225,31 @@ export class ChargeCaptureService {
       };
     }
 
+    // Ensure charge capture runs inside an interactive transaction when a raw prisma client is passed,
+    // so advisory xact locks + deduplication + bill total recomputation execute atomically.
+    if (client === prisma && typeof prisma.$transaction === 'function') {
+      return prisma.$transaction((tx) => this.postChargeInTx(input, tx));
+    }
+    return this.postChargeInTx(input, client);
+  }
+
+  private async postChargeInTx(
+    input: PostChargeInput,
+    client: any
+  ): Promise<ChargeCaptureResult> {
+    const safeQty = Math.max(1, Math.trunc(input.quantity));
+    const safeUnitPrice = Math.max(0, roundMoney(input.unitPrice));
+    const baseAmount = roundMoney(safeQty * safeUnitPrice);
+    const safeDiscount = Math.min(baseAmount, Math.max(0, roundMoney(input.discountAmount || 0)));
+    const safeTax = Math.max(0, roundMoney(input.taxAmount || 0));
+    const totalAmount = Math.max(0, roundMoney(baseAmount - safeDiscount + safeTax));
+
+    // Advisory xact lock when sourceReferenceId is supplied to prevent concurrent duplicate line creation
+    if (input.sourceReferenceId && typeof client.$executeRaw === 'function') {
+      const lockKey = `${input.tenantId}:${input.sourceModule}:${input.sourceReferenceId}`;
+      await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`.catch(() => {});
+    }
+
     // Idempotency guard: do not double-post the exact same sourceModule + sourceReferenceId
     if (input.sourceReferenceId) {
       const existingItem = await client.billItem.findFirst({
@@ -298,22 +323,39 @@ export class ChargeCaptureService {
       },
     });
 
-    const newSubTotal = roundMoney((bill.subTotal || 0) + baseAmount);
-    const newTotalDiscount = roundMoney((bill.totalDiscount || 0) + safeDiscount);
-    const newTotalTax = roundMoney((bill.totalTax || 0) + safeTax);
-    const newGrossTotal = roundMoney((bill.grossTotal || 0) + totalAmount);
-    const newOutstanding = Math.max(0, roundMoney(newGrossTotal - (bill.paidAmount || 0)));
+    // Recompute bill totals from authoritative persisted items + latest bill row to avoid lost updates under concurrency
+    const [latestBill, allItems] = await Promise.all([
+      client.bill.findUnique({ where: { id: bill.id } }),
+      client.billItem.findMany({ where: { billId: bill.id } }),
+    ]);
+    const refBill = latestBill || bill;
+    const itemBaseSubTotal = roundMoney(
+      allItems.reduce((sum: number, it: any) => sum + roundMoney((it.quantity || 1) * (it.unitPrice || 0)), 0)
+    );
+    const itemDiscountSum = roundMoney(
+      allItems.reduce((sum: number, it: any) => sum + roundMoney(it.discountAmount || 0), 0)
+    );
+    const itemTaxSum = roundMoney(
+      allItems.reduce((sum: number, it: any) => sum + roundMoney(it.taxAmount || 0), 0)
+    );
+    const billLevelExtraDiscount = Math.max(
+      0,
+      roundMoney((refBill.totalDiscount || 0) - Math.max(0, itemDiscountSum - safeDiscount))
+    );
+    const newTotalDiscount = roundMoney(itemDiscountSum + billLevelExtraDiscount);
+    const newGrossTotal = Math.max(0, roundMoney(itemBaseSubTotal - newTotalDiscount + itemTaxSum));
+    const newOutstanding = Math.max(0, roundMoney(newGrossTotal - (refBill.paidAmount || 0)));
     const newPatientPayable = Math.max(
       0,
-      roundMoney(newGrossTotal - (bill.paidAmount || 0) - (bill.payerExpected || 0))
+      roundMoney(newGrossTotal - (refBill.paidAmount || 0) - (refBill.payerExpected || 0))
     );
 
     await client.bill.update({
       where: { id: bill.id },
       data: {
-        subTotal: newSubTotal,
+        subTotal: itemBaseSubTotal,
         totalDiscount: newTotalDiscount,
-        totalTax: newTotalTax,
+        totalTax: itemTaxSum,
         grossTotal: newGrossTotal,
         patientPayable: newPatientPayable,
         outstandingAmount: newOutstanding,

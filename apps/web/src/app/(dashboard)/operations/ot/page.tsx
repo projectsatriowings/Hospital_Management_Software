@@ -12,16 +12,29 @@ import { PatientPicker } from '@/components/PatientPicker';
 function cleanDiagnosisDisplay(raw?: string | null): { diagnosis: string; anaesthesiaTag: string | null } {
   const text = String(raw || '').trim();
   if (!text) return { diagnosis: '', anaesthesiaTag: null };
-  const match = text.match(/(?:^|\|\s*)Anaesthesia:\s*([A-Z_]+)/i);
+  const match = text.match(/(?:^|\|\s*)Anaesthesia:\s*([^|]+?)(?=\s*\||$)/i);
   const cleaned = text
-    .replace(/\s*\|\s*Anaesthesia:\s*[A-Z_]+/gi, '')
-    .replace(/\bAnaesthesia:\s*[A-Z_]+/gi, '')
+    .replace(/(?:^|\|\s*)Anaesthesia:\s*[^|]+?(?=\s*\||$)/gi, '')
+    .replace(/^[\s|]+|[\s|]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  const rawTag = match ? match[1].trim() : '';
   return {
     diagnosis: cleaned,
-    anaesthesiaTag: match ? formatStatusLabel(match[1]) : null,
+    anaesthesiaTag: rawTag ? formatStatusLabel(rawTag.replace(/\s+/g, '_').toUpperCase()) : null,
   };
+}
+
+function formatDoctorOptionLabel(d: any): string {
+  const fullName =
+    [d.user?.firstName || d.firstName, d.user?.lastName || d.lastName]
+      .filter(Boolean)
+      .join(' ')
+      .trim() ||
+    String(d.name || '')
+      .replace(/^Dr\.?\s+/i, '')
+      .trim();
+  return fullName ? `Dr. ${fullName}` : 'Doctor';
 }
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
@@ -51,6 +64,9 @@ export default function OTDashboard() {
   const { can } = usePermissions();
   const canCreateRequest = can('ot.requests.create');
   const canScheduleOt = can('ot.schedules.create');
+  const canUpdateSchedule = can('ot.schedules.update');
+  const canWriteOpNote = can('ot.notes.create');
+  const canLogImplant = can('ot.implants.create');
   const canCreateTheatre = can('ot.theatres.create');
   const [showTheatreModal, setShowTheatreModal] = useState(false);
   const [theatreName, setTheatreName] = useState('');
@@ -232,7 +248,13 @@ export default function OTDashboard() {
     if (!selectedOtId && theatres.length > 0) setSelectedOtId(theatres[0].id);
     setShowScheduleModal(true);
     try {
-      const docRes = doctors.length === 0 ? await schedulingApi.getDoctors().catch(() => ({ data: [] })) : { data: doctors };
+      const docRes =
+        doctors.length === 0
+          ? await otApi
+              .getDoctors()
+              .catch(() => schedulingApi.getDoctors())
+              .catch(() => ({ data: [] }))
+          : { data: doctors };
       if (docRes?.data?.length) setDoctors(docRes.data);
     } catch {
       // ignore background dropdown load errors
@@ -574,20 +596,29 @@ export default function OTDashboard() {
                             Pre-op: {s.notes[0].preOpDiagnosis} · Post-op: {s.notes[0].postOpDiagnosis}
                           </span>
                         )}
-                        {parsedDiag.anaesthesiaTag && (
+                        {(s.anaesthesiaRecord?.anaesthesiaType || parsedDiag.anaesthesiaTag) && (
                           <span className="block text-[10px] text-text-muted mt-0.5">
-                            Anaesthesia: {parsedDiag.anaesthesiaTag}
+                            Anaesthesia:{' '}
+                            {s.anaesthesiaRecord?.anaesthesiaType
+                              ? formatStatusLabel(s.anaesthesiaRecord.anaesthesiaType)
+                              : parsedDiag.anaesthesiaTag}
                           </span>
                         )}
                       </td>
                       <td className="px-5 py-4">
                         {s.team && s.team.length > 0 ? (
                           <div className="space-y-0.5">
-                            {s.team.map((t: any) => (
-                              <span key={t.id} className="block text-[11px] text-text-muted">
-                                <strong>{t.role}:</strong> {t.user?.name || 'Staff'}
-                              </span>
-                            ))}
+                            {s.team.map((t: any) => {
+                              const memberName =
+                                [t.user?.firstName, t.user?.lastName].filter(Boolean).join(' ').trim() ||
+                                t.user?.name ||
+                                'Staff';
+                              return (
+                                <span key={t.id} className="block text-[11px] text-text-muted">
+                                  <strong>{t.role}:</strong> {memberName}
+                                </span>
+                              );
+                            })}
                           </div>
                         ) : (
                           <span className="text-text-muted italic">Team unassigned</span>
@@ -607,7 +638,7 @@ export default function OTDashboard() {
                       </td>
                       <td className="px-5 py-4 text-right space-y-1">
                         <div className="flex items-center justify-end gap-1.5">
-                          {s.status === 'SCHEDULED' && (
+                          {canUpdateSchedule && s.status === 'SCHEDULED' && (
                             <button
                               onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
                               className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold"
@@ -615,7 +646,7 @@ export default function OTDashboard() {
                               Start Surgery
                             </button>
                           )}
-                          {s.status === 'IN_PROGRESS' && (
+                          {canUpdateSchedule && s.status === 'IN_PROGRESS' && (
                             <button
                               onClick={() => handleStatusChange(s.id, 'COMPLETED')}
                               className="px-2.5 py-1 bg-stable hover:bg-stable text-brand-foreground rounded text-[11px] font-bold"
@@ -623,72 +654,80 @@ export default function OTDashboard() {
                               Complete Surgery
                             </button>
                           )}
-                          <button
-                            onClick={() => setChecklistSchedule(s)}
-                            className="px-2.5 py-1 bg-info-bg text-info-text hover:bg-info-bg rounded text-[11px] font-semibold border border-info-border"
-                          >
-                            WHO Checklist
-                          </button>
-                          <button
-                            onClick={() => {
-                              setNoteSchedule(s);
-                              setNoteError(null);
-                              const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
-                              const cleanRequestDiag = cleanDiagnosisDisplay(s.request?.diagnosis).diagnosis;
-                              if (existingNote) {
-                                setNoteForm({
-                                  preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
-                                  postOpDiagnosis: existingNote.postOpDiagnosis || cleanRequestDiag,
-                                  findings: existingNote.findings || '',
-                                  procedureDetails: existingNote.procedureDetails || '',
-                                  complications: existingNote.complications || 'None',
-                                  bloodLoss: Number(existingNote.bloodLoss) || 0,
+                          {canUpdateSchedule && (
+                            <button
+                              onClick={() => setChecklistSchedule(s)}
+                              className="px-2.5 py-1 bg-info-bg text-info-text hover:bg-info-bg rounded text-[11px] font-semibold border border-info-border"
+                            >
+                              WHO Checklist
+                            </button>
+                          )}
+                          {canWriteOpNote && (
+                            <button
+                              onClick={() => {
+                                setNoteSchedule(s);
+                                setNoteError(null);
+                                const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
+                                const cleanRequestDiag = cleanDiagnosisDisplay(s.request?.diagnosis).diagnosis;
+                                if (existingNote) {
+                                  setNoteForm({
+                                    preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
+                                    postOpDiagnosis: existingNote.postOpDiagnosis || cleanRequestDiag,
+                                    findings: existingNote.findings || '',
+                                    procedureDetails: existingNote.procedureDetails || '',
+                                    complications: existingNote.complications || 'None',
+                                    bloodLoss: Number(existingNote.bloodLoss) || 0,
+                                  });
+                                } else {
+                                  setNoteForm({
+                                    preOpDiagnosis: cleanRequestDiag,
+                                    postOpDiagnosis: '',
+                                    findings: '',
+                                    procedureDetails: '',
+                                    complications: 'None',
+                                    bloodLoss: 50,
+                                  });
+                                }
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
+                            >
+                              {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note ✓' : 'Op Note'}
+                            </button>
+                          )}
+                          {(canUpdateSchedule || canWriteOpNote) && (
+                            <button
+                              onClick={() => {
+                                const rec = s.anaesthesiaRecord;
+                                setAnaesthesiaError(null);
+                                setAnaesthesiaSchedule(s);
+                                setAnaesthesiaForm({
+                                  anaesthesiaType: rec?.anaesthesiaType || 'GENERAL',
+                                  asaGrade: rec?.asaGrade || 'ASA I',
+                                  airwayManagement: rec?.airwayManagement || '',
+                                  agentsUsed: rec?.agentsUsed || '',
+                                  inductionTime: rec?.inductionTime || '',
+                                  extubationTime: rec?.extubationTime || '',
+                                  intraOpVitalsNotes: rec?.intraOpVitalsNotes || '',
+                                  recoveryStatus: rec?.recoveryStatus || 'STABLE_PACU',
+                                  complications: rec?.complications || 'None',
                                 });
-                              } else {
-                                setNoteForm({
-                                  preOpDiagnosis: cleanRequestDiag,
-                                  postOpDiagnosis: '',
-                                  findings: '',
-                                  procedureDetails: '',
-                                  complications: 'None',
-                                  bloodLoss: 50,
-                                });
-                              }
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
-                          >
-                            {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note ✓' : 'Op Note'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              const rec = s.anaesthesiaRecord;
-                              setAnaesthesiaError(null);
-                              setAnaesthesiaSchedule(s);
-                              setAnaesthesiaForm({
-                                anaesthesiaType: rec?.anaesthesiaType || 'GENERAL',
-                                asaGrade: rec?.asaGrade || 'ASA I',
-                                airwayManagement: rec?.airwayManagement || '',
-                                agentsUsed: rec?.agentsUsed || '',
-                                inductionTime: rec?.inductionTime || '',
-                                extubationTime: rec?.extubationTime || '',
-                                intraOpVitalsNotes: rec?.intraOpVitalsNotes || '',
-                                recoveryStatus: rec?.recoveryStatus || 'STABLE_PACU',
-                                complications: rec?.complications || 'None',
-                              });
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
-                          >
-                            {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setImplantSchedule(s);
-                              setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
-                          >
-                            Implants
-                          </button>
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                            >
+                              {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
+                            </button>
+                          )}
+                          {canLogImplant && (
+                            <button
+                              onClick={() => {
+                                setImplantSchedule(s);
+                                setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                            >
+                              Implants
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -838,7 +877,7 @@ export default function OTDashboard() {
                     <option value="">-- Optional / Assign Later --</option>
                     {doctors.map((d) => (
                       <option key={d.id} value={d.userId || d.user?.id || ''}>
-                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                        {formatDoctorOptionLabel(d)}
                       </option>
                     ))}
                   </Select>
@@ -888,7 +927,7 @@ export default function OTDashboard() {
                     <option value="">-- Optional / Assign Later --</option>
                     {doctors.map((d) => (
                       <option key={d.id} value={d.userId || d.user?.id || ''}>
-                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                        {formatDoctorOptionLabel(d)}
                       </option>
                     ))}
                   </Select>

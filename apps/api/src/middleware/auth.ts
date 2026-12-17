@@ -14,7 +14,7 @@ import {
 } from '../utils/licenseQuota';
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
-const AUTH_CACHE_TTL_MS = 15_000;
+const AUTH_CACHE_TTL_MS = 60_000;
 const permissionCache = new Map<string, { roles: RoleWithPermissionsLike[]; expiresAt: number }>();
 const tenantAuthCache = new Map<
   string,

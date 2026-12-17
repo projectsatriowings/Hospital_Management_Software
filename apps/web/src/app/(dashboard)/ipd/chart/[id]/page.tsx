@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
+import { ipdApi, housekeepingApi, authApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
@@ -212,8 +212,8 @@ export default function IpdChartPage() {
         showToast('Verification Incomplete', errorMsg, 'error');
         return;
       }
-    } else if (!marReason.trim()) {
-      const errorMsg = `Please provide a reason when marking a dose as ${marStatus}`;
+    } else if (marReason.trim().length < 3) {
+      const errorMsg = `Please provide a clinical reason (at least 3 characters) when marking a dose as ${marStatus}`;
       setMsg({ type: 'error', text: errorMsg });
       showToast('Reason Required', errorMsg, 'error');
       return;
@@ -221,7 +221,7 @@ export default function IpdChartPage() {
 
     try {
       setMarSubmitting(true);
-      await ipdApi.administerMar(administerOrder.id, {
+      await ipdApi.administerMar(administerOrder.targetAdministrationId || administerOrder.id, {
         status: marStatus,
         ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
         notes: marNotes,
@@ -243,6 +243,7 @@ export default function IpdChartPage() {
         timeVerificationChecked: false,
       });
       setMarNotes('');
+      invalidateClientGetCache(`/ipd/admissions/${id}`);
       await loadAllData();
     } catch (err: any) {
       const errText = err.message || 'Administration check failed';
@@ -671,6 +672,29 @@ export default function IpdChartPage() {
                   medOrders.map((order) => {
                     const admins = order.administrations || [];
                     const givenCount = admins.filter((a: any) => a.status === 'GIVEN').length;
+                    const missedOrWithheldCount = admins.filter(
+                      (a: any) => a.status === 'MISSED' || a.status === 'WITHHELD'
+                    ).length;
+                    const isPrnOrder = /\b(PRN|SOS|AS\s*NEEDED)\b/i.test(order.frequency || '');
+                    const pendingAdmins = admins.filter(
+                      (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED' || a.status === 'PENDING'
+                    );
+                    const nextPending = pendingAdmins[0];
+                    const recordedAdmins = admins
+                      .filter((a: any) => a.actualTime || ['GIVEN', 'MISSED', 'WITHHELD'].includes(a.status))
+                      .sort(
+                        (a: any, b: any) =>
+                          new Date(b.actualTime || b.scheduledTime || 0).getTime() -
+                          new Date(a.actualTime || a.scheduledTime || 0).getTime()
+                      );
+                    const lastRecorded = recordedAdmins[0];
+                    const canAdministerSlot =
+                      canAdministerMar &&
+                      order.status !== 'DISCONTINUED' &&
+                      order.status !== 'CANCELLED' &&
+                      admission?.status !== 'DISCHARGED' &&
+                      admission?.status !== 'CANCELLED' &&
+                      (Boolean(nextPending) || isPrnOrder || admins.length === 0);
 
                     return (
                       <tr key={order.id} className="hover:bg-surface-subtle/50">
@@ -685,35 +709,35 @@ export default function IpdChartPage() {
                           {order.frequency}
                         </td>
                         <td className="px-5 py-4 text-xs">
-                          <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
-                            {givenCount} doses given
-                          </span>
-                          {(() => {
-                            const givenAdmins = admins.filter((a: any) => a.actualTime || a.status === 'GIVEN');
-                            const lastGiven = givenAdmins[givenAdmins.length - 1];
-                            const nextPending = admins.find((a: any) => a.status === 'PENDING' || a.status === 'SCHEDULED');
-                            if (lastGiven) {
-                              return (
-                                <span className="text-text-muted block mt-1">
-                                  Last: {formatTimeIN(lastGiven.actualTime || lastGiven.scheduledTime)}
-                                </span>
-                              );
-                            }
-                            if (nextPending?.scheduledTime) {
-                              return (
-                                <span className="text-text-muted block mt-1">
-                                  Next: {formatTimeIN(nextPending.scheduledTime)}
-                                </span>
-                              );
-                            }
-                            return null;
-                          })()}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
+                              {givenCount} doses given
+                            </span>
+                            {missedOrWithheldCount > 0 && (
+                              <span className="font-semibold text-warning-text bg-warning-bg px-2 py-0.5 rounded border border-warning-border">
+                                {missedOrWithheldCount} missed/held
+                              </span>
+                            )}
+                          </div>
+                          {lastRecorded && (
+                            <span className="text-text-muted block mt-1">
+                              Last ({lastRecorded.status}): {formatTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)}
+                            </span>
+                          )}
+                          {nextPending?.scheduledTime && (
+                            <span className="text-text-muted block mt-0.5">
+                              Next ({nextPending.status}): {formatTimeIN(nextPending.scheduledTime)}
+                            </span>
+                          )}
                         </td>
                         <td className="px-5 py-4 text-right">
-                          {canAdministerMar ? (
+                          {canAdministerSlot ? (
                             <button
                               onClick={() => {
-                                setAdministerOrder(order);
+                                setAdministerOrder({ ...order, targetAdministrationId: nextPending?.id || order.id });
+                                setMarStatus('GIVEN');
+                                setMarReason('');
+                                setMarNotes('');
                                 setMarChecks({
                                   patientVerificationChecked: false,
                                   medicationVerificationChecked: false,
@@ -726,6 +750,12 @@ export default function IpdChartPage() {
                             >
                               Administer Dose
                             </button>
+                          ) : canAdministerMar ? (
+                            <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
+                              {admission?.status === 'DISCHARGED' || admission?.status === 'CANCELLED'
+                                ? 'Admission Closed'
+                                : 'All Doses Recorded'}
+                            </span>
                           ) : (
                             <span className="text-xs text-text-muted">Nursing MAR</span>
                           )}

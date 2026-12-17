@@ -110,7 +110,7 @@ async function refreshSession(): Promise<boolean> {
   if (refreshSessionPromise) return refreshSessionPromise;
   refreshSessionPromise = (async () => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
     try {
       const refreshRes = await fetch(API_BASE + '/auth/refresh', {
         method: 'POST',
@@ -177,7 +177,7 @@ async function request<T = any>(
 
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const isMutation = method !== 'GET' && method !== 'HEAD';
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 25_000 : 15_000);
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 20_000 : 12_000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
   const externalSignal = fetchOptions.signal;
@@ -257,18 +257,18 @@ async function request<T = any>(
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (error instanceof ApiClientError) throw error;
-    const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
-    const isGetRetried = Boolean((options as any)._getRetried);
-    if (isGet && !isGetRetried && !externalSignal?.aborted) {
-      await new Promise((r) => setTimeout(r, 300));
-      return request<T>(endpoint, { ...options, _getRetried: true } as any);
-    }
     if (timedOut || error?.name === 'AbortError') {
       throw new ApiClientError(
         `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s. Please check your connection and try again.`,
         'REQUEST_TIMEOUT',
         408
       );
+    }
+    const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
+    const isGetRetried = Boolean((options as any)._getRetried);
+    if (isGet && !isGetRetried && !externalSignal?.aborted) {
+      await new Promise((r) => setTimeout(r, 300));
+      return request<T>(endpoint, { ...options, _getRetried: true } as any);
     }
     throw new ApiClientError(error?.message || 'Network request failed', 'NETWORK_ERROR', 0);
   }
@@ -469,19 +469,32 @@ export const patientsApi = {
       ? fileUrl
       : API_BASE + (fileUrl.startsWith('/api/v1') ? fileUrl.replace(/^\/api\/v1/, '') : fileUrl.startsWith('/') ? fileUrl : '/' + fileUrl);
 
-    const doFetch = () => {
+    const doFetch = async () => {
       const token = getStoredToken();
       const tenantId = getStoredTenantId();
       const branchId = getStoredBranchId();
-      return fetch(fullUrl, {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
-          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
-        },
-      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30_000);
+      try {
+        return await fetch(fullUrl, {
+          method: 'GET',
+          credentials: 'include',
+          signal: controller.signal,
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+            ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+          },
+        });
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          throw new Error('Document download timed out. Please retry.');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     };
 
     let res = await doFetch();
@@ -491,26 +504,38 @@ export const patientsApi = {
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      throw new Error(errJson?.error?.message || 'Failed to download file');
+      throw new Error(errJson?.error?.message || `Failed to download file (HTTP ${res.status})`);
     }
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || 'Unexpected JSON response instead of document');
+    }
+
+    const disposition = res.headers.get('content-disposition') || '';
+    const cdMatch = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+    const resolvedFilename = cdMatch?.[1]?.trim() || filename;
 
     const blob = await res.blob();
     const objectUrl = window.URL.createObjectURL(blob);
 
     if (isView) {
-      const win = window.open(objectUrl, '_blank');
+      const win = window.open(objectUrl, '_blank', 'noopener');
       if (!win) {
         const a = document.createElement('a');
+        a.style.display = 'none';
         a.href = objectUrl;
-        a.download = filename;
+        a.download = resolvedFilename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
       }
     } else {
       const a = document.createElement('a');
+      a.style.display = 'none';
       a.href = objectUrl;
-      a.download = filename;
+      a.download = resolvedFilename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -860,6 +885,13 @@ export const opdApi = {
   closeEncounter: async (encounterId: string) => {
     return request('/opd/encounters/' + encounterId + '/close', {
       method: 'POST',
+    });
+  },
+
+  reopenEncounter: async (encounterId: string, reason?: string) => {
+    return request('/opd/encounters/' + encounterId + '/reopen', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
     });
   },
 
@@ -1291,25 +1323,23 @@ export const billingApi = {
     return request('/billing/payments');
   },
   getInvoicePdfUrl: (billId: string) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    return `${base}/billing/bills/${billId}/invoice-pdf`;
+    return `${API_BASE}/billing/bills/${billId}/invoice-pdf`;
   },
   getReceiptPdfUrl: (paymentId: string) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    return `${base}/billing/payments/${paymentId}/receipt-pdf`;
+    return `${API_BASE}/billing/payments/${paymentId}/receipt-pdf`;
   },
   downloadInvoicePdf: async (billId: string, filename?: string) => {
     return patientsApi.downloadDocument(
-      `/billing/bills/${billId}/invoice-pdf`,
+      `/billing/bills/${billId}/invoice-pdf?download=1`,
       filename || `Invoice-${billId}.pdf`,
-      true
+      false
     );
   },
   downloadReceiptPdf: async (paymentId: string, filename?: string) => {
     return patientsApi.downloadDocument(
-      `/billing/payments/${paymentId}/receipt-pdf`,
+      `/billing/payments/${paymentId}/receipt-pdf?download=1`,
       filename || `Receipt-${paymentId}.pdf`,
-      true
+      false
     );
   },
   getCurrentShift: async () => {
@@ -1778,6 +1808,7 @@ export const ipdApi = {
 
 export const otApi = {
   getTheatres: async () => request('/ot/theatres'),
+  getDoctors: async () => request('/ot/doctors'),
   createTheatre: async (data: any) =>
     request('/ot/theatres', { method: 'POST', body: JSON.stringify(data) }),
   updateTheatreStatus: async (id: string, status: string) =>
@@ -2207,23 +2238,23 @@ export const analyticsApi = {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/ipd' + (qs === '?' ? '' : qs));
   },
-  getClinicalQuality: async (params?: { from?: string; to?: string }) => {
+  getClinicalQuality: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/clinical-quality' + (qs === '?' ? '' : qs));
   },
-  getDiagnosticsDetailed: async (params?: { from?: string; to?: string }) => {
+  getDiagnosticsDetailed: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/diagnostics-detailed' + (qs === '?' ? '' : qs));
   },
-  getSpecializedDepartments: async (params?: { from?: string; to?: string }) => {
+  getSpecializedDepartments: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/specialized-departments' + (qs === '?' ? '' : qs));
   },
-  getInventoryProcurement: async (params?: { from?: string; to?: string }) => {
+  getInventoryProcurement: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/inventory-procurement' + (qs === '?' ? '' : qs));
   },
-  getHrAssets: async (params?: { from?: string; to?: string }) => {
+  getHrAssets: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/hr-assets' + (qs === '?' ? '' : qs));
   },

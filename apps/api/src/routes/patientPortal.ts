@@ -68,11 +68,11 @@ function signPatientToken(payload: PatientJwtPayload): string {
 }
 
 async function assertPortalModuleNotDisabled(tenantId: string) {
-  const explicit = await prisma.tenantEntitlement.findUnique({
-    where: { tenantId_moduleId: { tenantId, moduleId: 'patient_portal' } },
-    select: { enabled: true },
-  });
-  if (explicit && explicit.enabled === false) {
+  if (process.env.NODE_ENV === 'test') {
+    entitlementService.invalidateCache(tenantId);
+  }
+  const enabled = await entitlementService.isModuleEnabled(tenantId, 'patient_portal');
+  if (!enabled) {
     throw AppError.notFound('Patient Self-Service Portal is disabled for this hospital', 'MODULE_NOT_ENABLED');
   }
 }
@@ -143,7 +143,10 @@ router.get('/public/hospital-info', async (req, res, next) => {
     const tenant = await resolvePortalTenant(req, requestedCode);
 
     if (!tenant) {
-      throw AppError.badRequest('Hospital code is required to load hospital details');
+      if (!requestedCode) {
+        throw AppError.badRequest('Hospital code is required to load hospital details');
+      }
+      throw AppError.notFound(`No active hospital found for code "${requestedCode}"`, 'HOSPITAL_NOT_FOUND');
     }
     if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
@@ -153,19 +156,22 @@ router.get('/public/hospital-info', async (req, res, next) => {
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
     });
-    const branches = hospital
-      ? await prisma.branch.findMany({
-          where: { hospitalId: hospital.id, isActive: true },
-          select: { id: true, name: true, code: true },
-          orderBy: { name: 'asc' },
-        })
-      : [];
+    if (!hospital) {
+      throw AppError.notFound('Hospital profile not configured or inactive', 'HOSPITAL_NOT_FOUND');
+    }
+    const branches = await prisma.branch.findMany({
+      where: { hospitalId: hospital.id, isActive: true },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: 'asc' },
+    });
 
     res.json({
       success: true,
       data: {
         tenantCode: tenant.code,
-        hospitalName: hospital?.name || tenant.name,
+        hospitalName: hospital.name || tenant.name,
+        patientPortalEnabled: true,
+        requiresBranch: branches.length > 1,
         branches,
       },
     });
@@ -334,8 +340,9 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     }
     await assertPortalModuleNotDisabled(tenant.id);
 
+    const cleanMrn = body.mrn.trim();
     const patient = await prisma.patient.findFirst({
-      where: { mrn: body.mrn, tenantId: tenant.id },
+      where: { mrn: { equals: cleanMrn, mode: 'insensitive' }, tenantId: tenant.id },
     });
     if (!patient) {
       authService.recordFailedLogin(lockKey);
@@ -345,15 +352,27 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
+    // Verify mobile AND dateOfBirth in IST calendar date before linking (handles UTC midnight & IST-stored DOBs)
     const rawDob = body.dateOfBirth.trim();
     const ddmmyyyy = rawDob.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+    const yyyymmdd = rawDob.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const toIstDateKey = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
     const normalizedInputDob = ddmmyyyy
       ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`
-      : new Date(rawDob).toISOString().slice(0, 10);
+      : yyyymmdd
+      ? rawDob
+      : toIstDateKey(new Date(rawDob));
+    const storedDobIst = patient.dateOfBirth ? toIstDateKey(new Date(patient.dateOfBirth)) : '';
+    const storedDobUtc = patient.dateOfBirth ? new Date(patient.dateOfBirth).toISOString().slice(0, 10) : '';
     const dobMatch = Boolean(
       patient.dateOfBirth &&
-        new Date(patient.dateOfBirth).toISOString().slice(0, 10) === normalizedInputDob
+        (storedDobIst === normalizedInputDob || storedDobUtc === normalizedInputDob)
     );
     const cleanInputMob = body.mobile.replace(/\D/g, '').slice(-10);
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);
@@ -450,7 +469,7 @@ router.post('/auth/login', authRateLimiter, async (req, res, next) => {
       where: {
         tenantId: tenant.id,
         OR: [
-          { mrn: loginId },
+          { mrn: { equals: loginId, mode: 'insensitive' } },
           { email: { equals: loginId, mode: 'insensitive' } },
           ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
         ],
@@ -558,17 +577,21 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
     const hasBilling = enabledModules.includes('billing');
 
     const hasOpd = enabledModules.includes('opd');
+    const hasIpd = enabledModules.includes('ipd');
 
     const [
       patient,
       appointments,
-      verifiedLabs,
-      verifiedRadiology,
+      verifiedLabsRaw,
+      verifiedRadiologyRaw,
       bills,
       consents,
       allergies,
       encounters,
       prescriptions,
+      followUps,
+      admissions,
+      activeHospital,
     ] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
@@ -607,7 +630,12 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       hasLab
         ? prisma.labSample.findMany({
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
-            include: { results: true, orderItem: { select: { testName: true } } },
+            include: {
+              results: {
+                include: { verifiedBy: { select: { firstName: true, lastName: true } } },
+              },
+              orderItem: { select: { testName: true } },
+            },
             orderBy: { updatedAt: 'desc' },
             take: 15,
           })
@@ -696,7 +724,47 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             take: 15,
           })
         : Promise.resolve([]),
+      hasOpd
+        ? prisma.followUp.findMany({
+            where: { patientId: targetPatientId },
+            include: { doctor: { include: { user: { select: { firstName: true, lastName: true } } } } },
+            orderBy: { followUpDate: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      hasIpd
+        ? prisma.admission.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              bedAllocations: {
+                where: { status: 'ACTIVE' },
+                include: { bed: { include: { ward: { select: { name: true } } } } },
+              },
+              dischargeSummary: true,
+            },
+            orderBy: { admissionDate: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      prisma.hospital.findFirst({
+        where: { tenantId: session.tenantId, isActive: true },
+        select: { name: true },
+      }),
     ]);
+
+    const verifiedLabs = verifiedLabsRaw.map((l: any) => {
+      const verifier = l.results?.find((r: any) => r.verifiedBy)?.verifiedBy;
+      return {
+        ...l,
+        verifiedByName: verifier ? `${verifier.firstName} ${verifier.lastName}`.trim() : null,
+        verifiedAt: l.updatedAt,
+      };
+    });
+
+    const verifiedRadiology = verifiedRadiologyRaw.map((r: any) => ({
+      ...r,
+      hospitalName: activeHospital?.name || null,
+    }));
 
     await prisma.auditLog.create({
       data: {
@@ -720,6 +788,8 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
         allergies,
         encounters,
         prescriptions,
+        followUps,
+        admissions,
       },
     });
   } catch (error) {

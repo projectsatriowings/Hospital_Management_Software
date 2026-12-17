@@ -75,7 +75,10 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'emergency.triage',
   'ot.theatres.read',
   'ot.requests.read',
+  'ot.requests.create',
   'ot.schedules.read',
+  'ot.schedules.create',
+  'ot.schedules.update',
   'laboratory.catalog.read',
   'laboratory.catalog.manage', // test catalog and prices are hospital master data
   // Wards, beds and theatres are hospital master data the admin sets up

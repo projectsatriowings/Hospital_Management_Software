@@ -233,7 +233,14 @@ export default function InsuranceDashboard() {
   );
   const readyToSettleCount = Number(
     claimSummary?.readyToSettleCount ??
-      claims.filter((c) => ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status)).length
+      claims.filter((c) => {
+        const st = c.effectiveStatus || c.status;
+        return ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(st) && Number(c.settleableBalance ?? 1) > 0.009;
+      }).length
+  );
+  const settledCount = Number(
+    claimSummary?.settledCount ??
+      claims.filter((c) => (c.effectiveStatus || c.status) === 'SETTLED').length
   );
   const totalSettledValue = Number(
     claimSummary?.totalSettled ??
@@ -318,7 +325,12 @@ export default function InsuranceDashboard() {
           {loading && claims.length === 0 && !claimSummary ? (
             <Skeleton className="h-9 w-28 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalSettledValue.toFixed(2)}</p>
+            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">
+              ₹{totalSettledValue.toFixed(2)}
+              <span className="block text-[11px] font-normal text-text-muted mt-1">
+                Settled Claims: {settledCount}
+              </span>
+            </p>
           )}
         </div>
       </div>
@@ -450,7 +462,9 @@ export default function InsuranceDashboard() {
               {claims.length === 0 && !loading && (
                 <tr>
                   <td colSpan={7} className="px-5 py-8 text-center text-sm text-text-muted">
-                    No insurance claims submitted yet.
+                    {statusFilter !== 'ALL' || searchTerm.trim()
+                      ? 'No matching insurance claims found for current filters.'
+                      : 'No insurance claims submitted yet.'}
                   </td>
                 </tr>
               )}

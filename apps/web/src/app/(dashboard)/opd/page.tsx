@@ -53,9 +53,6 @@ export default function OpdOverviewPage() {
     setError(null);
     try {
       setStartingQueueId(item.id);
-      if (item.status !== 'IN_CONSULTATION') {
-        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
-      }
       const res = await opdApi.startEncounter({
         patientId: item.patientId,
         doctorId: item.doctorId,
@@ -64,6 +61,9 @@ export default function OpdOverviewPage() {
         appointmentId: item.appointmentId,
         type: 'OPD',
       });
+      if (item.status !== 'IN_CONSULTATION') {
+        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION').catch(() => {});
+      }
       if (res.data?.id) {
         router.push(`/opd/consultation/${res.data.id}`);
         return;

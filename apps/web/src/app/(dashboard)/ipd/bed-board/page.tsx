@@ -337,7 +337,7 @@ export default function BedBoardPage() {
                                           setTransferReason('');
                                           setTransferTarget({
                                             admissionId: bed.admissionId,
-                                            patientName: bed.patientName || 'Patient',
+                                            patientName: bed.patient?.name || 'Patient',
                                             currentBedNumber: bed.bedNumber,
                                             wardName: w.wardName,
                                           });

@@ -50,10 +50,10 @@ export default function AdmissionsPage() {
     try {
       setLoading(true);
       setListError('');
-      const params =
-        statusFilter === 'DISCHARGED' || statusFilter === 'CANCELLED'
-          ? { status: statusFilter }
-          : undefined;
+      const params = {
+        ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
+        limit: 200,
+      };
       const res = await ipdApi.getAdmissions(params);
       setAdmissions(res.data || []);
     } catch (err: any) {
@@ -170,7 +170,12 @@ export default function AdmissionsPage() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -243,7 +248,11 @@ export default function AdmissionsPage() {
             className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
           >
             <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Active (Admitted + Requested)</option>
+            <option value="REQUESTED">Requested (Bed Pending)</option>
             <option value="ADMITTED">Admitted</option>
+            <option value="TRANSFERRED">Transferred</option>
+            <option value="DISCHARGE_PLANNED">Discharge Planned</option>
             <option value="DISCHARGED">Discharged</option>
             <option value="CANCELLED">Cancelled</option>
           </Select>

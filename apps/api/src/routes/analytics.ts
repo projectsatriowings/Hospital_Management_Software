@@ -84,7 +84,7 @@ router.get('/dashboard/summary', requirePermission('dashboard.view'), async (req
       tenantCacheKey(tenantId, 'dashboard', 'summary', hospitalId, branchId),
       45,
       async () => {
-        const tz = await resolveHospitalTimeZone(db, tenantId);
+        const tz = await resolveHospitalTimeZone(db, branchId);
         const dayStart = getTimeZoneDayStart(new Date(), tz);
         const todayStr = todayInTimeZone(tz);
         const dayEnd = new Date(zonedWallTimeToUtc(todayStr, '23:59', tz).getTime() + 59_999);
@@ -183,6 +183,7 @@ router.get('/my-day', async (req, res, next) => {
     const can = (p: string) =>
       isAll || perms.includes(p) || perms.some((up) => up.endsWith('.*') && p.startsWith(up.slice(0, -1)));
     const db = req.prismaTenant as any;
+    const hospitalId = req.hospitalId || undefined;
     const branchId = req.branchId || undefined;
 
     const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
@@ -272,10 +273,21 @@ router.get('/my-day', async (req, res, next) => {
       showEr
         ? Promise.all([
           db.encounter.count({
-            where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] }, triageAssessment: { is: null } },
+            where: {
+              ...branchWhere,
+              type: 'EMERGENCY',
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              admission: { is: null },
+              triageAssessment: { is: null },
+            },
           }),
           db.encounter.count({
-            where: { ...branchWhere, type: 'EMERGENCY', status: { in: ['OPEN', 'IN_PROGRESS'] } },
+            where: {
+              ...branchWhere,
+              type: 'EMERGENCY',
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              admission: { is: null },
+            },
           }),
         ])
         : Promise.resolve(null),
@@ -304,9 +316,16 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showIpd
         ? Promise.all([
-          db.admission.count({ where: { ...branchWhere, status: 'ADMITTED' } }),
+          db.admission.count({ where: { ...branchWhere, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } } }),
           db.admission.count({ where: { ...branchWhere, admissionDate: todayRange } }),
-          db.bed.count({ where: { status: 'AVAILABLE' } }).catch(() => 0),
+          db.bed
+            .count({
+              where: {
+                status: 'AVAILABLE',
+                ...(branchId ? { ward: { branchId } } : hospitalId ? { ward: { branch: { hospitalId } } } : {}),
+              },
+            })
+            .catch(() => 0),
         ])
         : Promise.resolve(null),
       showPharmacy
@@ -773,6 +792,36 @@ router.get(
               mergedIntoPatientId: null,
               OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
               ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+              ...(scopedBranchId || scopedDeptId
+                ? {
+                    OR: [
+                      {
+                        appointments: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        encounters: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                      {
+                        admissions: {
+                          some: {
+                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                            ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                          },
+                        },
+                      },
+                    ],
+                  }
+                : {}),
             },
           })
           : Promise.resolve(0),
@@ -875,7 +924,7 @@ router.get(
           ? prisma.admission.count({
             where: {
               tenantId,
-              status: 'ADMITTED',
+              status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
               ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
               ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
               ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
@@ -996,18 +1045,15 @@ router.get(
               .count({
                 where: {
                   tenantId,
-                  createdAt: dateRange,
-                  ...(scopedHospitalId || scopedBranchId || scopedDeptId
-                    ? {
-                        payment: {
-                          bill: {
-                            ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
-                            ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-                            ...(scopedDeptId ? { encounter: { departmentId: scopedDeptId } } : {}),
-                          },
-                        },
-                      }
-                    : {}),
+                  status: 'COMPLETED',
+                  payment: {
+                    bill: {
+                      billDate: dateRange,
+                      ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
+                      ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                      ...(scopedDeptId ? { encounter: { departmentId: scopedDeptId } } : {}),
+                    },
+                  },
                 },
               })
               .catch(() => 0),
@@ -1128,10 +1174,14 @@ router.get(
         (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
           (g) => g.status === 'OCCUPIED'
         )?._count._all || 0;
+      const availableBedsCount =
+        (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
+          (g) => g.status === 'AVAILABLE'
+        )?._count._all || 0;
 
       let financialOverview: any = null;
       if (billingResult) {
-        const [reconciledPeriod, todayBillAgg, pendingBillsCount, refundCount, claimsCount] =
+        const [reconciledPeriod, todayBillAgg, _pendingBillsRaw, refundCount, claimsCount] =
           billingResult;
         financialOverview = {
           todayBilling: roundMoney(Number(todayBillAgg._sum.grossTotal || 0)),
@@ -1139,7 +1189,7 @@ router.get(
           collections: reconciledPeriod.collectedRevenue,
           outstanding: reconciledPeriod.outstandingBalance,
           byPaymentMethod: reconciledPeriod.byPaymentMethod,
-          pendingBillsCount,
+          pendingBillsCount: reconciledPeriod.outstandingCount,
           refundCount,
           pendingClaimsCount: claimsCount,
         };
@@ -1281,7 +1331,7 @@ router.get(
         });
       }
 
-      const availableBeds = Math.max(0, totalBeds - occupiedBeds);
+      const availableBeds = availableBedsCount;
       const bedOccupancy = totalBeds > 0 ? Number(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
 
       // Consolidated Operational Alerts & Pending Actions for Hospital Admin
@@ -1782,7 +1832,7 @@ router.get('/trends', requirePermission('analytics.view'), async (req, res, next
     const branchFilter = branchId ? { branchId } : {};
     const deptFilter = departmentId ? { departmentId } : {};
     const billDeptFilter = departmentId ? { encounter: { departmentId } } : {};
-    const tz = await resolveHospitalTimeZone(req.prismaTenant, tenantId);
+    const tz = await resolveHospitalTimeZone(req.prismaTenant, branchId);
     const toTzDateStr = (d: Date) =>
       new Intl.DateTimeFormat('en-CA', {
         timeZone: tz,

@@ -186,8 +186,34 @@ router.get(
       const admissionId = String(req.query.admissionId || '').trim();
       const visitId = String(req.query.visitId || '').trim();
       const status = String(req.query.status || 'ACTIVE').trim();
-      const fromDate = req.query.fromDate ? new Date(String(req.query.fromDate)) : null;
-      const toDate = req.query.toDate ? new Date(String(req.query.toDate)) : null;
+      const parseDocFilterDate = (rawVal: unknown, endOfDay: boolean): Date | null => {
+        if (!rawVal) return null;
+        const s = String(rawVal).trim();
+        if (!s) return null;
+        const ddmmyyyy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        const iso = ddmmyyyy
+          ? `${ddmmyyyy[3]}-${ddmmyyyy[2].padStart(2, '0')}-${ddmmyyyy[1].padStart(2, '0')}`
+          : /^\d{4}-\d{2}-\d{2}$/.test(s)
+          ? s
+          : null;
+        if (iso) {
+          const parsed = new Date(`${iso}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:30`);
+          return Number.isNaN(parsed.getTime()) ? null : parsed;
+        }
+        const fallback = new Date(s);
+        if (Number.isNaN(fallback.getTime())) return null;
+        if (endOfDay) fallback.setHours(23, 59, 59, 999);
+        return fallback;
+      };
+      const fromDate = parseDocFilterDate(req.query.fromDate, false);
+      const toDate = parseDocFilterDate(req.query.toDate, true);
+      const dateRangeWhere =
+        fromDate || toDate
+          ? {
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
+            }
+          : undefined;
       const page = Math.max(1, Number(req.query.page || 1));
       const limit = Math.min(100, Math.max(1, Number(req.query.limit || 25)));
 
@@ -199,6 +225,7 @@ router.get(
         ...(admissionId ? { admissionId } : {}),
         ...(visitId ? { visitId } : {}),
         ...(status && status !== 'ALL' ? { status } : {}),
+        ...(dateRangeWhere ? { documentDate: dateRangeWhere } : {}),
       };
 
       const [docs, labReports, radReports, dsReports] = await Promise.all([
@@ -212,7 +239,12 @@ router.get(
           take: 300,
         }),
         req.prismaTenant.labSample.findMany({
-          where: { tenantId, status: 'VERIFIED', ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: 'VERIFIED',
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
             orderItem: { select: { testName: true } },
@@ -221,7 +253,12 @@ router.get(
           take: 100,
         }),
         req.prismaTenant.radiologyStudy.findMany({
-          where: { tenantId, status: 'VERIFIED', ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: 'VERIFIED',
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
             orderItem: { select: { testName: true } },
@@ -231,7 +268,12 @@ router.get(
           take: 100,
         }),
         req.prismaTenant.dischargeSummary.findMany({
-          where: { tenantId, status: { in: ['COMPLETED', 'AMENDED'] }, ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: { in: ['COMPLETED', 'AMENDED'] },
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             admission: {
               select: {
@@ -347,11 +389,7 @@ router.get(
           }
         }
         if (fromDate && new Date(d.documentDate) < fromDate) return false;
-        if (toDate) {
-          const end = new Date(toDate);
-          end.setHours(23, 59, 59, 999);
-          if (new Date(d.documentDate) > end) return false;
-        }
+        if (toDate && new Date(d.documentDate) > toDate) return false;
         return true;
       });
 

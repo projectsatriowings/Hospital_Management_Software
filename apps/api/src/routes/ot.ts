@@ -327,6 +327,32 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
 // 3. SURGERY SCHEDULING (WITH CONFLICT DETECTION)
 // =========================================================================
 
+// GET /api/v1/ot/doctors (Active doctors for Surgeon / Anaesthetist dropdowns regardless of scheduling module)
+router.get('/doctors', requirePermission('ot.schedules.read'), async (req, res, next) => {
+  try {
+    const docs = await req.prismaTenant.doctor.findMany({
+      where: { isActive: true },
+      include: {
+        user: { select: { id: true, firstName: true, lastName: true } },
+        department: { select: { id: true, name: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    const normalized = docs.map((d: any) => ({
+      id: d.id,
+      userId: d.userId,
+      firstName: d.user?.firstName || '',
+      lastName: d.user?.lastName || '',
+      name: `${d.user?.firstName || ''} ${d.user?.lastName || ''}`.trim() || 'Doctor',
+      specialization: d.specialization || '',
+      departmentName: d.department?.name || '',
+    }));
+    res.json({ success: true, data: normalized });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/ot/schedules
 router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res, next) => {
   try {
@@ -335,11 +361,20 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
     if (otId) where.otId = String(otId);
     if (status) where.status = String(status);
     if (date) {
-      const dayStart = new Date(String(date));
-      dayStart.setHours(0, 0, 0, 0);
-      const dayEnd = new Date(dayStart);
-      dayEnd.setHours(23, 59, 59, 999);
-      where.scheduledStart = { gte: dayStart, lte: dayEnd };
+      const rawDate = String(date).trim();
+      const istDay = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate
+        : new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(new Date(rawDate));
+      const dayStart = new Date(`${istDay}T00:00:00.000+05:30`);
+      const dayEnd = new Date(`${istDay}T23:59:59.999+05:30`);
+      if (!Number.isNaN(dayStart.getTime()) && !Number.isNaN(dayEnd.getTime())) {
+        where.scheduledStart = { gte: dayStart, lte: dayEnd };
+      }
     }
 
     const schedules = await req.prismaTenant.surgerySchedule.findMany({
@@ -409,6 +444,14 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
       throw AppError.badRequest('Scheduled end time must be after start time');
     }
 
+    const theatre = await req.prismaTenant.operatingTheatre.findFirst({
+      where: { id: data.otId },
+      select: { id: true, name: true, branchId: true },
+    });
+    if (!theatre) {
+      throw AppError.notFound('Operating Theatre not found');
+    }
+
     // 1. CONFLICT DETECTION: Check if OT is already booked for this overlapping timeframe
     const otConflict = await req.prismaTenant.surgerySchedule.findFirst({
       where: {
@@ -459,99 +502,125 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
       }
     }
 
-    // Resolve or create SurgeryRequest when scheduling directly with patient + procedure
-    let targetRequestId = data.requestId;
-    if (!targetRequestId && data.patientId && data.procedureName) {
-      let activeEncounter = await req.prismaTenant.encounter.findFirst({
-        where: {
-          tenantId,
-          patientId: data.patientId,
-          status: { in: ['OPEN', 'IN_PROGRESS'] },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (!activeEncounter) {
-        const [hosp, branch, dept] = await Promise.all([
-          req.prismaTenant.hospital.findFirst({ where: { tenantId }, select: { id: true } }),
-          req.prismaTenant.branch.findFirst({ where: { isActive: true }, select: { id: true } }),
-          req.prismaTenant.department.findFirst({ where: { isActive: true }, select: { id: true } }),
-        ]);
-        if (!hosp || !branch || !dept) {
-          throw AppError.badRequest('Hospital, branch, and department are required to schedule surgery');
-        }
-        activeEncounter = await req.prismaTenant.encounter.create({
-          data: {
-            tenantId,
-            hospitalId: hosp.id,
-            branchId: branch.id,
-            departmentId: dept.id,
-            patientId: data.patientId,
-            type: 'IPD',
-            status: 'IN_PROGRESS',
-          },
-        });
-      }
-
-      let doctor = data.surgeonUserId
-        ? await req.prismaTenant.doctor.findFirst({ where: { userId: data.surgeonUserId } })
-        : null;
-      if (!doctor) {
-        doctor = await req.prismaTenant.doctor.findFirst({ where: { isActive: true } });
-      }
-      if (!doctor) {
-        throw AppError.badRequest('At least one active doctor profile is required to create a surgery request');
-      }
-
-      const diagText = data.diagnosis?.trim() || undefined;
-
-      const createdReq = await req.prismaTenant.surgeryRequest.create({
-        data: {
-          tenantId,
-          patientId: data.patientId,
-          encounterId: activeEncounter.id,
-          requestedById: doctor.id,
-          procedureName: data.procedureName.trim(),
-          diagnosis: diagText,
-          priority: data.priority || 'ROUTINE',
-          preferredDate: start,
-          status: 'SCHEDULED',
-        },
-      });
-      targetRequestId = createdReq.id;
-    }
-
-    if (!targetRequestId) {
-      throw AppError.badRequest('Surgery request ID is required');
-    }
-
-    // Create schedule & transition request to SCHEDULED
     const teamCreate: Array<{ userId: string; role: string }> = [];
     if (data.surgeonUserId) teamCreate.push({ userId: data.surgeonUserId, role: 'SURGEON' });
     if (data.anaesthetistUserId) teamCreate.push({ userId: data.anaesthetistUserId, role: 'ANESTHETIST' });
 
-    const schedule = await req.prismaTenant.surgerySchedule.create({
-      data: {
-        requestId: targetRequestId,
-        otId: data.otId,
-        scheduledStart: start,
-        scheduledEnd: end,
-        status: 'SCHEDULED',
-        ...(teamCreate.length > 0 ? { team: { create: teamCreate } } : {}),
-      },
-      include: {
-        ot: true,
-        request: {
-          include: { patient: true },
-        },
-        team: {
-          include: { user: { select: { id: true, firstName: true, lastName: true } } },
-        },
-      },
-    });
+    const schedule = await req.prismaTenant.$transaction(async (tx: any) => {
+      // Resolve or create SurgeryRequest when scheduling directly with patient + procedure
+      let targetRequestId = data.requestId;
+      if (!targetRequestId && data.patientId && data.procedureName) {
+        let activeEncounter = await tx.encounter.findFirst({
+          where: {
+            tenantId,
+            patientId: data.patientId,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!activeEncounter) {
+          const preferredBranchId = theatre.branchId || req.branchId;
+          const [hosp, branch, dept] = await Promise.all([
+            tx.hospital.findFirst({ where: { tenantId }, select: { id: true } }),
+            preferredBranchId
+              ? tx.branch.findFirst({ where: { id: preferredBranchId, isActive: true }, select: { id: true } })
+              : tx.branch.findFirst({ where: { isActive: true }, select: { id: true } }),
+            preferredBranchId
+              ? tx.department.findFirst({ where: { branchId: preferredBranchId, isActive: true }, select: { id: true } })
+              : tx.department.findFirst({ where: { isActive: true }, select: { id: true } }),
+          ]);
+          const fallbackDept = dept || (await tx.department.findFirst({ where: { isActive: true }, select: { id: true } }));
+          if (!hosp || !branch || !fallbackDept) {
+            throw AppError.badRequest('Hospital, branch, and department are required to schedule surgery');
+          }
+          activeEncounter = await tx.encounter.create({
+            data: {
+              tenantId,
+              hospitalId: hosp.id,
+              branchId: branch.id,
+              departmentId: fallbackDept.id,
+              patientId: data.patientId,
+              type: 'IPD',
+              status: 'IN_PROGRESS',
+            },
+          });
+        }
 
-    await req.prismaTenant.surgeryRequest.update({
-      where: { id: targetRequestId },
-      data: { status: 'SCHEDULED' },
+        let doctor = data.surgeonUserId
+          ? await tx.doctor.findFirst({ where: { userId: data.surgeonUserId } })
+          : null;
+        if (!doctor) {
+          doctor = await tx.doctor.findFirst({ where: { isActive: true } });
+        }
+        if (!doctor) {
+          throw AppError.badRequest('At least one active doctor profile is required to create a surgery request');
+        }
+
+        const createdReq = await tx.surgeryRequest.create({
+          data: {
+            tenantId,
+            patientId: data.patientId,
+            encounterId: activeEncounter.id,
+            requestedById: doctor.id,
+            procedureName: data.procedureName.trim(),
+            diagnosis: data.diagnosis?.trim() || undefined,
+            priority: data.priority || 'ROUTINE',
+            preferredDate: start,
+            status: 'SCHEDULED',
+          },
+        });
+        targetRequestId = createdReq.id;
+      }
+
+      if (!targetRequestId) {
+        throw AppError.badRequest('Surgery request ID is required');
+      }
+
+      const createdSchedule = await tx.surgerySchedule.create({
+        data: {
+          requestId: targetRequestId,
+          otId: data.otId,
+          scheduledStart: start,
+          scheduledEnd: end,
+          status: 'SCHEDULED',
+          ...(teamCreate.length > 0 ? { team: { create: teamCreate } } : {}),
+        },
+        include: {
+          ot: true,
+          request: {
+            include: { patient: true },
+          },
+          team: {
+            include: { user: { select: { id: true, firstName: true, lastName: true } } },
+          },
+        },
+      });
+
+      await tx.surgeryRequest.update({
+        where: { id: targetRequestId },
+        data: { status: 'SCHEDULED' },
+      });
+
+      let anaesthesiaRecord: any = null;
+      if (data.anaesthesiaType) {
+        anaesthesiaRecord = {
+          anaesthesiaType: data.anaesthesiaType,
+          recordedAt: new Date().toISOString(),
+        };
+        await tx.systemSetting.upsert({
+          where: { tenantId_key: { tenantId, key: `ot_anaesthesia_${createdSchedule.id}` } },
+          create: {
+            tenantId,
+            key: `ot_anaesthesia_${createdSchedule.id}`,
+            value: JSON.stringify(anaesthesiaRecord),
+          },
+          update: {
+            value: JSON.stringify(anaesthesiaRecord),
+          },
+        });
+      }
+
+      return { ...createdSchedule, anaesthesiaRecord };
     });
 
     res.status(201).json({ success: true, data: schedule, message: 'Surgery scheduled successfully' });

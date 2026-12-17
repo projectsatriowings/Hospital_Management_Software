@@ -241,8 +241,8 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
       }
 
       const incompleteMsg = 'Enter complete date (dd/mm/yyyy)';
-      emitValue('');
       if (showPartialErrorNow) {
+        emitValue('');
         setInternalError(incompleteMsg);
         onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: incompleteMsg });
       } else {
@@ -251,7 +251,7 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
         partialTimerRef.current = setTimeout(() => {
           setInternalError(incompleteMsg);
           onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: incompleteMsg });
-        }, 450);
+        }, 800);
       }
     };
 

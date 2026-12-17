@@ -833,7 +833,7 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
             tenantId,
             status: 'ACTIVE',
             OR: [
-              ...(t.testCode ? [{ code: t.testCode }] : []),
+              ...(t.testCode ? [{ code: { equals: t.testCode, mode: 'insensitive' as const } }] : []),
               { name: { equals: t.testName, mode: 'insensitive' } },
             ],
           },
@@ -985,7 +985,7 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
       const specimenName = body.specimenType || body.specimenTypeName || 'Whole Blood';
 
       let specimenType = await tx.specimenType.findFirst({
-        where: { tenantId, name: specimenName },
+        where: { tenantId, name: { equals: specimenName, mode: 'insensitive' } },
       });
 
       if (!specimenType) {
@@ -1130,7 +1130,10 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           catalogParam = await tx.diagnosticParameter.findFirst({
             where: {
               tenantId,
-              OR: [{ code: paramName }, { name: paramName }],
+              OR: [
+                { code: { equals: paramName, mode: 'insensitive' } },
+                { name: { equals: paramName, mode: 'insensitive' } },
+              ],
             },
             include: { ranges: true },
           });

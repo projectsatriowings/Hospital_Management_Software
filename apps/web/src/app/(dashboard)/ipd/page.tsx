@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi } from '@/lib/api';
+import { ipdApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import { formatBloodGroup } from '@/lib/validation';
@@ -40,10 +40,10 @@ export default function IpdDashboard() {
       setLoading(true);
       setErrorMsg('');
       const activeFilter = statusOverride ?? statusFilter;
-      const admParams =
-        activeFilter === 'DISCHARGED' || activeFilter === 'CANCELLED'
-          ? { status: activeFilter }
-          : undefined;
+      const admParams = {
+        ...(activeFilter !== 'ALL' ? { status: activeFilter } : {}),
+        limit: 200,
+      };
       const [admRes, boardRes] = await Promise.all([
         ipdApi.getAdmissions(admParams),
         ipdApi.getBedBoard().catch((e) => {
@@ -109,6 +109,8 @@ export default function IpdDashboard() {
       setSelectedPatientId('');
       setSelectedBedId('');
       setReason('');
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/analytics');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to admit patient');
@@ -123,7 +125,12 @@ export default function IpdDashboard() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -199,14 +206,15 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-text mt-2 tabular-nums">
-              {bedBoard?.occupiedBeds ??
+              {bedBoard?.activeAdmissionsCount ??
+                bedBoard?.occupiedBeds ??
                 admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">
-            {admissions.filter((a) => a.status === 'REQUESTED').length > 0
-              ? `${admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation`
-              : 'Currently assigned to beds'}
+            {(bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length) > 0
+              ? `${bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation • ${bedBoard?.occupiedBeds ?? 0} occupied bed${(bedBoard?.occupiedBeds ?? 0) === 1 ? '' : 's'}`
+              : `${bedBoard?.occupiedBeds ?? 0} currently assigned to beds`}
           </p>
         </div>
 
@@ -271,8 +279,11 @@ export default function IpdDashboard() {
               className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
             >
               <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active (Admitted + Requested)</option>
               <option value="REQUESTED">Requested</option>
               <option value="ADMITTED">Admitted</option>
+              <option value="TRANSFERRED">Transferred</option>
+              <option value="DISCHARGE_PLANNED">Discharge Planned</option>
               <option value="DISCHARGED">Discharged</option>
               <option value="CANCELLED">Cancelled</option>
             </Select>

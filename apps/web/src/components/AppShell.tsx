@@ -408,7 +408,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     // If cached user + module list are already available from login/previous load,
     // render the workspace immediately (with page skeletons) while refreshing in background.
-    if (hasCachedUserAndModules && !cachedIsPlatform) {
+    if (hasCachedUserAndModules) {
       setSessionReady(true);
     }
 
@@ -443,6 +443,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
 
     // Fetch user details, capabilities, branches & license status in parallel
+    const unlockTimer = setTimeout(() => {
+      setBranchReady(true);
+      setSessionReady(true);
+    }, 5000);
+
     async function initUserSession() {
       try {
         const [meRes, capRes, branchesRes, licRes] = await Promise.all([
@@ -543,12 +548,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       } catch {
         // Fallback gracefully to default state
       } finally {
+        clearTimeout(unlockTimer);
         setBranchReady(true);
         setSessionReady(true);
       }
     }
 
     initUserSession();
+    return () => clearTimeout(unlockTimer);
   }, [pathname, sessionSyncTick]);
 
   // 2. Poll / Fetch Live Badges from API

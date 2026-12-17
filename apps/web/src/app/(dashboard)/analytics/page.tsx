@@ -43,6 +43,17 @@ type AnalyticsTab =
   | 'builder'
   | 'schedules';
 
+import { formatDateIN } from '@/lib/dateFormat';
+
+function toIstDateStr(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 export default function AnalyticsDashboardPage() {
   const fmtInr = (val: unknown) =>
     Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -90,6 +101,7 @@ export default function AnalyticsDashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [filterWarning, setFilterWarning] = useState<string | null>(null);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -121,6 +133,12 @@ export default function AnalyticsDashboardPage() {
   }, [branchId]);
 
   const loadData = useCallback(async () => {
+    if (fromDate && toDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) && /^\d{4}-\d{2}-\d{2}$/.test(toDate) && fromDate > toDate) {
+      setFilterWarning('Start date ("From Date") cannot be after end date ("To Date"). Please adjust the date range.');
+      setLoading(false);
+      return;
+    }
+    setFilterWarning(null);
     try {
       setLoading(true);
       setError(null);
@@ -437,7 +455,49 @@ export default function AnalyticsDashboardPage() {
       </div>
 
       {/* Filters Bar */}
-      <div className="bg-card border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+      <div className="bg-card border border-border rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground mr-1">Quick Range:</span>
+            {[
+              { id: 'today', label: 'Today', days: 0 },
+              { id: '7d', label: 'Last 7 Days', days: 6 },
+              { id: '30d', label: 'Last 30 Days', days: 29 },
+              { id: 'all', label: 'All Time', days: -1 },
+            ].map((preset) => {
+              const todayStr = toIstDateStr(new Date());
+              const targetFrom =
+                preset.days < 0
+                  ? ''
+                  : toIstDateStr(new Date(Date.now() - preset.days * 86400_000));
+              const targetTo = preset.days < 0 ? '' : todayStr;
+              const isSelected = fromDate === targetFrom && toDate === targetTo;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setFromDate(targetFrom);
+                    setToDate(targetTo);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    isSelected
+                      ? 'bg-brand text-brand-foreground border-brand'
+                      : 'bg-surface border-border text-text hover:bg-surface-subtle'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          {filterWarning && (
+            <span className="text-xs font-medium text-critical-text bg-critical-bg border border-critical-border px-2.5 py-1 rounded-md">
+              {filterWarning}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">From Date</label>
           <DateInput
@@ -496,12 +556,18 @@ export default function AnalyticsDashboardPage() {
             ]}
           />
         </div>
+        </div>
       </div>
 
-      {(branchId || departmentId) && (
+      {(fromDate || toDate || branchId || departmentId) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-brand/30 bg-brand/5 text-xs text-text">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-brand">Active Filter:</span>
+            {(fromDate || toDate) && (
+              <Badge variant="outline">
+                Dates: {fromDate ? formatDateIN(fromDate) : '...'} – {toDate ? formatDateIN(toDate) : '...'}
+              </Badge>
+            )}
             {branchId && (
               <Badge variant="outline">
                 Branch: {branches.find((b) => b.id === branchId)?.name || branchId}
@@ -516,8 +582,11 @@ export default function AnalyticsDashboardPage() {
           <button
             type="button"
             onClick={() => {
+              setFromDate('');
+              setToDate('');
               setBranchId('');
               setDepartmentId('');
+              setFilterWarning(null);
             }}
             className="text-brand font-semibold hover:underline"
           >

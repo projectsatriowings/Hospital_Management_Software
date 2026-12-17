@@ -379,9 +379,9 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
           { mrn: { contains: term, mode: 'insensitive' as const } },
           { firstName: { contains: term, mode: 'insensitive' as const } },
           { lastName: { contains: term, mode: 'insensitive' as const } },
-          { mobile: { contains: term } },
+          { mobile: { contains: term, mode: 'insensitive' as const } },
           { email: { contains: term, mode: 'insensitive' as const } },
-          { abhaNumber: { contains: term } },
+          { abhaNumber: { contains: term, mode: 'insensitive' as const } },
         ],
       });
       if (tokens.length > 1) {

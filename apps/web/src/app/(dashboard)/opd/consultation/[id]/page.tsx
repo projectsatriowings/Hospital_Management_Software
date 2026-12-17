@@ -128,6 +128,7 @@ export default function ConsultationWorkspacePage({
   const [savingDiagnosis, setSavingDiagnosis] = useState(false);
   const [savingPrescription, setSavingPrescription] = useState(false);
   const [closingEncounter, setClosingEncounter] = useState(false);
+  const [reopeningEncounter, setReopeningEncounter] = useState(false);
 
   const { can } = usePermissions();
   const canConsult = can('opd.consultation.create');
@@ -693,6 +694,24 @@ export default function ConsultationWorkspacePage({
     }
   };
 
+  const handleReopenEncounter = async () => {
+    if (reopeningEncounter || encounter?.status !== 'COMPLETED') return;
+    setFeedback(null);
+    try {
+      setReopeningEncounter(true);
+      const res = await opdApi.reopenEncounter(encounterId, 'Reopened by clinician from consultation workspace');
+      if (res?.data) {
+        setEncounter((prev: any) => (prev ? { ...prev, ...res.data, status: 'IN_PROGRESS' } : prev));
+      }
+      setFeedback({ type: 'success', message: 'Consultation reopened. Clinical editing is unlocked.' });
+      await loadEncounter(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Failed to reopen encounter: ${err.message}` });
+    } finally {
+      setReopeningEncounter(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -783,6 +802,17 @@ export default function ConsultationWorkspacePage({
           >
             Consultation {encounter.status}
           </Badge>
+          {canUpdateEncounter && encounter.status === 'COMPLETED' && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleReopenEncounter}
+              isLoading={reopeningEncounter}
+              disabled={reopeningEncounter}
+            >
+              Reopen Consultation
+            </Button>
+          )}
           {canUpdateEncounter && (
             <Button
               variant="primary"
@@ -1321,6 +1351,7 @@ export default function ConsultationWorkspacePage({
             <AiPrescriptionPanel
               encounterId={encounterId}
               initialVoiceConsent={encounter?.voiceConsent ?? null}
+              disabled={isClosed || !canPrescribe}
               onItemsParsed={(parsed: ParsedRxItem[]) => {
                 setPrescriptionItems((prev) => [...prev, ...parsed]);
               }}
@@ -1362,11 +1393,12 @@ export default function ConsultationWorkspacePage({
                           )}
                           <button
                             type="button"
+                            disabled={isClosed}
                             aria-label={`Remove medicine ${idx + 1}`}
                             onClick={() =>
                               setPrescriptionItems((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="p-1 text-text-muted hover:text-critical"
+                            className="p-1 text-text-muted hover:text-critical disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1377,6 +1409,7 @@ export default function ConsultationWorkspacePage({
                         <div className="sm:col-span-2">
                           <Input
                             label="Medication Name *"
+                            disabled={isClosed}
                             placeholder="e.g. Paracetamol"
                             value={item.medicationName}
                             onChange={(e) => {
@@ -1663,7 +1696,7 @@ export default function ConsultationWorkspacePage({
                   onChange={(e) => setAmendmentContent(e.target.value)}
                   rows={2}
                 />
-                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment}>
+                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment} disabled={!canUpdateEncounter}>
                   Append Clinical Amendment
                 </Button>
               </form>

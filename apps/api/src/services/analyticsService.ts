@@ -138,7 +138,7 @@ export const ANALYTICS_EXTENSION_POINTS = {
   futureIntegrations: [
     {
       source: 'patient_portal',
-      status: 'DEFERRED_STAGE_8',
+      status: 'ACTIVE',
       metrics: ['portal_registrations', 'online_appointment_bookings', 'portal_document_downloads'],
     },
     {
@@ -163,7 +163,7 @@ export async function getExecutiveOverview(
   filter: AnalyticsFilter,
   options: { includeWorkforceFinancials?: boolean } = {}
 ) {
-  const todayStart = utcDayStart();
+  const todayStart = new Date(`${toIstDateKey(new Date())}T00:00:00.000+05:30`);
   const dateWhere = buildDateWhere(filter.from, filter.to);
   const prevWhere = buildDateWhere(filter.prevFrom, filter.prevTo);
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
@@ -252,7 +252,7 @@ export async function getExecutiveOverview(
       },
     }),
     prismaTenant.admission.count({
-      where: { tenantId, status: 'ADMITTED', ...branchFilter, ...deptFilter },
+      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] }, ...branchFilter, ...deptFilter },
     }),
     prismaTenant.admission.count({
       where: {
@@ -827,7 +827,7 @@ export async function getPatientAnalytics(prismaTenant: any, tenantId: string, f
       where: {
         tenantId,
         mergedIntoPatientId: null,
-        mrn: { not: { startsWith: 'PHARMACY_WALK_IN' } },
+        OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
         ...patientScopeFilter,
       },
       select: { id: true, dateOfBirth: true, gender: true, createdAt: true },
@@ -1144,7 +1144,7 @@ export async function getClinicalQualityAnalytics(prismaTenant: any, tenantId: s
     prismaTenant.encounter.count({ where: { tenantId, type: 'EMERGENCY', ...(dateWhere ? { createdAt: dateWhere } : {}) } }),
     prismaTenant.iCUFlowsheet.count({ where: { encounter: { tenantId }, ...(dateWhere ? { recordedAt: dateWhere } : {}) } }),
     prismaTenant.surgerySchedule.count({ where: { request: { tenantId }, ...(dateWhere ? { scheduledStart: dateWhere } : {}) } }),
-    prismaTenant.medicationAdministration.count({ where: { order: { admission: { tenantId } }, ...(dateWhere ? { administeredAt: dateWhere } : {}) } }),
+    prismaTenant.medicationAdministration.count({ where: { order: { admission: { tenantId } }, status: 'GIVEN', ...(dateWhere ? { actualTime: dateWhere } : {}) } }),
     prismaTenant.admission.count({ where: { tenantId, status: 'DISCHARGED', ...(dateWhere ? { actualDischargeDate: dateWhere } : {}) } }),
     prismaTenant.dischargeSummary.count({ where: { admission: { tenantId }, ...(dateWhere ? { createdAt: dateWhere } : {}) } }),
     prismaTenant.criticalResult.findMany({

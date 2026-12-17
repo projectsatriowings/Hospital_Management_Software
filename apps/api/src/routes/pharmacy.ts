@@ -757,6 +757,19 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
     }
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        const posLockKey = `pos:${tenantId}:${idempotencyKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${posLockKey}))`.catch(() => {});
+        const priorInTx = await tx.auditLog.findFirst({
+          where: { tenantId, action: 'POS_IDEMPOTENCY', entityId: idempotencyKey },
+          orderBy: { createdAt: 'desc' },
+        });
+        const cachedInTx = priorInTx?.after as any;
+        if (cachedInTx?.dispensingId) {
+          return { ...cachedInTx, idempotentReplay: true };
+        }
+      }
+
       const location = await tx.inventoryLocation.findFirst({
         where: { tenantId, id: body.locationId, isActive: true },
       });

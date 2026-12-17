@@ -421,15 +421,17 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
     const now = new Date();
     const { page, limit, skip } = parsePagination(req.query, 50, 100);
 
-    const where = {
+    const branchId = req.branchId || (req.query.branchId ? String(req.query.branchId) : undefined);
+    const where: any = {
       tenantId,
       type: 'EMERGENCY',
       status: { in: ['OPEN', 'IN_PROGRESS'] },
       // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
       admission: { is: null },
+      ...(branchId && branchId !== 'all' ? { branchId } : {}),
     };
 
-    const [encounters, total] = await Promise.all([
+    const [encounters, allBoardMeta] = await Promise.all([
       req.prismaTenant.encounter.findMany({
         where,
         include: {
@@ -454,8 +456,16 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         skip,
         take: limit,
       }),
-      req.prismaTenant.encounter.count({ where }),
+      req.prismaTenant.encounter.findMany({
+        where,
+        select: {
+          id: true,
+          startTime: true,
+          triageAssessment: { select: { priority: true } },
+        },
+      }),
     ]);
+    const total = allBoardMeta.length;
 
     // Priority rank mapping: RED is highest urgency
     const priorityWeight: Record<string, number> = {
@@ -541,23 +551,76 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       })
       .sort((a: any, b: any) => a.priorityRank - b.priorityRank || b.elapsedMinutes - a.elapsedMinutes);
 
+    const boardThresholdByPriority: Record<string, number> = {
+      RED: 5,
+      ORANGE: 10,
+      YELLOW: 30,
+      GREEN: 60,
+      BLUE: 120,
+    };
+
+    const allStageEvents = allBoardMeta.length
+      ? await req.prismaTenant.auditLog.findMany({
+          where: {
+            entity: 'Encounter',
+            entityId: { in: allBoardMeta.map((e: any) => e.id) },
+            action: { in: ['ER_TREATMENT_STARTED', 'ER_DISPOSITION_RECORDED'] },
+          },
+          select: { entityId: true, action: true, after: true },
+        })
+      : [];
+    const allStartedIds = new Set(
+      allStageEvents.filter((e: any) => e.action === 'ER_TREATMENT_STARTED').map((e: any) => e.entityId)
+    );
+    const allAdmitIds = new Set(
+      allStageEvents
+        .filter((e: any) => e.action === 'ER_DISPOSITION_RECORDED' && (e.after as any)?.disposition === 'ADMIT')
+        .map((e: any) => e.entityId)
+    );
+
+    const summaryCounts = {
+      total,
+      waiting: 0,
+      triaged: 0,
+      inTreatment: 0,
+      awaitingAdmission: 0,
+      breachedCount: 0,
+      red: 0,
+      orange: 0,
+      yellow: 0,
+      green: 0,
+      blue: 0,
+    };
+    for (const em of allBoardMeta as any[]) {
+      const stage = allAdmitIds.has(em.id)
+        ? 'AWAITING_ADMISSION'
+        : allStartedIds.has(em.id)
+        ? 'IN_TREATMENT'
+        : em.triageAssessment
+        ? 'TRIAGED'
+        : 'WAITING';
+      if (stage === 'WAITING') summaryCounts.waiting += 1;
+      else if (stage === 'TRIAGED') summaryCounts.triaged += 1;
+      else if (stage === 'IN_TREATMENT') summaryCounts.inTreatment += 1;
+      else if (stage === 'AWAITING_ADMISSION') summaryCounts.awaitingAdmission += 1;
+
+      const pri = em.triageAssessment?.priority;
+      if (pri === 'RED') summaryCounts.red += 1;
+      else if (pri === 'ORANGE') summaryCounts.orange += 1;
+      else if (pri === 'YELLOW') summaryCounts.yellow += 1;
+      else if (pri === 'GREEN') summaryCounts.green += 1;
+      else if (pri === 'BLUE') summaryCounts.blue += 1;
+
+      const thresh = boardThresholdByPriority[pri || 'YELLOW'] ?? 30;
+      const waitMins = Math.floor((now.getTime() - new Date(em.startTime).getTime()) / (1000 * 60));
+      if (waitMins > thresh) summaryCounts.breachedCount += 1;
+    }
+
     res.json({
       success: true,
       data: {
         patients: board,
-        counts: {
-          total: board.length,
-          waiting: board.filter((p: any) => p.stage === 'WAITING').length,
-          triaged: board.filter((p: any) => p.stage === 'TRIAGED').length,
-          inTreatment: board.filter((p: any) => p.stage === 'IN_TREATMENT').length,
-          awaitingAdmission: board.filter((p: any) => p.stage === 'AWAITING_ADMISSION').length,
-          breachedCount: board.filter((p: any) => p.waitBreached).length,
-          red: board.filter((p: any) => p.priority === 'RED').length,
-          orange: board.filter((p: any) => p.priority === 'ORANGE').length,
-          yellow: board.filter((p: any) => p.priority === 'YELLOW').length,
-          green: board.filter((p: any) => p.priority === 'GREEN').length,
-          blue: board.filter((p: any) => p.priority === 'BLUE').length,
-        },
+        counts: summaryCounts,
         pagination: buildPaginationMeta(page, limit, total),
       },
     });

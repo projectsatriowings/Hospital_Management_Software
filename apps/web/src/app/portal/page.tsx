@@ -25,7 +25,7 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { patientPortalApi } from '@/lib/api';
-import { Button, Badge, Input, Select } from '@enterprise-hms/ui';
+import { Button, Badge, DateInput, Input, Select } from '@enterprise-hms/ui';
 
 type PortalTab = 'overview' | 'profile' | 'appointments' | 'history' | 'reports' | 'billing';
 
@@ -137,6 +137,7 @@ export default function PatientPortalPage() {
   const [tenantCode, setTenantCode] = useState('');
   const [hospitalName, setHospitalName] = useState<string | null>(null);
   const [hospitalLocked, setHospitalLocked] = useState(false);
+  const [verifyingHospital, setVerifyingHospital] = useState(false);
   const [branches, setBranches] = useState<HospitalBranch[]>([]);
   const [branchId, setBranchId] = useState('');
 
@@ -207,26 +208,32 @@ export default function PatientPortalPage() {
   }, []);
 
   const lookupHospital = useCallback(async (code?: string) => {
+    const clean = (code || '').trim();
+    if (code !== undefined) setVerifyingHospital(true);
     try {
-      const res = await patientPortalApi.getHospitalInfo(code || undefined);
+      const res = await patientPortalApi.getHospitalInfo(clean || undefined);
       if (!res.data?.tenantCode) {
         setHospitalName(null);
         setBranches([]);
         setBranchId('');
+        if (clean) setError(`Hospital code "${clean}" could not be verified.`);
         return;
       }
       const fetchedBranches: HospitalBranch[] = res.data.branches || [];
-      setTenantCode(res.data.tenantCode);
+      setTenantCode((prev) => (prev.trim().toUpperCase() === res.data.tenantCode.toUpperCase() ? prev : res.data.tenantCode));
       setHospitalName(res.data.hospitalName || null);
       setBranches(fetchedBranches);
       setBranchId(fetchedBranches.length === 1 ? fetchedBranches[0].id : '');
-      if (code) setError(null);
-    } catch {
-      if (code) {
+      if (clean) setError(null);
+    } catch (err: any) {
+      if (clean) {
         setHospitalName(null);
         setBranches([]);
         setBranchId('');
+        setError(err?.message || 'Unable to verify hospital code');
       }
+    } finally {
+      if (code !== undefined) setVerifyingHospital(false);
     }
   }, []);
 
@@ -498,7 +505,7 @@ export default function PatientPortalPage() {
   useEffect(() => {
     setPassword('');
     setShowPassword(false);
-  }, [mode, tenantCode]);
+  }, [mode]);
 
   if (restoring) {
     return (
@@ -578,9 +585,9 @@ export default function PatientPortalPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => void lookupHospital(tenantCode.trim())}
-                    disabled={!tenantCode.trim()}
+                    disabled={!tenantCode.trim() || verifyingHospital}
                   >
-                    Verify
+                    {verifyingHospital ? 'Verifying...' : 'Verify'}
                   </Button>
                 </div>
                 {hospitalName && (
@@ -616,8 +623,7 @@ export default function PatientPortalPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD/MM/YYYY) *</label>
-                  <Input
-                    type="date"
+                  <DateInput
                     value={dobInput}
                     onChange={(e) => setDobInput(e.target.value)}
                     required

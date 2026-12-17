@@ -387,27 +387,43 @@ router.post('/beds', requirePermission('ipd.beds.create'), async (req, res, next
 router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const wards = await req.prismaTenant.ward.findMany({
-      where: { tenantId },
-      include: {
-        beds: {
-          include: {
-            allocations: {
-              where: { status: 'ACTIVE' },
-              include: {
-                admission: {
-                  include: {
-                    patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, bloodGroup: true } },
-                    attendingDoctor: { include: { user: true } },
+    const reqBranchId = req.branchId || (req.query.branchId ? String(req.query.branchId) : undefined);
+    const wardWhere: any = { tenantId };
+    const admWhere: any = { tenantId };
+    if (reqBranchId && reqBranchId !== 'all') {
+      wardWhere.branchId = reqBranchId;
+      admWhere.branchId = reqBranchId;
+    }
+
+    const [wards, activeAdmissionsCount, requestedAdmissionsCount] = await Promise.all([
+      req.prismaTenant.ward.findMany({
+        where: wardWhere,
+        include: {
+          beds: {
+            include: {
+              allocations: {
+                where: { status: 'ACTIVE' },
+                include: {
+                  admission: {
+                    include: {
+                      patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, bloodGroup: true } },
+                      attendingDoctor: { include: { user: true } },
+                    },
                   },
                 },
               },
             },
           },
         },
-      },
-      orderBy: { name: 'asc' },
-    });
+        orderBy: { name: 'asc' },
+      }),
+      req.prismaTenant.admission.count({
+        where: { ...admWhere, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
+      }),
+      req.prismaTenant.admission.count({
+        where: { ...admWhere, status: 'REQUESTED' },
+      }),
+    ]);
 
     // Attach latest NEWS2 early-warning score to each occupied bed's admission
     const admissionIds: string[] = [];
@@ -459,6 +475,8 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
       }
     }
 
+    const occupancyRatePercent = totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0;
+
     res.json({
       success: true,
       data: {
@@ -468,13 +486,18 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         availableBeds,
         cleaningBeds,
         maintenanceBeds,
+        occupancyRate: occupancyRatePercent,
+        activeAdmissionsCount,
+        requestedAdmissionsCount,
         metrics: {
           totalBeds,
           occupiedBeds,
           availableBeds,
           cleaningBeds,
           maintenanceBeds,
-          occupancyRatePercent: totalBeds > 0 ? parseFloat(((occupiedBeds / totalBeds) * 100).toFixed(1)) : 0,
+          activeAdmissionsCount,
+          requestedAdmissionsCount,
+          occupancyRatePercent,
         },
       },
     });
@@ -600,21 +623,47 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
           department: true,
           admittingDoctor: { include: { user: true } },
           attendingDoctor: { include: { user: true } },
+          bedAllocations: {
+            where: { status: 'ACTIVE' },
+            include: { bed: { include: { ward: true } } },
+          },
         },
       });
 
+      let resultAdmission: any = created;
       if (body.bedId) {
-        await tx.bedAllocation.create({
+        const allocation = await tx.bedAllocation.create({
           data: {
             admissionId: created.id,
             bedId: body.bedId,
             allocatedById: userId,
             status: 'ACTIVE',
           },
+          include: { bed: { include: { ward: true } } },
         });
+        resultAdmission = {
+          ...created,
+          bedAllocations: [allocation],
+        };
       }
 
-      return created;
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'IPD_ADMISSION_CREATED',
+          entity: 'Admission',
+          entityId: created.id,
+          after: {
+            admissionNumber,
+            patientId: body.patientId,
+            bedId: body.bedId || null,
+            status: created.status,
+          },
+        },
+      });
+
+      return resultAdmission;
     });
 
     res.status(201).json({
@@ -633,10 +682,19 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
     const tenantId = req.tenantId!;
     const { status, patientId } = req.query;
     const where: any = { tenantId };
-    if (status) where.status = String(status);
+    const reqBranchId = req.branchId || (req.query.branchId ? String(req.query.branchId) : undefined);
+    if (reqBranchId && reqBranchId !== 'all') where.branchId = reqBranchId;
+    if (status) {
+      const normalizedStatus = String(status).toUpperCase();
+      if (normalizedStatus === 'ACTIVE') {
+        where.status = { in: ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] };
+      } else if (normalizedStatus !== 'ALL') {
+        where.status = normalizedStatus;
+      }
+    }
     if (patientId) where.patientId = String(patientId);
 
-    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const { page, limit, skip } = parsePagination(req.query, 50, 200);
 
     const [admissions, total] = await Promise.all([
       req.prismaTenant.admission.findMany({
@@ -648,14 +706,16 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
           branchId: true,
           patientId: true,
           departmentId: true,
-          attendingDoctorId: true,
+          attendingDocId: true,
           admissionNumber: true,
           admissionType: true,
+          admissionSource: true,
           admissionDate: true,
-          dischargeDate: true,
+          expectedDischargeDate: true,
+          actualDischargeDate: true,
           status: true,
-          chiefComplaint: true,
-          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true } },
+          reason: true,
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, mobile: true, bloodGroup: true } },
           department: { select: { id: true, name: true } },
           attendingDoctor: { select: { id: true, specialization: true, user: { select: { firstName: true, lastName: true } } } },
           bedAllocations: {
@@ -663,10 +723,12 @@ router.get('/admissions', requirePermission('ipd.admissions.read'), async (req, 
             select: {
               id: true,
               bedId: true,
+              status: true,
               bed: {
                 select: {
                   id: true,
                   bedNumber: true,
+                  bedType: true,
                   ward: { select: { id: true, name: true } },
                   room: { select: { id: true, roomNumber: true } },
                 },
@@ -1319,12 +1381,49 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
       include: { order: { include: { admission: { include: { patient: true } } } } },
     });
 
-    if (!adminRecord) {
-      // Support passing medicationOrderId
-      adminRecord = await req.prismaTenant.medicationAdministration.findFirst({
-        where: { orderId: req.params.administrationId, status: 'SCHEDULED' },
-        include: { order: { include: { admission: { include: { patient: true } } } } },
+    if (adminRecord) {
+      assertAdmissionActive(adminRecord.order.admission, 'record medication administration');
+    } else {
+      // Support passing medicationOrderId: pick next pending SCHEDULED/DELAYED task in chronological order
+      const medOrder = await req.prismaTenant.medicationOrder.findFirst({
+        where: { id: req.params.administrationId },
+        include: {
+          admission: { include: { patient: true } },
+          administrations: { orderBy: { scheduledTime: 'asc' } },
+        },
       });
+
+      if (medOrder) {
+        assertAdmissionActive(medOrder.admission, 'record medication administration');
+        if (medOrder.status === 'DISCONTINUED' || medOrder.status === 'CANCELLED') {
+          throw AppError.conflict(`Medication order is ${medOrder.status} and cannot be administered`, 'ORDER_INACTIVE');
+        }
+        const pendingTask = medOrder.administrations.find(
+          (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED'
+        );
+        if (pendingTask) {
+          adminRecord = { ...pendingTask, order: medOrder } as any;
+        } else if (
+          /\b(PRN|SOS|AS\s*NEEDED)\b/i.test(medOrder.frequency || '') ||
+          medOrder.administrations.length === 0
+        ) {
+          // PRN/SOS orders (or orders created without pre-seeded slots) can create an on-demand administration task
+          adminRecord = await req.prismaTenant.medicationAdministration.create({
+            data: {
+              orderId: medOrder.id,
+              nurseId: userId,
+              scheduledTime: new Date(),
+              status: 'SCHEDULED',
+            },
+            include: { order: { include: { admission: { include: { patient: true } } } } },
+          });
+        } else {
+          throw AppError.conflict(
+            'All scheduled doses for this medication order have already been recorded',
+            'ALREADY_ADMINISTERED'
+          );
+        }
+      }
     }
 
     if (!adminRecord) throw AppError.notFound('Medication administration task not found');
@@ -1349,7 +1448,7 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
       },
       data: {
         status: body.status,
-        actualTime: body.status === 'GIVEN' ? new Date() : null,
+        actualTime: ['GIVEN', 'MISSED', 'WITHHELD'].includes(body.status) ? new Date() : null,
         nurseId: userId,
         notes: noteText,
       },

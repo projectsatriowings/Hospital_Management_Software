@@ -753,12 +753,23 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
       const discount = roundMoney(body.discountAmount || 0);
       const tax = roundMoney(body.taxAmount || 0);
       const lineTotal = calculateLineTotal(body.quantity, price, discount, tax);
+      const targetModule = body.sourceModule || 'OPD';
+      const targetServiceName = (body.serviceName || body.description || 'Clinical Service').trim();
+
+      if (body.sourceRefId) {
+        const dupByRef = bill.items.find(
+          (it: any) => it.sourceModule === targetModule && it.sourceRefId === body.sourceRefId
+        );
+        if (dupByRef) {
+          throw AppError.conflict('Charge item with this source reference already exists on this bill', 'DUPLICATE_BILL_ITEM');
+        }
+      }
 
       const newItem = await tx.billItem.create({
         data: {
           billId: bill.id,
           chargeMasterId,
-          serviceName: body.serviceName || body.description || 'Clinical Service',
+          serviceName: targetServiceName,
           quantity: body.quantity,
           unitPrice: price,
           discountAmount: discount,
@@ -1952,9 +1963,12 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
 
     const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfService.generateInvoicePdf({ ...withOutstanding(bill), hospitalName: profile.name });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(bill.billNumber || bill.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Invoice-${bill.billNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Invoice-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);
@@ -1980,9 +1994,12 @@ router.get('/payments/:id/receipt-pdf', requirePermission('billing.payments.read
 
     const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfService.generateReceiptPdf({ ...payment, hospitalName: profile.name });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(payment.receiptNumber || payment.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Receipt-${payment.receiptNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Receipt-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);

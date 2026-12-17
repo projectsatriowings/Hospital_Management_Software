@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { Button, Badge, DateInput, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
-import { formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatTimeIN, formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
@@ -114,18 +114,25 @@ export default function DashboardPage() {
   );
 }
 
+function toIstDateStr(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: string } {
   const now = new Date();
-  const to = now.toISOString();
+  const to = toIstDateStr(now);
   const start = new Date(now);
-  if (preset === 'today') {
-    start.setHours(0, 0, 0, 0);
-  } else if (preset === '7d') {
-    start.setDate(start.getDate() - 7);
-  } else {
-    start.setDate(start.getDate() - 30);
+  if (preset === '7d') {
+    start.setUTCDate(start.getUTCDate() - 6);
+  } else if (preset === '30d') {
+    start.setUTCDate(start.getUTCDate() - 29);
   }
-  return { from: start.toISOString(), to };
+  return { from: toIstDateStr(start), to };
 }
 
 function HospitalOverviewDashboard({
@@ -178,16 +185,22 @@ function HospitalOverviewDashboard({
 
   const loadData = useCallback(
     async (isManual = false) => {
+      if (datePreset === 'custom') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(customFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(customTo)) {
+          return;
+        }
+        if (customFrom > customTo) {
+          setError('Custom start date cannot be after end date.');
+          return;
+        }
+      }
       const seq = ++requestSeqRef.current;
       if (isManual) setRefreshing(true);
       setError(null);
       try {
         const bounds =
           datePreset === 'custom' && customFrom && customTo
-            ? {
-                from: new Date(`${customFrom}T00:00:00.000+05:30`).toISOString(),
-                to: new Date(`${customTo}T23:59:59.999+05:30`).toISOString(),
-              }
+            ? { from: customFrom, to: customTo }
             : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
         const { from, to } = bounds;
         const needMeta = isManual || !metaLoadedRef.current;
@@ -325,7 +338,15 @@ function HospitalOverviewDashboard({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={datePreset}
-            onChange={(e) => setDatePreset(e.target.value as 'today' | '7d' | '30d' | 'custom')}
+            onChange={(e) => {
+              const next = e.target.value as 'today' | '7d' | '30d' | 'custom';
+              setDatePreset(next);
+              if (next === 'custom' && (!customFrom || !customTo)) {
+                const todayStr = toIstDateStr(new Date());
+                if (!customFrom) setCustomFrom(todayStr);
+                if (!customTo) setCustomTo(todayStr);
+              }
+            }}
             aria-label="Date range filter"
             className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
           >
@@ -542,14 +563,30 @@ function HospitalOverviewDashboard({
                 Patient &amp; Clinical Operations
               </h2>
               <Badge variant="info" size="sm">
-                {datePreset === 'today' ? 'Today' : datePreset === '7d' ? '7 Days' : '30 Days'}
+                {datePreset === 'today'
+                  ? 'Today'
+                  : datePreset === '7d'
+                  ? '7 Days'
+                  : datePreset === '30d'
+                  ? '30 Days'
+                  : customFrom && customTo
+                  ? `${formatDateIN(customFrom)} – ${formatDateIN(customTo)}`
+                  : 'Custom Range'}
               </Badge>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {po && (
                 <>
-                  <MiniMetric label="Total Patients" value={po.totalPatients} sub={`+${po.todayRegistrations} today`} />
+                  <MiniMetric
+                    label="Total Patients"
+                    value={po.totalPatients}
+                    sub={
+                      datePreset === 'today'
+                        ? `+${po.todayRegistrations} today`
+                        : `+${po.newRegistrationsPeriod ?? po.todayRegistrations} in period`
+                    }
+                  />
                   {hasModule('scheduling') && (
                     <MiniMetric label="Appointments" value={po.appointmentsPeriod} sub={`${po.completedAppointments} completed`} />
                   )}
@@ -667,7 +704,7 @@ function HospitalOverviewDashboard({
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <MiniMetric label="Available Units" value={io.availableStock} />
                 <MiniMetric label="Low Stock" value={io.lowStockCount} sub={`${io.outOfStockCount} out of stock`} />
-                <MiniMetric label="Expiring (30d)" value={io.expiringBatchesCount} />
+                <MiniMetric label="Expiring (90d)" value={io.expiringBatchesCount} />
                 <MiniMetric label="Pending POs / PRs" value={io.pendingPOs + io.pendingPRs} sub={`${io.pendingPRs} PRs`} />
               </div>
             </div>

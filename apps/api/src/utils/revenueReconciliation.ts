@@ -167,8 +167,8 @@ export function reconcileRevenueMetrics(params: {
     outstandingBalance,
     totalDiscounts: fromPaise(discountPaise),
     totalRefunded: fromPaise(refundedPaise),
-    // bill.paidAmount is already net of processed refunds; keep netCollections aligned cleanly
-    netCollections: roundMoney(collectedRevenue),
+    // Net collections = collected revenue minus completed refunds
+    netCollections: Math.max(0, fromPaise(collectedOnBillsPaise - refundedPaise)),
     advancePaymentsTotal: fromPaise(advancePaise),
     byPaymentMethod,
     outstandingCount,

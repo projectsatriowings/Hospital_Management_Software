@@ -228,6 +228,10 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
       : 'DEGRADED';
 
   const disk = getDiskMetrics();
+  const pruneNow = Date.now();
+  while (recentSlowEvents.length > 0 && pruneNow - recentSlowEvents[0] > SLOW_WINDOW_MS) {
+    recentSlowEvents.shift();
+  }
   const slowQueriesLast15m = recentSlowEvents.length;
   const slowQueryAlert = slowQueriesLast15m >= SLOW_OP_ALERT_COUNT;
 

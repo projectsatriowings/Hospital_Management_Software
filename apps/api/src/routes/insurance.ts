@@ -529,8 +529,16 @@ router.get('/claims', requirePermission('insurance.claims.read'), async (req, re
     const { status, providerId, search } = req.query;
     const { page, limit, skip } = parsePagination(req.query, 50, 200);
 
+    const normalizedStatus = status ? String(status).trim().toUpperCase() : 'ALL';
+    const isEffectiveSettlementFilter =
+      normalizedStatus === 'SETTLED' || normalizedStatus === 'PARTIALLY_SETTLED';
+
     const where: any = { tenantId };
-    if (status && status !== 'ALL') where.status = String(status);
+    if (normalizedStatus !== 'ALL') {
+      where.status = isEffectiveSettlementFilter
+        ? { in: ['SETTLED', 'PARTIALLY_SETTLED'] }
+        : normalizedStatus;
+    }
     if (providerId) where.providerId = String(providerId);
     if (search && String(search).trim()) {
       const q = String(search).trim();
@@ -544,7 +552,7 @@ router.get('/claims', requirePermission('insurance.claims.read'), async (req, re
       ];
     }
 
-    const [claims, total, allTenantClaims] = await Promise.all([
+    const [rawClaims, rawTotal, allTenantClaims] = await Promise.all([
       req.prismaTenant.claim.findMany({
         where,
         include: {
@@ -556,20 +564,29 @@ router.get('/claims', requirePermission('insurance.claims.read'), async (req, re
           settlements: true,
         },
         orderBy: { submissionDate: 'desc' },
-        take: limit,
-        skip,
+        ...(isEffectiveSettlementFilter ? {} : { take: limit, skip }),
       }),
-      req.prismaTenant.claim.count({ where }),
+      isEffectiveSettlementFilter ? Promise.resolve(0) : req.prismaTenant.claim.count({ where }),
       req.prismaTenant.claim.findMany({
         where: { tenantId },
         select: {
           status: true,
           claimedAmount: true,
           approvedAmount: true,
+          bill: { select: { grossTotal: true, paidAmount: true } },
           settlements: { select: { amount: true } },
         },
       }),
     ]);
+
+    const decoratedAll = rawClaims.map(decorateClaim);
+    const filteredClaims = isEffectiveSettlementFilter
+      ? decoratedAll.filter((c: any) => c.effectiveStatus === normalizedStatus)
+      : decoratedAll;
+    const total = isEffectiveSettlementFilter ? filteredClaims.length : rawTotal;
+    const pagedClaims = isEffectiveSettlementFilter
+      ? filteredClaims.slice(skip, skip + limit)
+      : filteredClaims;
 
     let pendingAdjudicationCount = 0;
     let readyToSettleCount = 0;
@@ -580,22 +597,30 @@ router.get('/claims', requirePermission('insurance.claims.read'), async (req, re
     let totalSettled = 0;
 
     for (const c of allTenantClaims as any[]) {
+      const balances = computeClaimBalances(c);
       const claimed = Number(c.claimedAmount || 0);
       const approved = Number(c.approvedAmount || 0);
-      const settled = (c.settlements || []).reduce((s: number, st: any) => s + Number(st.amount || 0), 0);
       totalClaimed = roundMoney(totalClaimed + claimed);
       totalApproved = roundMoney(totalApproved + approved);
-      totalSettled = roundMoney(totalSettled + settled);
+      totalSettled = roundMoney(totalSettled + balances.alreadySettled);
 
-      if (c.status === 'SUBMITTED' || c.status === 'UNDER_REVIEW') pendingAdjudicationCount += 1;
-      else if (['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status)) readyToSettleCount += 1;
-      else if (c.status === 'SETTLED') settledCount += 1;
-      else if (c.status === 'REJECTED') rejectedCount += 1;
+      if (c.status === 'SUBMITTED' || c.status === 'UNDER_REVIEW') {
+        pendingAdjudicationCount += 1;
+      } else if (balances.effectiveStatus === 'SETTLED') {
+        settledCount += 1;
+      } else if (
+        ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(balances.effectiveStatus) &&
+        balances.settleableBalance > 0.009
+      ) {
+        readyToSettleCount += 1;
+      } else if (balances.effectiveStatus === 'REJECTED') {
+        rejectedCount += 1;
+      }
     }
 
     res.json({
       success: true,
-      data: claims.map(decorateClaim),
+      data: pagedClaims,
       pagination: buildPaginationMeta(page, limit, total),
       summary: {
         totalClaims: allTenantClaims.length,

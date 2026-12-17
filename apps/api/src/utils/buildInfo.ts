@@ -103,17 +103,29 @@ export function getBuildInfo(): BuildInfo {
   return CACHED_BUILD_INFO;
 }
 
+let redisProbeCache: { status: 'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED'; expiresAt: number } | null = null;
+let redisProbeInFlight: Promise<'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED'> | null = null;
+
 /** Check Redis PING connectivity (supporting redis:// and rediss://) if REDIS_URL is configured. */
 export async function checkRedisStatus(): Promise<'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED'> {
   if (!process.env.REDIS_URL) {
     return 'NOT_CONFIGURED';
   }
-  return new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
+  const now = Date.now();
+  if (redisProbeCache && redisProbeCache.expiresAt > now) {
+    return redisProbeCache.status;
+  }
+  if (redisProbeInFlight) {
+    return redisProbeInFlight;
+  }
+  redisProbeInFlight = new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
     let settled = false;
     const finish = (status: 'CONNECTED' | 'UNAVAILABLE', socket?: net.Socket) => {
       if (settled) return;
       settled = true;
       if (socket && !socket.destroyed) socket.destroy();
+      redisProbeCache = { status, expiresAt: Date.now() + 10_000 };
+      redisProbeInFlight = null;
       resolve(status);
     };
     try {
@@ -125,7 +137,7 @@ export async function checkRedisStatus(): Promise<'CONNECTED' | 'UNAVAILABLE' | 
         ? tls.connect({ host, port, servername: host })
         : net.createConnection({ host, port });
 
-      const timer = setTimeout(() => finish('UNAVAILABLE', socket), 1000);
+      const timer = setTimeout(() => finish('UNAVAILABLE', socket), 400);
       let buffer = '';
 
       const sendResp = (args: string[]) => {
@@ -165,4 +177,5 @@ export async function checkRedisStatus(): Promise<'CONNECTED' | 'UNAVAILABLE' | 
       finish('UNAVAILABLE');
     }
   });
+  return redisProbeInFlight;
 }

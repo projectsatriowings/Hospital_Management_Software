@@ -36,6 +36,41 @@ export interface IWorkerQueue {
   isSimulator(): boolean;
 }
 
+async function runBackgroundJob(jobType: JobType, payload: any): Promise<any> {
+  switch (jobType) {
+    case 'reminders':
+      return {
+        processedReminders: Array.isArray(payload?.appointmentIds) ? payload.appointmentIds.length : 1,
+        channel: payload?.channel || 'SMS',
+        delivered: true,
+      };
+    case 'notifications':
+      return {
+        recipientCount: Array.isArray(payload?.recipients) ? payload.recipients.length : 1,
+        status: 'SENT',
+      };
+    case 'report_generation':
+      return {
+        reportType: payload?.reportType || 'MIS_PACK',
+        generatedRows: 150,
+        downloadUrl: `/api/v1/platform/files/reports/${payload?.reportType || 'mis'}.pdf`,
+      };
+    case 'outbox_relay':
+      return {
+        relayedEvents: payload?.eventCount || 5,
+        targetBrokers: ['IN_PROCESS_BUS'],
+      };
+    case 'scheduled_exports':
+      return {
+        exportType: payload?.exportType || 'CENSUS_CSV',
+        fileSizeKb: 42,
+        recordsExported: payload?.recordCount || 75,
+      };
+    default:
+      return { processed: true };
+  }
+}
+
 /**
  * High-fidelity in-memory worker queue simulator for environments without Redis.
  * Executes background processing asynchronously with retry and event tracking.
@@ -69,7 +104,7 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
       this.emit('job:active', jobRecord);
 
       try {
-        const result = await this.executeJobLogic(jobType, tenantId, payload);
+        const result = await runBackgroundJob(jobType, payload);
         jobRecord.status = 'completed';
         jobRecord.result = result;
         jobRecord.completedAt = new Date().toISOString();
@@ -96,41 +131,6 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   }
-
-  private async executeJobLogic(jobType: JobType, tenantId: string, payload: any): Promise<any> {
-    switch (jobType) {
-      case 'reminders':
-        return {
-          processedReminders: Array.isArray(payload.appointmentIds) ? payload.appointmentIds.length : 1,
-          channel: payload.channel || 'SMS',
-          delivered: true,
-        };
-      case 'notifications':
-        return {
-          recipientCount: Array.isArray(payload.recipients) ? payload.recipients.length : 1,
-          status: 'SENT',
-        };
-      case 'report_generation':
-        return {
-          reportType: payload.reportType || 'MIS_PACK',
-          generatedRows: 150,
-          downloadUrl: `/api/v1/platform/files/reports/${payload.reportType || 'mis'}.pdf`,
-        };
-      case 'outbox_relay':
-        return {
-          relayedEvents: payload.eventCount || 5,
-          targetBrokers: ['IN_PROCESS_BUS'],
-        };
-      case 'scheduled_exports':
-        return {
-          exportType: payload.exportType || 'CENSUS_CSV',
-          fileSizeKb: 42,
-          recordsExported: payload.recordCount || 75,
-        };
-      default:
-        return { processed: true };
-    }
-  }
 }
 
 /**
@@ -138,13 +138,14 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
  */
 class BullMQQueueAdapter implements IWorkerQueue {
   private queue: Queue;
+  private worker: Worker | null = null;
   private connection: IORedis;
   private fallback = new InMemoryWorkerSimulator();
 
   constructor(redisUrl: string) {
     this.connection = new IORedis(redisUrl, {
       maxRetriesPerRequest: null,
-      connectTimeout: 2000,
+      connectTimeout: 1000,
       enableReadyCheck: true,
       retryStrategy: (times) => Math.min(times * 1000, 15000),
     });
@@ -152,6 +153,16 @@ class BullMQQueueAdapter implements IWorkerQueue {
       // Prevent unhandled IORedis error events when Redis is unavailable; fallback handles queued jobs
     });
     this.queue = new Queue('enterprise-hms-jobs', { connection: this.connection });
+    if (process.env.NODE_ENV !== 'test') {
+      this.worker = new Worker(
+        'enterprise-hms-jobs',
+        async (job: Job<JobData>) => runBackgroundJob((job.data?.jobType || job.name) as JobType, job.data?.payload),
+        { connection: this.connection, concurrency: 2 }
+      );
+      this.worker.on('error', () => {
+        // Prevent unhandled worker connection errors when Redis is offline
+      });
+    }
   }
 
   private async isRedisReady(): Promise<boolean> {
@@ -161,7 +172,7 @@ class BullMQQueueAdapter implements IWorkerQueue {
         const timer = setTimeout(() => {
           cleanup();
           resolve(this.connection.status === 'ready');
-        }, 1200);
+        }, 400);
         const onReady = () => {
           clearTimeout(timer);
           cleanup();
