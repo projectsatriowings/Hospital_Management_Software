@@ -97,13 +97,14 @@ export default function PlatformBranchesPage() {
   }, []);
 
   const customersLoadedRef = useRef(false);
+  const branchesLoadedOnceRef = useRef(false);
   const load = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++reqSeqRef.current;
     try {
-      setLoading(true);
+      if (!branchesLoadedOnceRef.current) setLoading(true);
       setError(null);
       const q = customerSearch.trim() || undefined;
       const [brRes, custs] = await Promise.all([
@@ -114,6 +115,7 @@ export default function PlatformBranchesPage() {
         !customersLoadedRef.current ? loadCustomers(controller.signal) : Promise.resolve(null),
       ]);
       if (seq !== reqSeqRef.current) return;
+      branchesLoadedOnceRef.current = true;
       setBranches(brRes.data || []);
       if (custs !== null) {
         customersLoadedRef.current = true;

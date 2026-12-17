@@ -46,7 +46,7 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
 
   it('P0-2: Lab sample collection returns & searches barcode and persists active worklist tab across reload', () => {
     const labApi = readRepoFile('apps/api/src/routes/laboratory.ts');
-    expect(labApi).toContain('labSample: { is: { sampleId: { contains: q');
+    expect(labApi).toContain('labSample: { is: { sampleId: { contains: term');
     expect(labApi).toContain('barcode: item.labSample.sampleId');
     expect(labApi).toContain('sampleNumber: item.labSample.sampleId');
     expect(labApi).toContain("if (err?.code === 'P2002' && attempt < 3) continue;");
@@ -194,5 +194,25 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     const apptPage = readRepoFile('apps/web/src/app/(dashboard)/appointments/page.tsx');
     expect(apptPage).toContain("nextHref: '/queue'");
     expect(apptPage).toContain('Open Queue Board');
+  });
+
+  it('Build 78b0c67 P0/P1: Doctor queue actions outside canManageQueue, Lab debounced search + token match, OT modalOpenRef, silent polling, AppShell branch fallback', () => {
+    const queuePage = readRepoFile('apps/web/src/app/(dashboard)/queue/page.tsx');
+    expect(queuePage).toContain("if (p.endsWith('.*')) return target.startsWith(p.slice(0, -1));");
+    expect(queuePage).toContain('{item.status === \'WAITING\' && (');
+
+    const labPage = readRepoFile('apps/web/src/app/(dashboard)/laboratory/worklist/page.tsx');
+    expect(labPage).toContain('debouncedSearch');
+    expect(labPage).toContain('loadSeqRef');
+
+    const labApi = readRepoFile('apps/api/src/routes/laboratory.ts');
+    expect(labApi).toContain('tokens.map(tokenFilter)');
+
+    const otPage = readRepoFile('apps/web/src/app/(dashboard)/operations/ot/page.tsx');
+    expect(otPage).toContain('otModalOpenRef');
+
+    const shell = readRepoFile('apps/web/src/components/AppShell.tsx');
+    expect(shell).toContain('else if (hasCachedUserAndModules)');
+    expect(shell).toContain("parsed.branchName || 'Assigned Branch'");
   });
 });

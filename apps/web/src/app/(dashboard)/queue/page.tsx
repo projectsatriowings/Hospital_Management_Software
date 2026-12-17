@@ -39,8 +39,12 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
   ) {
     return true;
   }
-  const prefix = target.split('.')[0];
-  return perms.includes(target) || perms.includes(`${prefix}.*`);
+  if (perms.includes(target)) return true;
+  return perms.some((p) => {
+    if (p.endsWith('.*')) return target.startsWith(p.slice(0, -1));
+    if (p.endsWith('.')) return target.startsWith(p);
+    return false;
+  });
 }
 
 function localDateStr(d = new Date()): string {
@@ -598,18 +602,20 @@ export default function QueueBoardPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {canManageQueue && item.status === 'WAITING' && (
+                          {item.status === 'WAITING' && (
                             <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                isLoading={isRowBusy}
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
-                              >
-                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
-                                Call
-                              </Button>
+                              {canManageQueue && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                                >
+                                  <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                  Call
+                                </Button>
+                              )}
                               {canConsult && (
                                 <Button
                                   variant="primary"
@@ -634,34 +640,38 @@ export default function QueueBoardPage() {
                                   Record Vitals
                                 </Button>
                               )}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Skip Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
-                              >
-                                Skip
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Cancel Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Mark No Show"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
-                                className="text-critical hover:text-critical-text hover:bg-critical-bg"
-                              >
-                                <UserX className="w-3.5 h-3.5" />
-                              </Button>
+                              {canManageQueue && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Skip Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                                  >
+                                    Skip
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Cancel Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Mark No Show"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
+                                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" />
+                                  </Button>
+                                </>
+                              )}
                             </>
                           )}
 

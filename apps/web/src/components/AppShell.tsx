@@ -434,12 +434,29 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     } catch {}
 
-    // Load active branch from storage immediately so header & selector never flash blank
+    // Load active branch from storage or cached user immediately so header & selector never flash "Loading branch..."
     const savedBranchName = localStorage.getItem('hms_selected_branch');
     const savedBranchId = localStorage.getItem('hms_selected_branch_id') || '';
     if (savedBranchId && savedBranchName) {
       setSelectedBranch({ id: savedBranchId, displayName: savedBranchName });
       setBranchReady(true);
+    } else if (hasCachedUserAndModules) {
+      try {
+        const rawUser = localStorage.getItem('hms_user');
+        const parsed = rawUser ? JSON.parse(rawUser) : null;
+        if (parsed?.branchId) {
+          const bName = parsed.branchName || 'Assigned Branch';
+          setSelectedBranch({ id: parsed.branchId, displayName: bName });
+          setBranchReady(true);
+        } else if (
+          parsed?.roles?.includes('Hospital Admin') ||
+          parsed?.roles?.includes('System Administrator') ||
+          parsed?.roles?.includes('Super Admin')
+        ) {
+          setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+          setBranchReady(true);
+        }
+      } catch {}
     }
 
     // Fetch user details, capabilities, branches & license status in parallel

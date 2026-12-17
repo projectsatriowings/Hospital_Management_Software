@@ -22,9 +22,10 @@ export default function OpdOverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [queueError, setQueueError] = useState(false);
 
-  const loadEncounters = useCallback(async () => {
+  const hasLoadedOnceRef = React.useRef(false);
+  const loadEncounters = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent && !hasLoadedOnceRef.current) setLoading(true);
       setError(null);
       setQueueError(false);
       const [encRes, queueRes] = await Promise.all([
@@ -34,18 +35,30 @@ export default function OpdOverviewPage() {
           return { data: [] };
         }),
       ]);
+      hasLoadedOnceRef.current = true;
       setEncounters(Array.isArray(encRes?.data) ? encRes.data : []);
       const qList = Array.isArray(queueRes?.data) ? queueRes.data : [];
       setWaitingQueue(qList.filter((q: any) => q.status === 'WAITING' || q.status === 'CALLED'));
     } catch (err: any) {
-      setError(err?.message || 'Failed to load OPD consultations');
+      if (!silent) setError(err?.message || 'Failed to load OPD consultations');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [statusFilter]);
 
   useEffect(() => {
-    loadEncounters();
+    void loadEncounters();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadEncounters(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadEncounters(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadEncounters]);
 
   const handleStartConsult = async (item: any) => {
@@ -116,7 +129,7 @@ export default function OpdOverviewPage() {
             <option value="IN_PROGRESS">In Progress</option>
             <option value="COMPLETED">Completed</option>
           </select>
-          <Button variant="outline" size="sm" onClick={loadEncounters} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={() => void loadEncounters()} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>

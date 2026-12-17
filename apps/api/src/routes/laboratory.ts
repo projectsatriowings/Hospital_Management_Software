@@ -602,15 +602,24 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
     }
 
     if (search) {
-      const q = String(search);
-      whereClause.OR = [
-        { testName: { contains: q, mode: 'insensitive' } },
-        { testCode: { contains: q, mode: 'insensitive' } },
-        { labSample: { is: { sampleId: { contains: q, mode: 'insensitive' } } } },
-        { order: { patient: { firstName: { contains: q, mode: 'insensitive' } } } },
-        { order: { patient: { lastName: { contains: q, mode: 'insensitive' } } } },
-        { order: { patient: { mrn: { contains: q, mode: 'insensitive' } } } },
-      ];
+      const q = String(search).trim();
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const tokenFilter = (term: string) => ({
+        OR: [
+          { testName: { contains: term, mode: 'insensitive' } },
+          { testCode: { contains: term, mode: 'insensitive' } },
+          { labSample: { is: { sampleId: { contains: term, mode: 'insensitive' } } } },
+          { order: { patient: { firstName: { contains: term, mode: 'insensitive' } } } },
+          { order: { patient: { lastName: { contains: term, mode: 'insensitive' } } } },
+          { order: { patient: { mrn: { contains: term, mode: 'insensitive' } } } },
+          { order: { patient: { mobile: { contains: term, mode: 'insensitive' } } } },
+        ],
+      });
+      if (tokens.length > 1) {
+        whereClause.AND = tokens.map(tokenFilter);
+      } else if (tokens.length === 1) {
+        whereClause.OR = tokenFilter(tokens[0]).OR;
+      }
     }
 
     const includePanels = !status || !['TO_COLLECT', 'COMPLETED'].includes(String(status));

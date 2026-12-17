@@ -27,8 +27,8 @@ export default function BillingDashboard() {
     unitPrice: 50.0,
   });
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const [summaryRes, billsRes, paymentsRes] = await Promise.all([
@@ -41,14 +41,25 @@ export default function BillingDashboard() {
       if (billsRes.data) setBills(billsRes.data);
       if (paymentsRes.data) setPayments(paymentsRes.data);
     } catch (err: any) {
-      setError(err.message || 'Failed to load billing metrics');
+      if (!silent) setError(err.message || 'Failed to load billing metrics');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadData(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   useEffect(() => {

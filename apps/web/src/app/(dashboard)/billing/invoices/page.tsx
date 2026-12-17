@@ -178,7 +178,18 @@ export default function InvoicesList() {
   };
 
   useEffect(() => {
-    loadBills();
+    void loadBills();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadBills();
+      }
+    }, 15000);
+    const onFocus = () => void loadBills();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [filterStatus, filterType]);
 
   const handleOpenPay = (bill: any) => {

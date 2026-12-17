@@ -81,10 +81,11 @@ export default function PharmacyDashboard() {
   const canInventoryView = can('inventory.view');
   const canReadSettings = can('settings.update') || can('settings.read');
 
-  const loadData = useCallback(async () => {
+  const hasLoadedOnceRef = React.useRef(false);
+  const loadData = useCallback(async (silent = false) => {
     if (!permsReady) return;
     try {
-      setLoading(true);
+      if (!silent && !hasLoadedOnceRef.current) setLoading(true);
       setError(null);
       const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes, tenantSettingsRes] = await Promise.all([
         pharmacyApi.getDispensings().catch(() => ({ data: [] })),
@@ -116,15 +117,27 @@ export default function PharmacyDashboard() {
         const defaultLocId = stockedLocId || pharmacyLocId || locList[0].id;
         setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: defaultLocId }));
       }
+      hasLoadedOnceRef.current = true;
     } catch (err: any) {
-      setError(err?.message || 'Failed to load pharmacy data');
+      if (!silent) setError(err?.message || 'Failed to load pharmacy data');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [permsReady, canInventoryView, canReadSettings]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadData(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadData(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadData]);
 
   const getLocationStock = (prod: any, locId: string) => {
