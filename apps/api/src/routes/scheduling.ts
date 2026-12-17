@@ -1647,6 +1647,22 @@ export function normalizeQueueDate(dateStr?: string): Date {
   return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
 }
 
+const QUEUE_PRIORITY_RANK: Record<string, number> = {
+  EMERGENCY: 4,
+  URGENT: 3,
+  PRIORITY: 2,
+  REGULAR: 1,
+};
+
+function sortWaitingItems(items: any[]): any[] {
+  return [...items].sort((a, b) => {
+    const rankDiff = (QUEUE_PRIORITY_RANK[String(b.priority || '').toUpperCase()] || 0) -
+      (QUEUE_PRIORITY_RANK[String(a.priority || '').toUpperCase()] || 0);
+    if (rankDiff !== 0) return rankDiff;
+    return new Date(a.checkInTime || 0).getTime() - new Date(b.checkInTime || 0).getTime();
+  });
+}
+
 function buildDisplayBoardFromItems(items: any[]) {
   const callingAll = items
     .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
@@ -1657,7 +1673,7 @@ function buildDisplayBoardFromItems(items: any[]) {
     });
   const calling = callingAll.slice(0, 5);
 
-  const waitingAll = items.filter((w: any) => w.status === 'WAITING');
+  const waitingAll = sortWaitingItems(items.filter((w: any) => w.status === 'WAITING'));
   const waiting = waitingAll.slice(0, 10);
 
   const completed = items
@@ -1851,7 +1867,7 @@ router.get('/queue/display', async (req, res, next) => {
     const where: any = { queueDate: { gte: startOfDay, lte: endOfDay } };
     if (effectiveBranchId) where.branchId = effectiveBranchId;
 
-    const [callingRaw, waiting, completed, totalWaiting, totalCalled, branchRecord] = await Promise.all([
+    const [callingRaw, waitingRaw, completed, totalWaiting, totalCalled, branchRecord] = await Promise.all([
       req.prismaTenant.queue.findMany({
         where: { ...where, status: { in: ['CALLED', 'IN_CONSULTATION'] } },
         include: {
@@ -1860,7 +1876,7 @@ router.get('/queue/display', async (req, res, next) => {
           department: { select: { name: true } },
         },
         orderBy: [{ calledTime: 'desc' }, { consultStartTime: 'desc' }],
-        take: 20,
+        take: 50,
       }),
       req.prismaTenant.queue.findMany({
         where: { ...where, status: 'WAITING' },
@@ -1870,8 +1886,8 @@ router.get('/queue/display', async (req, res, next) => {
           priority: true,
           checkInTime: true,
         },
-        orderBy: [{ priority: 'desc' }, { checkInTime: 'asc' }],
-        take: 10,
+        orderBy: [{ checkInTime: 'asc' }],
+        take: 50,
       }),
       req.prismaTenant.queue.findMany({
         where: { ...where, status: 'COMPLETED' },
@@ -1899,6 +1915,7 @@ router.get('/queue/display', async (req, res, next) => {
         return bTime - aTime;
       })
       .slice(0, 5);
+    const waiting = sortWaitingItems(waitingRaw).slice(0, 10);
 
     const boardData = {
       branchName: branchRecord?.name || null,

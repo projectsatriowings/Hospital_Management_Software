@@ -382,11 +382,17 @@ router.get('/health', async (_req, res, next) => {
         uptime: snapshot.uptime,
         database: {
           status: snapshot.database.operational,
+          operational: snapshot.database.operational,
+          connected: snapshot.database.status === 'connected',
           latencyMs: snapshot.database.latencyMs,
           slowQueriesLast15m: snapshot.database.slowQueriesLast15m,
           slowQueryAlert: snapshot.database.slowQueryAlert,
         },
-        redis: { configured: snapshot.redis.configured, status: snapshot.redis.rawStatus },
+        redis: {
+          configured: snapshot.redis.configured,
+          status: snapshot.redis.status,
+          rawStatus: snapshot.redis.rawStatus,
+        },
         cache: snapshot.cache,
         queue: snapshot.queue,
         disk: snapshot.disk,

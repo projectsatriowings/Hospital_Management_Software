@@ -190,6 +190,7 @@ const AdministerMarSchema = z.object({
   doseVerificationChecked: z.boolean().optional(),
   routeVerificationChecked: z.boolean().optional(),
   timeVerificationChecked: z.boolean().optional(),
+  allowFreshDose: z.boolean().optional(),
   notes: z.string().optional(),
 }).superRefine((val, ctx) => {
   if (val.status === 'GIVEN') {
@@ -1467,9 +1468,10 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           adminRecord = { ...pendingTask, order: medOrder } as any;
         } else if (
           /\b(PRN|SOS|AS\s*NEEDED)\b/i.test(medOrder.frequency || '') ||
-          medOrder.administrations.length === 0
+          medOrder.administrations.length === 0 ||
+          body.allowFreshDose === true
         ) {
-          // PRN/SOS orders (or orders created without pre-seeded slots) can create an on-demand administration task
+          // PRN/SOS, unseeded orders, or explicit fresh due-dose charting create an on-demand administration task
           adminRecord = await req.prismaTenant.medicationAdministration.create({
             data: {
               orderId: medOrder.id,

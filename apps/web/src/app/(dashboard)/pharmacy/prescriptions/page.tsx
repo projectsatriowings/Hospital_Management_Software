@@ -155,25 +155,12 @@ export default function PrescriptionQueuePage() {
         const locBatches = (item.fefoBatches || []).filter(
           (b: any) => !stockedLocationId || b.locationId === stockedLocationId
         );
-        const medLabel = String(item.medicationName || item.drugName || '').trim().toLowerCase();
-        const fallbackProd =
-          !item.productId && medLabel
-            ? products.find((p: any) => {
-                const pname = String(p.name || '').toLowerCase();
-                return pname === medLabel || (medLabel.length >= 3 && (pname.includes(medLabel) || medLabel.includes(pname)));
-              })
-            : null;
-        const resolvedProductId = item.productId || fallbackProd?.id || '';
-        const effectiveBatches = (item.fefoBatches?.length > 0 ? item.fefoBatches : fallbackProd?.batches) || [];
-        const effectiveLocBatches = effectiveBatches.filter(
-          (b: any) => !stockedLocationId || b.locationId === stockedLocationId
-        );
-        const locStock = effectiveLocBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
-        const canDispenseLine = Boolean(resolvedProductId) && locStock > 0 && defaultQty > 0;
+        const locStock = locBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+        const canDispenseLine = Boolean(item.productId) && locStock > 0 && defaultQty > 0;
         initial[item.id] = {
           quantity: canDispenseLine ? Math.min(defaultQty, locStock) : 0,
-          batchId: effectiveLocBatches[0]?.id || '',
-          productId: resolvedProductId,
+          batchId: locBatches[0]?.id || '',
+          productId: item.productId || '',
           skipReason: canDispenseLine ? '' : 'not-in-stock-indent',
         };
       });
@@ -251,7 +238,6 @@ export default function PrescriptionQueuePage() {
       );
 
       const newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
-      const createdBillId = dispRes?.data?.billId || null;
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
           ? prev.filter((r) => r.id !== selectedRx.id)
@@ -260,10 +246,7 @@ export default function PrescriptionQueuePage() {
       setIsDispenseOpen(false);
       addToast({
         title: 'Success',
-        description:
-          newRxStatus === 'PARTIALLY_DISPENSED'
-            ? `Partial dispense recorded${createdBillId ? ' and added to Billing invoice' : ''}`
-            : `Prescription dispensed successfully${createdBillId ? ' and added to Billing invoice' : ''}`,
+        description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
         variant: 'success',
       });
       invalidateClientGetCache('/pharmacy');

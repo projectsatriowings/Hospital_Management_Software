@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FlaskConical, ScanLine, X } from 'lucide-react';
 import { Button, Select, Textarea, Input } from '@enterprise-hms/ui';
-import { authApi, laboratoryApi, radiologyApi } from '@/lib/api';
+import { authApi, laboratoryApi, radiologyApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 
 type Priority = 'ROUTINE' | 'URGENT' | 'STAT';
@@ -19,11 +19,13 @@ export default function OrderTestsPanel({
   encounterId,
   doctorId,
   disabled,
+  onOrderPlaced,
 }: {
   patientId: string;
   encounterId: string;
   doctorId?: string;
   disabled?: boolean;
+  onOrderPlaced?: () => void | Promise<void>;
 }) {
   const { can } = usePermissions();
   const canOrderLab = can('opd.orders.create') || can('laboratory.orders.create');
@@ -138,6 +140,10 @@ export default function OrderTestsPanel({
       setSelected([]);
       setNotes('');
       setRepeatPrompt(null);
+      invalidateClientGetCache('/opd');
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void onOrderPlaced?.();
     } catch (err: any) {
       if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
         setRepeatPrompt({
@@ -182,6 +188,10 @@ export default function OrderTestsPanel({
       });
       setScan({ modality: scan.modality, bodyPart: '', indication: '' });
       setRepeatPrompt(null);
+      invalidateClientGetCache('/opd');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void onOrderPlaced?.();
     } catch (err: any) {
       if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
         setRepeatPrompt({
