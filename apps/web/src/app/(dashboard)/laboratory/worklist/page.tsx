@@ -1,7 +1,7 @@
 'use client';
 
 import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { FlaskConical, CheckCircle2, Download, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
@@ -12,6 +12,14 @@ export default function LaboratoryWorklist() {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const loadSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
   
   // Tabs and pagination (persist activeTab in URL ?tab= & sessionStorage so hard reload stays on the active stage)
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -88,18 +96,21 @@ export default function LaboratoryWorklist() {
   const [priority, setPriority] = useState('');
   
   const loadWorklist = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const seq = ++loadSeqRef.current;
+    if (!silent && !hasLoadedOnceRef.current) setLoading(true);
     try {
       const [res, statsRes] = await Promise.all([
         laboratoryApi.getWorklist({
           status: activeTab === 'ALL' ? undefined : activeTab,
           page,
           limit,
-          search,
+          search: debouncedSearch,
           priority,
         }),
         laboratoryApi.getStats().catch(() => null),
       ]);
+      if (seq !== loadSeqRef.current) return;
+      hasLoadedOnceRef.current = true;
       if (res.data) {
         setItems(res.data);
         setMeta(res.meta || { total: 0, totalPages: 1 });
@@ -115,11 +126,12 @@ export default function LaboratoryWorklist() {
         });
       }
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
     } finally {
-      if (!silent) setLoading(false);
+      if (seq === loadSeqRef.current && !silent) setLoading(false);
     }
-  }, [activeTab, page, limit, search, priority]);
+  }, [activeTab, page, limit, debouncedSearch, priority]);
 
   useEffect(() => {
     loadWorklist();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { otApi, encountersApi, schedulingApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
@@ -176,6 +176,16 @@ export default function OTDashboard() {
     complications: 'None',
   });
 
+  const otModalOpenRef = useRef(false);
+  otModalOpenRef.current = Boolean(
+    showScheduleModal ||
+      showRequestModal ||
+      checklistSchedule ||
+      noteSchedule ||
+      anaesthesiaSchedule ||
+      implantSchedule
+  );
+
   const loadData = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
@@ -205,20 +215,18 @@ export default function OTDashboard() {
   useEffect(() => {
     void loadData();
     const timer = setInterval(() => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        !showScheduleModal &&
-        !showRequestModal &&
-        !checklistSchedule &&
-        !noteSchedule &&
-        !anaesthesiaSchedule &&
-        !implantSchedule
-      ) {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !otModalOpenRef.current) {
         void loadData(true);
       }
     }, 15000);
-    return () => clearInterval(timer);
+    const onFocus = () => {
+      if (!otModalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   const openNewRequestModal = async () => {

@@ -43,17 +43,17 @@ export default function PlatformLicensesPage() {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
 
-  const loadLicenses = useCallback(async () => {
+  const loadLicenses = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const res = (await platformAdminApi.getLicenses()) as any;
       setLicenses(res.data || []);
       setSummary(res.summary || null);
     } catch (err: any) {
-      setError(err.message || 'Failed to load licenses');
+      if (!silent) setError(err.message || 'Failed to load licenses');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -199,7 +199,7 @@ export default function PlatformLicensesPage() {
             Ed25519 signed customer licenses, validity, grace periods, and usage limits.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadLicenses} disabled={loading}>
+        <Button variant="outline" size="sm" onClick={() => void loadLicenses()} disabled={loading}>
           <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
