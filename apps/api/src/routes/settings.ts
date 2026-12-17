@@ -4,7 +4,7 @@ import { authenticateToken, requirePermission, requireAnyPermission } from '../m
 import { AppError } from '../utils/errors';
 import { getHospitalProfile, invalidateHospitalProfileCache } from '../utils/hospitalProfile';
 import { invalidateHospitalTimeZoneCache } from '../utils/hospitalTime';
-import { invalidateTenantCache } from '../utils/tenantCache';
+import { getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
 import { entitlementService } from '../services/entitlementService';
 import { prisma } from '@enterprise-hms/database';
@@ -142,18 +142,30 @@ router.get('/system-status', requireAnyPermission(['settings.read', 'settings.up
 // headers, printouts and patient messages. Any signed-in staff member may read it.
 router.get('/hospital-profile', async (req, res, next) => {
   try {
-    res.json({ success: true, data: await getHospitalProfile(req) });
+    const tenantId = req.tenantId!;
+    const { data } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'settings:hospital-profile',
+      key: req.hospitalId || 'default',
+      ttlSeconds: 300,
+      loader: () => getHospitalProfile(req),
+    });
+    res.json({ success: true, data });
   } catch (error) {
     next(error);
   }
 });
 
 const setupReadinessCache = new Map<string, { data: any; expiresAt: number }>();
-const SETUP_READINESS_TTL_MS = 15_000;
+const SETUP_READINESS_TTL_MS = 60_000;
 
 export function invalidateSetupReadinessCache(tenantId?: string) {
-  if (tenantId) setupReadinessCache.delete(tenantId);
-  else setupReadinessCache.clear();
+  if (tenantId) {
+    setupReadinessCache.delete(tenantId);
+    void invalidateTenantCache(tenantId, 'settings:setup-readiness');
+  } else {
+    setupReadinessCache.clear();
+  }
 }
 
 // GET /api/v1/settings/setup-readiness - Guided clinical readiness status for Hospital Admin

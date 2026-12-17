@@ -177,7 +177,7 @@ async function request<T = any>(
 
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const isMutation = method !== 'GET' && method !== 'HEAD';
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 20_000 : 12_000);
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 25_000 : 15_000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
   const externalSignal = fetchOptions.signal;
