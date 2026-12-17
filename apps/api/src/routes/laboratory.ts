@@ -511,12 +511,14 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
         whereClause.status = 'ORDERED';
       } else if (status === 'IN_PROCESS') {
         whereClause.status = 'SAMPLE_COLLECTED';
+        whereClause.labSample = { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } };
       } else if (status === 'TO_VALIDATE') {
-        whereClause.labSample = { status: { in: ['TESTED', 'CRITICAL'] } };
+        whereClause.status = { not: 'VERIFIED' };
+        whereClause.labSample = { is: { status: { in: ['TESTED', 'CRITICAL'] } } };
       } else if (status === 'COMPLETED') {
         whereClause.status = 'VERIFIED';
       } else if (status === 'CRITICAL') {
-        whereClause.labSample = { status: 'CRITICAL' };
+        whereClause.labSample = { is: { status: 'CRITICAL' } };
       } else {
         whereClause.status = String(status);
       }
@@ -1078,14 +1080,16 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
             catalogParam.ranges[0];
           const numeric = parseFloat(valStr);
+          const minNormal = range?.normalMin ?? range?.minRange;
+          const maxNormal = range?.normalMax ?? range?.maxRange;
           if (range && !Number.isNaN(numeric)) {
-            if (range.minRange != null && range.maxRange != null) {
-              computedRangeText = `${range.minRange} - ${range.maxRange}`;
+            if (minNormal != null && maxNormal != null) {
+              computedRangeText = `${minNormal} - ${maxNormal}`;
             }
             if (range.criticalLow != null && numeric <= range.criticalLow) computedFlag = 'CRITICAL_LOW';
             else if (range.criticalHigh != null && numeric >= range.criticalHigh) computedFlag = 'CRITICAL_HIGH';
-            else if (range.minRange != null && numeric < range.minRange) computedFlag = 'LOW';
-            else if (range.maxRange != null && numeric > range.maxRange) computedFlag = 'HIGH';
+            else if (minNormal != null && numeric < minNormal) computedFlag = 'LOW';
+            else if (maxNormal != null && numeric > maxNormal) computedFlag = 'HIGH';
             else computedFlag = 'NORMAL';
           }
         }
@@ -1112,9 +1116,9 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
           }
         }
 
-        const isPanic = Boolean(
-          r.isCritical || r.flag === 'CRITICAL' || (computedFlag && computedFlag.startsWith('CRITICAL'))
-        );
+        const isPanic = computedFlag
+          ? computedFlag.startsWith('CRITICAL')
+          : Boolean(r.isCritical || r.flag === 'CRITICAL');
         if (isPanic) hasCritical = true;
 
         const flagValue = computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');

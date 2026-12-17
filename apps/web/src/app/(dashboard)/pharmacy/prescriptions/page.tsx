@@ -256,6 +256,7 @@ export default function PrescriptionQueuePage() {
   };
 
   const filteredQueue = queue.filter((rx) => {
+    if (rx.status === 'DISPENSED' || rx.status === 'COMPLETED') return false;
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
     const patientName = `${rx.patient?.firstName} ${rx.patient?.lastName}`.toLowerCase();

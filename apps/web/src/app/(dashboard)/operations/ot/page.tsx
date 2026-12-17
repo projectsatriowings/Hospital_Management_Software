@@ -1310,6 +1310,21 @@ export default function OTDashboard() {
               <h3 className="text-base font-bold text-text">Record Implant / Consumable</h3>
               <button onClick={() => setImplantSchedule(null)} className="text-text-muted font-bold">x</button>
             </div>
+            {Array.isArray(implantSchedule.implants) && implantSchedule.implants.length > 0 && (
+              <div className="bg-surface-subtle/60 border border-border rounded-lg p-3 space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+                  Recorded Implants ({implantSchedule.implants.length})
+                </div>
+                {implantSchedule.implants.map((imp: any) => (
+                  <div key={imp.id} className="text-xs text-text flex items-center justify-between gap-2 border-t border-border/60 pt-1">
+                    <span className="font-medium truncate">{imp.implantName || imp.itemName}</span>
+                    <span className="text-[11px] text-text-muted font-mono shrink-0">
+                      {[imp.serialNumber, imp.manufacturer].filter(Boolean).join(' · ') || 'Recorded'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <form
               onSubmit={async (e) => {
                 e.preventDefault();

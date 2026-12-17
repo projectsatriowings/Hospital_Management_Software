@@ -44,6 +44,8 @@ type AnalyticsTab =
   | 'schedules';
 
 export default function AnalyticsDashboardPage() {
+  const fmtInr = (val: unknown) =>
+    Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('executive');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
@@ -688,11 +690,11 @@ export default function AnalyticsDashboardPage() {
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Net Collections (Less Refunds)</div>
-              <div className="text-xl font-bold text-foreground mt-1">₹{financial.summary.netCollections.toLocaleString()}</div>
+              <div className="text-xl font-bold text-foreground mt-1">₹{fmtInr(financial.summary.netCollections)}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
               <div className="text-xs text-muted-foreground">Outstanding Receivables</div>
-              <div className="text-xl font-bold text-destructive mt-1">₹{financial.summary.outstandingBalance.toLocaleString()}</div>
+              <div className="text-xl font-bold text-destructive mt-1">₹{fmtInr(financial.summary.outstandingBalance)}</div>
             </div>
           </div>
 
@@ -700,13 +702,13 @@ export default function AnalyticsDashboardPage() {
             <div className="bg-card border border-border rounded-xl p-5">
               <h3 className="text-sm font-semibold text-foreground mb-3">Receivables Ageing Analysis</h3>
               <div className="grid grid-cols-2 gap-3 text-sm">
-                <div className="p-3 bg-muted/40 rounded-lg">0–30 Days: <strong>₹{financial.ageing.current_0_30.toLocaleString()}</strong></div>
-                <div className="p-3 bg-muted/40 rounded-lg">31–60 Days: <strong>₹{financial.ageing.days_31_60.toLocaleString()}</strong></div>
-                <div className="p-3 bg-muted/40 rounded-lg">61–90 Days: <strong>₹{financial.ageing.days_61_90.toLocaleString()}</strong></div>
-                <div className="p-3 bg-muted/40 rounded-lg">90+ Days: <strong>₹{financial.ageing.over_90.toLocaleString()}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">0–30 Days: <strong>₹{fmtInr(financial.ageing.current_0_30)}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">31–60 Days: <strong>₹{fmtInr(financial.ageing.days_31_60)}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">61–90 Days: <strong>₹{fmtInr(financial.ageing.days_61_90)}</strong></div>
+                <div className="p-3 bg-muted/40 rounded-lg">90+ Days: <strong>₹{fmtInr(financial.ageing.over_90)}</strong></div>
               </div>
               <div className="mt-4 text-xs text-muted-foreground">
-                Discounts: ₹{financial.summary.totalDiscounts.toLocaleString()} | Refunds: ₹{financial.summary.totalRefunded.toLocaleString()} | Credit Notes: {financial.summary.creditNoteCount} (₹{financial.summary.creditNoteTotal.toLocaleString()}) | Advances: ₹{financial.summary.advancePaymentsTotal.toLocaleString()}
+                Discounts: ₹{fmtInr(financial.summary.totalDiscounts)} | Refunds: ₹{fmtInr(financial.summary.totalRefunded)} | Credit Notes: {financial.summary.creditNoteCount} (₹{fmtInr(financial.summary.creditNoteTotal)}) | Advances: ₹{fmtInr(financial.summary.advancePaymentsTotal)}
               </div>
             </div>
 
@@ -716,7 +718,7 @@ export default function AnalyticsDashboardPage() {
                 {Object.entries(financial.byPaymentMethod || {}).map(([method, amt]) => (
                   <div key={method} className="flex justify-between border-b border-border/50 pb-1">
                     <span className="text-muted-foreground">{method}</span>
-                    <span className="font-medium text-foreground">₹{Number(amt).toLocaleString()}</span>
+                    <span className="font-medium text-foreground">₹{fmtInr(amt)}</span>
                   </div>
                 ))}
                 {Object.keys(financial.byPaymentMethod || {}).length === 0 && (
@@ -724,7 +726,7 @@ export default function AnalyticsDashboardPage() {
                 )}
               </div>
               <div className="mt-4 pt-3 border-t border-border text-xs text-muted-foreground">
-                GL Posted Revenue: ₹{financial.generalLedger.postedRevenue.toLocaleString()} | GL Posted Expense: ₹{financial.generalLedger.postedExpense.toLocaleString()}
+                GL Posted Revenue: ₹{fmtInr(financial.generalLedger.postedRevenue)} | GL Posted Expense: ₹{fmtInr(financial.generalLedger.postedExpense)}
                 {financial.generalLedger.note && <div className="mt-1 text-destructive">{financial.generalLedger.note}</div>}
               </div>
             </div>

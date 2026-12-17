@@ -827,14 +827,16 @@ router.post('/schedules/:id/notes', requirePermission('ot.notes.create'), async 
         tenantId: req.tenantId!,
         userId: req.user!.userId,
         action: existingNote ? 'OT_PROCEDURE_NOTE_UPDATED' : 'OT_PROCEDURE_NOTE_CREATED',
-        entityType: 'OTProcedureNote',
+        entity: 'OTProcedureNote',
         entityId: note.id,
-        details: {
+        after: {
           scheduleId: req.params.id,
           authorId,
           preOpDiagnosis: data.preOpDiagnosis,
           postOpDiagnosis: data.postOpDiagnosis,
         },
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
       },
     });
 
@@ -948,12 +950,13 @@ router.post('/schedules/:id/anaesthesia', requireAnyPermission(['ot.notes.create
       });
     } else {
       await req.prismaTenant.systemSetting.create({
-        data: { tenantId, key, value: JSON.stringify(record), scope: 'hospital' },
+        data: { tenantId, key, value: JSON.stringify(record) },
       });
     }
 
     await req.prismaTenant.auditLog.create({
       data: {
+        tenantId,
         userId: req.user?.userId,
         action: 'OT_ANAESTHESIA_RECORDED',
         entity: 'SurgerySchedule',

@@ -12,6 +12,7 @@ export default function QueueTvDisplayPage() {
   const [board, setBoard] = useState<any>(null);
   const profileName = useHospitalProfile()?.name;
   const [fallbackHospitalName, setFallbackHospitalName] = useState<string>('Hospital');
+  const [branchLabel, setBranchLabel] = useState<string>('');
   useEffect(() => {
     try {
       const raw = localStorage.getItem('hms_user');
@@ -19,9 +20,15 @@ export default function QueueTvDisplayPage() {
         const u = JSON.parse(raw);
         if (u?.tenantName) setFallbackHospitalName(u.tenantName);
       }
+      const rawBranch = localStorage.getItem('hms_selected_branch');
+      if (rawBranch) {
+        const b = JSON.parse(rawBranch);
+        if (b?.name) setBranchLabel(b.name);
+      }
     } catch {}
   }, []);
   const hospitalName = profileName || fallbackHospitalName;
+  const headerTitle = branchLabel ? `${hospitalName} · ${branchLabel}` : hospitalName;
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -60,7 +67,7 @@ export default function QueueTvDisplayPage() {
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border pb-5">
         <div>
-          <h1 className="text-4xl font-bold tracking-tight">{hospitalName}</h1>
+          <h1 className="text-4xl font-bold tracking-tight">{headerTitle}</h1>
           <p className="text-text-muted text-lg mt-1">OPD Token Display</p>
         </div>
         <div className="text-right">

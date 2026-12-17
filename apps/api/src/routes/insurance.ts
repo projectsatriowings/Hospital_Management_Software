@@ -640,13 +640,17 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
       const remainingCap = Math.max(0, roundMoney(maxCap - alreadySettled));
       const billRemaining = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
 
-      if (remainingCap <= 0.009) {
-        throw AppError.conflict('Claim is already fully settled', 'DUPLICATE_SETTLEMENT');
-      }
-
       const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? Math.min(remainingCap, billRemaining));
       if (settled <= 0) {
         throw AppError.badRequest('Settlement amount must be greater than zero');
+      }
+      if (remainingCap <= 0.009) {
+        if (settled > maxCap + 0.01) {
+          throw AppError.badRequest(
+            `Settled amount (${settled.toFixed(2)}) exceeds remaining settleable claim balance (${remainingCap.toFixed(2)})`
+          );
+        }
+        throw AppError.conflict('Claim is already fully settled', 'DUPLICATE_SETTLEMENT');
       }
       if (settled > remainingCap + 0.01) {
         throw AppError.badRequest(
