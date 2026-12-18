@@ -628,7 +628,10 @@ export default function RadiologyWorklist() {
                         {patient ? `${patient.firstName} ${patient.lastName}` : 'Unknown Patient'}
                       </div>
                       <div className="text-xs text-text-muted">
-                        MRN: {patient?.mrn || 'N/A'} • Ref: Dr. {doctor?.user?.lastName || 'Staff'}
+                        MRN: {patient?.mrn || 'N/A'} • Ref:{' '}
+                        {doctor?.user
+                          ? `Dr. ${[doctor.user.firstName, doctor.user.lastName].filter(Boolean).join(' ').replace(/^Dr\.?\s*/i, '') || 'Staff'}`
+                          : 'Staff Clinician'}
                       </div>
                     </td>
                     <td className="px-6 py-4">

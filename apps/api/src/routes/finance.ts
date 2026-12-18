@@ -452,7 +452,7 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
       req.prismaTenant.bill.findMany({
         where: {
           tenantId,
-          status: { not: 'CANCELLED' },
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           ...(hasDate ? { billDate: dateFilter } : {}),
         },
         select: { grossTotal: true, paidAmount: true, outstandingAmount: true, status: true, billType: true },

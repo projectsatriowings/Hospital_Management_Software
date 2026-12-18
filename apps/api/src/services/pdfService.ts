@@ -112,7 +112,8 @@ export class PdfService {
 
       // 1. Header
       doc.fontSize(18).font('Helvetica-Bold').text(data.hospitalName || 'Hospital', { align: 'left' });
-      doc.fontSize(9).font('Helvetica').fillColor('#64748b').text('TAX INVOICE & BILL OF SUPPLY', { align: 'left' });
+      const docTitle = data.status === 'DRAFT' ? 'PROFORMA ESTIMATE (UNFINALIZED DRAFT)' : 'TAX INVOICE & BILL OF SUPPLY';
+      doc.fontSize(9).font('Helvetica').fillColor('#64748b').text(docTitle, { align: 'left' });
       doc.moveDown(0.5);
 
       // Line
@@ -198,9 +199,20 @@ export class PdfService {
       }
 
       if (data.totalTax) {
-        doc.text('Taxes / GST:', summaryLeft, currentY);
+        const cgst = Number((data.totalTax / 2).toFixed(2));
+        const sgst = Number((data.totalTax - cgst).toFixed(2));
+        doc.text('Taxes / GST (HSN 3004):', summaryLeft, currentY);
         doc.text(`+Rs. ${data.totalTax.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
-        currentY += 16;
+        currentY += 14;
+        doc.fontSize(8).fillColor('#64748b');
+        doc.text(`CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)}`, summaryLeft, currentY);
+        currentY += 14;
+        doc.fontSize(9).fillColor('#475569');
+      } else {
+        doc.fontSize(8).fillColor('#64748b');
+        doc.text('Clinical Services (SAC 999311): GST Exempt', summaryLeft, currentY);
+        currentY += 14;
+        doc.fontSize(9).fillColor('#475569');
       }
 
       doc.strokeColor('#cbd5e1').lineWidth(0.5).moveTo(summaryLeft, currentY).lineTo(555, currentY).stroke();

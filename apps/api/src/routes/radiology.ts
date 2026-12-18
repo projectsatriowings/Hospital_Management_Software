@@ -154,7 +154,7 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
     const tenantId = req.tenantId!;
     const { modality, status } = req.query;
 
-    const where: any = { tenantId };
+    const where: any = { tenantId, ...(status ? {} : { status: { not: 'CANCELLED' } }) };
     if (modality && modality !== 'ALL') where.modality = String(modality);
     if (status) where.status = String(status);
 
@@ -656,7 +656,7 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
       const study = await tx.radiologyStudy.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { report: true },
+        include: { report: true, images: { select: { id: true } } },
       });
 
       if (!study) {
@@ -667,6 +667,18 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
         throw AppError.badRequest(
           `Cannot modify diagnostic report for study in status "${study.status}"`,
           'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const hasImages =
+        (study.images?.length || 0) > 0 ||
+        Boolean(study.pacsReference) ||
+        Boolean((study as any).attachmentUrl) ||
+        req.body?.noImageAttestation === true;
+      if (!hasImages) {
+        throw AppError.badRequest(
+          'At least one imaging file/PACS study (or explicit clinician attestation) is required before submitting a radiology report.',
+          'IMAGES_OR_ATTESTATION_REQUIRED'
         );
       }
 
@@ -710,6 +722,22 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
         data: { status: 'REPORTED' },
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'RADIOLOGY_REPORT_SUBMITTED',
+          entity: 'RadiologyReport',
+          entityId: report.id,
+          after: {
+            studyId: study.id,
+            studyNumber: study.studyNumber,
+            reportedById: userId,
+            imageCount: study.images?.length || 0,
+          },
+        },
+      });
+
       return { updatedStudy, report };
     });
 
@@ -731,11 +759,25 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
+    const callerRoles: string[] = Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : [];
+    const isRadiologistOrAdmin = callerRoles.some((r) =>
+      ['Radiologist', 'Doctor', 'Hospital Admin', 'Super Admin', 'System Administrator'].includes(r)
+    );
+    if (callerRoles.length > 0 && !isRadiologistOrAdmin) {
+      throw AppError.forbidden(
+        'Only a credentialed Radiologist (or Super Admin) may verify and sign off radiology reports.',
+        'RADIOLOGIST_SIGN_OFF_REQUIRED'
+      );
+    }
 
     const updatedStudy = await req.prismaTenant.$transaction(async (tx: any) => {
       const study = await tx.radiologyStudy.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { report: true, orderItem: { include: { order: { include: { items: true } } } } },
+        include: {
+          report: true,
+          images: { select: { id: true } },
+          orderItem: { include: { order: { include: { items: true } } } },
+        },
       });
 
       if (!study) {
@@ -752,6 +794,23 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
         throw AppError.badRequest(
           'Cannot verify radiology study before a diagnostic report is submitted',
           'REPORT_REQUIRED'
+        );
+      }
+      const hasImages =
+        (study.images?.length || 0) > 0 ||
+        Boolean(study.pacsReference) ||
+        Boolean((study as any).attachmentUrl) ||
+        req.body?.noImageAttestation === true;
+      if (!hasImages) {
+        throw AppError.badRequest(
+          'Cannot verify radiology report without at least one uploaded image or clinician attestation.',
+          'IMAGES_OR_ATTESTATION_REQUIRED'
+        );
+      }
+      if (study.report.reportedById && study.report.reportedById === userId) {
+        throw AppError.forbidden(
+          'Reporter cannot verify their own radiology report; independent radiologist sign-off is required.',
+          'SELF_VERIFICATION_FORBIDDEN'
         );
       }
 
@@ -784,6 +843,23 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
           data: { status: 'RESULT_AVAILABLE' },
         });
       }
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'RADIOLOGY_REPORT_VERIFIED',
+          entity: 'RadiologyReport',
+          entityId: study.report.id,
+          before: { status: 'REPORTED', reportedById: study.report.reportedById },
+          after: {
+            studyId: study.id,
+            studyNumber: study.studyNumber,
+            status: 'VERIFIED',
+            verifiedById: userId,
+          },
+        },
+      });
 
       return verifiedStudy;
     });
@@ -1017,14 +1093,14 @@ router.get('/stats', requirePermission('radiology.worklist.read'), async (req, r
   try {
     const tenantId = req.tenantId!;
     const studies = await req.prismaTenant.radiologyStudy.findMany({
-      where: { tenantId },
+      where: { tenantId, status: { not: 'CANCELLED' } },
       select: { status: true },
     });
     const counts = {
       total: studies.length,
       ordered: studies.filter((s: any) => s.status === 'ORDERED').length,
       scheduled: studies.filter((s: any) => s.status === 'SCHEDULED').length,
-      inProgress: studies.filter((s: any) => s.status === 'IN_PROGRESS' || s.status === 'PERFORMED').length,
+      inProgress: studies.filter((s: any) => ['IN_PROGRESS', 'PERFORMED', 'COMPLETED'].includes(s.status)).length,
       reported: studies.filter((s: any) => s.status === 'REPORTED').length,
       verified: studies.filter((s: any) => s.status === 'VERIFIED').length,
     };

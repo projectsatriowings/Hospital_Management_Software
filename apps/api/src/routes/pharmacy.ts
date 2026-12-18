@@ -886,57 +886,88 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
       const itemsProcessed: any[] = [];
       const lineItemsForDb: any[] = [];
 
-      for (const item of body.items) {
-        const product = await tx.product.findFirst({
-          where: { tenantId, id: item.productId },
+      const posProducts = await tx.product.findMany({
+        where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
+        include: { generic: { select: { name: true } } },
+      });
+      const prodById = new Map<string, any>(posProducts.map((p: any) => [p.id, p]));
+
+      if (patientId) {
+        const patientAllergies = await tx.patientAllergy.findMany({
+          where: { patientId, status: 'ACTIVE' },
+          select: { allergen: true, severity: true, reaction: true, status: true },
         });
+        const medNames = posProducts.flatMap((p: any) => [p.name, p.generic?.name].filter(Boolean));
+        const posAllergyConflicts = findAllergyConflicts(medNames, patientAllergies);
+        if (posAllergyConflicts.length > 0) {
+          const rationale = String((req.body as any)?.overrideAllergyRationale || '').trim();
+          if (rationale.length < 5) {
+            throw AppError.badRequest(
+              `${posAllergyConflicts[0].warning} Provide overrideAllergyRationale (min 5 characters) to dispense.`,
+              'DRUG_ALLERGY_CONFLICT'
+            );
+          }
+        }
+      }
+
+      for (const item of body.items) {
+        const product = prodById.get(item.productId);
         if (!product) throw AppError.notFound(`Product not found: ${item.productId}`);
 
-        const batch = await tx.inventoryBatch.findFirst({
+        const fefoBatches = await tx.inventoryBatch.findMany({
           where: {
             tenantId,
             productId: item.productId,
             locationId: body.locationId,
-            availableQty: { gte: item.quantity },
+            availableQty: { gt: 0 },
             expiryDate: { gt: now },
             status: 'ACTIVE',
           },
           orderBy: { expiryDate: 'asc' },
         });
 
-        if (!batch) {
-          throw AppError.badRequest(`Insufficient unexpired stock for "${product.name}"`);
+        const totalAvailable = fefoBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+        if (totalAvailable < item.quantity) {
+          throw AppError.badRequest(`Insufficient unexpired stock for "${product.name}". Available: ${totalAvailable}, Requested: ${item.quantity}`);
         }
 
-        const dec = await tx.inventoryBatch.updateMany({
-          where: { id: batch.id, tenantId, availableQty: { gte: item.quantity } },
-          data: { availableQty: { decrement: item.quantity } },
-        });
-        if (dec.count === 0) {
-          throw AppError.conflict(`Concurrent stock depletion for "${product.name}"`, 'CONCURRENT_STOCK_CONFLICT');
+        let remaining = item.quantity;
+        for (const batch of fefoBatches) {
+          if (remaining <= 0) break;
+          const allocQty = Math.min(remaining, batch.availableQty);
+          if (allocQty <= 0) continue;
+
+          const dec = await tx.inventoryBatch.updateMany({
+            where: { id: batch.id, tenantId, availableQty: { gte: allocQty } },
+            data: { availableQty: { decrement: allocQty } },
+          });
+          if (dec.count === 0) {
+            throw AppError.conflict(`Concurrent stock depletion for "${product.name}"`, 'CONCURRENT_STOCK_CONFLICT');
+          }
+
+          const unitPrice = roundMoney(item.unitPrice ?? batch.sellingRate);
+          const lineTotal = roundMoney(allocQty * unitPrice);
+          totalAmount = roundMoney(totalAmount + lineTotal);
+
+          lineItemsForDb.push({
+            productId: product.id,
+            batchId: batch.id,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
+
+          itemsProcessed.push({
+            productId: product.id,
+            productName: product.name,
+            batchId: batch.id,
+            batchNumber: batch.batchNumber,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
+          remaining -= allocQty;
         }
-
-        const unitPrice = roundMoney(item.unitPrice ?? batch.sellingRate);
-        const lineTotal = roundMoney(item.quantity * unitPrice);
-        totalAmount = roundMoney(totalAmount + lineTotal);
-
-        lineItemsForDb.push({
-          productId: product.id,
-          batchId: batch.id,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
-
-        itemsProcessed.push({
-          productId: product.id,
-          productName: product.name,
-          batchId: batch.id,
-          batchNumber: batch.batchNumber,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
       }
 
       const dispensing = await tx.pharmacyDispensing.create({

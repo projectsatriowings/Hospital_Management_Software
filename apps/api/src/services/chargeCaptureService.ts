@@ -89,6 +89,15 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
         : baseNumber;
 
     try {
+      let resolvedBillType = resolveBillType(input.sourceModule);
+      if (input.encounterId) {
+        const enc = await client.encounter
+          .findFirst({ where: { id: input.encounterId }, select: { type: true } })
+          .catch(() => null);
+        if (enc?.type && ['OPD', 'IPD', 'EMERGENCY'].includes(String(enc.type).toUpperCase())) {
+          resolvedBillType = String(enc.type).toUpperCase();
+        }
+      }
       return await client.bill.create({
         data: {
           tenantId: input.tenantId,
@@ -97,7 +106,7 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
           patientId: input.patientId,
           encounterId: input.encounterId || null,
           billNumber,
-          billType: resolveBillType(input.sourceModule),
+          billType: resolvedBillType,
           status: 'DRAFT',
           subTotal: 0,
           grossTotal: 0,

@@ -1627,7 +1627,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* User popup dropdown */}
           {isUserMenuOpen && (
-            <div className="absolute bottom-16 left-2 right-2 rounded-lg border border-border bg-surface-raised p-1.5 shadow-2xl z-50 space-y-1 text-xs">
+            <div
+              className={`absolute rounded-lg border border-border bg-surface-raised p-1.5 shadow-2xl z-50 space-y-1 text-xs ${
+                isCollapsed ? 'left-full ml-2 bottom-2 w-56' : 'bottom-16 left-2 right-2'
+              }`}
+            >
               <div className="px-2.5 py-2 border-b border-border">
                 <div className="font-semibold text-text">{displayName}</div>
                 <div className="text-[11px] text-text-muted truncate">{displayEmail}</div>

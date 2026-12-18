@@ -82,12 +82,13 @@ export default function InventoryDashboard() {
     locationId: '',
     batchNumber: '',
     expiryDate: '',
-    quantity: '100',
-    purchaseRate: '10.00',
-    mrp: '15.00',
-    sellingRate: '15.00',
-    supplierName: 'MediCorp Supplies',
+    quantity: '',
+    purchaseRate: '',
+    mrp: '',
+    sellingRate: '',
+    supplierName: '',
   });
+  const [receiveModalError, setReceiveModalError] = useState<string | null>(null);
 
   // Stock Adjustment Modal State
   const [isAdjustOpen, setIsAdjustOpen] = useState(false);
@@ -180,11 +181,23 @@ export default function InventoryDashboard() {
         supplierName: batchForm.supplierName,
       });
       setIsReceiveOpen(false);
-      setBatchForm((prev) => ({ ...prev, batchNumber: '' }));
+      setReceiveModalError(null);
+      setBatchForm((prev) => ({
+        ...prev,
+        batchNumber: '',
+        expiryDate: '',
+        quantity: '',
+        purchaseRate: '',
+        mrp: '',
+        sellingRate: '',
+        supplierName: '',
+      }));
       setNotice({ type: 'success', text: 'Stock batch received and recorded in ledger' });
       await loadData();
     } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to receive batch' });
+      const msg = err?.message || 'Failed to receive batch';
+      setReceiveModalError(msg);
+      setNotice({ type: 'error', text: msg });
     } finally {
       setIsSubmittingBatch(false);
     }
@@ -722,10 +735,15 @@ export default function InventoryDashboard() {
       {/* Receive Stock Batch Modal */}
       <Dialog
         isOpen={isReceiveOpen}
-        onClose={() => setIsReceiveOpen(false)}
+        onClose={() => { setIsReceiveOpen(false); setReceiveModalError(null); }}
         title="Receive New Inventory Stock Batch"
       >
         <form onSubmit={handleReceiveBatch} className="space-y-4">
+          {receiveModalError && (
+            <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+              {receiveModalError}
+            </div>
+          )}
           <Select
             label="Product / SKU"
             value={batchForm.productId}

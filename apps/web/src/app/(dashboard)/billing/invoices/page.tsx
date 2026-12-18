@@ -632,7 +632,12 @@ export default function InvoicesList() {
                         {finalizingId === b.id ? 'Finalizing...' : 'Finalize'}
                       </Button>
                     )}
-                    {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && (
+                    {b.outstandingAmount > 0 && b.status === 'DRAFT' && canEdit && (
+                      <Button size="sm" variant="outline" onClick={() => handleOpenDiscount(b)}>
+                        Draft Discount
+                      </Button>
+                    )}
+                    {b.outstandingAmount > 0 && b.status !== 'CANCELLED' && b.status !== 'DRAFT' && (
                       <>
                         {canPay && (patientBalances[b.patientId] || 0) > 0 && (
                           <Button size="sm" variant="secondary" onClick={() => handleApplyAdvance(b.id)}>
@@ -646,11 +651,6 @@ export default function InvoicesList() {
                           </Button>
                         )}
                         {canEdit && (
-                          <Button size="sm" variant="outline" onClick={() => handleOpenDiscount(b)}>
-                            Discount
-                          </Button>
-                        )}
-                        {canEdit && b.status !== 'DRAFT' && (
                           <Button size="sm" variant="outline" onClick={() => handleOpenCreditNote(b)}>
                             Credit Note
                           </Button>

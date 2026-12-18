@@ -784,6 +784,22 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
         }
       }
 
+      const dupByName = bill.items.find(
+        (it: any) =>
+          String(it.serviceName || '').trim().toLowerCase() === targetServiceName.toLowerCase() &&
+          it.sourceModule === targetModule
+      );
+      if (
+        dupByName &&
+        (!(req.body as any)?.allowDuplicate ||
+          String((req.body as any)?.duplicateReason || '').trim().length < 5)
+      ) {
+        throw AppError.conflict(
+          `Duplicate charge "${targetServiceName}" already exists on this draft bill. Provide allowDuplicate=true and duplicateReason (min 5 chars) to add again.`,
+          'DUPLICATE_BILL_ITEM'
+        );
+      }
+
       const newItem = await tx.billItem.create({
         data: {
           billId: bill.id,
@@ -1015,6 +1031,12 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
 
       if (bill.status === 'CANCELLED') {
         throw AppError.badRequest('Cannot collect payment for a cancelled bill', 'INVALID_STATUS_TRANSITION');
+      }
+      if (bill.status === 'DRAFT') {
+        throw AppError.badRequest(
+          'Finalize the draft bill before collecting payment.',
+          'FINALIZE_BEFORE_PAYMENT'
+        );
       }
 
       // Check idempotency key replay
@@ -1445,8 +1467,19 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = ApplyAdvanceSchema.parse(req.body || {});
+    const idempotencyKey = (req.headers['idempotency-key'] as string | undefined)?.trim();
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        const lockKey = `${tenantId}:adv:${req.params.id}:${idempotencyKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`.catch(() => {});
+        const existingLog = await tx.auditLog.findFirst({
+          where: { tenantId, action: 'ADVANCE_IDEMPOTENCY', entity: 'BillPayment', entityId: `${req.params.id}:${idempotencyKey}` },
+        });
+        if (existingLog?.after) {
+          return { ...(existingLog.after as any), idempotentReplay: true };
+        }
+      }
       const bill = await tx.bill.findFirst({
         where: { tenantId, id: req.params.id },
         include: { items: true, patient: true },
@@ -1454,6 +1487,12 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
       if (!bill) throw AppError.notFound('Bill invoice not found');
       if (bill.status === 'CANCELLED' || bill.status === 'PAID') {
         throw AppError.badRequest(`Cannot apply advance to bill with status ${bill.status}`);
+      }
+      if (bill.status === 'DRAFT') {
+        throw AppError.badRequest(
+          'Finalize the draft bill before applying patient advance.',
+          'FINALIZE_BEFORE_PAYMENT'
+        );
       }
 
       const outstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
@@ -1546,16 +1585,29 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
         include: { items: true, patient: true },
       });
 
-      return {
+      const payloadOut = {
         payment,
         bill: { ...updatedBill, totalAmount: updatedBill.grossTotal, balanceAmount: newBalance },
         remainingAdvance: roundMoney(availableAdvance - applyAmount),
       };
+      if (idempotencyKey) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'ADVANCE_IDEMPOTENCY',
+            entity: 'BillPayment',
+            entityId: `${bill.id}:${idempotencyKey}`,
+            after: payloadOut,
+          },
+        }).catch(() => {});
+      }
+      return payloadOut;
     });
 
-    res.status(201).json({
+    res.status(result.idempotentReplay ? 200 : 201).json({
       success: true,
-      message: 'Advance applied to bill successfully',
+      message: result.idempotentReplay ? 'Advance application already recorded (idempotent replay)' : 'Advance applied to bill successfully',
       data: result,
     });
   } catch (error) {
@@ -1759,7 +1811,7 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
   try {
     const tenantId = req.tenantId!;
     const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
-    const [payments, total] = await Promise.all([
+    const [payments, total, allSummaryRows] = await Promise.all([
       req.prismaTenant.payment.findMany({
         where: { tenantId },
         include: {
@@ -1773,9 +1825,37 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
         skip,
       }),
       req.prismaTenant.payment.count({ where: { tenantId } }),
+      req.prismaTenant.payment.findMany({
+        where: { tenantId, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } },
+        select: { amount: true, paymentType: true, refunds: { select: { amount: true } } },
+      }),
     ]);
 
-    res.json({ success: true, data: payments, pagination: buildPaginationMeta(pageNum, take, total) });
+    let cashCollected = 0;
+    let advanceDeposits = 0;
+    let advanceAllocations = 0;
+    let refundedAmount = 0;
+    for (const p of allSummaryRows) {
+      const amt = roundMoney(p.amount || 0);
+      const ref = roundMoney((p.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0));
+      refundedAmount = roundMoney(refundedAmount + ref);
+      if (p.paymentType === 'ADVANCE') advanceDeposits = roundMoney(advanceDeposits + amt);
+      else if (p.paymentType === 'ADVANCE_APPLICATION') advanceAllocations = roundMoney(advanceAllocations + amt);
+      else cashCollected = roundMoney(cashCollected + amt);
+    }
+
+    res.json({
+      success: true,
+      data: payments,
+      summary: {
+        cashCollected,
+        advanceDeposits,
+        advanceAllocations,
+        refundedAmount,
+        netCashCollected: roundMoney(cashCollected + advanceDeposits - refundedAmount),
+      },
+      pagination: buildPaginationMeta(pageNum, take, total),
+    });
   } catch (error) {
     next(error);
   }

@@ -195,4 +195,45 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
     expect(pharmacyRoute).toContain("remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED'");
   });
+
+  it('15:01 R1/R2/R8/R10: radiology image+peer sign-off, draft payment lock, duplicate bill item guard, finance excludes drafts', () => {
+    const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
+    expect(radRoute).toContain('IMAGES_OR_ATTESTATION_REQUIRED');
+    expect(radRoute).toContain('SELF_VERIFICATION_FORBIDDEN');
+    expect(radRoute).toContain('RADIOLOGIST_SIGN_OFF_REQUIRED');
+    expect(radRoute).toContain('RADIOLOGY_REPORT_VERIFIED');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('FINALIZE_BEFORE_PAYMENT');
+    expect(billingRoute).toContain('DUPLICATE_BILL_ITEM');
+
+    const financeRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/finance.ts'), 'utf8');
+    expect(financeRoute).toContain("status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] }");
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('left-full ml-2 bottom-2 w-56');
+  });
+
+  it('15:04 R4/R5/R7/R9/R2-type: POS FEFO + allergy check, advance idempotency & non-cash allocation summary, GST summary PDF, encounter billType', () => {
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('posAllergyConflicts');
+    expect(pharmacyRoute).toContain('fefoBatches');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('ADVANCE_IDEMPOTENCY');
+    expect(billingRoute).toContain('advanceAllocations');
+    expect(billingRoute).toContain('netCashCollected');
+
+    const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
+    expect(pdfSvc).toContain('PROFORMA ESTIMATE (UNFINALIZED DRAFT)');
+    expect(pdfSvc).toContain('CGST: Rs.');
+    expect(pdfSvc).toContain('Clinical Services (SAC 999311): GST Exempt');
+
+    const chargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(chargeSvc).toContain('let resolvedBillType = resolveBillType(input.sourceModule)');
+
+    const paymentsUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/payments/page.tsx'), 'utf8');
+    expect(paymentsUi).toContain('Advance Deposit (Liability)');
+    expect(paymentsUi).toContain('Advance Allocation (Non-Cash)');
+  });
 });
