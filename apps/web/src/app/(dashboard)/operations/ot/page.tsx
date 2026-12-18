@@ -379,8 +379,10 @@ export default function OTDashboard() {
   const handleStatusChange = async (scheduleId: string, status: string) => {
     try {
       await otApi.updateScheduleStatus(scheduleId, status);
-      setNotice({ type: 'success', text: `Surgery status updated to ${status}` });
-      await loadData();
+      setNotice({ type: 'success', text: `Surgery status updated to ${formatStatusLabel(status)}` });
+      invalidateClientGetCache('/ot');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadData(true);
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Status update failed' });
     }
@@ -686,14 +688,25 @@ export default function OTDashboard() {
                       </td>
                       <td className="px-5 py-4 text-right space-y-1">
                         <div className="flex items-center justify-end gap-1.5">
-                          {canUpdateSchedule && s.status === 'SCHEDULED' && (
-                            <button
-                              onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
-                              className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold"
-                            >
-                              Start Surgery
-                            </button>
-                          )}
+                          {canUpdateSchedule && s.status === 'SCHEDULED' && (() => {
+                            const scheduledMs = s.scheduledStart ? new Date(s.scheduledStart).getTime() : NaN;
+                            const isFutureScheduled =
+                              Number.isFinite(scheduledMs) && scheduledMs > Date.now() + 30 * 60 * 1000;
+                            return (
+                              <button
+                                onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
+                                disabled={isFutureScheduled}
+                                title={
+                                  isFutureScheduled
+                                    ? 'Future scheduled surgery cannot be started until within 30 minutes of scheduled time'
+                                    : undefined
+                                }
+                                className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                              >
+                                {isFutureScheduled ? 'Future Slot' : 'Start Surgery'}
+                              </button>
+                            );
+                          })()}
                           {canUpdateSchedule && s.status === 'IN_PROGRESS' && (
                             <button
                               onClick={() => handleStatusChange(s.id, 'COMPLETED')}

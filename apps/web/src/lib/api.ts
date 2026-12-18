@@ -2052,6 +2052,8 @@ export const hrApi = {
   },
   createEmployee: async (data: any) =>
     request('/hr/employees', { method: 'POST', body: JSON.stringify(data) }),
+  syncEmployeesFromStaff: async () =>
+    request<{ createdCount: number; totalStaff: number }>('/hr/employees/sync-from-staff', { method: 'POST' }),
   getEmployee: async (id: string) => request('/hr/employees/' + id),
   addCredential: async (employeeId: string, data: any) =>
     request('/hr/employees/' + employeeId + '/credentials', { method: 'POST', body: JSON.stringify(data) }),

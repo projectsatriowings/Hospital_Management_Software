@@ -99,17 +99,85 @@ router.get('/employees', requirePermission('hr.employees.manage'), async (req, r
       ];
     }
 
-    const employees = await req.prismaTenant.employee.findMany({
-      where,
-      include: {
-        user: { select: { id: true, firstName: true, lastName: true, email: true } },
-        department: true,
-        credentials: true,
+    const [employees, activeStaffCount] = await Promise.all([
+      req.prismaTenant.employee.findMany({
+        where,
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true, email: true } },
+          department: true,
+          credentials: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.staff.count({
+        where: { isActive: true, branch: { hospital: { tenantId } } },
+      }),
+    ]);
+
+    const existingUserIds = new Set(employees.map((e: any) => e.userId).filter(Boolean));
+    const unlinkedStaffCount = await prisma.staff.count({
+      where: {
+        isActive: true,
+        branch: { hospital: { tenantId } },
+        ...(existingUserIds.size > 0 ? { userId: { notIn: Array.from(existingUserIds) as string[] } } : {}),
       },
-      orderBy: { createdAt: 'desc' },
     });
 
-    res.json({ success: true, data: employees });
+    res.json({
+      success: true,
+      data: employees,
+      meta: { activeStaffCount, unlinkedStaffCount },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/hr/employees/sync-from-staff
+// Creates HR Employee profiles for active Hospital Staff records that do not yet have one.
+router.post('/employees/sync-from-staff', requirePermission('hr.employees.manage'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const activeStaff = await prisma.staff.findMany({
+      where: { isActive: true, branch: { hospital: { tenantId } } },
+      include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+    });
+
+    const existingEmployees = await req.prismaTenant.employee.findMany({
+      where: { tenantId },
+      select: { userId: true },
+    });
+    const linkedUserIds = new Set(existingEmployees.map((e: any) => e.userId));
+
+    let createdCount = 0;
+    for (const s of activeStaff) {
+      if (!s.userId || linkedUserIds.has(s.userId)) continue;
+      const employeeCode = s.employeeId || generateEmployeeCode();
+      const codeCollision = await prisma.employee.findUnique({
+        where: { employeeCode },
+        select: { id: true },
+      });
+      await req.prismaTenant.employee.create({
+        data: {
+          tenantId,
+          userId: s.userId,
+          employeeCode: codeCollision ? generateEmployeeCode() : employeeCode,
+          departmentId: s.departmentId || undefined,
+          designation: s.designation || 'Hospital Staff',
+          employmentType: 'FULL_TIME',
+          joiningDate: s.createdAt || new Date(),
+          status: 'ACTIVE',
+        },
+      });
+      linkedUserIds.add(s.userId);
+      createdCount++;
+    }
+
+    res.json({
+      success: true,
+      message: createdCount > 0 ? `Synced ${createdCount} staff member(s) into HR Employee profiles` : 'All active staff already have HR Employee profiles',
+      data: { createdCount, totalStaff: activeStaff.length },
+    });
   } catch (error) {
     next(error);
   }

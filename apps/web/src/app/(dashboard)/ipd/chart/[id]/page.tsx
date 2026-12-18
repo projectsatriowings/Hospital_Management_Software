@@ -324,7 +324,7 @@ export default function IpdChartPage() {
         vitalsPayload.onOxygen = assessmentForm.onOxygen;
       }
 
-      await ipdApi.createNursingAssessment(id, {
+      const res: any = await ipdApi.createNursingAssessment(id, {
         generalCondition: assessmentForm.generalCondition,
         painScore: Number(assessmentForm.painScore),
         mobility: assessmentForm.mobility,
@@ -335,9 +335,18 @@ export default function IpdChartPage() {
         notes: assessmentForm.notes,
         ...(Object.keys(vitalsPayload).length > 0 ? { vitals: vitalsPayload } : {}),
       });
-      setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+      const savedNews2 = res?.data?.news2;
+      if (savedNews2 && (savedNews2.score >= 5 || savedNews2.redFlag)) {
+        const alertMsg = `NEWS2 ${savedNews2.score} (${savedNews2.risk}${savedNews2.redFlag ? ' • RED FLAG' : ''}) — Clinical escalation alert triggered.`;
+        setMsg({ type: 'error', text: alertMsg });
+        showToast('NEWS2 Escalation Alert', savedNews2.escalationAlert || alertMsg, 'error');
+      } else {
+        setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+        showToast('Saved', 'Nursing assessment recorded', 'success');
+      }
       setShowAssessmentModal(false);
       invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/platform/sidebar-badges');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadAllData(true);
     } catch (err: any) {
@@ -1832,7 +1841,7 @@ export default function IpdChartPage() {
                   </div>
                   <div>
                     <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic *</label>
-                    <input type="number" required min="40" max="260" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <input type="number" required min="40" max="300" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
                     <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic *</label>

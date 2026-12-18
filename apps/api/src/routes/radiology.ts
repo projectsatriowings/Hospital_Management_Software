@@ -431,14 +431,16 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
       const duplicateStudy = await tx.radiologyStudy.findFirst({
         where: {
           tenantId,
+          patientId: body.patientId,
           status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
           modality: { equals: targetModality, mode: 'insensitive' },
           bodyPart: { equals: targetBodyPart, mode: 'insensitive' },
           orderItem: {
             order: {
               tenantId,
-              encounterId: encounterId!,
+              patientId: body.patientId,
               status: { notIn: ['CANCELLED', 'COMPLETED'] },
+              createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
             },
           },
         },

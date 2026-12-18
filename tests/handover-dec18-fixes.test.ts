@@ -101,7 +101,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
       'utf8'
     );
     expect(radWorklistUi).toContain('PACS Viewer Disabled');
-    expect(radWorklistUi).toContain('External PACS: Disabled');
+    expect(radWorklistUi).toContain('External DICOM: Not configured');
 
     const catalog = getCanonicalCatalog();
     const portal = catalog.find((m) => m.id === 'patient_portal');
@@ -110,5 +110,57 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(portal?.status).toBe('ENABLED');
     expect(comms?.status).toBe('DEFERRED');
     expect(ai?.status).toBe('DEFERRED');
+  });
+
+  it('13:37 P0-Pharmacy Dispense: uses tx.product (no tx.inventoryProduct crash) and multi-batch FEFO allocation', () => {
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('tx.product.findMany');
+    expect(pharmacyRoute).not.toContain('tx.inventoryProduct');
+    expect(pharmacyRoute).toContain('FEFO allocation across one or more unexpired ACTIVE batches');
+
+    const rxPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'),
+      'utf8'
+    );
+    expect(rxPage).toContain('batchId: selectedBatch ? selectedBatch.id : undefined');
+    expect(rxPage).toContain('Rotate idempotency key after a failed submit');
+  });
+
+  it('13:37 P0-Guardrails & Reconcile: OT future-date start guard, queue->encounter complete, NEWS2 dashboard/emergency escalation, bed & HR clarity', () => {
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('FUTURE_SURGERY_NOT_DUE');
+
+    const otUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
+    expect(otUi).toContain('isFutureScheduled');
+    expect(otUi).toContain('Future Slot');
+
+    const schedulingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedulingRoute).toContain('tx.encounter.updateMany');
+
+    const emergencyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/emergency.ts'), 'utf8');
+    expect(emergencyRoute).toContain('triggerNews2EscalationAlert');
+
+    const analyticsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/analytics.ts'), 'utf8');
+    expect(analyticsRoute).toContain('activeNews2Alerts');
+    expect(analyticsRoute).toContain('cleaningBeds');
+    expect(analyticsRoute).toContain('Beds (Occ / Clean / Total)');
+
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain('export async function invalidateSidebarBadgesCache');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('patientId: body.patientId');
+
+    const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
+    expect(radRoute).toContain('patientId: body.patientId');
+
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('/employees/sync-from-staff');
+
+    const portalRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/patientPortal.ts'), 'utf8');
+    expect(portalRoute).toContain('patientPortalEnabled');
+
+    const deploySh = fs.readFileSync(path.join(ROOT, 'deploy/deploy.sh'), 'utf8');
+    expect(deploySh).toContain('apt-get install -y -qq redis-server');
   });
 });

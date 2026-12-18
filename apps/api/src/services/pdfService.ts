@@ -387,17 +387,9 @@ export class PdfService {
       doc.text(`MRN: ${data.patient?.mrn}`, 50, infoY + 22);
       doc.text(`Gender: ${data.patient?.gender}`, 50, infoY + 36);
 
-      // Print times in the hospital's own time zone, not UTC
-      const tz = rawHospital?.timezone || 'Asia/Kolkata';
-      const fmt = (d: any) => {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-        }).formatToParts(new Date(d || new Date()));
-        const g = (t: string) => parts.find((p) => p.type === t)?.value || '';
-        return `${g('year')}-${g('month')}-${g('day')} ${g('hour') === '24' ? '00' : g('hour')}:${g('minute')}`;
-      };
-      const collDateStr = fmt(data.collectionTime);
-      const verDateStr = fmt(data.verifiedTime);
+      // Print times in Indian Standard Time (dd/mm/yyyy, HH:mm)
+      const collDateStr = formatDateTimeIN(data.collectionTime || new Date());
+      const verDateStr = formatDateTimeIN(data.verifiedTime || new Date());
 
       doc.text(`Sample ID: ${data.sampleId}`, 230, infoY + 8);
       doc.text(`Specimen: ${data.specimenType}`, 230, infoY + 22);

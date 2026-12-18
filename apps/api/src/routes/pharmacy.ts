@@ -362,7 +362,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             where: { patientId: body.patientId, status: 'ACTIVE' },
             select: { allergen: true, severity: true, reaction: true, status: true },
           }),
-          tx.inventoryProduct.findMany({
+          tx.product.findMany({
             where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
             select: { id: true, name: true, generic: { select: { name: true } } },
           }),
@@ -515,77 +515,92 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
           priorDispensedByProductId.set(product.id, (priorDispensedByProductId.get(product.id) || 0) + item.quantity);
         }
 
-        let targetBatch: any = null;
+        const allocations: Array<{ batch: any; allocQty: number }> = [];
         if (item.batchId) {
-          targetBatch = await tx.inventoryBatch.findFirst({
+          const targetBatch = await tx.inventoryBatch.findFirst({
             where: { tenantId, id: item.batchId, locationId: body.locationId, productId: item.productId },
           });
+          if (!targetBatch) {
+            throw AppError.badRequest(
+              `Selected batch was not found for "${product.name}" in this pharmacy location`
+            );
+          }
+          if (targetBatch.status !== 'ACTIVE') {
+            throw AppError.badRequest(`Batch ${targetBatch.batchNumber} is ${targetBatch.status}`);
+          }
+          if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
+            throw AppError.badRequest(
+              `Batch ${targetBatch.batchNumber} expired on ${formatDateIN(targetBatch.expiryDate)}`
+            );
+          }
+          if (targetBatch.availableQty < item.quantity) {
+            throw AppError.badRequest(
+              `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
+            );
+          }
+          allocations.push({ batch: targetBatch, allocQty: item.quantity });
         } else {
-          targetBatch = await tx.inventoryBatch.findFirst({
+          // FEFO allocation across one or more unexpired ACTIVE batches in the selected location
+          const fefoBatches = await tx.inventoryBatch.findMany({
             where: {
               tenantId,
               productId: item.productId,
               locationId: body.locationId,
-              availableQty: { gte: item.quantity },
+              availableQty: { gt: 0 },
               expiryDate: { gt: now },
               status: 'ACTIVE',
             },
             orderBy: { expiryDate: 'asc' },
           });
+          const totalAvailable = fefoBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+          if (totalAvailable < item.quantity) {
+            throw AppError.badRequest(
+              `Insufficient unexpired stock for "${product.name}" in location. Available: ${totalAvailable}, Required: ${item.quantity}`
+            );
+          }
+          let remaining = item.quantity;
+          for (const candidateBatch of fefoBatches) {
+            if (remaining <= 0) break;
+            const allocQty = Math.min(remaining, candidateBatch.availableQty);
+            if (allocQty > 0) {
+              allocations.push({ batch: candidateBatch, allocQty });
+              remaining -= allocQty;
+            }
+          }
         }
 
-        if (!targetBatch) {
-          throw AppError.badRequest(
-            `Insufficient unexpired stock for "${product.name}" in location. Required: ${item.quantity}`
-          );
+        for (const { batch: targetBatch, allocQty } of allocations) {
+          // Atomic conditional decrement to prevent negative stock under concurrency
+          const decremented = await tx.inventoryBatch.updateMany({
+            where: {
+              id: targetBatch.id,
+              tenantId,
+              availableQty: { gte: allocQty },
+            },
+            data: { availableQty: { decrement: allocQty } },
+          });
+          if (decremented.count === 0) {
+            throw AppError.conflict(
+              `Concurrent stock depletion on batch ${targetBatch.batchNumber}; please retry`,
+              'CONCURRENT_STOCK_CONFLICT'
+            );
+          }
+
+          const unitPrice = roundMoney(item.unitPrice ?? targetBatch.sellingRate ?? 0);
+          const lineTotal = roundMoney(allocQty * unitPrice);
+          totalAmount = roundMoney(totalAmount + lineTotal);
+
+          dispensedItemDetails.push({
+            productId: product.id,
+            productName: product.name,
+            productCode: product.code || 'MED',
+            batchId: targetBatch.id,
+            batchNumber: targetBatch.batchNumber,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
         }
-
-        if (targetBatch.status !== 'ACTIVE') {
-          throw AppError.badRequest(`Batch ${targetBatch.batchNumber} is ${targetBatch.status}`);
-        }
-
-        if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
-          throw AppError.badRequest(
-            `Batch ${targetBatch.batchNumber} expired on ${formatDateIN(targetBatch.expiryDate)}`
-          );
-        }
-
-        if (targetBatch.availableQty < item.quantity) {
-          throw AppError.badRequest(
-            `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
-          );
-        }
-
-        // Atomic conditional decrement to prevent negative stock under concurrency
-        const decremented = await tx.inventoryBatch.updateMany({
-          where: {
-            id: targetBatch.id,
-            tenantId,
-            availableQty: { gte: item.quantity },
-          },
-          data: { availableQty: { decrement: item.quantity } },
-        });
-        if (decremented.count === 0) {
-          throw AppError.conflict(
-            `Concurrent stock depletion on batch ${targetBatch.batchNumber}; please retry`,
-            'CONCURRENT_STOCK_CONFLICT'
-          );
-        }
-
-        const unitPrice = roundMoney(item.unitPrice ?? targetBatch.sellingRate ?? 0);
-        const lineTotal = roundMoney(item.quantity * unitPrice);
-        totalAmount = roundMoney(totalAmount + lineTotal);
-
-        dispensedItemDetails.push({
-          productId: product.id,
-          productName: product.name,
-          productCode: product.code || 'MED',
-          batchId: targetBatch.id,
-          batchNumber: targetBatch.batchNumber,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
       }
 
       const dispensing = await tx.pharmacyDispensing.create({

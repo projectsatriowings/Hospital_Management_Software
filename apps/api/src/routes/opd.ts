@@ -1407,8 +1407,9 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
           })),
           order: {
             tenantId,
-            encounterId: encounter.id,
+            patientId: encounter.patientId,
             status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
           },
         },
         select: { orderId: true, testName: true },

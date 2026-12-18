@@ -265,7 +265,7 @@ export default function PrescriptionQueuePage() {
         const canDispenseLine = Boolean(item.productId) && locStock > 0 && defaultQty > 0;
         initial[item.id] = {
           quantity: canDispenseLine ? Math.min(defaultQty, locStock) : 0,
-          batchId: locBatches[0]?.id || '',
+          batchId: locBatches.length === 1 && locBatches[0].availableQty >= defaultQty ? locBatches[0].id : '',
           productId: item.productId || '',
           skipReason: canDispenseLine ? '' : 'not-in-stock-indent',
         };
@@ -314,20 +314,31 @@ export default function PrescriptionQueuePage() {
         }
 
         if (qty > 0) {
-           const medLabel = item.medicationName || item.drugName || 'Medication';
-           const batch = formItem.batchId
-             ? locationBatches.find((b: any) => b.id === formItem.batchId)
-             : locationBatches[0];
-           if (locationStock < qty || (batch && qty > batch.availableQty && locationBatches.length === 1)) {
-              throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${batch ? batch.availableQty : locationStock}, Requested: ${qty}`);
-           }
-           
-           itemsToDispense.push({
-             productId: resolvedProductId,
-             batchId: batch ? batch.id : undefined,
-             quantity: qty,
-             instructions: item.instructions || undefined,
-           });
+          const medLabel = item.medicationName || item.drugName || 'Medication';
+          const selectedBatch = formItem.batchId
+            ? locationBatches.find((b: any) => b.id === formItem.batchId)
+            : null;
+          if (formItem.batchId && !selectedBatch) {
+            throw new Error(`Selected batch for ${medLabel} is not in the chosen pharmacy location.`);
+          }
+          if (selectedBatch) {
+            if (qty > selectedBatch.availableQty) {
+              throw new Error(
+                `Not enough stock in batch ${selectedBatch.batchNumber} for ${medLabel}. Available: ${selectedBatch.availableQty}, Requested: ${qty}. Switch to "Auto-select via FEFO" to split across batches.`
+              );
+            }
+          } else if (locationStock < qty) {
+            throw new Error(
+              `Not enough stock for ${medLabel} in the selected location. Available: ${locationStock}, Requested: ${qty}`
+            );
+          }
+
+          itemsToDispense.push({
+            productId: resolvedProductId,
+            batchId: selectedBatch ? selectedBatch.id : undefined,
+            quantity: qty,
+            instructions: item.instructions || undefined,
+          });
         }
       }
 
@@ -379,6 +390,11 @@ export default function PrescriptionQueuePage() {
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await fetchQueue(true);
     } catch (err: any) {
+      // Rotate idempotency key after a failed submit so retries after fixing form inputs execute cleanly
+      dispenseIdempKeyRef.current =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `disp-${Date.now()}-${selectedRx.id}`;
       const msg = err?.message || 'Dispensing failed';
       setModalError(msg);
       addToast({ title: 'Dispense Failed', description: msg, variant: 'error' });
@@ -657,8 +673,18 @@ export default function PrescriptionQueuePage() {
                   (selectedRx.items || []).forEach((it: any) => {
                     const cur = next[it.id];
                     if (!cur) return;
-                    const locBatches = (it.fefoBatches || []).filter((b: any) => b.locationId === nextLocId);
-                    next[it.id] = { ...cur, batchId: locBatches[0]?.id || '' };
+                    const linked = cur.productId && !it.productId ? products.find((p: any) => p.id === cur.productId) : null;
+                    const batches = ((it.fefoBatches && it.fefoBatches.length > 0 ? it.fefoBatches : linked?.batches) || [])
+                      .filter((b: any) => b.locationId === nextLocId);
+                    const locStock = batches.reduce((s: number, b: any) => s + (b.availableQty || 0), 0);
+                    const defaultQty =
+                      it.remainingQuantity !== null && it.remainingQuantity !== undefined
+                        ? it.remainingQuantity
+                        : it.quantity || 1;
+                    const curQty = parseInt(String(cur.quantity || 0), 10);
+                    const nextQty = locStock > 0 ? Math.min(curQty > 0 ? curQty : defaultQty, locStock) : 0;
+                    const nextBatch = batches.length === 1 && batches[0].availableQty >= nextQty ? batches[0].id : '';
+                    next[it.id] = { ...cur, batchId: nextBatch, quantity: nextQty };
                   });
                   return next;
                 });
@@ -749,10 +775,17 @@ export default function PrescriptionQueuePage() {
                               if (nextLocId && nextLocId !== selectedLocationId) {
                                 setSelectedLocationId(nextLocId);
                               }
-                              const nextBatchId = (prod?.batches || []).find((b: any) => !nextLocId || b.locationId === nextLocId)?.id || '';
+                              const locBatches = (prod?.batches || []).filter((b: any) => !nextLocId || b.locationId === nextLocId);
+                              const locStock = locBatches.reduce((s: number, b: any) => s + (b.availableQty || 0), 0);
+                              const defaultQty =
+                                item.remainingQuantity !== null && item.remainingQuantity !== undefined
+                                  ? item.remainingQuantity
+                                  : item.quantity || 1;
+                              const nextQty = nextProdId && locStock > 0 ? Math.min(defaultQty, locStock) : 0;
+                              const nextBatchId = locBatches.length === 1 && locBatches[0].availableQty >= nextQty ? locBatches[0].id : '';
                               setDispenseFormItems((prev) => ({
                                 ...prev,
-                                [item.id]: { ...prev[item.id], productId: nextProdId, batchId: nextBatchId },
+                                [item.id]: { ...prev[item.id], productId: nextProdId, batchId: nextBatchId, quantity: nextQty },
                               }));
                             }}
                             options={[

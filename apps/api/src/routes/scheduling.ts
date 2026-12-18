@@ -1834,6 +1834,23 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
         });
       }
 
+      if (status === 'COMPLETED') {
+        const encWhere: any = existing.appointmentId
+          ? { tenantId: req.tenantId!, appointmentId: existing.appointmentId, status: { in: ['OPEN', 'IN_PROGRESS'] } }
+          : {
+              tenantId: req.tenantId!,
+              patientId: existing.patientId,
+              doctorId: existing.doctorId,
+              type: 'OPD',
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              createdAt: { gte: existing.queueDate || new Date(now.getTime() - 24 * 60 * 60 * 1000) },
+            };
+        await tx.encounter.updateMany({
+          where: encWhere,
+          data: { status: 'COMPLETED', endTime: now },
+        });
+      }
+
       return q;
     });
 

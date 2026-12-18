@@ -677,8 +677,8 @@ export default function RadiologyWorklist() {
                          <Button variant="outline" size="sm" onClick={() => setViewingStudy(study)}>View Attached Image</Button>
                       ) : !pacsConfigured ? (
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-xs font-medium text-text-muted">External PACS: Disabled</span>
-                          <span className="text-[11px] text-text-muted">Use Images button for PACS-lite viewer.</span>
+                          <span className="text-xs font-medium text-text-muted">External DICOM: Not configured</span>
+                          <span className="text-[11px] text-text-muted">Excluded unless configured · use Images for internal viewer.</span>
                         </div>
                       ) : (
                         <span className="text-xs text-text-muted">PACS unreachable</span>

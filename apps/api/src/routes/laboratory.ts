@@ -827,8 +827,9 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
           OR: testList.map((t) => ({ testName: { equals: t.testName, mode: 'insensitive' } })),
           order: {
             tenantId,
-            encounterId: encounterId!,
+            patientId: body.patientId,
             status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
           },
         },
         select: { orderId: true, testName: true },

@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock, ChevronDown } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
-import { opdApi, schedulingApi } from '@/lib/api';
+import { opdApi, schedulingApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 
 export default function OpdOverviewPage() {
@@ -17,6 +17,8 @@ export default function OpdOverviewPage() {
   const [encounters, setEncounters] = useState<any[]>([]);
   const [waitingQueue, setWaitingQueue] = useState<any[]>([]);
   const [startingQueueId, setStartingQueueId] = useState<string | null>(null);
+  const [completingEncounterId, setCompletingEncounterId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +104,25 @@ export default function OpdOverviewPage() {
     }
   };
 
+  const handleCompleteEncounter = async (encId: string) => {
+    if (completingEncounterId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      setCompletingEncounterId(encId);
+      await opdApi.closeEncounter(encId);
+      setNotice('Consultation marked completed.');
+      invalidateClientGetCache('/opd');
+      invalidateClientGetCache('/scheduling');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadEncounters(true);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to complete consultation');
+    } finally {
+      setCompletingEncounterId(null);
+    }
+  };
+
   const inProgress = encounters.filter((e) => e.status === 'IN_PROGRESS' || e.status === 'OPEN').length;
   const completed = encounters.filter((e) => e.status === 'COMPLETED').length;
 
@@ -152,6 +173,13 @@ export default function OpdOverviewPage() {
       </div>
 
       {error && <ErrorState title="OPD overview unavailable" message={error} onRetry={loadEncounters} />}
+
+      {notice && (
+        <div role="status" className="p-3 rounded-xl bg-stable-bg border border-stable-border text-stable-text text-xs font-medium flex items-center justify-between">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="underline text-[11px]">Dismiss</button>
+        </div>
+      )}
 
       {!(error && encounters.length === 0) && (
       <>
@@ -298,12 +326,24 @@ export default function OpdOverviewPage() {
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <Link
-                        href={`/opd/consultation/${enc.id}`}
-                        className="inline-flex items-center gap-1 text-brand hover:underline font-medium"
-                      >
-                        View <ArrowRight className="w-3 h-3" />
-                      </Link>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {canConsult && (enc.status === 'OPEN' || enc.status === 'IN_PROGRESS') && (
+                          <button
+                            type="button"
+                            disabled={completingEncounterId === enc.id}
+                            onClick={() => handleCompleteEncounter(enc.id)}
+                            className="px-2 py-1 text-[11px] font-semibold rounded bg-stable-bg text-stable-text border border-stable-border hover:opacity-90 disabled:opacity-50"
+                          >
+                            {completingEncounterId === enc.id ? 'Completing...' : 'Complete'}
+                          </button>
+                        )}
+                        <Link
+                          href={`/opd/consultation/${enc.id}`}
+                          className="inline-flex items-center gap-1 text-brand hover:underline font-medium"
+                        >
+                          View <ArrowRight className="w-3 h-3" />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}

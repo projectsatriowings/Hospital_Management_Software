@@ -5,6 +5,8 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { calculateNews2 } from '@enterprise-hms/types';
+import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 
 const router = Router();
 
@@ -370,6 +372,26 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
         pulseRate: created.pulse,
         oxygenSaturation: created.spo2,
       };
+
+      const triageNews2 = calculateNews2({
+        respRate: created.respiratoryRate ?? undefined,
+        spo2: created.spo2 ?? undefined,
+        bpSystolic: created.bpSystolic ?? undefined,
+        pulse: created.pulse ?? undefined,
+        temperature: created.temperature ?? undefined,
+      });
+      if (triageNews2.score >= 5 || triageNews2.redFlag) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
+          userId,
+          news2: triageNews2,
+          source: 'OPD_VITALS',
+          encounterId,
+        });
+      }
+      (vitalsRecord as any).news2 = triageNews2;
     }
 
     // MLC Alert

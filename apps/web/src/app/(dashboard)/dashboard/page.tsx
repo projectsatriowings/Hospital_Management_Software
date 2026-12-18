@@ -615,7 +615,7 @@ function HospitalOverviewDashboard({
                 <MiniMetric
                   label="Inpatient Census"
                   value={co.activeAdmissions}
-                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} beds (${co.bedOccupancy ?? 0}%)`}
+                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} occ · ${co.availableBeds ?? 0} free${(co.cleaningBeds ?? 0) > 0 ? ` · ${co.cleaningBeds} clean` : ''} (${co.bedOccupancy ?? 0}%)`}
                 />
               )}
               {hasModule('emergency') && co?.erVisits !== null && (

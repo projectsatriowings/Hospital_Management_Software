@@ -319,13 +319,16 @@ router.get('/my-day', async (req, res, next) => {
           db.admission.count({ where: { ...branchWhere, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } } }),
           db.admission.count({ where: { ...branchWhere, admissionDate: todayRange } }),
           db.bed
-            .count({
-              where: {
-                status: 'AVAILABLE',
-                ...(branchId ? { ward: { branchId } } : hospitalId ? { ward: { branch: { hospitalId } } } : {}),
-              },
+            .groupBy({
+              by: ['status'],
+              where: branchId
+                ? { ward: { branchId } }
+                : hospitalId
+                  ? { ward: { branch: { hospitalId } } }
+                  : {},
+              _count: { _all: true },
             })
-            .catch(() => 0),
+            .catch(() => []),
         ])
         : Promise.resolve(null),
       showPharmacy
@@ -447,7 +450,19 @@ router.get('/my-day', async (req, res, next) => {
       });
     }
     if (ipdData) {
-      const [admitted, admittedToday, freeBeds] = ipdData;
+      const [admitted, admittedToday, bedStatusGroups] = ipdData;
+      const bedCountByStatus = (status: string) =>
+        (Array.isArray(bedStatusGroups)
+          ? bedStatusGroups.find((g: any) => g.status === status)?._count?._all
+          : status === 'AVAILABLE'
+            ? Number(bedStatusGroups || 0)
+            : 0) || 0;
+      const freeBeds = bedCountByStatus('AVAILABLE');
+      const occupiedBedsCount = bedCountByStatus('OCCUPIED');
+      const cleaningBedsCount = bedCountByStatus('CLEANING');
+      const totalBedsCount = Array.isArray(bedStatusGroups)
+        ? bedStatusGroups.reduce((s: number, g: any) => s + (g._count?._all || 0), 0)
+        : freeBeds;
       sections.push({
         id: 'ipd',
         title: 'Inpatients',
@@ -455,7 +470,15 @@ router.get('/my-day', async (req, res, next) => {
         items: [
           { label: 'Currently admitted', value: admitted },
           { label: 'Admitted today', value: admittedToday },
-          { label: 'Free beds', value: freeBeds, tone: freeBeds === 0 ? 'critical' : 'stable' },
+          {
+            label: 'Free beds (ready)',
+            value: freeBeds,
+            tone: freeBeds === 0 ? 'critical' : 'stable',
+          },
+          {
+            label: 'Beds (Occ / Clean / Total)',
+            value: `${occupiedBedsCount} / ${cleaningBedsCount} / ${totalBedsCount}`,
+          },
         ],
       });
     }
@@ -744,6 +767,7 @@ router.get(
         hrResult,
         pendingPrivacyRequests,
         activePrescriptionsCount,
+        activeNews2Alerts,
       ] = await Promise.all([
         prisma.hospital.findFirst({
           where: { tenantId, ...(scopedHospitalId ? { id: scopedHospitalId } : {}) },
@@ -1237,6 +1261,19 @@ router.get(
             0
           )
           : Promise.resolve(0),
+        canSeeIpd || canSeeOpd || canSeeEr
+          ? safeQuery(
+            'clinical.news2Alerts',
+            prisma.patientAlert.count({
+              where: {
+                isActive: true,
+                description: { startsWith: 'NEWS2 ' },
+                patient: { tenantId },
+              },
+            }),
+            0
+          )
+          : Promise.resolve(0),
       ]);
 
       const [erVisits, activeErCount] = Array.isArray(erVisitsResult)
@@ -1261,6 +1298,14 @@ router.get(
       const availableBedsCount =
         (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
           (g) => g.status === 'AVAILABLE'
+        )?._count._all || 0;
+      const cleaningBeds =
+        (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
+          (g) => g.status === 'CLEANING'
+        )?._count._all || 0;
+      const maintenanceBeds =
+        (bedGroups as Array<{ status: string; _count: { _all: number } }>).find(
+          (g) => g.status === 'MAINTENANCE'
         )?._count._all || 0;
 
       let financialOverview: any = null;
@@ -1422,6 +1467,9 @@ router.get(
 
       // Consolidated Operational Alerts & Pending Actions for Hospital Admin
       const pendingActions: Array<{ id: string; title: string; count: number; href: string; severity: string }> = [];
+      if (activeNews2Alerts > 0) {
+        pendingActions.push({ id: 'news2-critical', title: 'High / Red-Flag NEWS2 Clinical Alerts', count: activeNews2Alerts, href: '/ipd/nursing', severity: 'critical' });
+      }
       if (criticalLabAlerts > 0) {
         pendingActions.push({ id: 'lab-critical', title: 'Unacknowledged Critical Lab Results', count: criticalLabAlerts, href: '/laboratory', severity: 'critical' });
       }
@@ -1533,6 +1581,8 @@ router.get(
             bedOccupancy: canSeeIpd ? bedOccupancy : null,
             occupiedBeds: canSeeIpd ? occupiedBeds : null,
             availableBeds: canSeeIpd ? availableBeds : null,
+            cleaningBeds: canSeeIpd ? cleaningBeds : null,
+            maintenanceBeds: canSeeIpd ? maintenanceBeds : null,
             totalBeds: canSeeIpd ? totalBeds : null,
           }
           : null,
@@ -1542,11 +1592,14 @@ router.get(
           bedOccupancy: canSeeIpd ? bedOccupancy : null,
           occupiedBeds: canSeeIpd ? occupiedBeds : null,
           availableBeds: canSeeIpd ? availableBeds : null,
+          cleaningBeds: canSeeIpd ? cleaningBeds : null,
+          maintenanceBeds: canSeeIpd ? maintenanceBeds : null,
           totalBeds: canSeeIpd ? totalBeds : null,
           erVisits: canSeeEr ? erVisits : null,
           activeErCount: canSeeEr ? activeErCount : null,
           pendingLabSamples: canSeeLab ? pendingLabSamples : null,
           criticalLabAlerts: canSeeLab ? criticalLabAlerts : null,
+          activeNews2Alerts,
           pendingRadiologyStudies: canSeeRad ? pendingRadiologyStudies : null,
           dispensesToday: canSeePharmacy ? dispensesToday : null,
         },

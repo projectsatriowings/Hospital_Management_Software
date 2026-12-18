@@ -136,6 +136,7 @@ export default function PatientPortalPage() {
 
   const [tenantCode, setTenantCode] = useState('');
   const [hospitalName, setHospitalName] = useState<string | null>(null);
+  const [portalEnabled, setPortalEnabled] = useState<boolean>(true);
   const [hospitalLocked, setHospitalLocked] = useState(false);
   const [verifyingHospital, setVerifyingHospital] = useState(false);
   const [branches, setBranches] = useState<HospitalBranch[]>([]);
@@ -214,6 +215,7 @@ export default function PatientPortalPage() {
       const res = await patientPortalApi.getHospitalInfo(clean || undefined);
       if (!res.data?.tenantCode) {
         setHospitalName(null);
+        setPortalEnabled(true);
         setBranches([]);
         setBranchId('');
         if (clean) setError(`Hospital code "${clean}" could not be verified.`);
@@ -222,12 +224,14 @@ export default function PatientPortalPage() {
       const fetchedBranches: HospitalBranch[] = res.data.branches || [];
       setTenantCode((prev) => (prev.trim().toUpperCase() === res.data.tenantCode.toUpperCase() ? prev : res.data.tenantCode));
       setHospitalName(res.data.hospitalName || null);
+      setPortalEnabled(res.data.patientPortalEnabled !== false);
       setBranches(fetchedBranches);
       setBranchId(fetchedBranches.length === 1 ? fetchedBranches[0].id : '');
       if (clean) setError(null);
     } catch (err: any) {
       if (clean) {
         setHospitalName(null);
+        setPortalEnabled(true);
         setBranches([]);
         setBranchId('');
         setError(err?.message || 'Unable to verify hospital code');
@@ -250,6 +254,7 @@ export default function PatientPortalPage() {
         const fetchedBranches: HospitalBranch[] = res.data.branches || [];
         setTenantCode(resolvedCode);
         setHospitalName(res.data.hospitalName || null);
+        setPortalEnabled(res.data.patientPortalEnabled !== false);
         setHospitalLocked(Boolean(urlCode));
         setBranches(fetchedBranches);
         if (fetchedBranches.length === 1) {
@@ -560,6 +565,12 @@ export default function PatientPortalPage() {
             </Button>
           </div>
 
+          {!portalEnabled && hospitalName && (
+            <div className="p-3 rounded-lg bg-warning-bg border border-warning-border text-warning-text text-xs font-medium">
+              Patient Self-Service Portal is currently disabled for <strong>{hospitalName}</strong> ({tenantCode}). Ask Platform Admin to enable <code className="font-mono">patient_portal</code> in Module Management to allow patient activation &amp; login.
+            </div>
+          )}
+
           {error && (
             <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
               {error}
@@ -567,7 +578,7 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && mode !== 'login' && (
+            {!hospitalLocked && (
               <div>
                 <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
                 <div className="flex gap-2">

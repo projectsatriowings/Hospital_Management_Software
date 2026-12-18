@@ -170,6 +170,6 @@ export async function triggerNews2EscalationAlert(input: News2EscalationInput) {
     // Non-blocking notification fan-out
   }
 
-  invalidateSidebarBadgesCache(tenantId);
+  await invalidateSidebarBadgesCache(tenantId);
   return alert;
 }

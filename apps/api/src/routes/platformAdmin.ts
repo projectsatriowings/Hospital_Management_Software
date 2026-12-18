@@ -46,6 +46,26 @@ import { seedHospitalStarterMasters } from '../utils/starterMasters';
 const router = Router();
 const resolver = new ModuleResolver();
 
+const CANONICAL_STATUS_BY_ID = new Map(
+  getCanonicalCatalog().map((m) => [m.id, m.status || 'ENABLED'])
+);
+
+/**
+ * Single authoritative active-module resolver across Platform Overview,
+ * Hospitals, and Module Management so all screens display identical module counts.
+ */
+function resolveTenantActiveModules(rawModuleIds: string[]): string[] {
+  const activeInputs = rawModuleIds.filter((id) => {
+    const status = CANONICAL_STATUS_BY_ID.get(id);
+    return status !== undefined && status !== 'DEFERRED' && status !== 'COMING_SOON';
+  });
+  const resolved = resolver.resolveDependencies(activeInputs);
+  return Array.from(new Set(['foundation', ...resolved.enabled])).filter((id) => {
+    const status = CANONICAL_STATUS_BY_ID.get(id);
+    return status !== undefined && status !== 'DEFERRED' && status !== 'COMING_SOON';
+  });
+}
+
 router.use(authenticateToken);
 router.use(requirePlatformTenant);
 
@@ -253,7 +273,7 @@ router.get('/overview', async (req, res, next) => {
           isActive: true,
           createdAt: true,
           hospitals: { take: 1, select: { name: true, city: true } },
-          _count: { select: { entitlements: { where: { enabled: true } } } },
+          entitlements: { where: { enabled: true }, select: { moduleId: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -332,6 +352,7 @@ router.get('/overview', async (req, res, next) => {
 
     const recentlyOnboarded = recentTenants.map((t: any) => {
       const lic = evaluateTenantLicense(licenseMap.get(t.id));
+      const activeModules = resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId));
       return {
         tenantId: t.id,
         name: t.name,
@@ -340,7 +361,7 @@ router.get('/overview', async (req, res, next) => {
         status: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
         hospitalName: t.hospitals?.[0]?.name || t.name,
         city: t.hospitals?.[0]?.city || null,
-        enabledModulesCount: t._count?.entitlements || 0,
+        enabledModulesCount: activeModules.length,
         licenseStatus: lic.status,
         createdAt: t.createdAt,
       };
@@ -582,7 +603,7 @@ router.get('/customers', async (req, res, next) => {
         verificationStatus: hospital?.verificationStatus || 'PENDING',
         branchCount: hospital?.branches?.length || 0,
         branches: hospital?.branches || [],
-        enabledModules: (t.entitlements || []).map((e: any) => e.moduleId),
+        enabledModules: resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId)),
         adminUser,
         userCount: t._count?.users ?? 0,
         license: lic,

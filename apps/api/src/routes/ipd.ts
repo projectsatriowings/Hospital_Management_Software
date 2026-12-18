@@ -776,6 +776,12 @@ export const ADMISSION_LIST_SELECT = {
       gender: true,
       mobile: true,
       bloodGroup: true,
+      alerts: {
+        where: { isActive: true },
+        select: { id: true, alertType: true, description: true, severity: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      },
     },
   },
   department: { select: { id: true, name: true } },
@@ -1303,13 +1309,14 @@ router.get('/admissions/:id/nursing-assessments', requireAnyPermission(['ipd.nur
       orderBy: { createdAt: 'desc' },
     });
     const enriched = assessments.map((a: any) => {
-      if ((a.news2Score === null || a.news2Score === undefined) && a.vitalSigns && typeof a.vitalSigns === 'object') {
+      if (a.vitalSigns && typeof a.vitalSigns === 'object') {
         const computed = calculateNews2(a.vitalSigns as any);
         return {
           ...a,
-          news2Score: computed.score,
-          news2Risk: computed.risk,
+          news2Score: a.news2Score ?? computed.score,
+          news2Risk: a.news2Risk || computed.risk,
           news2Components: a.news2Components || computed.components,
+          escalationAlert: computed.escalationAlert,
         };
       }
       return a;

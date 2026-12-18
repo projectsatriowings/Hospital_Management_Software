@@ -581,9 +581,9 @@ router.get(
 // 6. SIDEBAR LIVE BADGES (REAL API DATA)
 // ==========================================
 
-export function invalidateSidebarBadgesCache(tenantId?: string) {
+export async function invalidateSidebarBadgesCache(tenantId?: string): Promise<void> {
   if (tenantId) {
-    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
+    await invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
   }
 }
 

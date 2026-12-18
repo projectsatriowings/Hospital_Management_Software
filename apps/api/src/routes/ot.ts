@@ -670,6 +670,22 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       );
     }
 
+    if (status === 'IN_PROGRESS' && current.scheduledStart && req.body?.allowEarlyStart !== true) {
+      const scheduledMs = new Date(current.scheduledStart).getTime();
+      const leadWindowMs = 30 * 60 * 1000;
+      if (Number.isFinite(scheduledMs) && scheduledMs > Date.now() + leadWindowMs) {
+        const whenStr = new Date(current.scheduledStart).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+        throw AppError.badRequest(
+          `Cannot start a surgery scheduled in the future (${whenStr} IST). Surgeries can only be started within 30 minutes of their scheduled start time.`,
+          'FUTURE_SURGERY_NOT_DUE'
+        );
+      }
+    }
+
     if (status === 'IN_PROGRESS' || status === 'COMPLETED') {
       const checklistSetting = await req.prismaTenant.systemSetting.findFirst({
         where: { tenantId: req.tenantId!, key: `ot_who_checklist_${current.id}` },
