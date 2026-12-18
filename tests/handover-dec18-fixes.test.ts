@@ -277,5 +277,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
     expect(appShell).not.toContain("id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read']");
+
+    expect(ipdRoute).toContain('slot.getTime() < cutoffMs');
+    expect(labRoute).toContain("const includePanels = !['TO_COLLECT', 'COMPLETED'].includes(String(status || ''));");
+    const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
+    expect(pdfSvc).toContain('Place of Supply: Intrastate');
+    expect(pdfSvc).toContain('IGST: Rs. 0.00');
   });
 });

@@ -189,7 +189,13 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZo
   } else {
     hours = [9, 14, 21];
   }
-  return hours.map((hr) => zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone));
+  const cutoffMs = now.getTime() - 5 * 60_000;
+  return hours
+    .map((hr) => {
+      const slot = zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone);
+      return slot.getTime() < cutoffMs ? new Date(slot.getTime() + 86_400_000) : slot;
+    })
+    .sort((a, b) => a.getTime() - b.getTime());
 }
 
 const AdministerMarSchema = z.object({

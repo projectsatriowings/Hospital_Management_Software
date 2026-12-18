@@ -76,6 +76,7 @@ export default function IpdDashboard() {
     setShowAdmitModal(true);
     setErrorMsg('');
     try {
+      invalidateClientGetCache('/ipd/beds');
       const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setBeds(bedsRes.data || []);
     } catch (err: any) {
@@ -89,6 +90,7 @@ export default function IpdDashboard() {
     setAssignBedId('');
     setAssignError('');
     try {
+      invalidateClientGetCache('/ipd/beds');
       const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setBeds(bedsRes.data || []);
     } catch (err: any) {

@@ -643,7 +643,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       }
     }
 
-    const includePanels = Boolean(status) && !['TO_COLLECT', 'COMPLETED'].includes(String(status));
+    const includePanels = !['TO_COLLECT', 'COMPLETED'].includes(String(status || ''));
     const [items, total] = await Promise.all([
       req.prismaTenant.investigationOrderItem.findMany({
         where: whereClause,

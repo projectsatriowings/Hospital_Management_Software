@@ -104,6 +104,7 @@ export default function AdmissionsPage() {
     setAllocError('');
     setFetchingBeds(true);
     try {
+      invalidateClientGetCache('/ipd/beds');
       const res = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setAvailableBeds(res.data || []);
     } catch (err: any) {
@@ -138,6 +139,7 @@ export default function AdmissionsPage() {
     setNewError('');
     setNewAdmissionBedId('');
     try {
+      invalidateClientGetCache('/ipd/beds');
       const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {

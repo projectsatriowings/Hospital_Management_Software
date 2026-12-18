@@ -682,8 +682,12 @@ export default function IpdChartPage() {
             </div>
             <div>
               <p className="text-text-muted font-medium">Clearance</p>
-              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ?'text-stable' : 'text-warning'}`}>
-                {billingClearance?.cleared ? 'Cleared' : 'Pending'}
+              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ? 'text-stable' : 'text-warning'}`}>
+                {billingClearance?.cleared
+                  ? 'Cleared'
+                  : billingClearance?.outstandingAmount > 0
+                    ? `Pending (Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)})`
+                    : 'Pending'}
               </p>
             </div>
           </div>
@@ -1323,7 +1327,11 @@ export default function IpdChartPage() {
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Billing Clearance:</span>
                     <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
-                      {billingClearance?.cleared ? 'Clearance Granted' : 'Pending Settlement'}
+                      {billingClearance?.cleared
+                        ? 'Clearance Granted'
+                        : billingClearance?.outstandingAmount > 0
+                          ? `Pending Settlement — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => b.billNumber).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
+                          : 'Pending Settlement'}
                     </span>
                   </div>
 
