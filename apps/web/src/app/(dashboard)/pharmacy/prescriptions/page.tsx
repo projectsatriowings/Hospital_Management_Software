@@ -315,16 +315,16 @@ export default function PrescriptionQueuePage() {
 
         if (qty > 0) {
            const medLabel = item.medicationName || item.drugName || 'Medication';
-           const batch = formItem.batchId
+           const selectedBatch = formItem.batchId
              ? locationBatches.find((b: any) => b.id === formItem.batchId)
-             : locationBatches[0];
-           if (locationStock < qty || (batch && qty > batch.availableQty && locationBatches.length === 1)) {
-              throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${batch ? batch.availableQty : locationStock}, Requested: ${qty}`);
+             : locationBatches.find((b: any) => (b.availableQty || 0) >= qty) || locationBatches[0];
+           if (locationStock < qty || (formItem.batchId && selectedBatch && qty > selectedBatch.availableQty)) {
+              throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${formItem.batchId && selectedBatch ? selectedBatch.availableQty : locationStock}, Requested: ${qty}`);
            }
            
            itemsToDispense.push({
              productId: resolvedProductId,
-             batchId: batch ? batch.id : undefined,
+             batchId: formItem.batchId ? selectedBatch?.id : (selectedBatch && selectedBatch.availableQty >= qty ? selectedBatch.id : undefined),
              quantity: qty,
              instructions: item.instructions || undefined,
            });

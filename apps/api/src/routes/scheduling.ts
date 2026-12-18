@@ -867,6 +867,24 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
     const slotStart = new Date(validatedData.startTime);
     const slotEnd = new Date(validatedData.endTime);
 
+    const [breakTz, defaultOpd] = await Promise.all([
+      resolveHospitalTimeZone(req, branchId),
+      getDefaultOpdHours(req),
+    ]);
+    if (defaultOpd.breakStart && defaultOpd.breakEnd && defaultOpd.breakEnd > defaultOpd.breakStart) {
+      const apptDay = String(validatedData.appointmentDate || validatedData.startTime).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(apptDay)) {
+        const breakStartMs = zonedWallTimeToUtc(apptDay, defaultOpd.breakStart, breakTz).getTime();
+        const breakEndMs = zonedWallTimeToUtc(apptDay, defaultOpd.breakEnd, breakTz).getTime();
+        if (Math.max(slotStart.getTime(), breakStartMs) < Math.min(slotEnd.getTime(), breakEndMs)) {
+          throw AppError.badRequest(
+            `Cannot book appointment during hospital lunch/break hours (${defaultOpd.breakStart}–${defaultOpd.breakEnd})`,
+            'APPOINTMENT_DURING_BREAK'
+          );
+        }
+      }
+    }
+
     // The same patient cannot hold two overlapping appointments with the same doctor
     const duplicate = await req.prismaTenant.appointment.findFirst({
       where: {

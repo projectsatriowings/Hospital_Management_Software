@@ -312,7 +312,14 @@ export async function getExecutiveOverview(
     }),
     prismaTenant.purchaseRequest.count({ where: { tenantId, status: 'PENDING_APPROVAL' } }),
     prismaTenant.purchaseOrder.count({ where: { tenantId, status: { in: ['ISSUED', 'PARTIALLY_RECEIVED'] } } }),
-    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE', ...deptFilter } }),
+    Promise.all([
+      prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE', ...deptFilter } }),
+      prismaTenant.user.count({
+        where: { tenantId, isActive: true, roles: { none: { role: { name: 'PATIENT' } } } },
+      }),
+    ]).then(([empCount, staffUsersCount]) =>
+      filter.departmentId ? empCount : Math.max(empCount, staffUsersCount)
+    ),
     prismaTenant.attendance.count({
       where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
     }),
@@ -1476,10 +1483,13 @@ export async function getHrAssetsAnalytics(
   options: { includeSalaryDetails?: boolean } = {}
 ) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
-  const [employees, attendances, leaves, payslips, assets, maintenanceTasks] = await Promise.all([
+  const [employees, activeStaffUsersCount, attendances, leaves, payslips, assets, maintenanceTasks] = await Promise.all([
     prismaTenant.employee.findMany({
       where: { tenantId },
       select: { status: true, designation: true, department: { select: { name: true } } },
+    }),
+    prismaTenant.user.count({
+      where: { tenantId, isActive: true, roles: { none: { role: { name: 'PATIENT' } } } },
     }),
     prismaTenant.attendance.findMany({
       where: { employee: { tenantId }, ...(dateWhere ? { date: dateWhere } : {}) },
@@ -1541,8 +1551,10 @@ export async function getHrAssetsAnalytics(
 
   return {
     hr: {
-      totalEmployees: employees.length,
-      activeEmployees: activeCount,
+      totalEmployees: Math.max(employees.length, activeStaffUsersCount),
+      activeEmployees: Math.max(activeCount, activeStaffUsersCount),
+      reconciledStaffUsers: activeStaffUsersCount,
+      hrEmployeeRecords: employees.length,
       byDepartment,
       byDesignation,
       attendanceByStatus,

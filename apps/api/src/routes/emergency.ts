@@ -5,6 +5,7 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { autoCloseStaleErVisits } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -442,6 +443,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       ...(branchId && branchId !== 'all' ? { branchId } : {}),
     };
 
+    await autoCloseStaleErVisits(req.prismaTenant, req.tenantId).catch(() => {});
     const [encounters, allBoardMeta] = await Promise.all([
       req.prismaTenant.encounter.findMany({
         where,

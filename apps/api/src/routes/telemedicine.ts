@@ -9,6 +9,70 @@ import { AppError } from '../utils/errors';
 
 const router = Router();
 const JOIN_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const STALE_TELEMED_IN_PROGRESS_MS = 4 * 60 * 60 * 1000;
+const STALE_TELEMED_SCHEDULED_MS = 24 * 60 * 60 * 1000;
+
+export function computeTelemedJoinExpiresAt(s: { createdAt: Date | string; appointment?: { endTime?: Date | string | null } | null }): Date {
+  if (s.appointment?.endTime) {
+    return new Date(new Date(s.appointment.endTime).getTime() + 24 * 60 * 60 * 1000);
+  }
+  return new Date(new Date(s.createdAt).getTime() + JOIN_TOKEN_MAX_AGE_MS);
+}
+
+export async function autoCloseStaleTelemedicineSessions(db: any, tenantId?: string) {
+  const now = new Date();
+  const staleInProgressCutoff = new Date(now.getTime() - STALE_TELEMED_IN_PROGRESS_MS);
+  const staleScheduledCutoff = new Date(now.getTime() - STALE_TELEMED_SCHEDULED_MS);
+  const tenantFilter = tenantId ? { tenantId } : {};
+
+  const [staleInProgress, staleScheduled] = await Promise.all([
+    db.telemedicineSession.findMany({
+      where: { ...tenantFilter, status: 'IN_PROGRESS', startedAt: { lt: staleInProgressCutoff } },
+      select: { id: true, appointmentId: true, encounterId: true, startedAt: true },
+      take: 50,
+    }),
+    db.telemedicineSession.findMany({
+      where: {
+        ...tenantFilter,
+        status: 'SCHEDULED',
+        appointment: { endTime: { lt: staleScheduledCutoff } },
+      },
+      select: { id: true, appointmentId: true },
+      take: 50,
+    }),
+  ]);
+
+  for (const s of staleInProgress) {
+    const durationSeconds = s.startedAt ? Math.max(0, Math.floor((now.getTime() - new Date(s.startedAt).getTime()) / 1000)) : null;
+    await db.telemedicineSession.updateMany({
+      where: { id: s.id, status: 'IN_PROGRESS' },
+      data: { status: 'COMPLETED', endedAt: now, durationSeconds },
+    });
+    if (s.encounterId) {
+      await db.encounter.updateMany({
+        where: { id: s.encounterId, status: 'IN_PROGRESS' },
+        data: { status: 'COMPLETED', endTime: now },
+      });
+    }
+    await db.appointment.updateMany({
+      where: { id: s.appointmentId, status: { in: ['SCHEDULED', 'CHECKED_IN', 'IN_CONSULTATION'] } },
+      data: { status: 'COMPLETED' },
+    });
+  }
+
+  for (const s of staleScheduled) {
+    await db.telemedicineSession.updateMany({
+      where: { id: s.id, status: 'SCHEDULED' },
+      data: { status: 'NO_SHOW' },
+    });
+    await db.appointment.updateMany({
+      where: { id: s.appointmentId, status: 'SCHEDULED' },
+      data: { status: 'NO_SHOW' },
+    });
+  }
+
+  return { closedInProgress: staleInProgress.length, closedScheduled: staleScheduled.length };
+}
 
 async function validatePublicJoinSession(token: string) {
   if (!token || token.length < 16) {
@@ -31,7 +95,8 @@ async function validatePublicJoinSession(token: string) {
   if (!enabled) {
     throw AppError.moduleNotEnabled('scheduling');
   }
-  if (Date.now() - new Date(session.createdAt).getTime() > JOIN_TOKEN_MAX_AGE_MS) {
+  const expiresAt = computeTelemedJoinExpiresAt(session);
+  if (Date.now() > expiresAt.getTime()) {
     throw AppError.badRequest('Consultation link has expired', 'TELEMEDICINE_TOKEN_EXPIRED');
   }
   return session;
@@ -75,6 +140,7 @@ const sessionInclude = {
 };
 
 function mapSession(s: any) {
+  const joinExpiresAt = computeTelemedJoinExpiresAt(s);
   return {
     id: s.id,
     appointmentId: s.appointmentId,
@@ -101,6 +167,8 @@ function mapSession(s: any) {
     videoConfigured: VIDEO_PROVIDER_CONFIGURED,
     videoProvider: VIDEO_PROVIDER_CONFIGURED ? 'Configured Video Gateway' : 'Not Configured (Built-in Jitsi Fallback)',
     joinPath: `/telemedicine/join/${s.joinToken}`,
+    joinExpiresAt: joinExpiresAt.toISOString(),
+    isExpired: Date.now() > joinExpiresAt.getTime(),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
@@ -256,6 +324,17 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
       include: sessionInclude,
     });
 
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'TELEMEDICINE_SESSION_CREATED',
+        entity: 'TelemedicineSession',
+        entityId: session.id,
+        after: { appointmentId: appointment.id, patientId: appointment.patientId, doctorId: appointment.doctorId },
+      },
+    });
+
     res.status(201).json({ success: true, data: mapSession(session) });
   } catch (err: any) {
     if (err?.code === 'P2002') {
@@ -268,6 +347,7 @@ router.post('/', requirePermission('telemedicine.create'), async (req, res, next
 // GET /api/v1/telemedicine - List sessions
 router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read']), async (req, res, next) => {
   try {
+    await autoCloseStaleTelemedicineSessions(req.prismaTenant, req.tenantId).catch(() => {});
     const where: any = {};
     if (req.query.status) where.status = req.query.status as string;
     if (req.query.doctorId) where.doctorId = req.query.doctorId as string;
@@ -371,6 +451,17 @@ router.post('/:id/start', requirePermission('telemedicine.consult'), async (req,
       include: sessionInclude,
     });
 
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'TELEMEDICINE_SESSION_STARTED',
+        entity: 'TelemedicineSession',
+        entityId: updated.id,
+        after: { status: 'IN_PROGRESS', encounterId, appointmentId: appointment.id },
+      },
+    });
+
     res.json({ success: true, data: mapSession(updated) });
   } catch (err) {
     next(err);
@@ -411,6 +502,17 @@ router.post('/:id/end', requirePermission('telemedicine.consult'), async (req, r
       where: { id: session.id },
       data: { status: 'COMPLETED', endedAt, durationSeconds },
       include: sessionInclude,
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'TELEMEDICINE_SESSION_COMPLETED',
+        entity: 'TelemedicineSession',
+        entityId: updated.id,
+        after: { status: 'COMPLETED', durationSeconds, encounterId: session.encounterId },
+      },
     });
 
     res.json({ success: true, data: mapSession(updated) });
