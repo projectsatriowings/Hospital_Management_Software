@@ -53,8 +53,8 @@ const PatientBaseFieldsSchema = z.object({
     z
       .number({ invalid_type_error: 'Age must be a whole number' })
       .int('Age must be a whole number')
-      .min(0, 'Age must be between 0 and 150')
-      .max(150, 'Age must be between 0 and 150')
+      .min(0, 'Age must be between 0 and 120')
+      .max(120, 'Age must be 120 or under (confirm DOB if > 120)')
       .optional()
   ),
   gender: z.string().trim().min(1, 'Gender is required'),
@@ -96,6 +96,9 @@ const PatientBaseFieldsSchema = z.object({
     .transform((v) => (v ? v.replace(/\s+/g, '') : ''))
     .refine((v) => !v || AADHAAR_REGEX.test(v), {
       message: 'Aadhaar must be exactly 12 digits',
+    })
+    .refine((v) => !v || !/^(\d)\1{11}$/.test(v), {
+      message: 'Aadhaar cannot be 12 repeated identical digits',
     }),
   insuranceProvider: z
     .string()
