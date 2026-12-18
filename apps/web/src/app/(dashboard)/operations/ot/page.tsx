@@ -692,18 +692,22 @@ export default function OTDashboard() {
                             const scheduledMs = s.scheduledStart ? new Date(s.scheduledStart).getTime() : NaN;
                             const isFutureScheduled =
                               Number.isFinite(scheduledMs) && scheduledMs > Date.now() + 30 * 60 * 1000;
+                            const hasTeam = Array.isArray(s.team) && s.team.length > 0;
+                            const disabled = isFutureScheduled || !hasTeam;
                             return (
                               <button
                                 onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
-                                disabled={isFutureScheduled}
+                                disabled={disabled}
                                 title={
-                                  isFutureScheduled
-                                    ? 'Future scheduled surgery cannot be started until within 30 minutes of scheduled time'
-                                    : undefined
+                                  !hasTeam
+                                    ? 'Assign at least one surgical team member (Surgeon) before starting surgery'
+                                    : isFutureScheduled
+                                      ? 'Future scheduled surgery cannot be started until within 30 minutes of scheduled time'
+                                      : undefined
                                 }
                                 className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                               >
-                                {isFutureScheduled ? 'Future Slot' : 'Start Surgery'}
+                                {!hasTeam ? 'Assign Team' : isFutureScheduled ? 'Future Slot' : 'Start Surgery'}
                               </button>
                             );
                           })()}
