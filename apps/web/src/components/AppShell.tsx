@@ -313,11 +313,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     lab: number;
     emergency: number;
     criticalAlerts: number;
+    alertItems?: any[];
   }>({
     queue: 0,
     lab: 0,
     emergency: 0,
     criticalAlerts: 0,
+    alertItems: [],
   });
   const [inAppNotifs, setInAppNotifs] = useState<any[]>([]);
 
@@ -590,6 +592,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             lab: Number(res.data.lab) || 0,
             emergency: Number(res.data.emergency) || 0,
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
+            alertItems: Array.isArray(res.data.alertItems) ? res.data.alertItems : [],
           });
         }
         if (Array.isArray(notifRes?.data) && isMounted) {
@@ -1753,22 +1756,29 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Bell className="w-4 h-4" aria-hidden="true" />
                 {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length > 0 && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
-                    {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length}
+                    {badges.criticalAlerts +
+                      badges.emergency +
+                      badges.lab +
+                      badges.queue +
+                      ((badges.alertItems?.length || 0) === 0
+                        ? inAppNotifs.filter((n) => !n.isRead && !n.title?.includes('NEWS2')).length
+                        : 0)}
                   </span>
                 )}
               </button>
 
               {isNotificationsOpen && (() => {
-                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead);
+                const alertItems = Array.isArray(badges.alertItems) ? badges.alertItems : [];
+                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead && !n.title?.includes('NEWS2'));
                 const totalNotifs =
                   badges.criticalAlerts +
                   badges.emergency +
                   badges.lab +
                   badges.queue +
-                  unreadNotifs.length;
-                const hasAnyItems = totalNotifs > 0 || inAppNotifs.length > 0;
+                  (alertItems.length === 0 ? unreadNotifs.length : 0);
+                const hasAnyItems = totalNotifs > 0 || alertItems.length > 0 || inAppNotifs.length > 0;
                 return (
-                <div className="absolute right-0 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2 max-h-[75vh] overflow-y-auto">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
@@ -1785,7 +1795,25 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </div>
                     ) : (
                       <>
-                        {badges.criticalAlerts > 0 && (
+                        {alertItems.length > 0 ? (
+                          alertItems.map((al: any) => (
+                            <Link
+                              key={`${al.sourceType}-${al.id}`}
+                              href={al.deepLink || '/dashboard'}
+                              onClick={() => setIsNotificationsOpen(false)}
+                              className="block p-2 rounded bg-critical-bg border border-critical-border text-critical-text hover:opacity-90"
+                            >
+                              <div className="font-semibold flex items-center justify-between gap-1">
+                                <span className="truncate">{al.patientName} ({al.patientMrn})</span>
+                                <span className="text-[10px] font-mono shrink-0">{al.severity}</span>
+                              </div>
+                              <div className="text-[11px] opacity-90 truncate">{al.title}</div>
+                              <div className="text-[10px] opacity-75 mt-0.5">
+                                {al.sourceRecord} &bull; {formatDateTimeIN(al.createdAt)}
+                              </div>
+                            </Link>
+                          ))
+                        ) : badges.criticalAlerts > 0 ? (
                           <Link
                             href="/laboratory"
                             onClick={() => setIsNotificationsOpen(false)}
@@ -1793,11 +1821,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                           >
                             <div className="font-semibold flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3 text-critical" />
-                              <span>{badges.criticalAlerts} Critical Lab Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
+                              <span>{badges.criticalAlerts} Critical Clinical Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
                             </div>
                             <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
                           </Link>
-                        )}
+                        ) : null}
                         {badges.emergency > 0 && (
                           <Link
                             href="/operations/emergency"

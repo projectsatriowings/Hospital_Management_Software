@@ -249,11 +249,13 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
               reportedAt: s.report.createdAt,
               verifiedAt: s.report.status === 'VERIFIED' ? s.report.updatedAt : null,
               reportedByName: s.report.reportedBy
-                ? `Dr. ${s.report.reportedBy.firstName} ${s.report.reportedBy.lastName}`.trim()
+                ? `${s.report.reportedBy.firstName} ${s.report.reportedBy.lastName}`.trim()
                 : null,
+              reportedByRole: s.report.reportedBy ? 'Radiographer / Reporter' : null,
               verifiedByName: s.report.verifiedBy
                 ? `Dr. ${s.report.verifiedBy.firstName} ${s.report.verifiedBy.lastName}`.trim()
                 : null,
+              verifiedByRole: s.report.verifiedBy ? 'Radiologist' : null,
             }
           : null,
         images: (s.images || []).map((img: any) => ({

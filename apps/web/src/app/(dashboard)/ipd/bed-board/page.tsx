@@ -48,15 +48,36 @@ export default function BedBoardPage() {
     loadBoard();
   }, []);
 
+  const [updatingBedId, setUpdatingBedId] = useState<string | null>(null);
+
   const handleUpdateStatus = async (bedId: string, newStatus: string) => {
+    if (updatingBedId) return;
     try {
+      setUpdatingBedId(bedId);
       setActionSuccess('');
       setActionError('');
       await ipdApi.updateBedStatus(bedId, newStatus);
-      setActionSuccess(`Bed status updated to ${newStatus}`);
-      await loadBoard();
+      setBedBoard((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              wards: (prev.wards || []).map((w: any) => ({
+                ...w,
+                beds: (w.beds || []).map((b: any) => (b.id === bedId ? { ...b, status: newStatus } : b)),
+              })),
+            }
+          : prev
+      );
+      setActionSuccess(
+        newStatus === 'AVAILABLE'
+          ? 'Bed certified available and ready for admission.'
+          : `Bed status updated to ${newStatus.toLowerCase()}.`
+      );
+      void loadBoard();
     } catch (err: any) {
       setActionError(err.message || 'Failed to update bed status');
+    } finally {
+      setUpdatingBedId(null);
     }
   };
 
@@ -368,10 +389,12 @@ export default function BedBoardPage() {
                               )}
                               {isCleaning && (
                                 <button
+                                  type="button"
+                                  disabled={updatingBedId === bed.bedId}
                                   onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
-                                  className="text-stable-text hover:text-stable-text font-semibold"
+                                  className="text-stable-text hover:text-stable-text font-semibold disabled:opacity-50"
                                 >
-                                  Certify Available
+                                  {updatingBedId === bed.bedId ? 'Certifying...' : 'Certify Available'}
                                 </button>
                               )}
                               {!isOccupied && !isMaintenance && (

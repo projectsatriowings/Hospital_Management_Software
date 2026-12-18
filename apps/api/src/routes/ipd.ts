@@ -12,6 +12,7 @@ import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
+import { chargeCaptureService } from '../services/chargeCaptureService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
@@ -58,6 +59,7 @@ const CreateBedSchema = z.object({
 const CreateAdmissionSchema = z.object({
   patientId: z.string().min(1, 'Patient ID is required'),
   encounterId: z.string().optional(),
+  sourceEncounterId: z.string().optional(),
   admissionType: z.enum(['PLANNED', 'EMERGENCY', 'TRANSFER', 'DAY_CARE']).default('PLANNED'),
   admissionSource: z.enum(['OPD', 'EMERGENCY', 'DIRECT', 'TRANSFER']).default('OPD'),
   reason: z.string().optional(),
@@ -192,6 +194,8 @@ const AdministerMarSchema = z.object({
   routeVerificationChecked: z.boolean().optional(),
   timeVerificationChecked: z.boolean().optional(),
   allowFreshDose: z.boolean().optional(),
+  actualTime: z.string().optional(),
+  administeredAt: z.string().optional(),
   notes: z.string().optional(),
 }).superRefine((val, ctx) => {
   if (val.status === 'GIVEN') {
@@ -581,6 +585,48 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
       departmentId = dept.id;
     }
 
+    // Duplicate admission guard for ER source encounter or already-active patient admission
+    if (body.sourceEncounterId) {
+      const existingLinked = await req.prismaTenant.admission.findFirst({
+        where: { tenantId, sourceEncounterId: body.sourceEncounterId },
+        select: { id: true, admissionNumber: true },
+      });
+      if (existingLinked) {
+        throw AppError.conflict(
+          `An admission (${existingLinked.admissionNumber}) is already linked to this ER encounter.`,
+          'DUPLICATE_ADMISSION'
+        );
+      }
+    }
+    const activeForPatient = await req.prismaTenant.admission.findFirst({
+      where: {
+        tenantId,
+        patientId: body.patientId,
+        status: { in: ['REQUESTED', 'APPROVED', 'ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+      },
+      select: { id: true, admissionNumber: true },
+    });
+    if (activeForPatient) {
+      throw AppError.conflict(
+        `Patient already has an active inpatient admission (${activeForPatient.admissionNumber}).`,
+        'DUPLICATE_ADMISSION'
+      );
+    }
+
+    let resolvedReason = body.reason;
+    if (body.sourceEncounterId) {
+      const srcEnc = await req.prismaTenant.encounter.findFirst({
+        where: { id: body.sourceEncounterId, tenantId },
+        include: { triageAssessment: true },
+      });
+      if (!srcEnc) {
+        throw AppError.notFound('Source ER encounter not found');
+      }
+      if (!resolvedReason?.trim() && srcEnc.triageAssessment) {
+        resolvedReason = `[ER ${srcEnc.triageAssessment.priority}] ${srcEnc.triageAssessment.chiefComplaint}`;
+      }
+    }
+
     // Resolve or create encounter
     let encounterId = body.encounterId;
     if (!encounterId) {
@@ -627,10 +673,11 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
           branchId: branchId!,
           patientId: body.patientId,
           encounterId,
+          sourceEncounterId: body.sourceEncounterId || null,
           admissionNumber,
-          admissionType: body.admissionType,
-          admissionSource: body.admissionSource,
-          reason: body.reason || 'Inpatient therapeutic management and observation',
+          admissionType: body.sourceEncounterId ? 'EMERGENCY' : body.admissionType,
+          admissionSource: body.sourceEncounterId ? 'EMERGENCY' : body.admissionSource,
+          reason: resolvedReason || 'Inpatient therapeutic management and observation',
           departmentId,
           admittingDocId: body.admittingDocId || doctorId,
           attendingDocId: doctorId,
@@ -685,6 +732,10 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
       return resultAdmission;
     });
 
+    if (body.bedId) {
+      await syncAdmissionBedCharges(req.prismaTenant, admission.id, userId);
+    }
+
     invalidateAnalyticsCache(tenantId);
 
     res.status(201).json({
@@ -705,6 +756,7 @@ export const ADMISSION_LIST_SELECT = {
   branchId: true,
   patientId: true,
   encounterId: true,
+  sourceEncounterId: true,
   departmentId: true,
   attendingDocId: true,
   admissionNumber: true,
@@ -849,6 +901,49 @@ router.get('/admissions/:id', requirePermission('ipd.admissions.read'), async (r
   }
 });
 
+export async function syncAdmissionBedCharges(prismaTenant: any, admissionId: string, userId: string) {
+  try {
+    const adm = await prismaTenant.admission.findFirst({
+      where: { id: admissionId },
+      include: {
+        bedAllocations: { include: { bed: { include: { ward: true } } } },
+      },
+    });
+    if (!adm || !adm.encounterId || !adm.bedAllocations?.length) return;
+    const nowMs = Date.now();
+    for (const alloc of adm.bedAllocations) {
+      const startMs = new Date(alloc.startTime || adm.admissionDate || nowMs).getTime();
+      const endMs = alloc.endTime ? new Date(alloc.endTime).getTime() : nowMs;
+      const days = Math.max(1, Math.ceil(Math.max(1, endMs - startMs) / 86_400_000));
+      const bedType = String(alloc.bed?.bedType || '').toUpperCase();
+      const wardType = String(alloc.bed?.ward?.wardType || '').toUpperCase();
+      const isIcu = bedType === 'ICU' || bedType === 'VENTILATOR' || wardType === 'ICU';
+      const isPrivate = wardType === 'PRIVATE';
+      const chargeCode = isIcu ? 'IPD-ICU-DAY' : isPrivate ? 'IPD-PRIVATE-BED-DAY' : 'IPD-BED-DAY';
+      const unitPrice = isIcu ? 4500 : isPrivate ? 2500 : 1200;
+      const bedLabel = `${alloc.bed?.ward?.name || 'Ward'} / ${alloc.bed?.bedNumber || 'Bed'}`;
+      for (let d = 1; d <= days; d++) {
+        await chargeCaptureService.postCharge({
+          tenantId: adm.tenantId,
+          hospitalId: adm.hospitalId,
+          branchId: adm.branchId,
+          patientId: adm.patientId,
+          encounterId: adm.encounterId,
+          chargeCode,
+          description: `${isIcu ? 'ICU Bed' : 'Inpatient Bed'} Charge — ${bedLabel} (Day ${d})`,
+          quantity: 1,
+          unitPrice,
+          sourceModule: 'IPD',
+          sourceReferenceId: `ipd-bed:${alloc.id}:day:${d}`,
+          createdById: userId,
+        });
+      }
+    }
+  } catch {
+    // Non-fatal if billing module is disabled or charge capture skips
+  }
+}
+
 // POST /api/v1/ipd/admissions/:id/allocate-bed
 router.post('/admissions/:id/allocate-bed', requireAnyPermission(['ipd.admissions.edit', 'ipd.beds.allocate']), async (req, res, next) => {
   try {
@@ -923,6 +1018,8 @@ router.post('/admissions/:id/allocate-bed', requireAnyPermission(['ipd.admission
 
       return { allocation: createdAlloc, updatedAdmission: updatedAdm };
     });
+
+    await syncAdmissionBedCharges(req.prismaTenant, admission.id, userId);
 
     res.json({
       success: true,
@@ -1144,6 +1241,22 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           expiresAt: Date.now() + 5 * 60_000,
         });
       }
+      await chargeCaptureService
+        .postCharge({
+          tenantId: admission.tenantId,
+          hospitalId: admission.hospitalId,
+          branchId: admission.branchId,
+          patientId: admission.patientId,
+          encounterId: admission.encounterId,
+          chargeCode: 'IPD-NURSING-OBS',
+          description: 'Inpatient Nursing Assessment & Monitoring',
+          quantity: 1,
+          unitPrice: 350,
+          sourceModule: 'IPD',
+          sourceReferenceId: `ipd-nursing:${assessment.id}`,
+          createdById: userId,
+        })
+        .catch(() => {});
       return { assessment, news2 };
     })();
 
@@ -1443,6 +1556,17 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
     const userId = req.user!.userId;
     const body = AdministerMarSchema.parse(req.body);
 
+    const requestedTimeRaw = body.actualTime || body.administeredAt;
+    if (requestedTimeRaw) {
+      const parsedTime = new Date(requestedTimeRaw);
+      if (Number.isNaN(parsedTime.getTime()) || parsedTime.getTime() < Date.now() - 15 * 60 * 1000) {
+        throw AppError.badRequest(
+          'MAR doses cannot be backdated. Administration time is recorded using current server time.',
+          'MAR_BACKDATE_FORBIDDEN'
+        );
+      }
+    }
+
     let adminRecord = await req.prismaTenant.medicationAdministration.findFirst({
       where: { id: req.params.administrationId },
       include: { order: { include: { admission: { include: { patient: true } } } } },
@@ -1556,6 +1680,33 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
         },
       },
     });
+
+    if (body.status === 'GIVEN' && updated?.order?.admissionId) {
+      const admForCharge = await req.prismaTenant.admission
+        .findFirst({
+          where: { id: updated.order.admissionId },
+          select: { tenantId: true, hospitalId: true, branchId: true, patientId: true, encounterId: true },
+        })
+        .catch(() => null);
+      if (admForCharge?.encounterId) {
+        await chargeCaptureService
+          .postCharge({
+            tenantId: admForCharge.tenantId,
+            hospitalId: admForCharge.hospitalId,
+            branchId: admForCharge.branchId,
+            patientId: admForCharge.patientId,
+            encounterId: admForCharge.encounterId,
+            chargeCode: 'IPD-MAR-DOSE',
+            description: `Inpatient MAR Dose — ${updated.order?.medicationName || 'Medication'}`,
+            quantity: 1,
+            unitPrice: 150,
+            sourceModule: 'IPD',
+            sourceReferenceId: `ipd-mar:${adminRecord.id}`,
+            createdById: userId,
+          })
+          .catch(() => {});
+      }
+    }
 
     invalidateAnalyticsCache(req.tenantId!);
     invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
@@ -1755,6 +1906,7 @@ router.get('/admissions/:id/discharge-summary', requirePermission('ipd.admission
 // GET /api/v1/ipd/admissions/:id/billing-clearance
 router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admissions.read'), async (req, res, next) => {
   try {
+    await syncAdmissionBedCharges(req.prismaTenant, req.params.id, req.user!.userId);
     const admission = await req.prismaTenant.admission.findFirst({
       where: { id: req.params.id },
       include: {
@@ -1782,6 +1934,7 @@ router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admission
 router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
   try {
     const userId = req.user!.userId;
+    await syncAdmissionBedCharges(req.prismaTenant, req.params.id, userId);
     const admission = await req.prismaTenant.admission.findFirst({
       where: { id: req.params.id },
       include: {

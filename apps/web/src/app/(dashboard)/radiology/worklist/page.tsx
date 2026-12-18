@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { radiologyApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
@@ -629,7 +629,7 @@ export default function RadiologyWorklist() {
                             : 'neutral'
                         }
                       >
-                        {study.status}
+                        {formatStatusLabel(study.status)}
                       </Badge>
                     </td>
                     <td className="px-6 py-4">
@@ -845,11 +845,20 @@ export default function RadiologyWorklist() {
                   {viewingStudy.report?.reportedAt && (
                     <div><span className="font-semibold text-text-muted">Reported:</span> {formatDateTimeIN(viewingStudy.report.reportedAt)}</div>
                   )}
+                  {(viewingStudy.report?.reportedByName || viewingStudy.report?.reportedById) && (
+                    <div>
+                      <span className="font-semibold text-text-muted">Reported By:</span>{' '}
+                      {viewingStudy.report.reportedByName || 'Clinical Staff'} ({viewingStudy.report.reportedByRole || 'Radiographer / Reporter'})
+                    </div>
+                  )}
                   {viewingStudy.report?.verifiedAt && (
                     <div><span className="font-semibold text-text-muted">Verified:</span> {formatDateTimeIN(viewingStudy.report.verifiedAt)}</div>
                   )}
                   {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
-                    <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>
+                    <div>
+                      <span className="font-semibold text-text-muted">Verified By:</span>{' '}
+                      {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById} ({viewingStudy.report.verifiedByRole || 'Radiologist'})
+                    </div>
                   )}
                 </div>
                 <div>

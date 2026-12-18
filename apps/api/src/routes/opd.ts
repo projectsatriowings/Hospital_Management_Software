@@ -12,7 +12,7 @@ import {
   assertRepeatAllowedOrReject,
 } from '../utils/orderDeduplication';
 import { defaultEventBus } from '@enterprise-hms/modules';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import multer from 'multer';
 
@@ -773,54 +773,7 @@ function checkDrugAllergies(
   prescribedItems: Array<{ medicationName: string }>,
   patientAllergies: Array<{ allergen: string; severity?: string | null; reaction?: string | null }>
 ) {
-  const conflicts: Array<{
-    medicationName: string;
-    allergen: string;
-    severity: string;
-    reaction: string;
-    warning: string;
-  }> = [];
-
-  const crossReactivityMap: Record<string, string[]> = {
-    penicillin: ['amoxicillin', 'ampicillin', 'augmentin', 'penicillin', 'piperacillin'],
-    sulfa: ['sulfamethoxazole', 'bactrim', 'septra', 'sulfadiazine'],
-    nsaid: ['ibuprofen', 'aspirin', 'naproxen', 'diclofenac', 'ketorolac'],
-    cephalosporin: ['cephalexin', 'cefuroxime', 'ceftriaxone', 'cefdinir'],
-  };
-
-  for (const item of prescribedItems) {
-    const medLower = item.medicationName.toLowerCase();
-
-    for (const allergy of patientAllergies) {
-      const allergenLower = allergy.allergen.toLowerCase();
-
-      // Direct string match
-      const directMatch = medLower.includes(allergenLower) || allergenLower.includes(medLower);
-
-      // Cross-reactivity match
-      let crossMatch = false;
-      for (const [classKey, drugs] of Object.entries(crossReactivityMap)) {
-        if (allergenLower.includes(classKey)) {
-          if (drugs.some((d) => medLower.includes(d))) {
-            crossMatch = true;
-            break;
-          }
-        }
-      }
-
-      if (directMatch || crossMatch) {
-        conflicts.push({
-          medicationName: item.medicationName,
-          allergen: allergy.allergen,
-          severity: allergy.severity || 'MODERATE',
-          reaction: allergy.reaction || 'Hypersensitivity',
-          warning: `CRITICAL ALLERGY ALERT: Patient has a documented ${allergy.severity || 'MODERATE'} allergy to "${allergy.allergen}" which conflicts with prescribed "${item.medicationName}"`,
-        });
-      }
-    }
-  }
-
-  return conflicts;
+  return findAllergyConflicts(prescribedItems, patientAllergies);
 }
 
 // POST /api/v1/opd/encounters/:id/voice-consent (Grant or revoke explicit Voice/AI consent per encounter)

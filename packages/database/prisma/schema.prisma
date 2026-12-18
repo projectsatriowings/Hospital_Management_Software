@@ -1028,6 +1028,7 @@ model Admission {
   branchId              String
   patientId             String
   encounterId           String    @unique
+  sourceEncounterId     String?   @unique
   admissionNumber       String    @unique
   admissionDate         DateTime  @default(now())
   admissionType         String // PLANNED, EMERGENCY, TRANSFER, DAY_CARE

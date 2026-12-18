@@ -43,6 +43,7 @@ import {
   prescriptionWhatsAppMessage,
   feedbackWhatsAppMessage,
 } from '@/lib/whatsapp';
+import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
 
 export default function ConsultationWorkspacePage({
   params,
@@ -52,6 +53,7 @@ export default function ConsultationWorkspacePage({
   const resolvedParams = use(params);
   const encounterId = resolvedParams.id;
   const router = useRouter();
+  const integrationChannels = useIntegrationChannels();
 
   const [encounter, setEncounter] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -1775,13 +1777,14 @@ export default function ConsultationWorkspacePage({
                 </p>
               )}
 
-              {whatsAppLink(
-                encounter.patient?.mobile,
-                prescriptionWhatsAppMessage(
-                  `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
-                  prescriptionItems
-                )
-              ) && (
+              {integrationChannels.whatsapp &&
+                whatsAppLink(
+                  encounter.patient?.mobile,
+                  prescriptionWhatsAppMessage(
+                    `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
+                    prescriptionItems
+                  )
+                ) && (
                 <a
                   href={whatsAppLink(
                     encounter.patient?.mobile,
@@ -1800,7 +1803,8 @@ export default function ConsultationWorkspacePage({
                 </a>
               )}
 
-              {encounter.patient?.id &&
+              {integrationChannels.whatsapp &&
+                encounter.patient?.id &&
                 whatsAppLink(
                   encounter.patient?.mobile,
                   feedbackWhatsAppMessage(

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { findAllergyConflicts } from '@enterprise-hms/types';
 import {
   Button,
   Badge,
@@ -24,7 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 function medCore(raw: string): string {
@@ -72,6 +73,8 @@ export default function PrescriptionQueuePage() {
   const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string; skipReason?: string }>>({});
   const [creatingIndentId, setCreatingIndentId] = useState<string | null>(null);
   const [createdIndents, setCreatedIndents] = useState<Record<string, string>>({});
+  const [allergyOverrideChecked, setAllergyOverrideChecked] = useState(false);
+  const [allergyOverrideReason, setAllergyOverrideReason] = useState('');
   const dispenseLockRef = React.useRef(false);
   const dispenseIdempKeyRef = React.useRef<string>('');
 
@@ -176,6 +179,8 @@ export default function PrescriptionQueuePage() {
         };
       });
       setCreatedIndents({});
+      setAllergyOverrideChecked(false);
+      setAllergyOverrideReason('');
       setDispenseFormItems(initial);
       setIsDispenseOpen(true);
     } catch (err: any) {
@@ -238,12 +243,29 @@ export default function PrescriptionQueuePage() {
          throw new Error("No valid items to dispense. Check quantities and stock.");
       }
 
+      const activeAllergies = (selectedRx.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+      const dispensingMedNames = (selectedRx.items || [])
+        .filter((it: any) => {
+          const fi = dispenseFormItems[it.id];
+          return fi && parseInt(String(fi.quantity || 0), 10) > 0;
+        })
+        .map((it: any) => it.medicationName || it.drugName || '');
+      const rxAllergyConflicts = findAllergyConflicts(dispensingMedNames, activeAllergies);
+      if (rxAllergyConflicts.length > 0 && (!allergyOverrideChecked || allergyOverrideReason.trim().length < 5)) {
+        throw new Error(
+          `${rxAllergyConflicts[0].warning} Confirm override and enter clinical rationale (min 5 chars) to dispense.`
+        );
+      }
+
       const dispRes = await pharmacyApi.dispense(
         {
           prescriptionId: selectedRx.id,
           patientId: selectedRx.patientId,
           locationId: selectedLocationId,
           items: itemsToDispense,
+          ...(rxAllergyConflicts.length > 0 && allergyOverrideChecked
+            ? { overrideAllergyRationale: allergyOverrideReason.trim() }
+            : {}),
         },
         dispenseIdempKeyRef.current
       );
@@ -383,7 +405,7 @@ export default function PrescriptionQueuePage() {
                   </td>
 
                   <td className="px-5 py-3">
-                    <Badge variant="warning">{rx.status}</Badge>
+                    <Badge variant="warning">{formatStatusLabel(rx.status)}</Badge>
                   </td>
 
                   <td className="px-5 py-3 text-right">
@@ -437,6 +459,43 @@ export default function PrescriptionQueuePage() {
                 Prescription #{selectedRx.prescriptionNumber || selectedRx.id.slice(0, 8)}
               </div>
             </div>
+
+            {(() => {
+              const activeAllergies = (selectedRx.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+              if (activeAllergies.length === 0) return null;
+              const medNames = (selectedRx.items || []).map((it: any) => it.medicationName || it.drugName || '');
+              const conflicts = findAllergyConflicts(medNames, activeAllergies);
+              return (
+                <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                  <div>
+                    <strong>Patient Allergies:</strong>{' '}
+                    {activeAllergies.map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`).join(', ')}
+                  </div>
+                  {conflicts.length > 0 && (
+                    <>
+                      <p className="font-semibold">{conflicts[0].warning}</p>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allergyOverrideChecked}
+                          onChange={(e) => setAllergyOverrideChecked(e.target.checked)}
+                        />
+                        <span>Confirm prescriber-approved allergy override</span>
+                      </label>
+                      {allergyOverrideChecked && (
+                        <input
+                          type="text"
+                          value={allergyOverrideReason}
+                          onChange={(e) => setAllergyOverrideReason(e.target.value)}
+                          placeholder="Override rationale / prescriber confirmation (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             <Select
               label="Dispensing Pharmacy Location"

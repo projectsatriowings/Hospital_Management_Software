@@ -161,6 +161,21 @@ export default function NursingStationPage() {
 
   const handleSaveVitals = async () => {
     if (!selectedAdmForVitals || vitalsSubmitLockRef.current || submittingVitals) return;
+    if (
+      !vitals.respRate.trim() ||
+      !vitals.spo2.trim() ||
+      !vitals.bpSystolic.trim() ||
+      !vitals.bpDiastolic.trim() ||
+      !vitals.pulse.trim() ||
+      !vitals.temperature.trim()
+    ) {
+      showToast(
+        'Vitals required',
+        'Please enter RR, SpO2, Systolic BP, Diastolic BP, Pulse, and Temperature before saving.',
+        'error'
+      );
+      return;
+    }
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
     vitalsSubmitLockRef.current = true;
     try {
@@ -515,28 +530,28 @@ export default function NursingStationPage() {
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min)</label>
-              <Input type="number" value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="e.g. 16" />
+              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min) *</label>
+              <Input type="number" required value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="Enter RR" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%)</label>
-              <Input type="number" value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="e.g. 98" />
+              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%) *</label>
+              <Input type="number" required value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="Enter SpO2" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="e.g. 120" />
+              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="Enter SBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="e.g. 80" />
+              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="Enter DBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min)</label>
-              <Input type="number" value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="e.g. 72" />
+              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min) *</label>
+              <Input type="number" required value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="Enter Pulse" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C)</label>
-              <Input type="number" step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="e.g. 36.8" />
+              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C) *</label>
+              <Input type="number" required step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="Enter Temp" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-text mb-1">Consciousness</label>

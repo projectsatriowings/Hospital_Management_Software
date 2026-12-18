@@ -7,6 +7,7 @@ import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { formatDateIN } from '../utils/hospitalTime';
+import { findAllergyConflicts } from '@enterprise-hms/types';
 
 const router = Router();
 
@@ -30,6 +31,7 @@ const DispenseSchema = z.object({
   items: z.array(DispenseItemSchema).min(1, 'At least one item must be dispensed'),
   isNarcotic: z.boolean().default(false),
   doctorLicense: z.string().nullish(),
+  overrideAllergyRationale: z.string().trim().optional(),
   notes: z.string().nullish(),
 });
 
@@ -367,6 +369,46 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       });
       if (!location) {
         throw AppError.notFound('Pharmacy dispensing location not found in your organization');
+      }
+
+      if (body.patientId) {
+        const [patientAllergies, dispensedProducts] = await Promise.all([
+          tx.patientAllergy.findMany({
+            where: { patientId: body.patientId, status: 'ACTIVE' },
+            select: { allergen: true, severity: true, reaction: true, status: true },
+          }),
+          tx.inventoryProduct.findMany({
+            where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
+            select: { id: true, name: true, generic: { select: { name: true } } },
+          }),
+        ]);
+        const medNames = dispensedProducts.flatMap((p: any) =>
+          [p.name, p.generic?.name].filter(Boolean)
+        );
+        const conflicts = findAllergyConflicts(medNames, patientAllergies);
+        if (conflicts.length > 0) {
+          const rationale = (body.overrideAllergyRationale || '').trim();
+          if (rationale.length < 5) {
+            throw AppError.badRequest(
+              `${conflicts[0].warning} Provide overrideAllergyRationale (min 5 characters) to dispense.`,
+              'DRUG_ALLERGY_CONFLICT'
+            );
+          }
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              userId,
+              action: 'PHARMACY_ALLERGY_OVERRIDE',
+              entity: 'Patient',
+              entityId: body.patientId,
+              after: {
+                prescriptionId: body.prescriptionId || null,
+                conflicts,
+                overrideRationale: rationale,
+              },
+            },
+          });
+        }
       }
 
       const hospitalId = req.hospitalId || (req.user as any)?.hospitalId || location.hospitalId;

@@ -8,10 +8,12 @@ import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
+import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
 import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function LaboratoryDashboard() {
   const { can, ready: permsReady } = usePermissions();
+  const integrationChannels = useIntegrationChannels();
   const canReadSamples = can('laboratory.samples.read');
   const canReadWorklist = can('laboratory.worklist.read');
   const canReadResults =
@@ -322,6 +324,7 @@ export default function LaboratoryDashboard() {
                         <Download className="w-3.5 h-3.5 mr-1" />
                         PDF
                       </button>
+                      {integrationChannels.whatsapp && (
                       <button
                         type="button"
                         onClick={() => handleShareReport(s)}
@@ -330,6 +333,7 @@ export default function LaboratoryDashboard() {
                         <MessageCircle className="w-3.5 h-3.5 mr-1" />
                         Share Report
                       </button>
+                      )}
                     </>
                   )}
                 </div>

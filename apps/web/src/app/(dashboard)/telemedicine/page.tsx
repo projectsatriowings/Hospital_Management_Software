@@ -23,7 +23,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { telemedicineApi, schedulingApi } from '@/lib/api';
-import { formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 const STATUS_VARIANT: Record<string, string> = {
@@ -291,7 +291,7 @@ export default function TelemedicinePage() {
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-text">{s.patientName}</span>
                     <Badge variant={(STATUS_VARIANT[s.status] as any) || 'neutral'}>
-                      {s.status.replace('_', ' ')}
+                      {formatStatusLabel(s.status)}
                     </Badge>
                     {s.consentGiven ? (
                       <Badge variant="stable">Consent given</Badge>

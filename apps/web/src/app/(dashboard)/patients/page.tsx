@@ -654,6 +654,13 @@ export default function PatientsDirectoryPage() {
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setSearchQuery(searchInput.trim());
+                    setPage(1);
+                  }
+                }}
                 placeholder="Search by MRN, name, mobile, email, or ABHA..."
                 className="w-full rounded-lg border border-border bg-surface pl-9 pr-9 py-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
@@ -755,7 +762,8 @@ export default function PatientsDirectoryPage() {
           <DataTable
             data={patients}
             columns={columns}
-            searchPlaceholder="Filter current page..."
+            hideSearch
+            hidePagination
             exportFileName="patients_directory"
           />
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-border text-xs text-text-muted">

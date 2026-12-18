@@ -643,25 +643,88 @@ router.get('/sidebar-badges', async (req, res, next) => {
             return null;
           });
 
-        const criticalPromise = getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant).catch(
-          (err: any) => {
-            console.error('Failed to count critical alerts badge:', err.message);
-            return 0;
-          }
-        );
+        const criticalLedgerPromise = Promise.all([
+          req.prismaTenant.criticalResult.findMany({
+            where: { tenantId, status: 'PENDING' },
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
+              orderItem: { select: { testName: true, labSample: { select: { sampleId: true } } } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          }),
+          req.prismaTenant.patientAlert.findMany({
+            where: {
+              isActive: true,
+              description: { startsWith: 'NEWS2 ' },
+              patient: { tenantId },
+            },
+            include: {
+              patient: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  mrn: true,
+                  admissions: {
+                    where: { status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
+                    select: { id: true },
+                    take: 1,
+                  },
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          }),
+        ])
+          .then(([critRows, news2Rows]) => {
+            const items = [
+              ...critRows.map((c: any) => ({
+                id: c.id,
+                sourceType: 'LAB_CRITICAL',
+                sourceRecord: c.orderItem?.labSample?.sampleId || c.orderItem?.testName || 'Lab Result',
+                patientId: c.patientId,
+                patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName}`.trim() : 'Patient',
+                patientMrn: c.patient?.mrn || 'N/A',
+                severity: 'CRITICAL',
+                title: `Critical Lab: ${c.orderItem?.testName || 'Result'} (${c.resultValue})`,
+                createdAt: c.createdAt,
+                deepLink: '/laboratory',
+              })),
+              ...news2Rows.map((a: any) => {
+                const admId = a.patient?.admissions?.[0]?.id;
+                return {
+                  id: a.id,
+                  sourceType: 'NEWS2',
+                  sourceRecord: a.description?.split(':')[0] || 'NEWS2 Escalation',
+                  patientId: a.patientId,
+                  patientName: a.patient ? `${a.patient.firstName} ${a.patient.lastName}`.trim() : 'Patient',
+                  patientMrn: a.patient?.mrn || 'N/A',
+                  severity: a.severity || 'HIGH',
+                  title: a.description,
+                  createdAt: a.createdAt,
+                  deepLink: admId ? `/ipd/chart/${admId}` : `/patients/${a.patientId}`,
+                };
+              }),
+            ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            return { count: items.length, items: items.slice(0, 10) };
+          })
+          .catch(() => ({ count: 0, items: [] }));
 
-        const [queueCount, labCount, emergencyCount, criticalAlertsCount] = await Promise.all([
+        const [queueCount, labCount, emergencyCount, criticalLedger] = await Promise.all([
           queuePromise,
           labPromise,
           emergencyPromise,
-          criticalPromise,
+          criticalLedgerPromise,
         ]);
 
         return {
           queue: queueCount,
           lab: labCount,
           emergency: emergencyCount,
-          criticalAlerts: criticalAlertsCount,
+          criticalAlerts: criticalLedger.count,
+          alertItems: criticalLedger.items,
         };
       },
     });
@@ -812,6 +875,37 @@ router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']
         totalPages: Math.max(1, Math.ceil(totalCount / take)),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/integration-channels', async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
+    const { data: channels } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'platform:integration-channels',
+      key: String(hospitalId || 'default'),
+      ttlSeconds: 60,
+      loader: async () => {
+        const items = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
+        const isReady = (id: string) => {
+          const item = items.find((i: any) => i.id === id);
+          return Boolean(item && (item.status === 'ACTIVE' || item.status === 'CONFIGURED'));
+        };
+        return {
+          whatsapp: isReady('whatsapp'),
+          sms: isReady('sms'),
+          email: isReady('smtp'),
+          payment: isReady('razorpay'),
+          abha: isReady('abdm'),
+          pacs: isReady('pacs'),
+        };
+      },
+    });
+    res.json({ success: true, data: channels });
   } catch (err) {
     next(err);
   }
