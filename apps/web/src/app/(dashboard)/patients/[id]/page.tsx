@@ -46,7 +46,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { patientsApi, opdApi, schedulingApi, ipdApi, authApi, billingApi } from '@/lib/api';
-import { formatDateIN, formatStatusLabel } from '@/lib/dateFormat';
+import { formatDateIN, formatStatusLabel, maskPhoneIN } from '@/lib/dateFormat';
 import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
@@ -1126,7 +1126,7 @@ export default function PatientDetailPage({
                     <dt className="text-text-muted">Primary Mobile</dt>
                     <dd className="font-semibold text-text mt-0.5">
                       {patient.mobile && patient.mobile !== '0000000000' ? (
-                        patient.mobile
+                        maskPhoneIN(patient.mobile)
                       ) : (
                         <span className="text-warning-text font-normal">Not provided (Unknown)</span>
                       )}

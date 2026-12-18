@@ -706,12 +706,12 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
                 acknowledgments: {
                   select: {
                     id: true,
-                    acknowledgedAt: true,
+                    createdAt: true,
                     method: true,
                     notes: true,
                     acknowledgedBy: { select: { firstName: true, lastName: true } },
                   },
-                  orderBy: { acknowledgedAt: 'desc' },
+                  orderBy: { createdAt: 'desc' },
                   take: 1,
                 },
               },
@@ -1515,7 +1515,7 @@ router.post('/critical-results/:id/acknowledge', requireAnyPermission(['laborato
           after: {
             status: 'ACKNOWLEDGED',
             acknowledgedById: userId,
-            acknowledgedAt: ack.acknowledgedAt?.toISOString?.() || new Date().toISOString(),
+            acknowledgedAt: (ack.createdAt || ack.acknowledgedAt)?.toISOString?.() || new Date().toISOString(),
             method: body.method,
             notes: ackNotes,
           },

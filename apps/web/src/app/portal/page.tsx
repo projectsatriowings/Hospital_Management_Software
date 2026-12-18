@@ -578,7 +578,7 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && (
+            {!hospitalLocked && mode !== 'login' && (
               <div>
                 <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
                 <div className="flex gap-2">

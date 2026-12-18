@@ -71,7 +71,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, laboratoryApi, clearClientSessionState } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, laboratoryApi, clearClientSessionState, invalidateClientGetCache } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -694,9 +694,21 @@ export function AppShell({ children }: { children: ReactNode }) {
         return true;
       });
 
+      const userRoles = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
+      const isDoctorOnly =
+        userRoles.some((r: string) => r.includes('DOCTOR')) &&
+        !userRoles.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION'));
+
       return {
         ...section,
-        items: filteredItems,
+        items: filteredItems.map((item) =>
+          item.id === 'doctor-schedule'
+            ? {
+                ...item,
+                label: isDoctorOnly ? 'My Schedule & Leave' : 'Doctor Schedules & Leave',
+              }
+            : item
+        ),
       };
     }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
   }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant]);
@@ -1899,6 +1911,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                                         actionTaken: 'Acknowledged via clinical alert bell',
                                       })
                                       .then(() => {
+                                        invalidateClientGetCache('/laboratory');
+                                        invalidateClientGetCache('/platform/sidebar-badges');
                                         setBadges((prev) => ({
                                           ...prev,
                                           criticalAlerts: Math.max(0, prev.criticalAlerts - 1),
@@ -1906,6 +1920,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                                         }));
                                         if (typeof window !== 'undefined') {
                                           window.dispatchEvent(new Event('hms:refresh-badges'));
+                                          window.dispatchEvent(new Event('hms:refresh-lab'));
                                         }
                                       })
                                       .catch(() => {});

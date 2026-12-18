@@ -1261,6 +1261,12 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
     }
 
     const createPromise = (async () => {
+      const derivedCondition =
+        news2?.risk === 'HIGH' && (!body.generalCondition || body.generalCondition === 'STABLE')
+          ? 'CRITICAL'
+          : news2?.risk === 'MEDIUM' && (!body.generalCondition || body.generalCondition === 'STABLE')
+            ? 'GUARDED'
+            : body.generalCondition || 'Alert and oriented';
       const assessment = await req.prismaTenant.nursingAssessment.create({
         data: {
           admissionId: admission.id,
@@ -1268,7 +1274,7 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           vitalSigns: body.vitals ? (body.vitals as any) : undefined,
           news2Score: news2 ? news2.score : undefined,
           news2Risk: news2 ? news2.risk : undefined,
-          generalCondition: body.generalCondition || 'Alert and oriented',
+          generalCondition: derivedCondition,
           painScore: body.painScore ?? 0,
           mobility: body.mobility || 'Independent',
           fallRisk: body.fallRisk || 'LOW',

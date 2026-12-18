@@ -640,15 +640,26 @@ export default function NursingStationPage() {
                   {active.redFlag && ' (RED FLAG)'}
                 </div>
                 <div className="text-xs mt-1">{active.escalationAlert}</div>
-                {active.components && Object.keys(active.components).length > 0 && (
+                {active.components && Object.keys(active.components).length > 0 && (() => {
+                  const NEWS2_LABELS: Record<string, string> = {
+                    respRate: 'Resp. Rate',
+                    spo2: 'SpO2',
+                    onOxygen: 'Supplemental O2',
+                    bpSystolic: 'Systolic BP',
+                    pulse: 'Heart Rate',
+                    temperature: 'Temperature',
+                    consciousness: 'Consciousness',
+                  };
+                  return (
                   <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
                     {Object.entries(active.components).map(([k, v]: [string, any]) => (
-                      <span key={k} className="px-2 py-0.5 rounded bg-surface/80 border border-border font-mono">
-                        {k}: {v}
+                      <span key={k} className="px-2 py-0.5 rounded bg-surface/80 border border-border font-medium">
+                        {NEWS2_LABELS[k] || k}: {v}
                       </span>
                     ))}
                   </div>
-                )}
+                  );
+                })()}
               </div>
             );
           })()}

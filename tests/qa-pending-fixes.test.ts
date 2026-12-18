@@ -191,4 +191,25 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     expect(p360).toContain("id: 'billing'");
     expect(p360).toContain('Bills &amp; Invoices');
   });
+
+  it('13. Lab worklist uses createdAt on acknowledgments, Nurse Condition matches NEWS2 band with human labels, Admission shows allergies, Schedule naming & phone masking', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain("orderBy: { createdAt: 'desc' }");
+    expect(labRoute).not.toContain("orderBy: { acknowledgedAt: 'desc' }");
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('derivedCondition');
+
+    const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
+    expect(nursingPage).toContain('NEWS2_LABELS');
+
+    const admPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/admissions/page.tsx'), 'utf8');
+    expect(admPage).toContain('selectedPatientObj');
+
+    const dateFmt = fs.readFileSync(path.join(ROOT, 'apps/web/src/lib/dateFormat.ts'), 'utf8');
+    expect(dateFmt).toContain('export function maskPhoneIN');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('Doctor Schedules & Leave');
+  });
 });

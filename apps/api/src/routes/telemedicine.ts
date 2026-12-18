@@ -10,7 +10,7 @@ import { AppError } from '../utils/errors';
 const router = Router();
 const JOIN_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const STALE_TELEMED_IN_PROGRESS_MS = 4 * 60 * 60 * 1000;
-const STALE_TELEMED_SCHEDULED_MS = 24 * 60 * 60 * 1000;
+const STALE_TELEMED_SCHEDULED_MS = 2 * 60 * 60 * 1000;
 
 export function computeTelemedJoinExpiresAt(s: { createdAt: Date | string; appointment?: { endTime?: Date | string | null } | null }): Date {
   if (s.appointment?.endTime) {
