@@ -365,13 +365,22 @@ router.get('/duplicates', requirePermission('patients.read'), async (req, res, n
 router.get('/', requirePermission('patients.read'), async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query, 20, 100);
-    const q = (req.query.q as string)?.trim();
+    const rawQ = (req.query.q as string)?.trim() || '';
+    const q = rawQ.replace(/[%_\\]/g, '').trim();
     const gender = req.query.gender as string;
     const status = req.query.status as string;
 
+    if (rawQ && !q) {
+      return res.json({
+        success: true,
+        data: [],
+        meta: { total: 0, page, limit, totalPages: 0 },
+      });
+    }
+
     const where: any = {
       mergedIntoPatientId: null,
-      ...(!q && req.query.includeWalkIns !== 'true'
+      ...(req.query.includeWalkIns !== 'true'
         ? { OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }] }
         : {}),
     };

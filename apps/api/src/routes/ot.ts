@@ -652,7 +652,7 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
 
     const current = await req.prismaTenant.surgerySchedule.findUnique({
       where: { id: req.params.id },
-      include: { ot: true, request: true },
+      include: { ot: true, request: true, team: true },
     });
     if (!current) {
       throw AppError.notFound('Surgery schedule not found');
@@ -689,6 +689,13 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
           'FUTURE_SURGERY_NOT_DUE'
         );
       }
+    }
+
+    if (status === 'IN_PROGRESS' && req.body?.allowUnassignedTeam !== true && (!current.team || current.team.length === 0)) {
+      throw AppError.badRequest(
+        'Assign at least one surgical team member (Surgeon) before starting surgery',
+        'SURGICAL_TEAM_REQUIRED'
+      );
     }
 
     if (status === 'IN_PROGRESS' || status === 'COMPLETED') {

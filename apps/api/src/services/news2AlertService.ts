@@ -173,3 +173,28 @@ export async function triggerNews2EscalationAlert(input: News2EscalationInput) {
   await invalidateSidebarBadgesCache(tenantId);
   return alert;
 }
+
+/**
+ * Resolves any active NEWS2 escalation alerts for a patient when a newer assessment
+ * normalizes to LOW risk without a red flag, preventing contradictory LOW + RED FLAG badges.
+ */
+export async function resolveNormalizedNews2Alerts(params: {
+  prismaTenant: any;
+  tenantId: string;
+  patientId: string;
+}): Promise<void> {
+  const { prismaTenant, tenantId, patientId } = params;
+  await prismaTenant.patientAlert
+    .updateMany({
+      where: {
+        patientId,
+        isActive: true,
+        description: { startsWith: 'NEWS2 ' },
+      },
+      data: {
+        isActive: false,
+      },
+    })
+    .catch(() => {});
+  await invalidateSidebarBadgesCache(tenantId);
+}

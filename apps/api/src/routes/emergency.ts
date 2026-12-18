@@ -6,7 +6,7 @@ import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { calculateNews2 } from '@enterprise-hms/types';
-import { triggerNews2EscalationAlert } from '../services/news2AlertService';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
 import { autoCloseStaleErVisits } from '../services/staleCleanupService';
 
 const router = Router();
@@ -45,7 +45,7 @@ const TriageSchema = z.object({
       systolic: z.number().optional(),
       diastolic: z.number().optional(),
       heartRate: z.number().optional(),
-      temperature: z.number().optional(),
+      temperature: z.number().min(25).max(45).optional(),
       oxygenSaturation: z.number().optional(),
       respiratoryRate: z.number().optional(),
     })
@@ -397,6 +397,12 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
           news2: triageNews2,
           source: 'OPD_VITALS',
           encounterId,
+        });
+      } else {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
         });
       }
       (vitalsRecord as any).news2 = triageNews2;

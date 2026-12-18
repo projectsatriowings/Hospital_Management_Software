@@ -31,15 +31,24 @@ const VitalsPayloadSchema = z.object({
 });
 
 function withBpGuard<T extends z.ZodRawShape>(schema: z.ZodObject<T>) {
-  return schema.refine(
-    (v: any) =>
-      v.bpSystolic === undefined ||
-      v.bpSystolic === null ||
-      v.bpDiastolic === undefined ||
-      v.bpDiastolic === null ||
-      v.bpSystolic > v.bpDiastolic,
-    { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
-  );
+  return schema
+    .refine(
+      (v: any) =>
+        v.bpSystolic === undefined ||
+        v.bpSystolic === null ||
+        v.bpDiastolic === undefined ||
+        v.bpDiastolic === null ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
+    .refine(
+      (v: any) =>
+        v.temperature === undefined ||
+        v.temperature === null ||
+        v.temperatureUnit === 'F' ||
+        (v.temperature >= 25 && v.temperature <= 45),
+      { message: 'Temperature in °C must be between 25 and 45 (switch unit to °F for Fahrenheit)' }
+    );
 }
 
 async function getActiveConfigSnapshot(prismaTenant: any, tenantId: string, departmentId?: string | null) {

@@ -510,7 +510,7 @@ router.get(
   async (req, res, next) => {
     try {
       const tenantId = req.tenantId!;
-      const base = { category: 'LABORATORY', order: { tenantId } };
+      const base = { category: 'LABORATORY', status: { not: 'CANCELLED' }, order: { tenantId } };
       const [
         allCount,
         toCollectCount,
@@ -527,7 +527,10 @@ router.get(
           where: {
             ...base,
             status: 'SAMPLE_COLLECTED',
-            labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } },
+            OR: [
+              { labSample: { is: null } },
+              { labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } } },
+            ],
           },
         }),
         req.prismaTenant.investigationOrderItem.count({
@@ -537,7 +540,12 @@ router.get(
             labSample: { is: { status: { in: ['TESTED', 'CRITICAL'] } } },
           },
         }),
-        req.prismaTenant.investigationOrderItem.count({ where: { ...base, status: 'VERIFIED' } }),
+        req.prismaTenant.investigationOrderItem.count({
+          where: {
+            ...base,
+            OR: [{ status: 'VERIFIED' }, { labSample: { is: { status: 'VERIFIED' } } }],
+          },
+        }),
         req.prismaTenant.investigationOrderItem.count({
           where: {
             ...base,
@@ -584,6 +592,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
 
     const whereClause: any = {
       category: 'LABORATORY',
+      status: { not: 'CANCELLED' },
       order: { tenantId },
     };
 
@@ -592,12 +601,15 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
         whereClause.status = 'ORDERED';
       } else if (status === 'IN_PROCESS') {
         whereClause.status = 'SAMPLE_COLLECTED';
-        whereClause.labSample = { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } };
+        whereClause.OR = [
+          { labSample: { is: null } },
+          { labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } } },
+        ];
       } else if (status === 'TO_VALIDATE') {
         whereClause.status = { not: 'VERIFIED' };
         whereClause.labSample = { is: { status: { in: ['TESTED', 'CRITICAL'] } } };
       } else if (status === 'COMPLETED') {
-        whereClause.status = 'VERIFIED';
+        whereClause.OR = [{ status: 'VERIFIED' }, { labSample: { is: { status: 'VERIFIED' } } }];
       } else if (status === 'CRITICAL') {
         whereClause.OR = [
           { labSample: { is: { status: 'CRITICAL' } } },
@@ -631,7 +643,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       }
     }
 
-    const includePanels = !status || !['TO_COLLECT', 'COMPLETED'].includes(String(status));
+    const includePanels = Boolean(status) && !['TO_COLLECT', 'COMPLETED'].includes(String(status));
     const [items, total] = await Promise.all([
       req.prismaTenant.investigationOrderItem.findMany({
         where: whereClause,
@@ -1248,9 +1260,26 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             catalogParam.ranges.find((x: any) => String(x.gender || '').toUpperCase() === patientGender) ||
             catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
             catalogParam.ranges[0];
-          const numeric = parseFloat(valStr);
+          const rawNumeric = parseFloat(valStr);
+          const isThousandsUnit = (u?: string | null) =>
+            Boolean(u && /10\^3|x10\^3|10\^9|k\/u?l|thousand/i.test(u));
+          const isPerUlUnit = (u?: string | null) =>
+            Boolean(u && (/^\/u?l$/i.test(u.trim()) || /cells\/u?l/i.test(u)));
           const minNormal = range?.normalMin ?? range?.minRange;
           const maxNormal = range?.normalMax ?? range?.maxRange;
+          let numeric = rawNumeric;
+          // Canonical unit/scale normalization (e.g. Platelet 250000 /uL === 250 x10^3/uL; WBC 7500 /uL === 7.5 x10^3/uL)
+          if (!Number.isNaN(rawNumeric) && range) {
+            const catIsK = isThousandsUnit(catalogParam.unit);
+            const inIsPerUl = isPerUlUnit(r.unit);
+            const scaleMismatchHigh =
+              catIsK && maxNormal != null && maxNormal <= 1000 && rawNumeric >= 1000;
+            if ((catIsK && inIsPerUl) || scaleMismatchHigh) {
+              numeric = rawNumeric / 1000;
+            } else if (isPerUlUnit(catalogParam.unit) && isThousandsUnit(r.unit)) {
+              numeric = rawNumeric * 1000;
+            }
+          }
           if (range && !Number.isNaN(numeric)) {
             if (minNormal != null && maxNormal != null) {
               computedRangeText = `${minNormal} - ${maxNormal}`;

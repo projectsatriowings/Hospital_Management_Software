@@ -46,7 +46,7 @@ const StartEncounterSchema = z.object({
 
 const RecordVitalsSchema = z
   .object({
-    temperature: z.number().min(25).max(115).optional(), // C or F physiological ranges
+    temperature: z.number().min(25).max(45).optional(), // °C physiological range (rejects °F like 98.6)
     pulse: z.number().int().min(20).max(300).optional(), // bpm
     respiratoryRate: z.number().int().min(4).max(80).optional(), // breaths/min
     bpSystolic: z.number().int().min(40).max(300).optional(), // mmHg

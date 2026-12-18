@@ -14,7 +14,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
-import { triggerNews2EscalationAlert } from '../services/news2AlertService';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
@@ -1240,6 +1240,12 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           source: 'IPD_NURSING',
           admissionId: admission.id,
         });
+      } else if (news2) {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+        });
       }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
@@ -1282,6 +1288,12 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           news2,
           source: 'IPD_NURSING',
           admissionId: admission.id,
+        });
+      } else if (news2) {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
         });
       }
       if (idempCacheKey) {
@@ -1785,6 +1797,23 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
             sourceModule: 'IPD',
             sourceReferenceId: `ipd-mar:${adminRecord.id}`,
             createdById: userId,
+          })
+          .catch(() => {});
+      }
+    }
+
+    if (updated?.orderId) {
+      const remainingTasks = await req.prismaTenant.medicationAdministration.count({
+        where: {
+          orderId: updated.orderId,
+          status: { in: ['SCHEDULED', 'PENDING'] },
+        },
+      });
+      if (remainingTasks === 0 && (updated.order?.frequency === 'STAT' || updated.order?.status === 'ACTIVE')) {
+        await req.prismaTenant.medicationOrder
+          .updateMany({
+            where: { id: updated.orderId, status: 'ACTIVE' },
+            data: { status: 'COMPLETED' },
           })
           .catch(() => {});
       }

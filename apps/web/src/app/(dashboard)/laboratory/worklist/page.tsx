@@ -119,7 +119,7 @@ export default function LaboratoryWorklist() {
         // ignore storage errors
       }
     }
-    return 'TO_COLLECT';
+    return 'ALL';
   });
   const handleTabChange = useCallback((next: string) => {
     setActiveTab(next);
@@ -246,8 +246,8 @@ export default function LaboratoryWorklist() {
     } finally {
       if (seq === loadSeqRef.current) {
         if (!silent) setLoading(false);
-        setRefreshing(false);
       }
+      setRefreshing(false);
     }
   }, [activeTab, page, limit, debouncedSearch, priority]);
 
