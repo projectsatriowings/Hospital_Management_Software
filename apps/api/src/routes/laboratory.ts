@@ -1429,6 +1429,24 @@ router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.r
         data: { status: 'ACKNOWLEDGED' },
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CRITICAL_LAB_ALERT_ACKNOWLEDGED',
+          entity: 'CriticalResult',
+          entityId: alert.id,
+          before: { status: alert.status },
+          after: {
+            status: 'ACKNOWLEDGED',
+            acknowledgedById: userId,
+            acknowledgedAt: ack.acknowledgedAt?.toISOString?.() || new Date().toISOString(),
+            method: body.method,
+            notes: ackNotes,
+          },
+        },
+      });
+
       return {
         ...updatedAlert,
         status: 'ACKNOWLEDGED',
@@ -1436,6 +1454,10 @@ router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.r
         acknowledgment: ack,
       };
     });
+
+    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
+    invalidateAnalyticsCache(tenantId);
+    void notificationService.supersedeByDeepLink(tenantId, '/laboratory');
 
     res.json({
       success: true,

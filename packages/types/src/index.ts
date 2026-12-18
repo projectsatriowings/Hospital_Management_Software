@@ -200,8 +200,9 @@ export {
   ageSchema,
   dobSchema,
   freeTextSchema,
+  findAllergyConflicts,
 } from './validators';
-export type { BloodGroup } from './validators';
+export type { BloodGroup, AllergyConflictMatch } from './validators';
 export {
   calculateNews2,
   type News2RiskLevel,

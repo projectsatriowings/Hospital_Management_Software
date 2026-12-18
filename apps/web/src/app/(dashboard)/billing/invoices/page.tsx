@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
 import { billingApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
+import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
 import { usePermissions } from '@/lib/permissions';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
@@ -12,6 +13,7 @@ import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 export default function InvoicesList() {
   const { can } = usePermissions();
+  const integrationChannels = useIntegrationChannels();
   const canPay = can('billing.payments.create');
   const canEdit = can('billing.bills.edit');
   const [bills, setBills] = useState<any[]>([]);
@@ -511,7 +513,7 @@ export default function InvoicesList() {
                       }
                       size="sm"
                     >
-                      {b.status}
+                      {formatStatusLabel(b.status)}
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right font-bold text-text tabular-nums">
@@ -593,7 +595,7 @@ export default function InvoicesList() {
                       <Download className="w-3.5 h-3.5 mr-1" />
                       {downloadingPdfId === b.id ? 'Downloading...' : 'PDF'}
                     </button>
-                    {whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b)) && (
+                    {integrationChannels.whatsapp && whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b)) && (
                       <a
                         href={whatsAppLink(b.patient?.mobile, billWhatsAppMessage(b))!}
                         target="_blank"

@@ -236,7 +236,17 @@ export default function EmergencyDashboard() {
         notes: dispositionForm.notes || undefined,
         transferHospital: dispositionForm.transferHospital || undefined,
       });
+      const disposedEncId = dispositionFor;
+      const disposedPatient = boardData.patients.find((p) => p.encounterId === disposedEncId);
       setDispositionFor(null);
+      if (dispositionForm.disposition === 'ADMIT' && typeof window !== 'undefined') {
+        const qs = new URLSearchParams({
+          sourceEncounterId: disposedEncId,
+          ...(disposedPatient?.patient?.id ? { patientId: disposedPatient.patient.id } : {}),
+        }).toString();
+        window.location.href = `/ipd/admissions?${qs}`;
+        return;
+      }
       await fetchBoard();
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
     } catch (err: any) {
@@ -524,7 +534,10 @@ export default function EmergencyDashboard() {
                           </Button>
                         )}
                         {p.stage === 'AWAITING_ADMISSION' && (
-                          <a href="/ipd/admissions" className="text-xs font-semibold text-brand hover:underline">
+                          <a
+                            href={`/ipd/admissions?sourceEncounterId=${encodeURIComponent(p.encounterId)}&patientId=${encodeURIComponent(p.patient.id)}`}
+                            className="text-xs font-semibold text-brand hover:underline"
+                          >
                             Admit in IPD &rarr;
                           </a>
                         )}

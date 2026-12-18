@@ -352,8 +352,8 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showRad
         ? Promise.all([
-          db.radiologyStudy.count({ where: { status: { in: ['SCHEDULED', 'ARRIVED', 'IN_PROGRESS'] } } }),
-          db.radiologyStudy.count({ where: { status: 'COMPLETED' } }),
+          db.radiologyStudy.count({ where: { status: { in: ['ORDERED', 'SCHEDULED', 'ARRIVED', 'IN_PROGRESS'] } } }),
+          db.radiologyStudy.count({ where: { status: { in: ['COMPLETED', 'REPORTED'] } } }),
         ])
         : Promise.resolve(null),
       showBilling
@@ -483,14 +483,14 @@ router.get('/my-day', async (req, res, next) => {
       });
     }
     if (radData) {
-      const [scheduled, toReport] = radData;
+      const [toPerform, toVerify] = radData;
       sections.push({
         id: 'radiology',
         title: 'Radiology',
         href: '/radiology/worklist',
         items: [
-          { label: 'Studies to perform', value: scheduled, tone: scheduled > 0 ? 'warning' : undefined },
-          { label: 'Awaiting report', value: toReport },
+          { label: 'Studies to perform', value: toPerform, tone: toPerform > 0 ? 'warning' : undefined },
+          { label: 'Reported — awaiting verification', value: toVerify, tone: toVerify > 0 ? 'info' : undefined },
         ],
       });
     }

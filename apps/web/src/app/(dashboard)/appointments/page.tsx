@@ -456,24 +456,28 @@ function AppointmentsContent() {
       return;
     }
 
+    const hasSelectableSlot = bookSlots.some(isSlotSelectable);
     if (bookSlots.length === 0 && bookForm.type !== 'WALK_IN') {
       setModalError(slotMessage || 'No slots are available on this date. Choose another date.');
       return;
     }
-    if (bookSlots.length > 0) {
-      const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
-      if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
-        setModalError('Please select an available consultation slot.');
-        return;
+    if (bookSlots.length > 0 && (bookForm.type !== 'WALK_IN' || hasSelectableSlot)) {
+      if (bookForm.type !== 'WALK_IN' || bookForm.startTime) {
+        const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
+        if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
+          setModalError('Please select an available consultation slot.');
+          return;
+        }
       }
     }
 
+    const useCustomWalkInTime = bookForm.type === 'WALK_IN' && !bookForm.startTime;
     const startIso =
-      bookSlots.length > 0
+      bookSlots.length > 0 && !useCustomWalkInTime
         ? bookForm.startTime
         : toLocalIso(normalizedBookDate, bookStartHm);
     const endIso =
-      bookSlots.length > 0
+      bookSlots.length > 0 && !useCustomWalkInTime
         ? bookForm.endTime
         : toLocalIso(normalizedBookDate, bookEndHm);
 
@@ -1399,7 +1403,7 @@ function AppointmentsContent() {
             <label className="text-xs font-semibold text-text">Time Slot</label>
             {loadingBookSlots ? (
               <p className="text-xs text-text-muted">Checking doctor schedule slots...</p>
-            ) : bookSlots.length > 0 ? (
+            ) : bookSlots.length > 0 && (bookForm.type !== 'WALK_IN' || bookSlots.some(isSlotSelectable)) ? (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
                 {bookSlots.map((slot) => {
                   const isSelected = bookForm.startTime === slot.startTime;

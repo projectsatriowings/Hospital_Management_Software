@@ -3,7 +3,7 @@
 import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, emergencyApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
 import { PatientPicker } from '@/components/PatientPicker';
@@ -35,6 +35,7 @@ export default function AdmissionsPage() {
   const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
+  const [sourceEncounterId, setSourceEncounterId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [submittingNew, setSubmittingNew] = useState(false);
   const [newError, setNewError] = useState('');
@@ -67,6 +68,35 @@ export default function AdmissionsPage() {
   useEffect(() => {
     loadAdmissions();
   }, [statusFilter]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const srcEnc = params.get('sourceEncounterId');
+    const pid = params.get('patientId');
+    if (!srcEnc) return;
+    setSourceEncounterId(srcEnc);
+    if (pid) setSelectedPatientId(pid);
+    setAdmissionType('EMERGENCY');
+    setAdmissionSource('EMERGENCY');
+    void (async () => {
+      try {
+        const [boardRes, bedsRes] = await Promise.all([
+          emergencyApi.getBoard().catch(() => null),
+          ipdApi.getBeds({ status: 'AVAILABLE' }).catch(() => ({ data: [] })),
+        ]);
+        const match = (boardRes?.data?.patients || []).find((p: any) => p.encounterId === srcEnc);
+        if (match) {
+          if (match.patient?.id) setSelectedPatientId(match.patient.id);
+          setReason(`[ER ${match.priority}] ${match.chiefComplaint || 'Emergency admission'}`);
+        }
+        setNewModalBeds(bedsRes?.data || []);
+        setShowNewModal(true);
+      } catch {
+        setShowNewModal(true);
+      }
+    })();
+  }, []);
 
   const openAllocateModal = async (adm: any) => {
     setAllocatingAdm(adm);
@@ -127,11 +157,13 @@ export default function AdmissionsPage() {
       setNewError('');
       const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
+        sourceEncounterId: sourceEncounterId || undefined,
         bedId: newAdmissionBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      setSourceEncounterId(null);
       const created = res.data;
       const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
       if (created?.id) {

@@ -8,7 +8,7 @@ import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 
 export default function IpdChartPage() {
   const { can } = usePermissions();
@@ -276,8 +276,21 @@ export default function IpdChartPage() {
   };
 
   // Add Nursing Assessment
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
   const handleSaveAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAssessmentError(null);
+    if (
+      !assessmentForm.respiratoryRate.trim() ||
+      !assessmentForm.spo2.trim() ||
+      !assessmentForm.bpSystolic.trim() ||
+      !assessmentForm.bpDiastolic.trim() ||
+      !assessmentForm.pulse.trim() ||
+      !assessmentForm.temperature.trim()
+    ) {
+      setAssessmentError('All structured vitals (RR, SpO2, Pulse, BP Systolic, BP Diastolic, and Temperature) are required before saving.');
+      return;
+    }
     try {
       const vitalsPayload: Record<string, any> = {};
       if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);
@@ -414,20 +427,41 @@ export default function IpdChartPage() {
   };
 
   const [isSubmittingMed, setIsSubmittingMed] = useState(false);
+  const [medAllergyOverride, setMedAllergyOverride] = useState(false);
+  const [medAllergyRationale, setMedAllergyRationale] = useState('');
+  const [medModalError, setMedModalError] = useState<string | null>(null);
+  const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+  const liveMedAllergyConflicts = medForm.medicationName.trim()
+    ? findAllergyConflicts([medForm.medicationName], patientAllergies)
+    : [];
 
   // Add Medication Order
   const handleSaveMed = async (e: React.FormEvent) => {
     e.preventDefault();
+    setMedModalError(null);
     if (!medForm.medicationName || isSubmittingMed) {
-      setMsg({ type: 'error', text: 'Medication name is required' });
+      setMedModalError('Medication name is required');
+      return;
+    }
+    if (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)) {
+      setMedModalError(
+        `${liveMedAllergyConflicts[0].warning} Confirm clinical override and enter rationale (min 5 characters) to proceed.`
+      );
       return;
     }
     try {
       setIsSubmittingMed(true);
-      await ipdApi.createMedicationOrder(id, medForm);
+      await ipdApi.createMedicationOrder(id, {
+        ...medForm,
+        ...(liveMedAllergyConflicts.length > 0 && medAllergyOverride
+          ? { overrideAllergyRationale: medAllergyRationale.trim() }
+          : {}),
+      });
       setMsg({ type: 'success', text: 'Medication order placed on MAR' });
       setShowMedModal(false);
       setMedForm({ medicationName: '', dose: '500 mg', route: 'ORAL', frequency: 'TID', instructions: 'Post meals' });
+      setMedAllergyOverride(false);
+      setMedAllergyRationale('');
       invalidateClientGetCache('/ipd');
       await loadAllData(true);
     } catch (err: any) {
@@ -1565,6 +1599,39 @@ export default function IpdChartPage() {
               <button onClick={() => setShowMedModal(false)} className="text-text-muted font-bold">x</button>
             </div>
             <form onSubmit={handleSaveMed} className="space-y-3">
+              {patientAllergies.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  <strong>Known Allergies:</strong>{' '}
+                  {patientAllergies.map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`).join(', ')}
+                </div>
+              )}
+              {liveMedAllergyConflicts.length > 0 && (
+                <div role="alert" className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                  <p className="font-semibold">{liveMedAllergyConflicts[0].warning}</p>
+                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={medAllergyOverride}
+                      onChange={(e) => setMedAllergyOverride(e.target.checked)}
+                    />
+                    <span>Override allergy stop (requires clinical rationale)</span>
+                  </label>
+                  {medAllergyOverride && (
+                    <input
+                      type="text"
+                      value={medAllergyRationale}
+                      onChange={(e) => setMedAllergyRationale(e.target.value)}
+                      placeholder="Clinical override rationale (min 5 chars)..."
+                      className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                    />
+                  )}
+                </div>
+              )}
+              {medModalError && (
+                <div role="alert" className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {medModalError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Medication Name *</label>
                 <input
@@ -1655,6 +1722,11 @@ export default function IpdChartPage() {
               <button onClick={() => setShowAssessmentModal(false)} className="text-text-muted font-bold">x</button>
             </div>
             <form onSubmit={handleSaveAssessment} className="space-y-3">
+              {assessmentError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
+                  {assessmentError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">General Condition</label>
@@ -1707,28 +1779,28 @@ export default function IpdChartPage() {
                 <p className="text-xs font-semibold text-text">Structured Vitals &amp; NEWS2</p>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">RR (/min)</label>
-                    <input type="number" min="4" max="60" placeholder="18" value={assessmentForm.respiratoryRate} onChange={(e) => setAssessmentForm({ ...assessmentForm, respiratoryRate: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">RR (/min) *</label>
+                    <input type="number" required min="4" max="60" placeholder="Enter RR" value={assessmentForm.respiratoryRate} onChange={(e) => setAssessmentForm({ ...assessmentForm, respiratoryRate: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">SpO2 (%)</label>
-                    <input type="number" min="50" max="100" placeholder="98" value={assessmentForm.spo2} onChange={(e) => setAssessmentForm({ ...assessmentForm, spo2: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">SpO2 (%) *</label>
+                    <input type="number" required min="50" max="100" placeholder="Enter SpO2" value={assessmentForm.spo2} onChange={(e) => setAssessmentForm({ ...assessmentForm, spo2: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">Pulse (bpm)</label>
-                    <input type="number" min="20" max="250" placeholder="76" value={assessmentForm.pulse} onChange={(e) => setAssessmentForm({ ...assessmentForm, pulse: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">Pulse (bpm) *</label>
+                    <input type="number" required min="20" max="250" placeholder="Enter Pulse" value={assessmentForm.pulse} onChange={(e) => setAssessmentForm({ ...assessmentForm, pulse: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic</label>
-                    <input type="number" min="40" max="260" placeholder="120" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic *</label>
+                    <input type="number" required min="40" max="260" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic</label>
-                    <input type="number" min="20" max="180" placeholder="80" value={assessmentForm.bpDiastolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpDiastolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic *</label>
+                    <input type="number" required min="20" max="180" placeholder="Enter DBP" value={assessmentForm.bpDiastolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpDiastolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-text-muted mb-0.5">Temp (°C)</label>
-                    <input type="number" step="0.1" min="25" max="45" placeholder="37.0" value={assessmentForm.temperature} onChange={(e) => setAssessmentForm({ ...assessmentForm, temperature: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <label className="block text-[11px] text-text-muted mb-0.5">Temp (°C) *</label>
+                    <input type="number" required step="0.1" min="25" max="45" placeholder="Enter Temp" value={assessmentForm.temperature} onChange={(e) => setAssessmentForm({ ...assessmentForm, temperature: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 items-center pt-1">

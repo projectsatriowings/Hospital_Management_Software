@@ -2394,6 +2394,8 @@ export const platformApi = {
 
   // Sidebar Badges (Real Database Metrics)
   getSidebarBadges: async () => request('/platform/sidebar-badges'),
+  getIntegrationChannels: async () =>
+    cachedGet('platform:integration-channels', () => request('/platform/integration-channels'), 60_000),
 };
 
 export const platformServiceApi = platformApi;
