@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
@@ -658,7 +658,7 @@ export default function IpdChartPage() {
                 </span>
               </div>
               <p className="text-xs text-text-muted mt-1">
-                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{patient.mobile || 'N/A'}</strong>
+                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{maskPhoneIN(patient.mobile, 'N/A')}</strong>
               </p>
             </div>
           </div>
@@ -1043,28 +1043,50 @@ export default function IpdChartPage() {
                     </div>
                   </div>
 
+                  {(() => {
+                    const effectiveRisk = a.news2Risk || (a.news2Score >= 7 ? 'HIGH' : a.news2Score >= 5 ? 'MEDIUM' : 'LOW');
+                    const displayCondition =
+                      effectiveRisk === 'HIGH' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                        ? 'Critical (High NEWS2)'
+                        : effectiveRisk === 'MEDIUM' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                          ? 'Guarded (Medium NEWS2)'
+                          : a.generalCondition || 'Stable';
+                    return (
                   <div className="grid grid-cols-2 gap-2 text-xs text-text-muted">
-                    <div><span className="text-text-muted">Condition:</span> {a.generalCondition || 'Stable'}</div>
+                    <div><span className="text-text-muted">Condition:</span> {displayCondition}</div>
                     <div><span className="text-text-muted">Mobility:</span> {a.mobility || 'Independent'}</div>
                     <div><span className="text-text-muted">Fall Risk:</span> {a.fallRisk || 'Low'}</div>
                     <div><span className="text-text-muted">Mental:</span> {a.mentalStatus || 'Alert'}</div>
                   </div>
-                  {a.news2Components && typeof a.news2Components === 'object' && (
+                    );
+                  })()}
+                  {a.news2Components && typeof a.news2Components === 'object' && (() => {
+                    const NEWS2_LABELS: Record<string, string> = {
+                      respRate: 'Resp. Rate',
+                      spo2: 'SpO2',
+                      onOxygen: 'Supplemental O2',
+                      bpSystolic: 'Systolic BP',
+                      pulse: 'Heart Rate',
+                      temperature: 'Temperature',
+                      consciousness: 'Consciousness',
+                    };
+                    return (
                     <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
                       {Object.entries(a.news2Components).map(([k, v]: [string, any]) => (
                         <span
                           key={k}
-                          className={`px-1.5 py-0.5 rounded border font-mono ${
+                          className={`px-1.5 py-0.5 rounded border font-medium ${
                             Number(v) === 3
                               ? 'bg-critical-bg border-critical-border text-critical-text font-bold'
                               : 'bg-surface-subtle border-border text-text-muted'
                           }`}
                         >
-                          {k}: {v}
+                          {NEWS2_LABELS[k] || k}: {v}
                         </span>
                       ))}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {a.notes && (
                     <p className="text-xs text-text-muted pt-2 border-t border-border italic">

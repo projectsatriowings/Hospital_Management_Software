@@ -732,7 +732,7 @@ export default function AnalyticsDashboardPage() {
                   </div>
                 </div>
                 <div className="p-3 bg-muted/40 rounded-lg">
-                  <div className="text-xs text-muted-foreground">Active Employees / Present</div>
+                  <div className="text-xs text-muted-foreground">Active Staff / On-Duty Today</div>
                   <div className="font-semibold text-foreground">
                     {wfOv.activeEmployees ?? 0} / {wfOv.attendancePresentCount ?? 0}
                   </div>
@@ -743,11 +743,17 @@ export default function AnalyticsDashboardPage() {
             <div className="bg-card border border-border rounded-xl p-5 space-y-3">
               <h2 className="text-base font-semibold text-foreground">KPI Definitions & Integration Extension Points</h2>
               <div className="space-y-1.5 text-xs text-muted-foreground">
-                {Object.entries(executive?.definitions || {}).map(([k, v]) => (
+                {Object.entries(executive?.definitions || {}).map(([k, v]) => {
+                  const humanKey = k
+                    .replace(/([a-z])([A-Z])/g, '$1 $2')
+                    .replace(/_/g, ' ')
+                    .replace(/\b\w/g, (c) => c.toUpperCase());
+                  return (
                   <div key={k}>
-                    <span className="font-medium text-foreground">{k}:</span> {String(v)}
+                    <span className="font-medium text-foreground">{humanKey}:</span> {String(v)}
                   </div>
-                ))}
+                  );
+                })}
               </div>
               <div className="pt-2 border-t border-border">
                 <div className="text-xs font-medium text-foreground mb-1">Parallel Stage 8 Extension Points (Deferred):</div>

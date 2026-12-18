@@ -32,6 +32,7 @@ export default function AdmissionsPage() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
+  const [selectedPatientObj, setSelectedPatientObj] = useState<any>(null);
   const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
@@ -180,10 +181,12 @@ export default function AdmissionsPage() {
       }
       setShowNewModal(false);
       setSelectedPatientId('');
+      setSelectedPatientObj(null);
       setNewAdmissionBedId('');
       setReason('');
       invalidateClientGetCache('/ipd');
       invalidateClientGetCache('/analytics');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadAdmissions();
     } catch (err: any) {
       setNewError(err.message || 'Failed to create admission');
@@ -512,9 +515,26 @@ export default function AdmissionsPage() {
                 <PatientPicker
                   label="Select Patient"
                   value={selectedPatientId}
-                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
+                  onSelect={(patient) => {
+                    setSelectedPatientId(patient?.id || '');
+                    setSelectedPatientObj(patient || null);
+                  }}
                   required
                 />
+                {selectedPatientObj && (
+                  <div className={`mt-2 p-2.5 rounded-lg border text-xs ${
+                    (selectedPatientObj.allergies || []).length > 0
+                      ? 'bg-critical-bg border-critical-border text-critical-text'
+                      : 'bg-surface-subtle border-border text-text-muted'
+                  }`}>
+                    <strong>Allergies:</strong>{' '}
+                    {(selectedPatientObj.allergies || []).length > 0
+                      ? selectedPatientObj.allergies
+                          .map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`)
+                          .join(', ')
+                      : 'No known active allergies (NKDA)'}
+                  </div>
+                )}
               </div>
 
               <div>
