@@ -1678,7 +1678,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }`}
       >
         {/* Sticky Topbar Header */}
-        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-4 sm:px-6">
+        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-3 sm:px-4 lg:px-6">
           <div className="flex items-center gap-3 min-w-0">
             {/* Mobile / Tablet Drawer Trigger */}
             <button
@@ -2065,7 +2065,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
           </motion.div>
         </main>
-        <footer className="px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+        <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
           <span>Atriowings Enterprise HMS</span>
           <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
         </footer>

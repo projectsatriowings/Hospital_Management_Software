@@ -1,23 +1,109 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { FileText, Download, IndianRupee, CheckCircle2, AlertCircle, RefreshCw, MessageCircle } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { FileText, Download, Printer, IndianRupee, MessageCircle } from 'lucide-react';
 import { billingApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
 import { usePermissions } from '@/lib/permissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { validateMoney } from '@/lib/validation';
 import { whatsAppLink, billWhatsAppMessage } from '@/lib/whatsapp';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Dialog, Input, Select, TableSkeletonRows, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
+function openInvoicePrintWindow(bill: any, hospitalName: string) {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const pat = bill?.patient || {};
+  const rows = (bill?.items || [])
+    .map(
+      (it: any, idx: number) => `<tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.serviceName || it.description || 'Service Charge')}</strong></td>
+        <td style="text-align:right">${esc(it.quantity ?? 1)}</td>
+        <td style="text-align:right">Rs. ${Number(it.unitPrice || 0).toFixed(2)}</td>
+        <td style="text-align:right">Rs. ${Number(it.taxAmount || 0).toFixed(2)}</td>
+        <td style="text-align:right">Rs. ${Number(it.lineTotal ?? it.netAmount ?? it.amount ?? 0).toFixed(2)}</td>
+      </tr>`
+    )
+    .join('');
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Tax Invoice - ${esc(bill.billNumber)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .hdr h1 { margin: 0; font-size: 17px; }
+    .meta { background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid silver; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th { background: whitesmoke; text-transform: uppercase; font-size: 10px; }
+    .tot { margin-top: 14px; margin-left: auto; width: 260px; font-size: 12px; }
+    .tot div { display: flex; justify-content: space-between; padding: 2px 0; }
+    .tot .grand { border-top: 1px solid black; font-weight: bold; font-size: 13px; padding-top: 4px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>${esc(hospitalName || 'Hospital')}</h1>
+      <div>Tax Invoice &amp; Bill of Supply</div>
+    </div>
+    <div style="text-align:right">
+      <div><strong>Invoice #:</strong> ${esc(bill.billNumber)}</div>
+      <div><strong>Date:</strong> ${esc(formatDateIN(bill.billDate || bill.createdAt))} · ${esc(bill.status)}</div>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
+    <div><strong>MRN:</strong> ${esc(pat.mrn || '—')}</div>
+    <div><strong>Bill Type:</strong> ${esc(bill.billType || 'OPD')}</div>
+    <div><strong>Printed:</strong> ${esc(formatDateTimeIN(new Date()))}</div>
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Service / Charge</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">GST</th><th style="text-align:right">Total</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="6">No line items</td></tr>'}</tbody>
+  </table>
+  <div class="tot">
+    <div><span>Subtotal</span><span>Rs. ${Number(bill.subTotal ?? bill.grossTotal ?? 0).toFixed(2)}</span></div>
+    <div><span>Discount</span><span>-Rs. ${Number(bill.totalDiscount ?? bill.discountAmount ?? 0).toFixed(2)}</span></div>
+    <div><span>Tax / GST</span><span>Rs. ${Number(bill.totalTax ?? bill.taxAmount ?? 0).toFixed(2)}</span></div>
+    <div class="grand"><span>Gross Total</span><span>Rs. ${Number(bill.grossTotal ?? 0).toFixed(2)}</span></div>
+    <div><span>Paid</span><span>Rs. ${Number(bill.paidAmount ?? 0).toFixed(2)}</span></div>
+    <div><strong>Balance Due</strong><strong>Rs. ${Number(bill.outstandingAmount ?? 0).toFixed(2)}</strong></div>
+  </div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=850,height=900');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
+
 export default function InvoicesList() {
   const { can } = usePermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const integrationChannels = useIntegrationChannels();
   const canPay = can('billing.payments.create');
   const canEdit = can('billing.bills.edit');
   const [bills, setBills] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [printingId, setPrintingId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const pushToast = (variant: ToastVariant, title: string, description?: string) => {
     const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
@@ -157,8 +243,12 @@ export default function InvoicesList() {
     }
   };
 
-  const loadBills = async () => {
-    setLoading(true);
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(isPayOpen || isAdvOpen || isCnOpen || isDiscOpen || isAcctOpen || isDetailOpen);
+
+  const loadBills = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    else setRefreshing(true);
     try {
       const [res, advRes, patRes] = await Promise.all([
         billingApi.getBills({
@@ -172,27 +262,31 @@ export default function InvoicesList() {
       if (res.data) setBills(res.data);
       if (advRes?.meta?.patientBalances) setPatientBalances(advRes.meta.patientBalances);
       if (patRes?.data) setAdvPatients(patRes.data);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err.message || 'Failed to load invoices' });
+      if (!silent) setActionMsg({ type: 'error', text: err.message || 'Failed to load invoices' });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [filterStatus, filterType]);
 
   useEffect(() => {
     void loadBills();
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void loadBills();
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadBills(true);
       }
-    }, 15000);
-    const onFocus = () => void loadBills();
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadBills(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [filterStatus, filterType]);
+  }, [loadBills]);
 
   const handleOpenPay = (bill: any) => {
     setSelectedBill(bill);
@@ -398,16 +492,18 @@ export default function InvoicesList() {
           </div>
           <p className="text-text-muted mt-1">Review finalized bills, outstanding balances, and print official tax invoices</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadBills()}
+            intervalSeconds={10}
+          />
           {canPay && (
             <Button variant="secondary" onClick={() => setIsAdvOpen(true)}>
               Collect Advance
             </Button>
           )}
-          <Button variant="secondary" onClick={() => loadBills()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
         </div>
       </div>
 
@@ -569,6 +665,27 @@ export default function InvoicesList() {
                     </Button>
                     <button
                       type="button"
+                      disabled={printingId === b.id}
+                      onClick={async () => {
+                        if (printingId) return;
+                        setPrintingId(b.id);
+                        try {
+                          const fullRes = await billingApi.getBill(b.id).catch(() => null);
+                          const ok = openInvoicePrintWindow(fullRes?.data || b, hospitalName);
+                          if (!ok) {
+                            pushToast('error', 'Popup Blocked', 'Please allow popups to print the invoice.');
+                          }
+                        } finally {
+                          setPrintingId(null);
+                        }
+                      }}
+                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer disabled:opacity-50"
+                    >
+                      <Printer className="w-3.5 h-3.5 mr-1" />
+                      {printingId === b.id ? 'Opening...' : 'Print'}
+                    </button>
+                    <button
+                      type="button"
                       disabled={downloadingPdfId === b.id}
                       onClick={async () => {
                         if (downloadingPdfId) return;
@@ -579,10 +696,11 @@ export default function InvoicesList() {
                             .replace(/[^a-zA-Z0-9-]+/g, '-')
                             .replace(/^-|-$/g, '');
                           const fileName = patSlug ? `Invoice-${b.billNumber}-${patSlug}.pdf` : `Invoice-${b.billNumber}.pdf`;
-                          await billingApi.downloadInvoicePdf(b.id, fileName);
-                          const confirmText = `Invoice PDF downloaded: ${fileName}`;
+                          const out = await billingApi.downloadInvoicePdf(b.id, fileName);
+                          const kb = out ? ` (${(out.sizeBytes / 1024).toFixed(1)} KB)` : '';
+                          const confirmText = `Invoice PDF downloaded: ${out?.filename || fileName}${kb}`;
                           setActionMsg({ type: 'success', text: confirmText });
-                          pushToast('success', 'Invoice PDF Ready', confirmText);
+                          pushToast('success', 'Invoice PDF Downloaded', confirmText);
                         } catch (err: any) {
                           setActionMsg({ type: 'error', text: err?.message || 'Failed to download invoice PDF' });
                           pushToast('error', 'PDF Download Failed', err?.message || 'Could not download invoice PDF');

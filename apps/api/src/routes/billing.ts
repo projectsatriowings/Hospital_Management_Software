@@ -480,13 +480,13 @@ router.get(
       const { from, to, branchId } = req.query as Record<string, string>;
       const parseBound = (val?: string, endOfDay = false): Date | undefined => {
         if (!val || val === 'undefined' || val === 'null') return undefined;
-        const d = new Date(val);
-        if (Number.isNaN(d.getTime())) return undefined;
-        if (endOfDay && !val.includes('T')) {
-          d.setUTCHours(23, 59, 59, 999);
-        } else if (!val.includes('T')) {
-          d.setUTCHours(0, 0, 0, 0);
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          const ist = new Date(endOfDay ? `${trimmed}T23:59:59.999+05:30` : `${trimmed}T00:00:00.000+05:30`);
+          if (!Number.isNaN(ist.getTime())) return ist;
         }
+        const d = new Date(trimmed);
+        if (Number.isNaN(d.getTime())) return undefined;
         return d;
       };
       const resolvedBranchId = branchId && branchId !== 'all' ? branchId : req.branchId || undefined;

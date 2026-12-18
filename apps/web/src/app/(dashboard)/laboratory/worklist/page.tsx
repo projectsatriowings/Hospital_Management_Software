@@ -2,24 +2,103 @@
 
 import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { FlaskConical, CheckCircle2, Download, AlertCircle, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
+import { FlaskConical, CheckCircle2, Download, Printer, AlertCircle, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Dialog, Input, Select } from '@enterprise-hms/ui';
+
+function openLabReportPrintWindow(item: any, hospitalName: string) {
+  const pat = item?.order?.patient || {};
+  const sample = item?.sample || {};
+  const results = Array.isArray(sample?.results) ? sample.results : [];
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const rowsHtml = results.length
+    ? results
+        .map(
+          (r: any) => `<tr>
+            <td><strong>${esc(r.parameterName || 'Analyte')}</strong></td>
+            <td>${esc(r.value)}</td>
+            <td>${esc(r.unit || '—')}</td>
+            <td>${esc(r.referenceRange || '—')}</td>
+            <td><strong>${esc(r.flag || 'NORMAL')}</strong></td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="5" style="text-align:center">No parameter values recorded.</td></tr>';
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Lab Report - ${esc(sample.sampleId || sample.barcode || item.testName)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; }
+    .hdr h1 { margin: 0; font-size: 16px; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid silver; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th { background: whitesmoke; text-transform: uppercase; font-size: 10px; }
+    .sig { margin-top: 28px; border-top: 1px solid silver; padding-top: 10px; display: flex; justify-content: space-between; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>${esc(hospitalName || 'Hospital')} — Laboratory Diagnostic Report</h1>
+    <div>Test: ${esc(item.testName || item.testCode)} &bull; Sample: ${esc(sample.sampleId || sample.barcode || '—')}</div>
+  </div>
+  <div class="meta">
+    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
+    <div><strong>MRN:</strong> ${esc(pat.mrn || '—')}</div>
+    <div><strong>Specimen:</strong> ${esc(sample.specimenType?.name || 'Specimen')}</div>
+    <div><strong>Status:</strong> ${esc(sample.status || 'VERIFIED')}</div>
+  </div>
+  <table>
+    <thead><tr><th>Parameter</th><th>Result</th><th>Unit</th><th>Reference Range</th><th>Flag</th></tr></thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="sig">
+    <span>Printed: ${esc(formatDateTimeIN(new Date()))}</span>
+    <span>Authorized Signatory: Pathologist / Lab Director</span>
+  </div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=850,height=900');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
 
 export default function LaboratoryWorklist() {
   const { can } = useUserPermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const loadSeqRef = useRef(0);
-  const hasLoadedOnceRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    const trimmed = search.trim();
+    if (trimmed === debouncedSearch) return;
+    const t = setTimeout(() => setDebouncedSearch(trimmed), 200);
     return () => clearTimeout(t);
-  }, [search]);
+  }, [search, debouncedSearch]);
   
   // Tabs and pagination (persist activeTab in URL ?tab= & sessionStorage so hard reload stays on the active stage)
   const [activeTab, setActiveTab] = useState<string>(() => {
@@ -42,6 +121,8 @@ export default function LaboratoryWorklist() {
   const handleTabChange = useCallback((next: string) => {
     setActiveTab(next);
     setPage(1);
+    setItems([]);
+    setLoading(true);
     if (typeof window !== 'undefined') {
       try {
         window.sessionStorage.setItem('hms_lab_worklist_tab', next);
@@ -95,27 +176,26 @@ export default function LaboratoryWorklist() {
 
   const [priority, setPriority] = useState('');
   
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem);
+
   const loadWorklist = useCallback(async (silent = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++loadSeqRef.current;
-    if (!silent && !hasLoadedOnceRef.current) setLoading(true);
-    try {
-      const [res, statsRes] = await Promise.all([
-        laboratoryApi.getWorklist({
-          status: activeTab === 'ALL' ? undefined : activeTab,
-          page,
-          limit,
-          search: debouncedSearch,
-          priority,
-        }),
-        laboratoryApi.getStats().catch(() => null),
-      ]);
-      if (seq !== loadSeqRef.current) return;
-      hasLoadedOnceRef.current = true;
-      if (res.data) {
-        setItems(res.data);
-        setMeta(res.meta || { total: 0, totalPages: 1 });
-      }
-      if (statsRes?.data) {
+
+    if (!silent) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
+
+    // Fetch stats in parallel without blocking the worklist rows render
+    laboratoryApi
+      .getStats(controller.signal)
+      .then((statsRes) => {
+        if (seq !== loadSeqRef.current || !statsRes?.data) return;
         setTabCounts({
           ALL: statsRes.data.all ?? 0,
           TO_COLLECT: statsRes.data.toCollect ?? 0,
@@ -124,27 +204,56 @@ export default function LaboratoryWorklist() {
           COMPLETED: statsRes.data.completed ?? 0,
           CRITICAL: statsRes.data.critical ?? 0,
         });
-      }
-    } catch (err: any) {
+      })
+      .catch(() => {});
+
+    try {
+      const res = await laboratoryApi.getWorklist(
+        {
+          status: activeTab === 'ALL' ? undefined : activeTab,
+          page,
+          limit,
+          search: debouncedSearch || undefined,
+          priority: priority || undefined,
+        },
+        controller.signal
+      );
       if (seq !== loadSeqRef.current) return;
-      setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
+      if (res.data) {
+        setItems(res.data);
+        setMeta(res.meta || { total: 0, totalPages: 1 });
+      }
+      setLastUpdated(new Date());
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== loadSeqRef.current) return;
+      if (!silent) {
+        setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
+      }
     } finally {
-      if (seq === loadSeqRef.current && !silent) setLoading(false);
+      if (seq === loadSeqRef.current) {
+        if (!silent) setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [activeTab, page, limit, debouncedSearch, priority]);
 
   useEffect(() => {
-    loadWorklist();
+    void loadWorklist();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadWorklist]);
 
-  // Auto-refresh every 10s (silent, no skeleton flicker) + on window focus
+  // Auto-refresh every 10s (silent, paused while modal is open) + on window focus
   useEffect(() => {
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
         void loadWorklist(true);
       }
     }, 10000);
-    const onFocus = () => void loadWorklist(true);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadWorklist(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(interval);
@@ -369,10 +478,12 @@ export default function LaboratoryWorklist() {
           </div>
           <p className="text-text-muted mt-1">Unified view of lab orders, specimen collection, results, and validation.</p>
         </div>
-        <Button variant="secondary" onClick={() => loadWorklist()} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </Button>
+        <AutoSyncBadge
+          lastUpdated={lastUpdated}
+          refreshing={loading || refreshing}
+          onRefresh={() => void loadWorklist()}
+          intervalSeconds={10}
+        />
       </div>
 
       {feedback && (
@@ -430,15 +541,43 @@ export default function LaboratoryWorklist() {
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden flex flex-col">
         <div className="p-4 border-b border-border bg-surface-subtle/60 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
-            <Input
-              placeholder="Search by Test, Patient, or MRN..."
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              className="w-full sm:w-80 bg-surface"
-            />
+            <div className="relative w-full sm:w-80">
+              <Input
+                placeholder="Search by Test, Patient, or MRN..."
+                leftAdornment={<Search className="w-4 h-4" />}
+                value={search}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearch(val);
+                  setPage(1);
+                  if (val.trim() === '') {
+                    setDebouncedSearch('');
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setPage(1);
+                    setDebouncedSearch(search.trim());
+                  }
+                }}
+                className="w-full bg-surface pr-8"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearch('');
+                    setDebouncedSearch('');
+                    setPage(1);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
             <Select 
               value={priority}
               onChange={(e) => {
@@ -850,23 +989,54 @@ export default function LaboratoryWorklist() {
                 Close
               </Button>
               <Button
+                variant="outline"
                 type="button"
+                onClick={() => {
+                  const opened = openLabReportPrintWindow(viewingReportItem, hospitalName);
+                  if (!opened) {
+                    setFeedback({
+                      type: 'error',
+                      text: 'Popup blocked. Please allow popups to open the print preview.',
+                    });
+                  }
+                }}
+              >
+                <Printer className="w-3.5 h-3.5 mr-1.5" />
+                Print Report
+              </Button>
+              <Button
+                type="button"
+                disabled={downloadingReportId === viewingReportItem.sample?.id}
                 onClick={async () => {
+                  const sampleId = viewingReportItem.sample?.id;
+                  if (!sampleId) return;
+                  setDownloadingReportId(sampleId);
                   try {
-                    await laboratoryApi.downloadReportPdf(
-                      viewingReportItem.sample.id,
-                      `LabReport-${viewingReportItem.sample.sampleId || viewingReportItem.sample.id}.pdf`
+                    const out = await laboratoryApi.downloadReportPdf(
+                      sampleId,
+                      `LabReport-${viewingReportItem.sample.sampleId || sampleId}.pdf`
                     );
+                    if (out) {
+                      const kb = (out.sizeBytes / 1024).toFixed(1);
+                      setFeedback({
+                        type: 'success',
+                        text: out.previewOpened
+                          ? `Opened lab report preview: ${out.filename} (${kb} KB).`
+                          : `Downloaded lab report: ${out.filename} (${kb} KB).`,
+                      });
+                    }
                   } catch (err: any) {
                     setFeedback({
                       type: 'error',
                       text: err?.message || 'Failed to download laboratory report PDF',
                     });
+                  } finally {
+                    setDownloadingReportId(null);
                   }
                 }}
               >
                 <Download className="w-3.5 h-3.5 mr-1.5" />
-                Download PDF
+                {downloadingReportId === viewingReportItem.sample?.id ? 'Generating PDF...' : 'Download PDF'}
               </Button>
             </div>
           </div>

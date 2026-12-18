@@ -22,11 +22,83 @@ import {
   CheckCircle2,
   AlertTriangle,
   ArrowLeft,
-  RefreshCw,
+  Printer,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+
+function openPrescriptionPrintWindow(rx: any, hospitalName: string) {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const pat = rx?.patient || {};
+  const rows = (rx?.items || [])
+    .map(
+      (it: any, idx: number) => `<tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.medicationName || it.drugName || 'Medication')}</strong></td>
+        <td>${esc(it.dosage || '—')}</td>
+        <td>${esc(it.frequency || '—')}</td>
+        <td>${esc(it.duration || '—')}</td>
+        <td style="text-align:right">${esc(it.quantity ?? '—')}</td>
+        <td>${esc(it.instructions || '—')}</td>
+      </tr>`
+    )
+    .join('');
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Prescription - ${esc(rx.prescriptionNumber || rx.id)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .hdr h1 { margin: 0; font-size: 16px; }
+    .meta { background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid silver; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th { background: whitesmoke; text-transform: uppercase; font-size: 10px; }
+    .sig { margin-top: 28px; text-align: right; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Prescription</h1>
+      <div>Rx #: <strong>${esc(rx.prescriptionNumber || rx.id?.slice(0, 8))}</strong> · Status: ${esc(rx.status || 'ACTIVE')}</div>
+    </div>
+    <div style="text-align:right">
+      <div><strong>Prescriber:</strong> ${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</div>
+      <div><strong>Date:</strong> ${esc(formatDateIN(rx.createdAt || new Date()))}</div>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
+    <div><strong>MRN:</strong> ${esc(pat.mrn || '—')}</div>
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th style="text-align:right">Qty</th><th>Instructions</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="7">No medication items</td></tr>'}</tbody>
+  </table>
+  <div class="sig"><div>__________________________</div><div><strong>Authorized Prescriber / Pharmacist</strong></div></div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=850,height=900');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
 
 function medCore(raw: string): string {
   return String(raw || '')
@@ -55,9 +127,13 @@ function medMatchesProduct(prescribedName: string, productName: string, genericN
 
 export default function PrescriptionQueuePage() {
   const { can, ready: permsReady } = usePermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const canDispense = can('pharmacy.dispense');
   const [queue, setQueue] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [printingRxId, setPrintingRxId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -97,6 +173,7 @@ export default function PrescriptionQueuePage() {
   const fetchQueue = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setError(null);
       const [queueRes, locsRes, itemsRes] = await Promise.all([
         pharmacyApi.getQueue(),
@@ -111,21 +188,28 @@ export default function PrescriptionQueuePage() {
         const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
         setSelectedLocationId((prev) => prev || preferredLoc.id);
       }
+      setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) setError(err?.message || 'Failed to load prescription queue');
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
+  const modalOpenRef = React.useRef(false);
+  modalOpenRef.current = isDispenseOpen;
+
   useEffect(() => {
-    fetchQueue();
+    void fetchQueue();
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
         void fetchQueue(true);
       }
     }, 10000);
-    const onFocus = () => void fetchQueue(true);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void fetchQueue(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(interval);
@@ -323,10 +407,12 @@ export default function PrescriptionQueuePage() {
           </p>
         </div>
         <div className="flex items-center space-x-3">
-          <Button variant="secondary" onClick={() => fetchQueue()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void fetchQueue()}
+            intervalSeconds={10}
+          />
         </div>
       </div>
 
@@ -409,20 +495,52 @@ export default function PrescriptionQueuePage() {
                   </td>
 
                   <td className="px-5 py-3 text-right">
-                    {canDispense ? (
+                    <div className="inline-flex items-center gap-2">
                       <Button
-                        variant="primary"
+                        variant="outline"
                         size="sm"
-                        isLoading={openingDispenseId === rx.id}
-                        disabled={openingDispenseId === rx.id}
-                        onClick={() => handleOpenDispense(rx)}
+                        disabled={printingRxId === rx.id}
+                        onClick={async () => {
+                          try {
+                            setPrintingRxId(rx.id);
+                            const detail = await pharmacyApi.getPrescription(rx.id);
+                            const ok = openPrescriptionPrintWindow(detail?.data || rx, hospitalName);
+                            if (!ok) {
+                              addToast({
+                                title: 'Popup Blocked',
+                                description: 'Please allow popups to print prescription.',
+                                variant: 'error',
+                              });
+                            }
+                          } catch (err: any) {
+                            addToast({
+                              title: 'Print Failed',
+                              description: err?.message || 'Could not load prescription for printing',
+                              variant: 'error',
+                            });
+                          } finally {
+                            setPrintingRxId(null);
+                          }
+                        }}
                       >
-                        <Pill className="w-3.5 h-3.5 mr-1" />
-                        {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
+                        <Printer className="w-3.5 h-3.5 mr-1" />
+                        {printingRxId === rx.id ? 'Loading...' : 'Print'}
                       </Button>
-                    ) : (
-                      <span className="text-xs text-text-muted">Pharmacist role required</span>
-                    )}
+                      {canDispense ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          isLoading={openingDispenseId === rx.id}
+                          disabled={openingDispenseId === rx.id}
+                          onClick={() => handleOpenDispense(rx)}
+                        >
+                          <Pill className="w-3.5 h-3.5 mr-1" />
+                          {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-text-muted">Pharmacist role required</span>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

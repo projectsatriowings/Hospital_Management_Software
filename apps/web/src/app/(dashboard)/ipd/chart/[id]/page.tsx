@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi, authApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
@@ -20,6 +21,8 @@ export default function IpdChartPage() {
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [admission, setAdmission] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>(() => {
     if (typeof window !== 'undefined') {
@@ -145,9 +148,21 @@ export default function IpdChartPage() {
     items: [{ intervention: '', frequency: 'Q4H' }],
   });
 
-  const loadAllData = async (silent = false) => {
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(
+    administerOrder ||
+      showAssessmentModal ||
+      showIoModal ||
+      showRoundModal ||
+      showMedModal ||
+      showCarePlanModal ||
+      confirmDischargeOpen
+  );
+
+  const loadAllData = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
         ipdApi.getAdmission(id),
         ipdApi.getNursingAssessments(id).catch(() => ({ data: [] })),
@@ -194,28 +209,32 @@ export default function IpdChartPage() {
         });
       }
       setBillingClearance(clearRes.data || null);
+      setLastUpdated(new Date());
     } catch (err: any) {
       console.error('Error loading chart data', err);
-      setMsg({ type: 'error', text: err.message || 'Failed to load inpatient clinical chart' });
+      if (!silent) setMsg({ type: 'error', text: err.message || 'Failed to load inpatient clinical chart' });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
-    loadAllData();
+    void loadAllData();
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
         void loadAllData(true);
       }
-    }, 15000);
-    const onFocus = () => void loadAllData(true);
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadAllData(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [id]);
+  }, [loadAllData]);
 
   // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
@@ -318,7 +337,9 @@ export default function IpdChartPage() {
       });
       setMsg({ type: 'success', text: 'Nursing assessment recorded' });
       setShowAssessmentModal(false);
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to save assessment' });
     }
@@ -551,12 +572,20 @@ export default function IpdChartPage() {
   return (
     <div className="space-y-6">
       {/* Navigation Breadcrumb */}
-      <div className="flex items-center gap-2 text-xs text-text-muted">
-        <Link href="/ipd" className="hover:text-info">IPD Command Center</Link>
-        <span>/</span>
-        <Link href="/ipd/admissions" className="hover:text-info">Admissions</Link>
-        <span>/</span>
-        <span className="text-text font-semibold">{admission.admissionNumber}</span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-text-muted">
+          <Link href="/ipd" className="hover:text-info">IPD Command Center</Link>
+          <span>/</span>
+          <Link href="/ipd/admissions" className="hover:text-info">Admissions</Link>
+          <span>/</span>
+          <span className="text-text font-semibold">{admission.admissionNumber}</span>
+        </div>
+        <AutoSyncBadge
+          lastUpdated={lastUpdated}
+          refreshing={loading || refreshing}
+          onRefresh={() => void loadAllData()}
+          intervalSeconds={10}
+        />
       </div>
 
       {/* Alert Notification */}
@@ -905,15 +934,26 @@ export default function IpdChartPage() {
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {a.news2Score !== null && a.news2Score !== undefined && (
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded ${
-                          a.news2Risk === 'HIGH' ? 'bg-critical-bg text-critical-text' :
-                          a.news2Risk === 'MEDIUM' ? 'bg-warning-bg text-warning-text' :
-                          'bg-stable-bg text-stable-text'
-                        }`}>
-                          NEWS2: {a.news2Score} ({a.news2Risk || 'LOW'})
-                        </span>
-                      )}
+                      {(() => {
+                        const fallbackNews2 =
+                          (a.news2Score === null || a.news2Score === undefined) &&
+                          a.vitalSigns &&
+                          typeof a.vitalSigns === 'object'
+                            ? calculateNews2(a.vitalSigns)
+                            : null;
+                        const score = a.news2Score ?? fallbackNews2?.score ?? null;
+                        const risk = a.news2Risk || fallbackNews2?.risk || 'LOW';
+                        if (score === null || score === undefined) return null;
+                        return (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                            risk === 'HIGH' ? 'bg-critical-bg text-critical-text' :
+                            risk === 'MEDIUM' ? 'bg-warning-bg text-warning-text' :
+                            'bg-stable-bg text-stable-text'
+                          }`}>
+                            NEWS2: {score} ({risk})
+                          </span>
+                        );
+                      })()}
                       <span className="text-xs font-bold text-info-text bg-info-bg px-2 py-0.5 rounded">
                         Pain: {a.painScore ?? 0} / 10
                       </span>

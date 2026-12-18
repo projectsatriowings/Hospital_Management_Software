@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { otApi, encountersApi, schedulingApi } from '@/lib/api';
+import { otApi, encountersApi, schedulingApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { formatStatusLabel } from '@/lib/dateFormat';
 import { formatBloodGroup } from '@/lib/validation';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 import { PatientPicker } from '@/components/PatientPicker';
 
@@ -74,6 +75,8 @@ export default function OTDashboard() {
   const [theatreType, setTheatreType] = useState('MAJOR');
   const [theatreSubmitting, setTheatreSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [theatres, setTheatres] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
@@ -178,7 +181,8 @@ export default function OTDashboard() {
 
   const otModalOpenRef = useRef(false);
   otModalOpenRef.current = Boolean(
-    showScheduleModal ||
+    showTheatreModal ||
+      showScheduleModal ||
       showRequestModal ||
       checklistSchedule ||
       noteSchedule ||
@@ -186,9 +190,10 @@ export default function OTDashboard() {
       implantSchedule
   );
 
-  const loadData = async (silent = false) => {
+  const loadData = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       const [thRes, schRes, reqRes] = await Promise.allSettled([
         otApi.getTheatres(),
         otApi.getSchedules(),
@@ -203,14 +208,16 @@ export default function OTDashboard() {
           text: (schRes.reason as any)?.message || 'Failed to load operating theatre schedules.',
         });
       }
+      setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) {
         setNotice({ type: 'error', text: err?.message || 'Failed to load OT data' });
       }
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadData();
@@ -218,7 +225,7 @@ export default function OTDashboard() {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !otModalOpenRef.current) {
         void loadData(true);
       }
-    }, 15000);
+    }, 10000);
     const onFocus = () => {
       if (!otModalOpenRef.current) void loadData(true);
     };
@@ -227,7 +234,7 @@ export default function OTDashboard() {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, []);
+  }, [loadData]);
 
   const openNewRequestModal = async () => {
     setShowRequestModal(true);
@@ -264,7 +271,8 @@ export default function OTDashboard() {
       setSelectedPatientId('');
       setProcedureName('');
       setDiagnosis('');
-      await loadData();
+      invalidateClientGetCache('/ot');
+      await loadData(true);
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to create surgery request' });
     } finally {
@@ -357,6 +365,7 @@ export default function OTDashboard() {
       setDirectProcedure('');
       setDirectDiagnosis('');
       setSelectedRequestId('');
+      invalidateClientGetCache('/ot');
       await loadData(true);
     } catch (err: any) {
       const msg = err.message || 'Failed to schedule surgery';
@@ -436,7 +445,13 @@ export default function OTDashboard() {
             Surgical booking, conflict-aware theatre scheduling, WHO safety checklists, and operative records.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
           {canCreateTheatre && (
             <button
               onClick={() => {

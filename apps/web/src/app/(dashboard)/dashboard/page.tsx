@@ -17,6 +17,7 @@ import {
   Package,
   UserCheck,
   Clock,
+  ChevronDown,
 } from 'lucide-react';
 import { Button, Badge, DateInput, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
@@ -312,9 +313,9 @@ function HospitalOverviewDashboard({
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h1 className="text-xl font-bold text-text tracking-tight">
               {ho?.hospitalName || tenantName || 'Hospital Overview'}
             </h1>
@@ -328,37 +329,41 @@ function HospitalOverviewDashboard({
                 {editionName}
               </Badge>
             )}
-          </div>
-          <p className="text-xs text-text-muted mt-0.5 flex items-center gap-2">
-            <span>Live database-backed hospital operations across authorized branches and modules.</span>
             {lastUpdated && (
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-text-muted">
-                <Clock className="w-3 h-3" /> Updated {formatTimeIN(lastUpdated)}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle border border-border font-mono text-[11px] text-text-muted whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                Updated {formatTimeIN(lastUpdated)}
               </span>
             )}
+          </div>
+          <p className="text-xs text-text-muted mt-1">
+            Live database-backed hospital operations across authorized branches and modules.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={datePreset}
-            onChange={(e) => {
-              const next = e.target.value as 'today' | '7d' | '30d' | 'custom';
-              setDatePreset(next);
-              if (next === 'custom' && (!customFrom || !customTo)) {
-                const todayStr = toIstDateStr(new Date());
-                if (!customFrom) setCustomFrom(todayStr);
-                if (!customTo) setCustomTo(todayStr);
-              }
-            }}
-            aria-label="Date range filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="today">Today</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="custom">Custom Range</option>
-          </select>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center">
+            <select
+              value={datePreset}
+              onChange={(e) => {
+                const next = e.target.value as 'today' | '7d' | '30d' | 'custom';
+                setDatePreset(next);
+                if (next === 'custom' && (!customFrom || !customTo)) {
+                  const todayStr = toIstDateStr(new Date());
+                  if (!customFrom) setCustomFrom(todayStr);
+                  if (!customTo) setCustomTo(todayStr);
+                }
+              }}
+              aria-label="Date range filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="today">Today</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+              <option value="custom">Custom Range</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
           {datePreset === 'custom' && (
             <div className="flex items-center gap-1.5">
@@ -366,47 +371,53 @@ function HospitalOverviewDashboard({
                 value={customFrom}
                 onChange={(e) => setCustomFrom(e.target.value)}
                 aria-label="Custom start date"
-                className="w-36 px-2 py-1 text-xs"
+                className="w-36 h-8 px-2 py-1 text-xs"
               />
               <DateInput
                 value={customTo}
                 onChange={(e) => setCustomTo(e.target.value)}
                 aria-label="Custom end date"
-                className="w-36 px-2 py-1 text-xs"
+                className="w-36 h-8 px-2 py-1 text-xs"
               />
             </div>
           )}
 
-          <select
-            value={branchId}
-            onChange={(e) => {
-              setBranchId(e.target.value);
-              setDepartmentId('all');
-            }}
-            aria-label="Branch filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            {isAdminUser && <option value="all">All Branches</option>}
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={branchId}
+              onChange={(e) => {
+                setBranchId(e.target.value);
+                setDepartmentId('all');
+              }}
+              aria-label="Branch filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              {isAdminUser && <option value="all">All Branches</option>}
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
-          <select
-            value={departmentId}
-            onChange={(e) => setDepartmentId(e.target.value)}
-            aria-label="Department filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="all">All Departments</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              aria-label="Department filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="all">All Departments</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
           <Button
             variant="outline"
@@ -414,20 +425,21 @@ function HospitalOverviewDashboard({
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
             onClick={() => loadData(true)}
             disabled={refreshing}
+            className="h-8 whitespace-nowrap"
           >
             Refresh
           </Button>
 
           {canViewAppointments && (
-            <Link href="/appointments">
-              <Button variant="outline" size="sm" leftIcon={<Calendar className="w-4 h-4" aria-hidden="true" />}>
+            <Link href="/appointments" className="shrink-0">
+              <Button variant="outline" size="sm" leftIcon={<Calendar className="w-3.5 h-3.5" aria-hidden="true" />} className="h-8 whitespace-nowrap">
                 Appointments
               </Button>
             </Link>
           )}
           {canRegisterPatient && (
-            <Link href="/patients">
-              <Button variant="primary" size="sm" leftIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}>
+            <Link href="/patients" className="shrink-0">
+              <Button variant="primary" size="sm" leftIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />} className="h-8 whitespace-nowrap">
                 Patients
               </Button>
             </Link>
@@ -678,18 +690,31 @@ function HospitalOverviewDashboard({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {fo && (
             <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-text flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-brand" /> Financial Overview
-                </h3>
-                <Link href="/billing" className="text-xs text-brand hover:underline">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-bold text-text flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-brand" /> Financial Overview
+                  </h3>
+                  <Badge variant="info" size="sm">
+                    {datePreset === 'today'
+                      ? 'Today'
+                      : datePreset === '7d'
+                      ? '7 Days'
+                      : datePreset === '30d'
+                      ? '30 Days'
+                      : customFrom && customTo
+                      ? `${formatDateIN(customFrom)} – ${formatDateIN(customTo)}`
+                      : 'Custom Range'}
+                  </Badge>
+                </div>
+                <Link href="/billing" className="text-xs text-brand hover:underline shrink-0">
                   View Billing
                 </Link>
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" />
-                <MiniMetric label="Collections" value={fo.collections} prefix="₹" />
-                <MiniMetric label="Outstanding" value={fo.outstanding} prefix="₹" />
+                <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" isCurrency />
+                <MiniMetric label="Collections" value={fo.collections} prefix="₹" isCurrency />
+                <MiniMetric label="Outstanding" value={fo.outstanding} prefix="₹" isCurrency />
                 <MiniMetric label="Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
               </div>
             </div>
@@ -903,18 +928,24 @@ function MiniMetric({
   value,
   sub,
   prefix = '',
+  isCurrency = false,
 }: {
   label: string;
   value: number;
   sub?: string;
   prefix?: string;
+  isCurrency?: boolean;
 }) {
   return (
     <div className="p-3 bg-surface-subtle rounded-lg border border-border">
       <div className="text-[11px] text-text-muted font-medium">{label}</div>
       <div className="text-lg font-bold font-mono text-text mt-0.5 tabular-nums">
         {prefix}
-        {typeof value === 'number' ? value.toLocaleString() : value}
+        {typeof value === 'number'
+          ? isCurrency
+            ? value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : value.toLocaleString('en-IN')
+          : value}
       </div>
       {sub && <div className="text-[11px] text-text-muted mt-0.5">{sub}</div>}
     </div>

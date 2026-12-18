@@ -2,7 +2,7 @@
 
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
-import { Activity, RefreshCw } from 'lucide-react';
+import { Activity, RefreshCw, ChevronDown } from 'lucide-react';
 import { Button, Badge, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
@@ -69,15 +69,15 @@ export default function PlatformActivityPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Activity Logs</h1>
           <p className="text-sm text-text-muted mt-0.5">
             Platform-level audit trail for onboarding, module changes, lifecycle transitions, and licensing.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <Button variant="outline" size="sm" onClick={load} disabled={loading} className="h-8 whitespace-nowrap self-start sm:self-auto">
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
@@ -93,22 +93,25 @@ export default function PlatformActivityPage() {
             setPage(1);
             setActionFilter(e.target.value);
           }}
-          className="w-full sm:w-80 px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
+          className="w-full sm:w-80 h-9 px-3 rounded-md border border-border bg-surface text-xs text-text focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
         />
-        <select
-          value={entityFilter}
-          aria-label="Filter by entity type"
-          onChange={(e) => {
-            setPage(1);
-            setEntityFilter(e.target.value);
-          }}
-          className="px-3 py-1.5 rounded-lg border border-border bg-surface text-xs"
-        >
-          <option value="">All Types</option>
-          <option value="CustomerTenant">Customer / Onboarding / License</option>
-          <option value="Branch">Branch</option>
-          <option value="Hospital">Hospital</option>
-        </select>
+        <div className="relative inline-flex items-center">
+          <select
+            value={entityFilter}
+            aria-label="Filter by entity type"
+            onChange={(e) => {
+              setPage(1);
+              setEntityFilter(e.target.value);
+            }}
+            className="h-9 pl-3 pr-8 rounded-md border border-border bg-surface text-xs font-medium text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+          >
+            <option value="">All Types</option>
+            <option value="CustomerTenant">Customer / Onboarding / License</option>
+            <option value="Branch">Branch</option>
+            <option value="Hospital">Hospital</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+        </div>
         <span className="text-xs text-text-muted">
           {loading ? 'Filtering...' : `${meta.total} matching entries`}
         </span>

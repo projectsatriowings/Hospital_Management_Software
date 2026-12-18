@@ -3,7 +3,8 @@
 import { formatTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Select, Button, Dialog, Textarea, Input, Skeleton, ErrorState, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2 } from '@enterprise-hms/types';
@@ -11,6 +12,8 @@ import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-reac
 
 export default function NursingStationPage() {
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeAdmissions, setActiveAdmissions] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -71,29 +74,37 @@ export default function NursingStationPage() {
     }, 4500);
   }, []);
 
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(handoverModalOpen || vitalsModalOpen);
+
   const loadData = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setLoadError(null);
       const res = await ipdApi.getNursingWorklist();
       setActiveAdmissions(res.data || []);
+      setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) {
         setLoadError(err?.message || 'Failed to load nursing worklist data');
       }
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     void loadData();
     const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
         void loadData(true);
       }
     }, 10000);
-    const onFocus = () => void loadData(true);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(interval);
@@ -133,7 +144,8 @@ export default function NursingStationPage() {
       setHandoverModalOpen(false);
       setHandoverNote('');
       setSelectedAdmForHandover(null);
-      await loadData();
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
     } catch (err) {
       console.error(err);
     } finally {
@@ -198,7 +210,8 @@ export default function NursingStationPage() {
       const savedNews2 = res.data?.news2 || null;
       setNews2Result(savedNews2);
       setVitalsModalOpen(false);
-      await loadData();
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       showToast(
         'NEWS2 assessment saved',
@@ -249,12 +262,20 @@ export default function NursingStationPage() {
             Manage your ward worklist: monitor tasks due, track medications, and record shift handovers.
           </p>
         </div>
-        <Link
-          href="/ipd/bed-board"
-          className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
-        >
-          Bed Board Visualizer
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
+          <Link
+            href="/ipd/bed-board"
+            className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
+          >
+            Bed Board Visualizer
+          </Link>
+        </div>
       </div>
 
       {/* Summary KPI Strip */}
@@ -375,8 +396,19 @@ export default function NursingStationPage() {
                         <div className="font-semibold text-text">
                           {adm.patient?.firstName} {adm.patient?.lastName}
                         </div>
-                        <div className="text-xs text-text-muted mt-0.5">
-                          {adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}
+                        <div className="text-xs text-text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}</span>
+                          {adm.latestNews2 && adm.latestNews2.news2Score !== null && adm.latestNews2.news2Score !== undefined && (
+                            <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                              adm.latestNews2.news2Risk === 'HIGH'
+                                ? 'bg-critical-bg text-critical-text border border-critical-border'
+                                : adm.latestNews2.news2Risk === 'MEDIUM'
+                                ? 'bg-warning-bg text-warning-text border border-warning-border'
+                                : 'bg-stable-bg text-stable-text border border-stable-border'
+                            }`}>
+                              NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
+                            </span>
+                          )}
                         </div>
                         
                         {(activeAllergies.length > 0 || activeAlerts.length > 0) && (

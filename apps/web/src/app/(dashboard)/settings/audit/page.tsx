@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, RefreshCw, Search } from 'lucide-react';
+import { ClipboardList, RefreshCw, Search, ChevronDown } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Input, Skeleton } from '@enterprise-hms/ui';
 import { settingsApi } from '@/lib/api';
 import { formatDateTimeIN } from '@/lib/dateFormat';
@@ -107,18 +107,21 @@ export default function HospitalAuditLogsPage() {
             Clear
           </Button>
         )}
-        <select
-          aria-label="Sort audit logs"
-          value={sortOrder}
-          onChange={(e) => {
-            setSortOrder(e.target.value as 'desc' | 'asc');
-            setPage(1);
-          }}
-          className="px-3 py-2 rounded-lg border border-border bg-surface text-xs text-text"
-        >
-          <option value="desc">Newest first</option>
-          <option value="asc">Oldest first</option>
-        </select>
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Sort audit logs"
+            value={sortOrder}
+            onChange={(e) => {
+              setSortOrder(e.target.value as 'desc' | 'asc');
+              setPage(1);
+            }}
+            className="h-[38px] pl-3 pr-8 rounded-md border border-border bg-surface text-xs font-medium text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+          >
+            <option value="desc">Newest first</option>
+            <option value="asc">Oldest first</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+        </div>
       </div>
 
       {error ? (

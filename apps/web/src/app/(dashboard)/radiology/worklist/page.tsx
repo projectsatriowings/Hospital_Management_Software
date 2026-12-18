@@ -6,6 +6,7 @@ import { radiologyApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 function openRadiologyPrintWindow(study: any, hospitalName: string) {
@@ -148,6 +149,8 @@ export default function RadiologyWorklist() {
   const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -244,11 +247,13 @@ export default function RadiologyWorklist() {
   const loadWorklist = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setError(null);
       const res: any = await radiologyApi.getWorklist({ limit: 50 });
       const list = res.data?.studies || res.data || [];
       setStudies(Array.isArray(list) ? list : []);
       if (res.pacsConfigured !== undefined) setPacsConfigured(res.pacsConfigured);
+      setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) {
         setStudies((prev) => {
@@ -262,6 +267,7 @@ export default function RadiologyWorklist() {
       }
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -492,19 +498,24 @@ export default function RadiologyWorklist() {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Radiology Worklist & PACS</h1>
           <p className="text-sm text-text-muted mt-1">Manage modality acquisition, radiological review, and diagnostic reports</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadWorklist()}
+            intervalSeconds={4}
+          />
           <Link href="/radiology">
             <Button variant="outline">Back to Dashboard</Button>
           </Link>
           {can('radiology.orders.create') && (
             <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
           )}
-          <Button variant="primary" onClick={() => loadWorklist()}>Refresh Worklist</Button>
         </div>
       </div>
 

@@ -2,7 +2,7 @@
 
 import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { KeyRound, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
+import { KeyRound, RefreshCw, Search, ShieldAlert, X, ChevronDown } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
@@ -192,15 +192,15 @@ export default function PlatformLicensesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Licenses &amp; Subscriptions</h1>
           <p className="text-sm text-text-muted mt-0.5">
             Ed25519 signed customer licenses, validity, grace periods, and usage limits.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadLicenses()} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <Button variant="outline" size="sm" onClick={() => void loadLicenses()} disabled={loading} className="h-8 whitespace-nowrap self-start sm:self-auto">
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
@@ -272,22 +272,25 @@ export default function PlatformLicensesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by customer name or code..."
-            className="w-full pl-9 pr-3 py-2 text-xs bg-surface border border-border rounded-lg text-text placeholder:text-text-muted focus:outline-none focus:border-primary"
+            className="w-full h-9 pl-9 pr-3 text-xs bg-surface border border-border rounded-md text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
           />
         </div>
         <div className="flex items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter by license status"
-            className="px-3 py-2 text-xs bg-surface border border-border rounded-lg text-text focus:outline-none focus:border-primary"
-          >
-            {STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by license status"
+              className="h-9 pl-3 pr-8 text-xs font-medium bg-surface border border-border rounded-md text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              {STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
           {(search || statusFilter) && (
             <Button
               variant="ghost"

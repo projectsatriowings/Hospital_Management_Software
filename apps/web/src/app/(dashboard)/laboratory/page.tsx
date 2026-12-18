@@ -1,14 +1,15 @@
 'use client';
 
 import { formatTimeIN, formatStatusLabel } from '@/lib/dateFormat';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { FlaskConical, AlertTriangle, CheckCircle2, Clock, RefreshCw, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
+import { FlaskConical, AlertTriangle, CheckCircle2, Clock, Download, ArrowUpRight, MessageCircle } from 'lucide-react';
 import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { loadHospitalProfile } from '@/lib/hospitalProfile';
 import { whatsAppLink, reportWhatsAppMessage } from '@/lib/whatsapp';
 import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function LaboratoryDashboard() {
@@ -23,6 +24,8 @@ export default function LaboratoryDashboard() {
   const [stats, setStats] = useState<any>(null);
   const [criticalResults, setCriticalResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Critical Acknowledgment Modal
@@ -32,8 +35,9 @@ export default function LaboratoryDashboard() {
   const [ackNotes, setAckNotes] = useState('');
   const [isSubmittingAck, setIsSubmittingAck] = useState(false);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    else setRefreshing(true);
     setError(null);
     try {
       const [statsRes, sRes, wRes, cRes] = await Promise.all([
@@ -48,18 +52,32 @@ export default function LaboratoryDashboard() {
       if (sRes.data) setSamples(sRes.data);
       if (wRes.data) setWorklist(wRes.data);
       if (cRes.data) setCriticalResults(cRes.data);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setError(err.message || 'Failed to load laboratory data');
+      if (!silent) setError(err.message || 'Failed to load laboratory data');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [canReadSamples, canReadWorklist, canReadResults]);
 
   useEffect(() => {
-    if (permsReady) {
-      loadData();
-    }
-  }, [permsReady, canReadSamples, canReadWorklist, canReadResults]);
+    if (!permsReady) return;
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !isAckOpen) {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!isAckOpen) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [permsReady, isAckOpen, loadData]);
 
   const handleOpenAck = (crit: any) => {
     setActiveCritical(crit);
@@ -143,11 +161,13 @@ export default function LaboratoryDashboard() {
           </div>
           <p className="text-text-muted mt-1">Diagnostic sample accessioning, result authorization, critical alerts, and reports</p>
         </div>
-        <div className="flex space-x-3">
-          <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
           <Link href="/laboratory/catalog">
             <Button variant="secondary">
               Test Catalog
@@ -165,7 +185,7 @@ export default function LaboratoryDashboard() {
       {error && (
         <div role="alert" className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text text-sm flex items-center justify-between gap-3">
           <span>{error}</span>
-          <Button variant="outline" size="sm" onClick={loadData}>Retry</Button>
+          <Button variant="outline" size="sm" onClick={() => void loadData()}>Retry</Button>
         </div>
       )}
 

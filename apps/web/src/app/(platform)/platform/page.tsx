@@ -11,12 +11,12 @@ import {
   Boxes,
   AlertTriangle,
   RefreshCw,
-  PlusCircle,
   ArrowRight,
   Activity,
   Users,
   Server,
   Clock,
+  ChevronDown,
 } from 'lucide-react';
 import { Button, Badge, Skeleton, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
@@ -31,6 +31,8 @@ export default function PlatformOverviewPage() {
   const [orgTypeFilter, setOrgTypeFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [showAllModules, setShowAllModules] = useState(false);
+  const [queueProbeBusy, setQueueProbeBusy] = useState(false);
+  const [queueProbeResult, setQueueProbeResult] = useState<any>(null);
   const requestSeqRef = useRef(0);
 
   const loadOverview = useCallback(async () => {
@@ -133,53 +135,62 @@ export default function PlatformOverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-text">Platform Overview</h1>
-          <p className="text-sm text-text-muted mt-0.5 flex items-center gap-2">
-            <span>Live database metrics across all Atriowings customer organizations.</span>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="text-2xl font-bold tracking-tight text-text">Platform Overview</h1>
             {data?.lastUpdated && (
-              <span className="inline-flex items-center gap-1 font-mono text-xs text-text-muted">
-                <Clock className="w-3.5 h-3.5" /> Updated {formatTimeIN(data.lastUpdated)}
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-surface-subtle border border-border font-mono text-xs text-text-muted whitespace-nowrap shrink-0">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                Updated {formatTimeIN(data.lastUpdated)}
               </span>
             )}
+          </div>
+          <p className="text-sm text-text-muted mt-1">
+            Live database metrics across all Atriowings customer organizations.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={orgTypeFilter}
-            onChange={(e) => setOrgTypeFilter(e.target.value)}
-            aria-label="Filter by organization type"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="ALL">All Org Types</option>
-            <option value="HOSPITAL">Hospitals</option>
-            <option value="CLINIC">Clinics</option>
-            <option value="DIAGNOSTIC_CENTRE">Diagnostic Centres</option>
-          </select>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center">
+            <select
+              value={orgTypeFilter}
+              onChange={(e) => setOrgTypeFilter(e.target.value)}
+              aria-label="Filter by organization type"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="ALL">All Org Types</option>
+              <option value="HOSPITAL">Hospitals</option>
+              <option value="CLINIC">Clinics</option>
+              <option value="DIAGNOSTIC_CENTRE">Diagnostic Centres</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter by status"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="ACTIVE">Active</option>
-            <option value="SUSPENDED">Suspended</option>
-            <option value="INACTIVE">Inactive</option>
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active</option>
+              <option value="SUSPENDED">Suspended</option>
+              <option value="INACTIVE">Inactive</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
-          <Button variant="outline" size="sm" onClick={loadOverview} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={loadOverview}
+            disabled={loading}
+            className="h-8 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Link href="/platform/onboarding">
-            <Button variant="primary" size="sm">
-              <PlusCircle className="w-4 h-4 mr-1.5" />
-              Add New Hospital
-            </Button>
-          </Link>
         </div>
       </div>
 
@@ -213,8 +224,8 @@ export default function PlatformOverviewPage() {
               </span>
             )}
           </div>
-          <div className="p-4 grid grid-cols-2 gap-3 text-xs">
-            <div className="col-span-2 p-3 rounded-lg border border-border bg-surface-subtle flex flex-wrap items-center justify-between gap-2" data-testid="platform-build-version">
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3 text-xs">
+            <div className="sm:col-span-2 lg:col-span-1 xl:col-span-2 p-3 rounded-lg border border-border bg-surface-subtle flex flex-wrap items-center justify-between gap-2" data-testid="platform-build-version">
               <div>
                 <div className="text-text-muted">Active Release &amp; Build</div>
                 <div className="mt-0.5 font-mono font-semibold text-text">
@@ -249,8 +260,29 @@ export default function PlatformOverviewPage() {
               </div>
             </div>
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
-              <div className="text-text-muted">Queue / Cache / Storage</div>
-              <div className="mt-1 flex items-center gap-1.5 flex-wrap font-semibold text-text">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-muted">Queue / Cache / Storage</span>
+                <button
+                  type="button"
+                  disabled={queueProbeBusy}
+                  onClick={async () => {
+                    try {
+                      setQueueProbeBusy(true);
+                      const res = await platformAdminApi.runQueueHealthProbe();
+                      setQueueProbeResult(res.data || null);
+                      void loadOverview();
+                    } catch (err: any) {
+                      setQueueProbeResult({ error: err?.message || 'Queue probe failed' });
+                    } finally {
+                      setQueueProbeBusy(false);
+                    }
+                  }}
+                  className="text-[11px] font-semibold text-brand hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  {queueProbeBusy ? 'Testing...' : 'Verify Queue Job'}
+                </button>
+              </div>
+              <div className="mt-1.5 flex flex-col items-start gap-1.5 font-semibold text-text">
                 {(() => {
                   const rRaw = String(health?.redis?.rawStatus || health?.redis?.status || '').toUpperCase();
                   const badgeVariant =
@@ -274,14 +306,27 @@ export default function PlatformOverviewPage() {
                       : qStatus === 'INLINE_FALLBACK'
                       ? 'Inline Queue Fallback'
                       : qStatus || 'UNKNOWN';
+                  const qCounts = health?.queue?.counts;
                   return (
                     <>
-                      <Badge variant={badgeVariant} size="sm">
+                      <Badge variant={badgeVariant} size="sm" className="whitespace-nowrap">
                         {badgeLabel}
                       </Badge>
                       <span className="text-xs font-normal text-text-muted">
                         Queue: {qLabel} · {health?.storage?.provider || 'LOCAL'}
                       </span>
+                      {qCounts && (
+                        <span className="text-[11px] font-normal font-mono text-text-muted">
+                          Jobs — Done: {qCounts.completed ?? 0} · Active: {qCounts.active ?? 0} · Waiting: {qCounts.waiting ?? 0} · Failed: {qCounts.failed ?? 0}
+                        </span>
+                      )}
+                      {queueProbeResult && (
+                        <span className={`text-[11px] font-normal font-mono ${queueProbeResult.error ? 'text-critical' : 'text-stable'}`}>
+                          {queueProbeResult.error
+                            ? queueProbeResult.error
+                            : `Probe job ${queueProbeResult.job?.id}: ${queueProbeResult.job?.status} (${queueProbeResult.isSimulator ? 'inline' : 'bullmq-redis'})`}
+                        </span>
+                      )}
                     </>
                   );
                 })()}

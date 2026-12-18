@@ -5,6 +5,7 @@ import { prisma } from '@enterprise-hms/database';
 import { getCacheBackendStatus } from '../services/cacheService';
 import { getBuildInfo, checkRedisStatus } from '../utils/buildInfo';
 import { getSystemHealthSnapshot } from '../utils/systemHealth';
+import { workerQueue } from '../services/worker';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
@@ -408,6 +409,37 @@ router.get('/health', async (_req, res, next) => {
   }
 });
 
+// POST /api/v1/platform-admin/health/test-job — Enqueue & verify a live background worker job
+router.post('/health/test-job', async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const job = await workerQueue.enqueue('report_generation', tenantId, {
+      reportType: 'QUEUE_HEALTH_PROBE',
+      initiatedBy: (req.user as any)?.email || 'platform-admin',
+      requestedAt: new Date().toISOString(),
+    });
+
+    let latest = await workerQueue.getJobStatus(job.id);
+    const deadline = Date.now() + 3000;
+    while (latest && (latest.status === 'waiting' || latest.status === 'active') && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      latest = await workerQueue.getJobStatus(job.id);
+    }
+
+    const metrics = await workerQueue.getMetrics();
+    res.json({
+      success: true,
+      data: {
+        job: latest || job,
+        metrics,
+        isSimulator: workerQueue.isSimulator(),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ==========================================
 // 2. MODULE CATALOG & PRESETS
 // ==========================================
@@ -433,6 +465,7 @@ router.get('/customers', async (req, res, next) => {
     const orgTypeFilter = (req.query.organizationType as string) || '';
     const statusFilter = (req.query.status as string) || '';
     const licenseFilter = (req.query.licenseStatus as string) || '';
+    const compact = String(req.query.compact || '').toLowerCase() === 'true' || req.query.compact === '1';
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
 
@@ -466,38 +499,57 @@ router.get('/customers', async (req, res, next) => {
 
     const [totalCount, tenants] = await Promise.all([
       licenseFilter ? Promise.resolve(0) : prisma.tenant.count({ where: whereClause }),
-      prisma.tenant.findMany({
-        where: whereClause,
-        include: {
-          hospitals: {
-            include: {
-              branches: { select: { id: true, name: true, code: true, isActive: true } },
+      compact && !licenseFilter
+        ? prisma.tenant.findMany({
+            where: whereClause,
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              organizationType: true,
+              status: true,
+              isActive: true,
+              createdAt: true,
+              updatedAt: true,
+              hospitals: { take: 1, select: { id: true, name: true, city: true } },
+              entitlements: { where: { enabled: true }, select: { moduleId: true } },
             },
-          },
-          entitlements: { where: { enabled: true }, select: { moduleId: true } },
-          roles: {
-            where: { name: 'Hospital Admin' },
+            orderBy: { createdAt: 'desc' },
+            take: limit,
+            skip: (page - 1) * limit,
+          })
+        : prisma.tenant.findMany({
+            where: whereClause,
             include: {
-              users: {
-                include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+              hospitals: {
+                include: {
+                  branches: { select: { id: true, name: true, code: true, isActive: true } },
+                },
               },
+              entitlements: { where: { enabled: true }, select: { moduleId: true } },
+              roles: {
+                where: { name: 'Hospital Admin' },
+                include: {
+                  users: {
+                    include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+                  },
+                },
+              },
+              systemSettings: {
+                where: { key: 'license_signed_json' },
+                select: { value: true },
+              },
+              _count: { select: { users: true } },
             },
-          },
-          systemSettings: {
-            where: { key: 'license_signed_json' },
-            select: { value: true },
-          },
-          _count: { select: { users: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-        ...(licenseFilter ? {} : { take: limit, skip: (page - 1) * limit }),
-      }),
+            orderBy: { createdAt: 'desc' },
+            ...(licenseFilter ? {} : { take: limit, skip: (page - 1) * limit }),
+          }),
     ]);
 
     let mapped = tenants.map((t: any) => {
-      const hospital = t.hospitals[0] || null;
-      const adminUser = t.roles[0]?.users[0]?.user || null;
-      const lic = evaluateTenantLicense(t.systemSettings?.[0]?.value);
+      const hospital = t.hospitals?.[0] || null;
+      const adminUser = t.roles?.[0]?.users?.[0]?.user || null;
+      const lic = compact ? null : evaluateTenantLicense(t.systemSettings?.[0]?.value);
       const accountStatus = t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE');
       const orgType = t.organizationType || 'HOSPITAL';
 
@@ -524,9 +576,9 @@ router.get('/customers', async (req, res, next) => {
         verificationStatus: hospital?.verificationStatus || 'PENDING',
         branchCount: hospital?.branches?.length || 0,
         branches: hospital?.branches || [],
-        enabledModules: t.entitlements.map((e: any) => e.moduleId),
+        enabledModules: (t.entitlements || []).map((e: any) => e.moduleId),
         adminUser,
-        userCount: t._count.users,
+        userCount: t._count?.users ?? 0,
         license: lic,
         createdAt: t.createdAt,
         updatedAt: t.updatedAt,
@@ -534,7 +586,7 @@ router.get('/customers', async (req, res, next) => {
     });
 
     if (licenseFilter) {
-      mapped = mapped.filter((c) => c.license.status === licenseFilter);
+      mapped = mapped.filter((c) => c.license?.status === licenseFilter);
       const total = mapped.length;
       const paged = mapped.slice((page - 1) * limit, page * limit);
       return res.json({

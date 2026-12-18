@@ -4,7 +4,7 @@ import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock } from 'lucide-react';
+import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock, ChevronDown } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { opdApi, schedulingApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
@@ -107,41 +107,44 @@ export default function OpdOverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h1 className="text-xl font-bold text-text tracking-tight flex items-center gap-2">
-            <Stethoscope className="w-5 h-5 text-brand" />
+            <Stethoscope className="w-5 h-5 text-brand shrink-0" />
             OPD Supervisory Overview
           </h1>
           <p className="text-xs text-text-muted mt-0.5">
             Monitor checked-in waiting patients, active consultations, and completed visits.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter OPD encounters by status"
-            className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="">All Statuses</option>
-            <option value="OPEN">Open</option>
-            <option value="IN_PROGRESS">In Progress</option>
-            <option value="COMPLETED">Completed</option>
-          </select>
-          <Button variant="outline" size="sm" onClick={() => void loadEncounters()} disabled={loading}>
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter OPD encounters by status"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="">All Statuses</option>
+              <option value="OPEN">Open</option>
+              <option value="IN_PROGRESS">In Progress</option>
+              <option value="COMPLETED">Completed</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void loadEncounters()} disabled={loading} className="h-8 whitespace-nowrap">
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Link href="/queue">
-            <Button variant="outline" size="sm">
-              <ListOrdered className="w-4 h-4 mr-1.5" />
+          <Link href="/queue" className="shrink-0">
+            <Button variant="outline" size="sm" className="h-8 whitespace-nowrap">
+              <ListOrdered className="w-3.5 h-3.5 shrink-0" />
               Queue Board
             </Button>
           </Link>
-          <Link href="/appointments">
-            <Button variant="primary" size="sm">
-              <Calendar className="w-4 h-4 mr-1.5" />
+          <Link href="/appointments" className="shrink-0">
+            <Button variant="primary" size="sm" className="h-8 whitespace-nowrap">
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
               Appointments
             </Button>
           </Link>

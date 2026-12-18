@@ -1070,6 +1070,11 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
           take: 1,
           include: { nurse: { select: { firstName: true, lastName: true } } }
         },
+        nursingAssessments: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { id: true, news2Score: true, news2Risk: true, vitalSigns: true, createdAt: true },
+        },
         inpatientOrders: {
           where: { status: { in: ['ORDERED', 'IN_PROGRESS'] } }
         }
@@ -1077,7 +1082,21 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
       orderBy: { admissionDate: 'desc' }
     });
 
-    res.json({ success: true, data: admissions });
+    const enriched = admissions.map((adm: any) => {
+      const latest = adm.nursingAssessments?.[0] || null;
+      let latestNews2: any = null;
+      if (latest) {
+        if (latest.news2Score !== null && latest.news2Score !== undefined) {
+          latestNews2 = { news2Score: latest.news2Score, news2Risk: latest.news2Risk || 'LOW', createdAt: latest.createdAt };
+        } else if (latest.vitalSigns && typeof latest.vitalSigns === 'object') {
+          const calc = calculateNews2(latest.vitalSigns as any);
+          latestNews2 = { news2Score: calc.score, news2Risk: calc.risk, createdAt: latest.createdAt };
+        }
+      }
+      return { ...adm, latestNews2 };
+    });
+
+    res.json({ success: true, data: enriched });
   } catch (error) {
     next(error);
   }
@@ -1283,7 +1302,19 @@ router.get('/admissions/:id/nursing-assessments', requireAnyPermission(['ipd.nur
       include: { nurse: { select: { firstName: true, lastName: true } } },
       orderBy: { createdAt: 'desc' },
     });
-    res.json({ success: true, data: assessments });
+    const enriched = assessments.map((a: any) => {
+      if ((a.news2Score === null || a.news2Score === undefined) && a.vitalSigns && typeof a.vitalSigns === 'object') {
+        const computed = calculateNews2(a.vitalSigns as any);
+        return {
+          ...a,
+          news2Score: computed.score,
+          news2Risk: computed.risk,
+          news2Components: a.news2Components || computed.components,
+        };
+      }
+      return a;
+    });
+    res.json({ success: true, data: enriched });
   } catch (error) {
     next(error);
   }
@@ -1493,7 +1524,7 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
     });
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(201).json({ success: true, data: fullOrder });
   } catch (error) {
@@ -1709,7 +1740,7 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
     }
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(201).json({
       success: true,

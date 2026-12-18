@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
-import { Building2, Search, Plus, MapPin, Settings, GitBranch, Layers, X } from 'lucide-react';
+import { Building2, Search, Plus, MapPin, Settings, GitBranch, Layers, X, ChevronDown } from 'lucide-react';
 import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
 import { authApi, hospitalsApi, branchesApi, departmentsApi } from '@/lib/api';
 
@@ -304,18 +304,21 @@ export default function HospitalsPage() {
             </div>
             <div className="flex items-center gap-2">
               {branches.length > 0 && (
-                <select
-                  value={selectedBranchId}
-                  onChange={(e) => setSelectedBranchId(e.target.value)}
-                  aria-label="Select branch for departments"
-                  className="px-2.5 py-1 border border-border rounded-lg text-xs bg-surface"
-                >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative inline-flex items-center">
+                  <select
+                    value={selectedBranchId}
+                    onChange={(e) => setSelectedBranchId(e.target.value)}
+                    aria-label="Select branch for departments"
+                    className="h-8 pl-2.5 pr-7 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2" aria-hidden="true" />
+                </div>
               )}
               <Button
                 variant="outline"

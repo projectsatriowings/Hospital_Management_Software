@@ -12,19 +12,30 @@ function getRedisClient(): Redis | null {
   if (!url) return null;
 
   try {
+    const useTls = url.startsWith('rediss://');
     redisClient = new Redis(url, {
       maxRetriesPerRequest: 1,
-      connectTimeout: 2000,
-      lazyConnect: true,
+      connectTimeout: 5000,
+      enableReadyCheck: true,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
+      lazyConnect: process.env.NODE_ENV === 'test',
+      retryStrategy: (times) => Math.min(times * 1000, 15000),
     });
     redisClient.on('error', () => {
       // Fallback to in-memory cache transparently on transient Redis errors
     });
-    redisClient.connect().catch(() => {});
+    if (process.env.NODE_ENV !== 'test') {
+      redisClient.connect().catch(() => {});
+    }
   } catch {
     redisClient = null;
   }
   return redisClient;
+}
+
+// Initiate Redis connection eagerly outside test mode so health probes see connected immediately
+if (process.env.NODE_ENV !== 'test' && process.env.REDIS_URL) {
+  getRedisClient();
 }
 
 /**

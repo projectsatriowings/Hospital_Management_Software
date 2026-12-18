@@ -1070,7 +1070,7 @@ router.post('/samples/collect', requirePermission('laboratory.samples.collect'),
     });
 
     invalidateAnalyticsCache(tenantId);
-    invalidateTenantCache(tenantId, 'sidebar-badges:');
+    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
 
     res.status(201).json({
       success: true,

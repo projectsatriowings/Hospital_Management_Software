@@ -529,11 +529,17 @@ export const patientsApi = {
     const resolvedFilename = cdMatch?.[1]?.trim() || filename;
 
     const blob = await res.blob();
+    if (blob.size === 0) {
+      throw new Error('Generated document is empty (0 bytes). Please retry.');
+    }
     const objectUrl = window.URL.createObjectURL(blob);
+    let previewOpened = false;
 
     if (isView) {
       const win = window.open(objectUrl, '_blank', 'noopener');
-      if (!win) {
+      if (win) {
+        previewOpened = true;
+      } else {
         const a = document.createElement('a');
         a.style.display = 'none';
         a.href = objectUrl;
@@ -551,7 +557,8 @@ export const patientsApi = {
       a.click();
       document.body.removeChild(a);
     }
-    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 10000);
+    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000);
+    return { filename: resolvedFilename, sizeBytes: blob.size, previewOpened };
   },
 
   addConsent: async (patientId: string, data: { consentType: string; notes?: string; witnessName?: string; expiresAt?: string }) => {
@@ -1531,10 +1538,10 @@ export const insuranceApi = {
 // ==========================================
 
 export const laboratoryApi = {
-  getStats: async () => {
-    return request('/laboratory/stats');
+  getStats: async (signal?: AbortSignal) => {
+    return request('/laboratory/stats', signal ? { signal } : {});
   },
-  getWorklist: async (params?: any) => {
+  getWorklist: async (params?: any, signal?: AbortSignal) => {
     let qs = '';
     if (typeof params === 'string') {
       qs = '?status=' + params;
@@ -1548,7 +1555,7 @@ export const laboratoryApi = {
       const str = searchParams.toString();
       if (str) qs = '?' + str;
     }
-    return request('/laboratory/worklist' + qs);
+    return request('/laboratory/worklist' + qs, signal ? { signal } : {});
   },
   createOrder: async (data: any) => {
     return request('/laboratory/orders', {
@@ -2675,6 +2682,8 @@ export const platformAdminApi = {
     return request('/platform-admin/overview' + (qs ? `?${qs}` : ''));
   },
   getHealth: async () => request('/platform-admin/health'),
+  runQueueHealthProbe: async () =>
+    request('/platform-admin/health/test-job', { method: 'POST', body: JSON.stringify({}) }),
   getModules: async () => request('/platform-admin/modules'),
   getCustomers: async (
     params?: {
@@ -2682,13 +2691,14 @@ export const platformAdminApi = {
       organizationType?: string;
       status?: string;
       licenseStatus?: string;
+      compact?: boolean;
       page?: number;
       limit?: number;
     },
     signal?: AbortSignal
   ) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
-    return request('/platform-admin/customers' + (qs ? `?${qs}` : ''), signal ? { signal } : {});
+    return request('/platform-admin/customers' + (qs ? `?${qs}` : ''), signal ? { signal, timeoutMs: 30_000 } : { timeoutMs: 30_000 });
   },
   getCustomer: async (tenantId: string) => request(`/platform-admin/customers/${tenantId}`),
   onboardCustomer: async (data: Record<string, any>) =>

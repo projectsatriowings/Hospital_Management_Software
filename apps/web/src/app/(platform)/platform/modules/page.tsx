@@ -8,6 +8,7 @@ import { platformAdminApi } from '@/lib/api';
 export default function PlatformModulesPage() {
   const [customers, setCustomers] = useState<any[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [moduleSearch, setModuleSearch] = useState('');
   const [modules, setModules] = useState<any[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
@@ -20,15 +21,15 @@ export default function PlatformModulesPage() {
   const abortRef = useRef<AbortController | null>(null);
   const selectedTenantIdRef = useRef('');
   selectedTenantIdRef.current = selectedTenantId;
+  const modulesCountRef = useRef(0);
+  modulesCountRef.current = modules.length;
 
   useEffect(() => {
-    platformAdminApi
-      .getModules()
-      .then((modRes) => {
-        setModules(modRes.data?.modules || []);
-      })
-      .catch(() => {});
-  }, []);
+    const trimmed = customerSearch.trim();
+    if (trimmed === debouncedSearch) return;
+    const t = setTimeout(() => setDebouncedSearch(trimmed), 150);
+    return () => clearTimeout(t);
+  }, [customerSearch, debouncedSearch]);
 
   const loadAll = useCallback(async (opts?: { preserveSavedMsg?: boolean }) => {
     abortRef.current?.abort();
@@ -38,18 +39,24 @@ export default function PlatformModulesPage() {
     try {
       setLoading(true);
       setError(null);
-      const searchVal = customerSearch.trim() || undefined;
-      const firstPage = await platformAdminApi.getCustomers(
-        { search: searchVal, page: 1, limit: 200 },
-        controller.signal
-      );
+      const searchVal = debouncedSearch || undefined;
+      const [modRes, firstPage] = await Promise.all([
+        modulesCountRef.current === 0 ? platformAdminApi.getModules() : Promise.resolve(null),
+        platformAdminApi.getCustomers(
+          { search: searchVal, compact: true, page: 1, limit: 200 },
+          controller.signal
+        ),
+      ]);
+      if (modRes?.data?.modules) {
+        setModules(modRes.data.modules);
+      }
       let list: any[] = [...(firstPage.data || [])];
       const totalPages = Number(firstPage.meta?.totalPages || 1);
       if (totalPages > 1) {
         const restPages = await Promise.all(
           Array.from({ length: totalPages - 1 }, (_, idx) =>
             platformAdminApi.getCustomers(
-              { search: searchVal, page: idx + 2, limit: 200 },
+              { search: searchVal, compact: true, page: idx + 2, limit: 200 },
               controller.signal
             )
           )
@@ -61,11 +68,19 @@ export default function PlatformModulesPage() {
       if (seq !== reqSeqRef.current) return;
       setCustomers(list);
       const currentSelected = selectedTenantIdRef.current;
-      if (customerSearch.trim() && list.length === 1) {
-        const only = list[0];
-        setSelectedTenantId(only.tenantId);
-        setEnabledMods(only.enabledModules || ['foundation']);
-        if (!opts?.preserveSavedMsg && currentSelected !== only.tenantId) {
+      const qLower = debouncedSearch.toLowerCase();
+      const exactMatch = qLower
+        ? list.find(
+            (c: any) =>
+              String(c.tenantCode || '').toLowerCase() === qLower ||
+              String(c.organizationName || '').toLowerCase() === qLower
+          )
+        : undefined;
+      if (debouncedSearch && (list.length === 1 || exactMatch)) {
+        const target = exactMatch || list[0];
+        setSelectedTenantId(target.tenantId);
+        setEnabledMods(target.enabledModules || ['foundation']);
+        if (!opts?.preserveSavedMsg && currentSelected !== target.tenantId) {
           setSavedMsg(null);
         }
       } else if (currentSelected && !list.some((c: any) => c.tenantId === currentSelected)) {
@@ -79,12 +94,12 @@ export default function PlatformModulesPage() {
         }
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+      if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load modules');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
     }
-  }, [customerSearch]);
+  }, [debouncedSearch]);
 
   const filteredModules = useMemo(() => {
     const q = moduleSearch.trim().toLowerCase();
@@ -116,8 +131,10 @@ export default function PlatformModulesPage() {
   }, [modules, enabledMods]);
 
   useEffect(() => {
-    const t = setTimeout(loadAll, 200);
-    return () => clearTimeout(t);
+    void loadAll();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadAll]);
 
   const selectedCustomer = useMemo(
@@ -179,14 +196,27 @@ export default function PlatformModulesPage() {
                 leftAdornment={<Search className="w-4 h-4" />}
                 placeholder="Name, code, or city..."
                 value={customerSearch}
-                onChange={(e) => setCustomerSearch(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomerSearch(val);
+                  if (val.trim() === '') setDebouncedSearch('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setDebouncedSearch(customerSearch.trim());
+                  }
+                }}
                 className="pr-8"
               />
               {customerSearch && (
                 <button
                   type="button"
                   aria-label="Clear organization search"
-                  onClick={() => setCustomerSearch('')}
+                  onClick={() => {
+                    setCustomerSearch('');
+                    setDebouncedSearch('');
+                  }}
                   className="absolute right-2.5 bottom-2.5 text-text-muted hover:text-text cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -201,9 +231,11 @@ export default function PlatformModulesPage() {
                 {
                   value: '',
                   label:
-                    customers.length === 0
+                    loading && customers.length === 0
+                      ? '-- Loading organizations... --'
+                      : customers.length === 0
                       ? '-- No matching organizations --'
-                      : '-- Select Customer Organization --',
+                      : `-- Select Customer Organization (${customers.length} loaded) --`,
                 },
                 ...customers.map((c) => ({
                   value: c.tenantId,
@@ -236,10 +268,13 @@ export default function PlatformModulesPage() {
             Select a customer organization above to view or edit its module entitlements. Save is disabled until an organization is explicitly selected.
           </div>
         ) : (
-          <div className="p-3 rounded-lg bg-brand/5 border border-brand/20 text-xs text-text flex items-center justify-between">
+          <div className="p-3 rounded-lg bg-brand/5 border border-brand/20 text-xs text-text flex flex-wrap items-center justify-between gap-2">
             <span>
               Editing modules for: <strong>{selectedCustomer.organizationName}</strong> ({selectedCustomer.tenantCode})
             </span>
+            <Badge variant="stable" size="sm">
+              {selectedCustomer.enabledModules?.length ?? enabledMods.length} enabled
+            </Badge>
           </div>
         )}
 

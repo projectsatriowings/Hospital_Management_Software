@@ -3,6 +3,7 @@ import path from 'path';
 import { prisma, getDbSlowQueryStats } from '@enterprise-hms/database';
 import { getBuildInfo, checkRedisStatus, BuildInfo } from './buildInfo';
 import { getCacheBackendStatus } from '../services/cacheService';
+import { workerQueue, QueueMetrics } from '../services/worker';
 
 const STARTED_AT = new Date().toISOString();
 const SLOW_WINDOW_MS = 15 * 60_000;
@@ -143,6 +144,8 @@ export interface SystemHealthSnapshot {
   queue: {
     status: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED';
     backend: 'bullmq-redis' | 'inline-fallback';
+    isSimulator?: boolean;
+    counts?: QueueMetrics;
     failedScheduledReports24h: number;
     failedIntegrations24h: number;
   };
@@ -203,7 +206,7 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
   }
 
   const last24h = new Date(Date.now() - 24 * 3600_000);
-  const [failedScheduledReports24h, failedIntegrations24h] = await Promise.all([
+  const [failedScheduledReports24h, failedIntegrations24h, queueMetrics] = await Promise.all([
     prisma.scheduledReportRun
       .count({
         where: {
@@ -222,11 +225,22 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
         },
       })
       .catch(() => 0),
+    workerQueue.getMetrics().catch(
+      (): QueueMetrics => ({
+        backend: process.env.REDIS_URL ? 'bullmq-redis' : 'inline-fallback',
+        isSimulator: workerQueue.isSimulator(),
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 0,
+      })
+    ),
   ]);
 
   const queueStatus: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED' = !process.env.REDIS_URL
     ? 'INLINE_FALLBACK'
-    : redisRaw === 'CONNECTED'
+    : redisRaw === 'CONNECTED' && !queueMetrics.isSimulator
       ? 'OPERATIONAL'
       : 'DEGRADED';
 
@@ -267,7 +281,9 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
     cache: getCacheBackendStatus(),
     queue: {
       status: queueStatus,
-      backend: process.env.REDIS_URL ? 'bullmq-redis' : 'inline-fallback',
+      backend: queueMetrics.backend,
+      isSimulator: queueMetrics.isSimulator,
+      counts: queueMetrics,
       failedScheduledReports24h,
       failedIntegrations24h,
     },

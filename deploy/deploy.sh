@@ -14,6 +14,26 @@ echo "[deploy] Starting deploy from commit ${PREV_COMMIT}"
 
 mkdir -p "$BACKUP_DIR" logs
 
+# Load .env if present and ensure Redis URL is wired when local Redis is available
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
+if [ -z "${REDIS_URL:-}" ] && command -v redis-cli >/dev/null 2>&1; then
+  if redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+    echo "[deploy] Local Redis detected on 127.0.0.1:6379; configuring REDIS_URL in .env..."
+    printf '\nREDIS_URL="redis://127.0.0.1:6379"\n' >> .env
+    export REDIS_URL="redis://127.0.0.1:6379"
+  fi
+fi
+
+if [ -z "${REDIS_URL:-}" ]; then
+  echo "[deploy] WARNING: REDIS_URL is not set. Platform Health will report In-Memory Cache / Inline Queue Fallback until REDIS_URL is configured."
+fi
+
 # 1. Pre-deploy Database Backup (if pg_dump + DATABASE_URL are present)
 if command -v pg_dump >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
   BACKUP_FILE="${BACKUP_DIR}/hms_predeploy_$(date +%Y%m%d_%H%M%S).sql.gz"
@@ -64,8 +84,15 @@ echo "[deploy] Verifying ${HEALTH_URL} and /api/v1/version..."
 OK=0
 for i in $(seq 1 15); do
   if curl -fsS "$HEALTH_URL" | grep -q "$NEW_COMMIT" && curl -fsS "${HEALTH_URL%/health}/api/v1/version" | grep -q "$NEW_COMMIT"; then
-    OK=1
-    break
+    if [ -n "${REDIS_URL:-}" ]; then
+      if curl -fsS "$HEALTH_URL" | grep -q '"redis":"connected"' && curl -fsS "$HEALTH_URL" | grep -q '"queue":"bullmq_redis"'; then
+        OK=1
+        break
+      fi
+    else
+      OK=1
+      break
+    fi
   fi
   sleep 3
 done
