@@ -27,9 +27,11 @@ fi
 git pull --ff-only
 npm ci --prefer-offline
 
-# 3. Database migrations
+# 3. Database migrations & Prisma client regeneration
 echo "[deploy] Applying Prisma migrations..."
 npx prisma migrate deploy --schema=packages/database/prisma/schema.prisma
+echo "[deploy] Regenerating Prisma client..."
+npm run db:generate --workspace=@enterprise-hms/database
 
 # 4. Stamp unique build version & IST/ISO timestamp so footer and Next BUILD_ID always match
 NEW_COMMIT="$(git rev-parse --short HEAD)"
