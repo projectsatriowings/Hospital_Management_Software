@@ -322,6 +322,10 @@ export default function IpdChartPage() {
       setAssessmentError('All structured vitals (RR, SpO2, Pulse, BP Systolic, BP Diastolic, and Temperature) are required before saving.');
       return;
     }
+    if (Number(assessmentForm.bpSystolic) <= Number(assessmentForm.bpDiastolic)) {
+      setAssessmentError('Systolic BP must be greater than Diastolic BP.');
+      return;
+    }
     try {
       const vitalsPayload: Record<string, any> = {};
       if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);

@@ -30,6 +30,18 @@ const VitalsPayloadSchema = z.object({
   customVitalsJson: z.record(z.any()).nullable().optional(),
 });
 
+function withBpGuard<T extends z.ZodRawShape>(schema: z.ZodObject<T>) {
+  return schema.refine(
+    (v: any) =>
+      v.bpSystolic === undefined ||
+      v.bpSystolic === null ||
+      v.bpDiastolic === undefined ||
+      v.bpDiastolic === null ||
+      v.bpSystolic > v.bpDiastolic,
+    { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+  );
+}
+
 async function getActiveConfigSnapshot(prismaTenant: any, tenantId: string, departmentId?: string | null) {
   const fields = await prismaTenant.vitalsConfigField.findMany({
     where: {
@@ -608,15 +620,17 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          assessmentId: z.string().optional(),
-          appointmentId: z.string().optional(),
-          patientId: z.string().optional(),
-          collectedByNurseId: z.string().optional(),
-          collectedByName: z.string().min(1, 'Actual nurse name who collected vitals is required'),
-          collectionAt: z.string().optional(),
-          submit: z.boolean().optional().default(true),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            assessmentId: z.string().optional(),
+            appointmentId: z.string().optional(),
+            patientId: z.string().optional(),
+            collectedByNurseId: z.string().optional(),
+            collectedByName: z.string().min(1, 'Actual nurse name who collected vitals is required'),
+            collectionAt: z.string().optional(),
+            submit: z.boolean().optional().default(true),
+          })
+        ).parse(req.body);
 
         let assessment: any = null;
         if (body.assessmentId) {
@@ -726,10 +740,12 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          assessmentId: z.string().min(1),
-          submit: z.boolean().optional().default(false),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            assessmentId: z.string().min(1),
+            submit: z.boolean().optional().default(false),
+          })
+        ).parse(req.body);
 
         const assessment = await req.prismaTenant.patientVitalsAssessment.findFirst({
           where: { id: body.assessmentId, tenantId },
@@ -1003,18 +1019,20 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          patientId: z.string().optional(),
-          tempPatientName: z.string().optional(),
-          branchId: z.string().min(1),
-          departmentId: z.string().optional(),
-          assignedDoctorId: z.string().optional(),
-          emergencyPriority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).default('RED'),
-          entryMethod: z.enum(['PAPER', 'DIGITAL']).default('DIGITAL'),
-          collectedByName: z.string().optional(),
-          collectionAt: z.string().optional(),
-          submit: z.boolean().optional().default(true),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            patientId: z.string().optional(),
+            tempPatientName: z.string().optional(),
+            branchId: z.string().min(1),
+            departmentId: z.string().optional(),
+            assignedDoctorId: z.string().optional(),
+            emergencyPriority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).default('RED'),
+            entryMethod: z.enum(['PAPER', 'DIGITAL']).default('DIGITAL'),
+            collectedByName: z.string().optional(),
+            collectionAt: z.string().optional(),
+            submit: z.boolean().optional().default(true),
+          })
+        ).parse(req.body);
 
         let patientId = body.patientId;
         if (!patientId) {

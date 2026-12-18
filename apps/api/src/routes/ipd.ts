@@ -105,6 +105,13 @@ const NursingAssessmentSchema = z.object({
         )
         .optional(),
     })
+    .refine(
+      (v) =>
+        v.bpSystolic === undefined ||
+        v.bpDiastolic === undefined ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
 });
 

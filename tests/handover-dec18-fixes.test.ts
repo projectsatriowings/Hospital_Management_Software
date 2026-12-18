@@ -163,4 +163,36 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     const deploySh = fs.readFileSync(path.join(ROOT, 'deploy/deploy.sh'), 'utf8');
     expect(deploySh).toContain('apt-get install -y -qq redis-server');
   });
+
+  it('14:44 P0-Guardrails: lab critical/pending reconcile, OT/appointment past reject & audit, BP inverted guard, Rx qty calc, invoice immutability & encounter match', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('pending: pendingTotal');
+    expect(labRoute).toContain('criticalAlertsPending');
+
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('PAST_SCHEDULE_NOT_ALLOWED');
+    expect(otRoute).toContain('OT_SCHEDULE_CANCELLED');
+    expect(otRoute).toContain('OT_SCHEDULE_RESCHEDULED');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain('PAST_APPOINTMENT_NOT_ALLOWED');
+    expect(schedRoute).toContain('APPOINTMENT_RESCHEDULED');
+    expect(schedRoute).toContain('APPOINTMENT_CANCELLED');
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('Systolic blood pressure must be greater than diastolic blood pressure');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('INVOICE_IMMUTABLE');
+
+    const chargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(chargeSvc).not.toContain("status: { in: ['DRAFT', 'PARTIALLY_PAID'] }");
+    expect(chargeSvc).toContain('if (!bill && !input.encounterId)');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('calculatePrescriptionQuantity');
+
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain("remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED'");
+  });
 });

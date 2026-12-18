@@ -1067,16 +1067,20 @@ router.get(
             ])
           : Promise.resolve([0, 0] as [number, number]),
         canSeeLab
-          ? prisma.labSample.count({
-            where: { tenantId, status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } },
+          ? prisma.investigationOrderItem.count({
+            where: {
+              category: 'LABORATORY',
+              status: { notIn: ['VERIFIED', 'CANCELLED'] },
+              order: { tenantId },
+            },
           })
           : Promise.resolve(0),
         canSeeLab
-          ? prisma.labResult
+          ? prisma.criticalResult
             .count({
               where: {
-                sample: { tenantId, status: { not: 'VERIFIED' } },
-                flag: { in: ['CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH'] },
+                tenantId,
+                status: 'PENDING',
               },
             })
             .catch(() => 0)

@@ -281,16 +281,17 @@ export class ChargeCaptureService {
           where: {
             tenantId: input.tenantId,
             encounterId: input.encounterId,
-            status: { in: ['DRAFT', 'PARTIALLY_PAID'] },
+            status: 'DRAFT',
           },
         })
       : null;
 
-    if (!bill) {
+    if (!bill && !input.encounterId) {
       bill = await client.bill.findFirst({
         where: {
           tenantId: input.tenantId,
           patientId: input.patientId,
+          encounterId: null,
           status: 'DRAFT',
         },
       });

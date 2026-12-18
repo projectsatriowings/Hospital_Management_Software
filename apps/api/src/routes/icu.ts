@@ -24,6 +24,13 @@ export const CreateICUFlowsheetSchema = z.object({
       creatinine: z.number().min(0).max(30).optional(),
       bilirubin: z.number().min(0).max(50).optional(),
     })
+    .refine(
+      (v) =>
+        v.bpSystolic === undefined ||
+        v.bpDiastolic === undefined ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
   ventilatorParams: z
     .object({

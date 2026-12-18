@@ -743,8 +743,11 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
         throw AppError.notFound('Bill invoice not found');
       }
 
-      if (bill.status === 'PAID' || bill.status === 'CANCELLED') {
-        throw AppError.badRequest(`Cannot modify bill with status ${bill.status}`, 'INVALID_STATUS_TRANSITION');
+      if (bill.status !== 'DRAFT') {
+        throw AppError.badRequest(
+          `Cannot modify bill with status ${bill.status}; finalized/invoiced bills are immutable. Create a new draft bill or credit note.`,
+          'INVOICE_IMMUTABLE'
+        );
       }
 
       let chargeMasterId = body.chargeMasterId;

@@ -539,12 +539,19 @@ router.get(
         }),
         req.prismaTenant.investigationOrderItem.count({ where: { ...base, status: 'VERIFIED' } }),
         req.prismaTenant.investigationOrderItem.count({
-          where: { ...base, labSample: { is: { status: 'CRITICAL' } } },
+          where: {
+            ...base,
+            OR: [
+              { labSample: { is: { status: 'CRITICAL' } } },
+              { criticalResults: { some: { status: 'PENDING' } } },
+            ],
+          },
         }),
         req.prismaTenant.criticalResult.count({ where: { tenantId, status: 'PENDING' } }),
         req.prismaTenant.labSample.count({ where: { tenantId } }),
       ]);
 
+      const pendingTotal = toCollectCount + inProcessCount + toValidateCount;
       res.json({
         success: true,
         data: {
@@ -552,9 +559,10 @@ router.get(
           toCollect: toCollectCount,
           inProcess: inProcessCount,
           toValidate: toValidateCount,
+          pending: pendingTotal,
           completed: completedCount,
           critical: criticalSampleCount,
-          criticalAlertsPending: Math.max(criticalAlertsPending, criticalSampleCount),
+          criticalAlertsPending,
           totalSamples,
         },
       });
@@ -591,7 +599,10 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       } else if (status === 'COMPLETED') {
         whereClause.status = 'VERIFIED';
       } else if (status === 'CRITICAL') {
-        whereClause.labSample = { is: { status: 'CRITICAL' } };
+        whereClause.OR = [
+          { labSample: { is: { status: 'CRITICAL' } } },
+          { criticalResults: { some: { status: 'PENDING' } } },
+        ];
       } else {
         whereClause.status = String(status);
       }
@@ -671,28 +682,30 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
     const orderItemIds = items.map((item: any) => item.id).filter(Boolean);
     const criticalResults =
       orderItemIds.length > 0
-        ? await req.prismaTenant.criticalResult.findMany({
-            where: { tenantId, orderItemId: { in: orderItemIds } },
-            select: {
-              id: true,
-              orderItemId: true,
-              status: true,
-              resultValue: true,
-              createdAt: true,
-              acknowledgments: {
-                select: {
-                  id: true,
-                  acknowledgedAt: true,
-                  method: true,
-                  notes: true,
-                  acknowledgedBy: { select: { firstName: true, lastName: true } },
+        ? await req.prismaTenant.criticalResult
+            .findMany({
+              where: { tenantId, orderItemId: { in: orderItemIds } },
+              select: {
+                id: true,
+                orderItemId: true,
+                status: true,
+                resultValue: true,
+                createdAt: true,
+                acknowledgments: {
+                  select: {
+                    id: true,
+                    acknowledgedAt: true,
+                    method: true,
+                    notes: true,
+                    acknowledgedBy: { select: { firstName: true, lastName: true } },
+                  },
+                  orderBy: { acknowledgedAt: 'desc' },
+                  take: 1,
                 },
-                orderBy: { acknowledgedAt: 'desc' },
-                take: 1,
               },
-            },
-            orderBy: { createdAt: 'desc' },
-          })
+              orderBy: { createdAt: 'desc' },
+            })
+            .catch(() => [])
         : [];
     const criticalByOrderItem = new Map<string, any[]>();
     for (const cr of criticalResults) {

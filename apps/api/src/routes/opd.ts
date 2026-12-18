@@ -119,6 +119,49 @@ const AddDiagnosisSchema = z.object({
   notes: z.string().optional(),
 });
 
+function calculatePrescriptionQuantity(
+  frequency?: string,
+  duration?: string,
+  durationDays?: number
+): number | null {
+  const f = String(frequency || '').trim().toUpperCase();
+  let perDay = 0;
+  if (/^\d+\s*-\s*\d+\s*-\s*\d+$/.test(f)) {
+    perDay = f.split('-').reduce((sum, part) => sum + (parseInt(part.trim(), 10) || 0), 0);
+  } else if (/\b(QID|FOUR TIMES|4 TIMES)\b/.test(f)) {
+    perDay = 4;
+  } else if (/\b(TID|TDS|THRICE|3 TIMES)\b/.test(f)) {
+    perDay = 3;
+  } else if (/\b(BD|BID|TWICE|2 TIMES)\b/.test(f)) {
+    perDay = 2;
+  } else if (/\b(OD|QD|ONCE|DAILY|HS|QHS|STAT)\b/.test(f)) {
+    perDay = 1;
+  } else {
+    const qhMatch = f.match(/^Q(\d+)H$/);
+    if (qhMatch) {
+      const h = parseInt(qhMatch[1], 10);
+      if (h > 0 && h <= 24) perDay = Math.max(1, Math.round(24 / h));
+    }
+  }
+
+  let days = durationDays && durationDays > 0 ? durationDays : 0;
+  if (!days && duration) {
+    const d = String(duration).trim().toLowerCase();
+    const numMatch = d.match(/(\d+)/);
+    const n = numMatch ? parseInt(numMatch[1], 10) : 0;
+    if (n > 0) {
+      if (/\bweek|wk/.test(d)) days = n * 7;
+      else if (/\bmonth|mo/.test(d)) days = n * 30;
+      else days = n;
+    }
+  }
+
+  if (perDay > 0 && days > 0) {
+    return Math.min(1000, Math.max(1, perDay * days));
+  }
+  return null;
+}
+
 const PrescriptionItemSchema = z
   .object({
     productId: z.string().optional(),
@@ -1579,7 +1622,10 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
             route: item.route || null,
             frequency: item.frequency,
             duration: item.duration,
-            quantity: item.quantity ?? null,
+            quantity:
+              item.quantity ??
+              calculatePrescriptionQuantity(item.frequency, item.duration, item.durationDays) ??
+              null,
             instructions: item.instructions || null,
             timing: item.timing || null,
           })),

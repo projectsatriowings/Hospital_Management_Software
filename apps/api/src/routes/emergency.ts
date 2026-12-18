@@ -49,6 +49,13 @@ const TriageSchema = z.object({
       oxygenSaturation: z.number().optional(),
       respiratoryRate: z.number().optional(),
     })
+    .refine(
+      (v) =>
+        v.systolic === undefined ||
+        v.diastolic === undefined ||
+        v.systolic > v.diastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
   isMlc: z.boolean().default(false),
   policeStation: z.string().optional(),

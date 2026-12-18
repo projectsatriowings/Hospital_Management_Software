@@ -189,6 +189,10 @@ export default function NursingStationPage() {
       return;
     }
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+    if (Number(vitals.bpSystolic) <= Number(vitals.bpDiastolic)) {
+      showToast('Invalid Blood Pressure', 'Systolic BP must be greater than Diastolic BP.', 'error');
+      return;
+    }
     vitalsSubmitLockRef.current = true;
     try {
       setSubmittingVitals(true);

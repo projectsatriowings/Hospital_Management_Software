@@ -872,6 +872,17 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
       resolveHospitalTimeZone(req, branchId),
       getDefaultOpdHours(req),
     ]);
+    const todayIso = todayInTimeZone(breakTz);
+    const todayStartMs = zonedWallTimeToUtc(todayIso, '00:00', breakTz).getTime();
+    if (
+      (validatedData.type === 'WALK_IN' && slotStart.getTime() < todayStartMs) ||
+      (validatedData.type !== 'WALK_IN' && slotStart.getTime() < Date.now() - 15 * 60_000)
+    ) {
+      throw AppError.badRequest(
+        'Cannot book an appointment in the past',
+        'PAST_APPOINTMENT_NOT_ALLOWED'
+      );
+    }
     if (defaultOpd.breakStart && defaultOpd.breakEnd && defaultOpd.breakEnd > defaultOpd.breakStart) {
       const apptDay = String(validatedData.appointmentDate || validatedData.startTime).slice(0, 10);
       if (/^\d{4}-\d{2}-\d{2}$/.test(apptDay)) {
@@ -977,6 +988,12 @@ const handleReschedule = async (req: any, res: any, next: any) => {
     if (Number.isNaN(slotStart.getTime()) || Number.isNaN(slotEnd.getTime()) || slotEnd <= slotStart) {
       throw AppError.badRequest('Rescheduled end time must be after start time');
     }
+    if (slotStart.getTime() < Date.now() - 5 * 60_000) {
+      throw AppError.badRequest(
+        'Cannot reschedule an appointment into the past',
+        'PAST_APPOINTMENT_NOT_ALLOWED'
+      );
+    }
 
     // Prevent same patient from holding two overlapping appointments with this doctor
     const duplicate = await req.prismaTenant.appointment.findFirst({
@@ -1069,6 +1086,18 @@ const handleReschedule = async (req: any, res: any, next: any) => {
         });
       }
 
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId || null,
+          action: 'APPOINTMENT_RESCHEDULED',
+          entity: 'Appointment',
+          entityId: appt.id,
+          before: { startTime: existing.startTime, endTime: existing.endTime, status: existing.status },
+          after: { startTime: slotStart, endTime: slotEnd, status: 'RESCHEDULED', reason: reason || null },
+        },
+      });
+
       return { ...appt, queue: queueEntry };
     });
 
@@ -1107,6 +1136,18 @@ const handleCancel = async (req: any, res: any, next: any) => {
         notes: `Cancelled: ${reason}. ${existing.notes || ''}`,
       },
     });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId || null,
+        action: 'APPOINTMENT_CANCELLED',
+        entity: 'Appointment',
+        entityId: updated.id,
+        before: { status: existing.status },
+        after: { status: 'CANCELLED', reason },
+      },
+    }).catch(() => {});
 
     invalidateAnalyticsCache(req.tenantId!);
     invalidateTenantCache(req.tenantId!, 'sidebar-badges:');

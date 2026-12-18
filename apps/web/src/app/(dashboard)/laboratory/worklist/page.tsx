@@ -232,6 +232,7 @@ export default function LaboratoryWorklist() {
         controller.signal
       );
       if (seq !== loadSeqRef.current) return;
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
       if (res.data) {
         setItems(res.data);
         setMeta(res.meta || { total: 0, totalPages: 1 });

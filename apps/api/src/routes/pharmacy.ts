@@ -1292,6 +1292,19 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
         throw AppError.conflict('Dispensing return was processed concurrently');
       }
 
+      if (dispensing.prescriptionId) {
+        const remainingActiveDisp = await tx.pharmacyDispensing.count({
+          where: {
+            prescriptionId: dispensing.prescriptionId,
+            status: { in: ['COMPLETED', 'PARTIAL'] },
+          },
+        });
+        await tx.prescription.update({
+          where: { id: dispensing.prescriptionId },
+          data: { status: remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED' },
+        });
+      }
+
       if (returnCreditAmount > 0) {
         const refCandidates = [
           dispensing.id,
