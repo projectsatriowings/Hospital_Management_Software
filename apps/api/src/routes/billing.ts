@@ -928,6 +928,7 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
         sourceModule: 'BILLING',
         sourceRefId: finalizedBill.id,
         amount: finalizedBill.grossTotal,
+        taxAmount: Number(finalizedBill.taxAmount || 0),
         description: `Finalized Invoice ${invoiceNumber}`,
       });
 

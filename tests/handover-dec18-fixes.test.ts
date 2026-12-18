@@ -283,5 +283,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
     expect(pdfSvc).toContain('Place of Supply: Intrastate');
     expect(pdfSvc).toContain('IGST: Rs. 0.00');
+    expect(labRoute).toContain('enteredIds.has(panel.parameterId)');
+    expect(ipdRoute).toContain("status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] }");
+    expect(glSvc).toContain('GST Output Payable');
+
+    const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
+    expect(hkRoute).toContain('locationLabel:');
   });
 });

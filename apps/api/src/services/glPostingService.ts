@@ -15,6 +15,7 @@ export interface AutoPostJournalInput {
   sourceModule: string;
   sourceRefId: string;
   amount: number;
+  taxAmount?: number;
   description: string;
   entryDate?: Date;
 }
@@ -103,6 +104,7 @@ export async function tryAutoPostJournal(
   const arAccount = findByTypeAndHint('ASSET', ['receivable', 'ar', '1100', '1200']) || cashAccount;
   const inventoryAccount = findByTypeAndHint('ASSET', ['inventory', 'stock', '1300']) || cashAccount;
   const apAccount = findByTypeAndHint('LIABILITY', ['payable', 'ap', '2000', '2100']);
+  const gstPayableAccount = findByTypeAndHint('LIABILITY', ['gst', 'tax', 'statutory', '2100']) || apAccount;
   const revenueAccount = findByTypeAndHint('REVENUE', ['revenue', 'income', 'patient', '4000']);
 
   let debitAccount: any;
@@ -135,6 +137,24 @@ export async function tryAutoPostJournal(
   const count = await tx.journal.count({ where: { tenantId: input.tenantId } });
   const journalNumber = `JRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(count + 1).padStart(4, '0')}-${crypto.randomInt(100, 1000)}`;
 
+  const taxSplit =
+    input.eventType === 'BILL_FINALIZED' && Number(input.taxAmount || 0) > 0 && gstPayableAccount
+      ? Math.min(roundMoney(Number(input.taxAmount || 0)), roundMoney(amount - 0.01))
+      : 0;
+  const netRevenue = roundMoney(amount - taxSplit);
+
+  const linesData =
+    taxSplit > 0 && gstPayableAccount
+      ? [
+          { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
+          { accountId: creditAccount.id, debit: 0, credit: netRevenue, description: `${input.description} (Net Revenue)` },
+          { accountId: gstPayableAccount.id, debit: 0, credit: taxSplit, description: `${input.description} (GST Output Payable)` },
+        ]
+      : [
+          { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
+          { accountId: creditAccount.id, debit: 0, credit: amount, description: input.description },
+        ];
+
   const journal = await tx.journal.create({
     data: {
       tenantId: input.tenantId,
@@ -145,10 +165,7 @@ export async function tryAutoPostJournal(
       status: 'POSTED',
       createdById: input.userId || null,
       lines: {
-        create: [
-          { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
-          { accountId: creditAccount.id, debit: 0, credit: amount, description: input.description },
-        ],
+        create: linesData,
       },
     },
   });

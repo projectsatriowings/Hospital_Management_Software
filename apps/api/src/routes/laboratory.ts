@@ -1557,7 +1557,10 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
     const txResult = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { orderItem: { include: { order: { include: { items: true } } } }, results: true },
+        include: {
+          orderItem: { include: { order: { include: { items: true } } } },
+          results: { include: { parameter: { select: { id: true, name: true, code: true } } } },
+        },
       });
 
       if (!sample) {
@@ -1590,11 +1593,20 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
           })
           .catch(() => []);
         if (expectedPanels.length > 1) {
+          const enteredIds = new Set(
+            sample.results.map((r: any) => r.parameterId).filter(Boolean)
+          );
           const enteredNames = new Set(
-            sample.results.map((r: any) => String(r.parameterName || '').trim().toLowerCase())
+            sample.results.flatMap((r: any) => {
+              const noteName = typeof r.notes === 'string' && r.notes.includes(':') ? r.notes.split(':')[0] : '';
+              return [r.parameterName, r.parameter?.name, r.parameter?.code, noteName]
+                .map((v) => String(v || '').trim().toLowerCase())
+                .filter(Boolean);
+            })
           );
           const missingParams = expectedPanels.filter(
             (panel: any) =>
+              !enteredIds.has(panel.parameterId) &&
               !enteredNames.has(String(panel.parameter?.name || '').trim().toLowerCase()) &&
               !enteredNames.has(String(panel.parameter?.code || '').trim().toLowerCase())
           );

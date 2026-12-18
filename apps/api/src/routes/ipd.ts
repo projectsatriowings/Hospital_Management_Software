@@ -1634,7 +1634,7 @@ router.post('/admissions/:id/import-opd-prescriptions', requireAnyPermission(['i
     const signedPrescriptions = await req.prismaTenant.prescription.findMany({
       where: {
         ...encounterFilter,
-        status: 'SIGNED',
+        status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] },
         createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
       },
       include: { items: true },
@@ -1703,13 +1703,19 @@ router.post('/admissions/:id/import-opd-prescriptions', requireAnyPermission(['i
     invalidateAnalyticsCache(req.tenantId!);
     void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
+    const eligibilityReason =
+      createdOrders.length > 0
+        ? `Converted ${createdOrders.length} signed/dispensed OPD medication(s) to IPD MAR.`
+        : signedPrescriptions.length === 0
+          ? 'No signed or dispensed OPD prescriptions found for this patient in the last 14 days.'
+          : skippedAllergies.length > 0
+            ? `Eligible OPD medications were skipped due to active allergy conflicts: ${skippedAllergies.join(', ')}.`
+            : 'All items from recent signed/dispensed OPD prescriptions are already active on IPD MAR.';
+
     res.status(201).json({
       success: true,
-      message:
-        createdOrders.length > 0
-          ? `Converted ${createdOrders.length} signed OPD medication(s) to IPD MAR.`
-          : 'No new signed OPD medications to import.',
-      data: { createdOrders, skippedAllergies },
+      message: eligibilityReason,
+      data: { createdOrders, skippedAllergies, eligibilityReason },
     });
   } catch (error) {
     next(error);

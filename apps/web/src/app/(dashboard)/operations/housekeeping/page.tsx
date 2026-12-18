@@ -239,7 +239,7 @@ export default function HousekeepingDashboard() {
                 filtered.map((t) => (
                   <tr key={t.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-4">
-                      <strong className="text-text block font-mono">{t.locationRef}</strong>
+                      <strong className="text-text block">{t.locationLabel || t.locationRef}</strong>
                       <span className="text-text-muted text-[11px]">{t.locationType}</span>
                     </td>
                     <td className="px-5 py-4">

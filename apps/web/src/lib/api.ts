@@ -207,15 +207,7 @@ async function request<T = any>(
     const json = await res.json().catch(() => ({}));
 
     if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
-      const domainRoot = '/' + (cleanEndpoint.split('/').filter(Boolean)[0] || '');
-      if (['/auth', '/settings', '/roles', '/users', '/tenants', '/licensing', '/hospitals', '/branches'].includes(domainRoot)) {
-        invalidateClientGetCache();
-      } else {
-        invalidateClientGetCache(domainRoot);
-        invalidateClientGetCache('/analytics');
-        invalidateClientGetCache('/billing');
-        invalidateClientGetCache('/patients');
-      }
+      invalidateClientGetCache();
     }
 
     if (!res.ok) {
