@@ -2,11 +2,12 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import { formatBloodGroup } from '@/lib/validation';
 import { Select, Skeleton } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function IpdDashboard() {
   const { can } = usePermissions();
@@ -19,7 +20,6 @@ export default function IpdDashboard() {
 
   // Quick Admission Modal
   const [showAdmitModal, setShowAdmitModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [beds, setBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [selectedBedId, setSelectedBedId] = useState('');
@@ -40,10 +40,10 @@ export default function IpdDashboard() {
       setLoading(true);
       setErrorMsg('');
       const activeFilter = statusOverride ?? statusFilter;
-      const admParams =
-        activeFilter === 'DISCHARGED' || activeFilter === 'CANCELLED'
-          ? { status: activeFilter }
-          : undefined;
+      const admParams = {
+        ...(activeFilter !== 'ALL' ? { status: activeFilter } : {}),
+        limit: 200,
+      };
       const [admRes, boardRes] = await Promise.all([
         ipdApi.getAdmissions(admParams),
         ipdApi.getBedBoard().catch((e) => {
@@ -69,14 +69,11 @@ export default function IpdDashboard() {
     setShowAdmitModal(true);
     setErrorMsg('');
     try {
-      const [ptsRes, bedsRes] = await Promise.all([
-        patientsApi.getAll({ limit: 50 }),
-        ipdApi.getBeds({ status: 'AVAILABLE' }),
-      ]);
-      setPatients(ptsRes.data || []);
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setBeds([]);
+      setErrorMsg(err?.message || 'Unable to load available beds.');
     }
   };
 
@@ -112,6 +109,8 @@ export default function IpdDashboard() {
       setSelectedPatientId('');
       setSelectedBedId('');
       setReason('');
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/analytics');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to admit patient');
@@ -126,7 +125,12 @@ export default function IpdDashboard() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -202,14 +206,17 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-text mt-2 tabular-nums">
-              {bedBoard?.occupiedBeds ??
-                admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
+              {errorMsg && !bedBoard && admissions.length === 0
+                ? '—'
+                : bedBoard?.activeAdmissionsCount ??
+                  bedBoard?.occupiedBeds ??
+                  admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">
-            {admissions.filter((a) => a.status === 'REQUESTED').length > 0
-              ? `${admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation`
-              : 'Currently assigned to beds'}
+            {(bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length) > 0
+              ? `${bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation • ${bedBoard?.occupiedBeds ?? 0} occupied bed${(bedBoard?.occupiedBeds ?? 0) === 1 ? '' : 's'}`
+              : `${bedBoard?.occupiedBeds ?? 0} currently assigned to beds`}
           </p>
         </div>
 
@@ -219,7 +226,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-stable mt-2 tabular-nums">
-              {bedBoard?.availableBeds ?? 0}
+              {bedBoard ? bedBoard.availableBeds ?? 0 : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Ready for immediate intake</p>
@@ -231,7 +238,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-info mt-2 tabular-nums">
-              {`${bedBoard?.metrics?.occupancyRatePercent ?? bedBoard?.occupancyRate ?? 0}%`}
+              {bedBoard ? `${bedBoard.metrics?.occupancyRatePercent ?? bedBoard.occupancyRate ?? 0}%` : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Across all active wards</p>
@@ -243,7 +250,7 @@ export default function IpdDashboard() {
             <Skeleton className="h-8 w-16 mt-2" />
           ) : (
             <p className="text-2xl font-bold text-warning mt-2 tabular-nums">
-              {bedBoard?.cleaningBeds ?? 0}
+              {bedBoard ? bedBoard.cleaningBeds ?? 0 : '—'}
             </p>
           )}
           <p className="text-xs text-text-muted mt-1">Housekeeping turnarounds pending</p>
@@ -274,8 +281,11 @@ export default function IpdDashboard() {
               className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
             >
               <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active (Admitted + Requested)</option>
               <option value="REQUESTED">Requested</option>
               <option value="ADMITTED">Admitted</option>
+              <option value="TRANSFERRED">Transferred</option>
+              <option value="DISCHARGE_PLANNED">Discharge Planned</option>
               <option value="DISCHARGED">Discharged</option>
               <option value="CANCELLED">Cancelled</option>
             </Select>
@@ -396,20 +406,12 @@ export default function IpdDashboard() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn} • {p.gender})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>

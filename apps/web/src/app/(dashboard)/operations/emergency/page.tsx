@@ -25,6 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { emergencyApi } from '@/lib/api';
+import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 
 interface ErBoardPatient {
   encounterId: string;
@@ -86,6 +87,7 @@ export default function EmergencyDashboard() {
   // Fast-register Modal
   const [isFastRegOpen, setIsFastRegOpen] = useState(false);
   const [isSubmittingFastReg, setIsSubmittingFastReg] = useState(false);
+  const [linkedPatient, setLinkedPatient] = useState<SelectedPatient | null>(null);
   const [fastRegForm, setFastRegForm] = useState({
     firstName: 'Unknown',
     lastName: '',
@@ -116,22 +118,26 @@ export default function EmergencyDashboard() {
     policeStation: '',
   });
 
-  const fetchBoard = useCallback(async () => {
+  const fetchBoard = useCallback(async (background = false) => {
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       setError(null);
       const res = await emergencyApi.getBoard();
-      setBoardData(res.data);
+      setBoardData(
+        res?.data && Array.isArray(res.data.patients)
+          ? res.data
+          : { counts: { red: 0, orange: 0, yellow: 0, green: 0, blue: 0, total: 0 }, patients: [] }
+      );
     } catch (err: any) {
-      setError(err?.message || 'Failed to load emergency tracking board');
+      if (!background) setError(err?.message || 'Failed to load emergency tracking board');
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchBoard();
-    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBoard(), 15000); // Polling every 15s for live board
+    fetchBoard(false);
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBoard(true), 15000); // Polling every 15s for live board
     return () => clearInterval(interval);
   }, [fetchBoard]);
 
@@ -142,10 +148,12 @@ export default function EmergencyDashboard() {
       setIsSubmittingFastReg(true);
       await emergencyApi.fastRegister({
         ...fastRegForm,
+        patientId: linkedPatient?.id || undefined,
         priority: fastRegForm.priority || undefined,
         estimatedAge: fastRegForm.estimatedAge ? parseInt(fastRegForm.estimatedAge, 10) : undefined,
       });
       setIsFastRegOpen(false);
+      setLinkedPatient(null);
       setFastRegForm({
         firstName: 'Unknown',
         lastName: '',
@@ -228,7 +236,17 @@ export default function EmergencyDashboard() {
         notes: dispositionForm.notes || undefined,
         transferHospital: dispositionForm.transferHospital || undefined,
       });
+      const disposedEncId = dispositionFor;
+      const disposedPatient = boardData.patients.find((p) => p.encounterId === disposedEncId);
       setDispositionFor(null);
+      if (dispositionForm.disposition === 'ADMIT' && typeof window !== 'undefined') {
+        const qs = new URLSearchParams({
+          sourceEncounterId: disposedEncId,
+          ...(disposedPatient?.patient?.id ? { patientId: disposedPatient.patient.id } : {}),
+        }).toString();
+        window.location.href = `/ipd/admissions?${qs}`;
+        return;
+      }
       await fetchBoard();
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
     } catch (err: any) {
@@ -400,7 +418,7 @@ export default function EmergencyDashboard() {
           <Skeleton className="h-10 w-full" />
         </div>
       ) : error ? (
-        <ErrorState title="Failed to load emergency board" message={error} onRetry={fetchBoard} />
+        <ErrorState title="Failed to load emergency board" message={error} onRetry={() => fetchBoard(false)} />
       ) : boardData.patients.length === 0 ? (
         <EmptyState
           title="No Active Emergency Patients"
@@ -516,7 +534,10 @@ export default function EmergencyDashboard() {
                           </Button>
                         )}
                         {p.stage === 'AWAITING_ADMISSION' && (
-                          <a href="/ipd/admissions" className="text-xs font-semibold text-brand hover:underline">
+                          <a
+                            href={`/ipd/admissions?sourceEncounterId=${encodeURIComponent(p.encounterId)}&patientId=${encodeURIComponent(p.patient.id)}`}
+                            className="text-xs font-semibold text-brand hover:underline"
+                          >
                             Admit in IPD &rarr;
                           </a>
                         )}
@@ -578,8 +599,26 @@ export default function EmergencyDashboard() {
       >
         <form onSubmit={handleFastRegister} className="space-y-4">
           <p className="text-xs text-text-muted">
-            Rapid intake for ambulance, walk-in, and unidentified emergency patients. An emergency MRN will be auto-generated.
+            Link an existing registered patient (keeps their MRN) or leave blank for fast-track walk-in intake.
           </p>
+
+          <PatientPicker
+            label="Link Existing Patient (Optional — prevents duplicate MRN)"
+            value={linkedPatient?.id}
+            selectedPatient={linkedPatient}
+            onSelect={(p) => {
+              setLinkedPatient(p);
+              if (p) {
+                setFastRegForm((prev) => ({
+                  ...prev,
+                  firstName: p.firstName || prev.firstName,
+                  lastName: p.lastName || '',
+                  gender: (p.gender as any) || prev.gender,
+                }));
+              }
+            }}
+            placeholder="Search by Name, MRN, or Mobile..."
+          />
 
           <div className="grid grid-cols-2 gap-3">
             <Input

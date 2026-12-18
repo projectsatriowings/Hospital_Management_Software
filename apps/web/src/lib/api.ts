@@ -110,7 +110,7 @@ async function refreshSession(): Promise<boolean> {
   if (refreshSessionPromise) return refreshSessionPromise;
   refreshSessionPromise = (async () => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
     try {
       const refreshRes = await fetch(API_BASE + '/auth/refresh', {
         method: 'POST',
@@ -207,7 +207,15 @@ async function request<T = any>(
     const json = await res.json().catch(() => ({}));
 
     if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
-      invalidateClientGetCache();
+      const domainRoot = '/' + (cleanEndpoint.split('/').filter(Boolean)[0] || '');
+      if (['/auth', '/settings', '/roles', '/users', '/tenants', '/licensing', '/hospitals', '/branches'].includes(domainRoot)) {
+        invalidateClientGetCache();
+      } else {
+        invalidateClientGetCache(domainRoot);
+        invalidateClientGetCache('/analytics');
+        invalidateClientGetCache('/billing');
+        invalidateClientGetCache('/patients');
+      }
     }
 
     if (!res.ok) {
@@ -255,13 +263,23 @@ async function request<T = any>(
     return json;
   } catch (error: any) {
     if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     if (error instanceof ApiClientError) throw error;
-    if (timedOut || error?.name === 'AbortError') {
+    if (!timedOut && (externalSignal?.aborted || error?.name === 'AbortError')) {
+      throw new ApiClientError('Request cancelled', 'REQUEST_ABORTED', 0);
+    }
+    if (timedOut) {
       throw new ApiClientError(
         `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s. Please check your connection and try again.`,
         'REQUEST_TIMEOUT',
         408
       );
+    }
+    const isGet = !fetchOptions.method || fetchOptions.method.toUpperCase() === 'GET';
+    const isGetRetried = Boolean((options as any)._getRetried);
+    if (isGet && !isGetRetried && !externalSignal?.aborted) {
+      await new Promise((r) => setTimeout(r, 300));
+      return request<T>(endpoint, { ...options, _getRetried: true } as any);
     }
     throw new ApiClientError(error?.message || 'Network request failed', 'NETWORK_ERROR', 0);
   }
@@ -458,49 +476,89 @@ export const patientsApi = {
       return;
     }
 
-    const token = getStoredToken();
-    const tenantId = getStoredTenantId();
-
     const fullUrl = fileUrl.startsWith('http')
       ? fileUrl
       : API_BASE + (fileUrl.startsWith('/api/v1') ? fileUrl.replace(/^\/api\/v1/, '') : fileUrl.startsWith('/') ? fileUrl : '/' + fileUrl);
 
-    const res = await fetch(fullUrl, {
-      method: 'GET',
-      credentials: 'include',
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
-      },
-    });
+    const doFetch = async () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30_000);
+      try {
+        return await fetch(fullUrl, {
+          method: 'GET',
+          credentials: 'include',
+          signal: controller.signal,
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+            ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+          },
+        });
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          throw new Error('Document download timed out. Please retry.');
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let res = await doFetch();
+    if (res.status === 401 && (await refreshSession())) {
+      res = await doFetch();
+    }
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      throw new Error(errJson?.error?.message || 'Failed to download file');
+      throw new Error(errJson?.error?.message || `Failed to download file (HTTP ${res.status})`);
     }
 
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || 'Unexpected JSON response instead of document');
+    }
+
+    const disposition = res.headers.get('content-disposition') || '';
+    const cdMatch = disposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+    const resolvedFilename = cdMatch?.[1]?.trim() || filename;
+
     const blob = await res.blob();
+    if (blob.size === 0) {
+      throw new Error('Generated document is empty (0 bytes). Please retry.');
+    }
     const objectUrl = window.URL.createObjectURL(blob);
+    let previewOpened = false;
 
     if (isView) {
-      const win = window.open(objectUrl, '_blank');
-      if (!win) {
+      const win = window.open(objectUrl, '_blank', 'noopener');
+      if (win) {
+        previewOpened = true;
+      } else {
         const a = document.createElement('a');
+        a.style.display = 'none';
         a.href = objectUrl;
-        a.download = filename;
+        a.download = resolvedFilename;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
       }
     } else {
       const a = document.createElement('a');
+      a.style.display = 'none';
       a.href = objectUrl;
-      a.download = filename;
+      a.download = resolvedFilename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
     }
-    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 10000);
+    setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000);
+    return { filename: resolvedFilename, sizeBytes: blob.size, previewOpened };
   },
 
   addConsent: async (patientId: string, data: { consentType: string; notes?: string; witnessName?: string; expiresAt?: string }) => {
@@ -610,7 +668,7 @@ export const schedulingApi = {
     return request('/scheduling/slots?' + qs.toString());
   },
 
-  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string; search?: string }) => {
+  getAppointments: async (params?: { doctorId?: string; patientId?: string; date?: string; status?: string; branchId?: string; type?: string; search?: string; limit?: number; page?: number }) => {
     const cleanParams: Record<string, string> = {};
     if (params) {
       Object.entries(params).forEach(([key, val]) => {
@@ -845,6 +903,13 @@ export const opdApi = {
   closeEncounter: async (encounterId: string) => {
     return request('/opd/encounters/' + encounterId + '/close', {
       method: 'POST',
+    });
+  },
+
+  reopenEncounter: async (encounterId: string, reason?: string) => {
+    return request('/opd/encounters/' + encounterId + '/reopen', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
     });
   },
 
@@ -1098,8 +1163,8 @@ export const pharmacyApi = {
     return request('/pharmacy/queue');
   },
 
-  getPrescription: async (id: string) => {
-    return request('/pharmacy/prescriptions/' + id);
+  getPrescription: async (id: string, opts?: { timeoutMs?: number; signal?: AbortSignal }) => {
+    return request('/pharmacy/prescriptions/' + id, opts);
   },
 
   dispense: async (data: any, idempotencyKey?: string) => {
@@ -1128,6 +1193,22 @@ export const pharmacyApi = {
 
   returnMedications: async (data: any) => {
     return request('/pharmacy/returns', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  createIndent: async (data: {
+    prescriptionId: string;
+    prescriptionItemId?: string;
+    medicineName: string;
+    requestedQty: number;
+    patientId?: string;
+    patientName?: string;
+    prescriberName?: string;
+    notes?: string;
+  }) => {
+    return request('/pharmacy/indents', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -1180,6 +1261,11 @@ export const emergencyApi = {
 // ==========================================
 
 export const billingApi = {
+  getSummary: async (params?: { from?: string; to?: string; branchId?: string }) => {
+    const searchParams = new URLSearchParams(toCleanParams(params));
+    const qs = searchParams.toString();
+    return request('/billing/summary' + (qs ? '?' + qs : ''));
+  },
   getTariffs: async () => {
     return request('/billing/tariffs');
   },
@@ -1271,25 +1357,23 @@ export const billingApi = {
     return request('/billing/payments');
   },
   getInvoicePdfUrl: (billId: string) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    return `${base}/billing/bills/${billId}/invoice-pdf`;
+    return `${API_BASE}/billing/bills/${billId}/invoice-pdf`;
   },
   getReceiptPdfUrl: (paymentId: string) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    return `${base}/billing/payments/${paymentId}/receipt-pdf`;
+    return `${API_BASE}/billing/payments/${paymentId}/receipt-pdf`;
   },
   downloadInvoicePdf: async (billId: string, filename?: string) => {
     return patientsApi.downloadDocument(
-      `/billing/bills/${billId}/invoice-pdf`,
+      `/billing/bills/${billId}/invoice-pdf?download=1`,
       filename || `Invoice-${billId}.pdf`,
-      true
+      false
     );
   },
   downloadReceiptPdf: async (paymentId: string, filename?: string) => {
     return patientsApi.downloadDocument(
-      `/billing/payments/${paymentId}/receipt-pdf`,
+      `/billing/payments/${paymentId}/receipt-pdf?download=1`,
       filename || `Receipt-${paymentId}.pdf`,
-      true
+      false
     );
   },
   getCurrentShift: async () => {
@@ -1415,13 +1499,16 @@ export const insuranceApi = {
       body: JSON.stringify(data),
     });
   },
-  getClaims: async (params?: { status?: string; providerId?: string }) => {
+  getClaims: async (params?: { status?: string; providerId?: string; search?: string; page?: number; limit?: number }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
     return request('/insurance/claims' + (qs ? '?' + qs : ''));
   },
   getClaim: async (id: string) => {
     return request('/insurance/claims/' + id);
+  },
+  getClaimAudit: async (id: string) => {
+    return request(`/insurance/claims/${id}/audit`);
   },
   createClaim: async (data: any) => {
     return request('/insurance/claims', {
@@ -1451,7 +1538,10 @@ export const insuranceApi = {
 // ==========================================
 
 export const laboratoryApi = {
-  getWorklist: async (params?: any) => {
+  getStats: async (signal?: AbortSignal) => {
+    return request('/laboratory/stats', signal ? { signal } : {});
+  },
+  getWorklist: async (params?: any, signal?: AbortSignal) => {
     let qs = '';
     if (typeof params === 'string') {
       qs = '?status=' + params;
@@ -1465,7 +1555,7 @@ export const laboratoryApi = {
       const str = searchParams.toString();
       if (str) qs = '?' + str;
     }
-    return request('/laboratory/worklist' + qs);
+    return request('/laboratory/worklist' + qs, signal ? { signal } : {});
   },
   createOrder: async (data: any) => {
     return request('/laboratory/orders', {
@@ -1522,6 +1612,9 @@ export const laboratoryApi = {
   getReportPdfUrl: (sampleId: string) => {
     const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
     return `${base}/laboratory/samples/${sampleId}/report-pdf`;
+  },
+  getPublicReportLink: async (sampleId: string) => {
+    return request(`/laboratory/samples/${sampleId}/public-link`);
   },
   downloadReportPdf: async (sampleId: string, filename?: string) => {
     return patientsApi.downloadDocument(
@@ -1749,6 +1842,7 @@ export const ipdApi = {
 
 export const otApi = {
   getTheatres: async () => request('/ot/theatres'),
+  getDoctors: async () => request('/ot/doctors'),
   createTheatre: async (data: any) =>
     request('/ot/theatres', { method: 'POST', body: JSON.stringify(data) }),
   updateTheatreStatus: async (id: string, status: string) =>
@@ -2178,23 +2272,23 @@ export const analyticsApi = {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/ipd' + (qs === '?' ? '' : qs));
   },
-  getClinicalQuality: async (params?: { from?: string; to?: string }) => {
+  getClinicalQuality: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/clinical-quality' + (qs === '?' ? '' : qs));
   },
-  getDiagnosticsDetailed: async (params?: { from?: string; to?: string }) => {
+  getDiagnosticsDetailed: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/diagnostics-detailed' + (qs === '?' ? '' : qs));
   },
-  getSpecializedDepartments: async (params?: { from?: string; to?: string }) => {
+  getSpecializedDepartments: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/specialized-departments' + (qs === '?' ? '' : qs));
   },
-  getInventoryProcurement: async (params?: { from?: string; to?: string }) => {
+  getInventoryProcurement: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/inventory-procurement' + (qs === '?' ? '' : qs));
   },
-  getHrAssets: async (params?: { from?: string; to?: string }) => {
+  getHrAssets: async (params?: { from?: string; to?: string; branchId?: string; departmentId?: string }) => {
     const qs = params ? '?' + new URLSearchParams(toCleanParams(params)).toString() : '';
     return request('/analytics/hr-assets' + (qs === '?' ? '' : qs));
   },
@@ -2307,6 +2401,8 @@ export const platformApi = {
 
   // Sidebar Badges (Real Database Metrics)
   getSidebarBadges: async () => request('/platform/sidebar-badges'),
+  getIntegrationChannels: async () =>
+    cachedGet('platform:integration-channels', () => request('/platform/integration-channels'), 60_000),
 };
 
 export const platformServiceApi = platformApi;
@@ -2586,6 +2682,8 @@ export const platformAdminApi = {
     return request('/platform-admin/overview' + (qs ? `?${qs}` : ''));
   },
   getHealth: async () => request('/platform-admin/health'),
+  runQueueHealthProbe: async () =>
+    request('/platform-admin/health/test-job', { method: 'POST', body: JSON.stringify({}) }),
   getModules: async () => request('/platform-admin/modules'),
   getCustomers: async (
     params?: {
@@ -2593,13 +2691,14 @@ export const platformAdminApi = {
       organizationType?: string;
       status?: string;
       licenseStatus?: string;
+      compact?: boolean;
       page?: number;
       limit?: number;
     },
     signal?: AbortSignal
   ) => {
     const qs = new URLSearchParams(toCleanParams(params)).toString();
-    return request('/platform-admin/customers' + (qs ? `?${qs}` : ''), signal ? { signal } : {});
+    return request('/platform-admin/customers' + (qs ? `?${qs}` : ''), signal ? { signal, timeoutMs: 30_000 } : { timeoutMs: 30_000 });
   },
   getCustomer: async (tenantId: string) => request(`/platform-admin/customers/${tenantId}`),
   onboardCustomer: async (data: Record<string, any>) =>
@@ -2845,42 +2944,75 @@ export const medicalDocumentsApi = {
     return request(`/medical-documents${query}`);
   },
   upload: async (formData: FormData) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
-    const res = await fetch(`${base}/medical-documents/upload`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(`${API_BASE}/medical-documents/upload`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+        body: formData,
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json?.error?.message || 'Upload failed');
     return json;
   },
   uploadVersion: async (id: string, formData: FormData) => {
-    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
-    const token =
-      (typeof window !== 'undefined' &&
-        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
-      '';
-    const res = await fetch(`${base}/medical-documents/${encodeURIComponent(id)}/versions`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'X-Requested-With': 'XMLHttpRequest',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: formData,
-    });
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(`${API_BASE}/medical-documents/${encodeURIComponent(id)}/versions`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+        body: formData,
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json?.error?.message || 'Version upload failed');
     return json;
+  },
+  fetchFileBlob: async (id: string, download = false): Promise<{ blob: Blob; contentType: string }> => {
+    const url = `${API_BASE}/medical-documents/${encodeURIComponent(id)}/file${download ? '?download=1' : ''}`;
+    const send = () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      return fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+          ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+        },
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && (await refreshSession())) res = await send();
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || 'Failed to load document file');
+    }
+    const blob = await res.blob();
+    return { blob, contentType: res.headers.get('content-type') || blob.type || '' };
   },
   updateMetadata: async (id: string, data: any) =>
     request(`/medical-documents/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -2959,7 +3091,7 @@ export const patientPortalApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  login: async (data: { identifier?: string; mrn?: string; password: string; tenantCode: string }) =>
+  login: async (data: { identifier?: string; mrn?: string; password: string; tenantCode?: string }) =>
     request('/patient-portal/auth/login', {
       method: 'POST',
       body: JSON.stringify(data),

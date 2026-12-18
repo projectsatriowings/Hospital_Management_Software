@@ -5,7 +5,7 @@ import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock } from 'lucide-react';
+import { Stethoscope, RefreshCw, ListOrdered, Calendar, ArrowRight, Clock, ChevronDown } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { opdApi, schedulingApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
@@ -23,9 +23,10 @@ export default function OpdOverviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [queueError, setQueueError] = useState(false);
 
-  const loadEncounters = useCallback(async () => {
+  const hasLoadedOnceRef = React.useRef(false);
+  const loadEncounters = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent && !hasLoadedOnceRef.current) setLoading(true);
       setError(null);
       setQueueError(false);
       const [encRes, queueRes] = await Promise.all([
@@ -35,18 +36,30 @@ export default function OpdOverviewPage() {
           return { data: [] };
         }),
       ]);
+      hasLoadedOnceRef.current = true;
       setEncounters(Array.isArray(encRes?.data) ? encRes.data : []);
       const qList = Array.isArray(queueRes?.data) ? queueRes.data : [];
       setWaitingQueue(qList.filter((q: any) => q.status === 'WAITING' || q.status === 'CALLED'));
     } catch (err: any) {
-      setError(err?.message || 'Failed to load OPD consultations');
+      if (!silent) setError(err?.message || 'Failed to load OPD consultations');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [statusFilter]);
 
   useEffect(() => {
-    loadEncounters();
+    void loadEncounters();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadEncounters(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadEncounters(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadEncounters]);
 
   const handleStartConsult = async (item: any) => {
@@ -54,8 +67,18 @@ export default function OpdOverviewPage() {
     setError(null);
     try {
       setStartingQueueId(item.id);
-      if (item.status !== 'IN_CONSULTATION') {
-        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+      const existingOpen = encounters.find(
+        (e: any) =>
+          (e.status === 'IN_PROGRESS' || e.status === 'OPEN') &&
+          ((item.appointmentId && e.appointmentId === item.appointmentId) ||
+            (!item.appointmentId && e.patientId === item.patientId))
+      );
+      if (existingOpen?.id) {
+        if (item.status !== 'IN_CONSULTATION') {
+          await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION').catch(() => {});
+        }
+        router.push(`/opd/consultation/${existingOpen.id}`);
+        return;
       }
       const res = await opdApi.startEncounter({
         patientId: item.patientId,
@@ -65,6 +88,9 @@ export default function OpdOverviewPage() {
         appointmentId: item.appointmentId,
         type: 'OPD',
       });
+      if (item.status !== 'IN_CONSULTATION') {
+        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION').catch(() => {});
+      }
       if (res.data?.id) {
         router.push(`/opd/consultation/${res.data.id}`);
         return;
@@ -82,41 +108,44 @@ export default function OpdOverviewPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
           <h1 className="text-xl font-bold text-text tracking-tight flex items-center gap-2">
-            <Stethoscope className="w-5 h-5 text-brand" />
+            <Stethoscope className="w-5 h-5 text-brand shrink-0" />
             OPD Supervisory Overview
           </h1>
           <p className="text-xs text-text-muted mt-0.5">
             Monitor checked-in waiting patients, active consultations, and completed visits.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter OPD encounters by status"
-            className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="">All Statuses</option>
-            <option value="OPEN">Open</option>
-            <option value="IN_PROGRESS">In Progress</option>
-            <option value="COMPLETED">Completed</option>
-          </select>
-          <Button variant="outline" size="sm" onClick={loadEncounters} disabled={loading}>
-            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter OPD encounters by status"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="">All Statuses</option>
+              <option value="OPEN">Open</option>
+              <option value="IN_PROGRESS">In Progress</option>
+              <option value="COMPLETED">Completed</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
+          <Button variant="outline" size="sm" onClick={() => void loadEncounters()} disabled={loading} className="h-8 whitespace-nowrap">
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Link href="/queue">
-            <Button variant="outline" size="sm">
-              <ListOrdered className="w-4 h-4 mr-1.5" />
+          <Link href="/queue" className="shrink-0">
+            <Button variant="outline" size="sm" className="h-8 whitespace-nowrap">
+              <ListOrdered className="w-3.5 h-3.5 shrink-0" />
               Queue Board
             </Button>
           </Link>
-          <Link href="/appointments">
-            <Button variant="primary" size="sm">
-              <Calendar className="w-4 h-4 mr-1.5" />
+          <Link href="/appointments" className="shrink-0">
+            <Button variant="primary" size="sm" className="h-8 whitespace-nowrap">
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
               Appointments
             </Button>
           </Link>

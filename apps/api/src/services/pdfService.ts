@@ -128,33 +128,56 @@ export class PdfService {
 
       doc.fontSize(9).font('Helvetica-Bold').text('INVOICE DETAILS:', 340, topY);
       doc.font('Helvetica').text(`Invoice #: ${data.billNumber}`, 340);
-      doc.text(`Date: ${new Date(data.billDate || new Date()).toISOString().slice(0, 10)}`, 340);
+      const formattedInvoiceDate = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(new Date(data.billDate || new Date()));
+      doc.text(`Date: ${formattedInvoiceDate}`, 340);
       doc.text(`Bill Type: ${data.billType} | Status: ${data.status}`, 340);
 
       doc.moveDown(2);
 
       // 3. Line Items Table Header
-      const tableTop = Math.max(doc.y, topY + 70);
-      doc.rect(40, tableTop, 515, 20).fill('#f1f5f9');
-      doc.fillColor('#1e293b').font('Helvetica-Bold').fontSize(9);
-      doc.text('Item Description', 48, tableTop + 5);
-      doc.text('Module', 240, tableTop + 5);
-      doc.text('Qty', 330, tableTop + 5, { width: 30, align: 'right' });
-      doc.text('Rate', 380, tableTop + 5, { width: 60, align: 'right' });
-      doc.text('Total', 470, tableTop + 5, { width: 75, align: 'right' });
+      const drawTableHeader = (yPos: number) => {
+        doc.rect(40, yPos, 515, 20).fill('#f1f5f9');
+        doc.fillColor('#1e293b').font('Helvetica-Bold').fontSize(9);
+        doc.text('Item Description', 48, yPos + 5);
+        doc.text('Module', 240, yPos + 5);
+        doc.text('Qty', 330, yPos + 5, { width: 30, align: 'right' });
+        doc.text('Rate', 380, yPos + 5, { width: 60, align: 'right' });
+        doc.text('Total', 470, yPos + 5, { width: 75, align: 'right' });
+      };
 
-      // Table Rows
+      const tableTop = Math.max(doc.y, topY + 70);
+      drawTableHeader(tableTop);
+
+      // Table Rows with automatic pagination
       let currentY = tableTop + 24;
       doc.font('Helvetica').fontSize(9).fillColor('#334155');
 
       for (const item of data.items || []) {
-        doc.text(item.serviceName, 48, currentY, { width: 185 });
+        const desc = item.serviceName || 'Clinical Service';
+        const rowHeight = Math.max(20, doc.heightOfString(desc, { width: 185 }) + 6);
+        if (currentY + rowHeight > 710) {
+          doc.addPage();
+          drawTableHeader(40);
+          currentY = 64;
+          doc.font('Helvetica').fontSize(9).fillColor('#334155');
+        }
+        doc.text(desc, 48, currentY, { width: 185 });
         doc.text(item.sourceModule || 'OPD', 240, currentY);
         doc.text(item.quantity.toString(), 330, currentY, { width: 30, align: 'right' });
         doc.text(`Rs. ${item.unitPrice.toFixed(2)}`, 380, currentY, { width: 60, align: 'right' });
         doc.text(`Rs. ${item.lineTotal.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
-        currentY += 20;
+        currentY += rowHeight;
+      }
+
+      if (currentY > 640) {
+        doc.addPage();
+        currentY = 50;
       }
 
       doc.strokeColor('#e2e8f0').lineWidth(0.5).moveTo(40, currentY).lineTo(555, currentY).stroke();
@@ -328,8 +351,13 @@ export class PdfService {
         referenceRange: r.referenceRange || '',
         flag: r.flag || 'NORMAL',
       })),
-      verifiedByName: `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim(),
-      criticalNotice: (rawSample.results || []).some((r: any) => r.flag === 'CRITICAL' || r.isCritical)
+      verifiedByName:
+        rawSample.status === 'VERIFIED' || rawSample.verifiedBy
+          ? `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim()
+          : 'Pending Pathologist Verification',
+      criticalNotice: (rawSample.results || []).some(
+        (r: any) => String(r.flag || '').startsWith('CRITICAL') || r.isCritical
+      )
         ? 'Values exceed panic safety thresholds. Attending physician notified.'
         : undefined,
     };
@@ -373,11 +401,12 @@ export class PdfService {
 
       doc.text(`Sample ID: ${data.sampleId}`, 230, infoY + 8);
       doc.text(`Specimen: ${data.specimenType}`, 230, infoY + 22);
-      doc.text(`Collected: ${collDateStr}`, 230, infoY + 36);
+      doc.text(`Test: ${rawSample.orderItem?.testName || 'Laboratory Panel'}`, 230, infoY + 36);
 
       doc.text(`Report ID: ${String(data.reportId).slice(0, 8).toUpperCase()}`, 400, infoY + 8);
-      doc.text(`Verified: ${verDateStr}`, 400, infoY + 22);
-      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 400, infoY + 36);
+      doc.text(`Collected: ${collDateStr}`, 400, infoY + 22);
+      doc.text(`Verified: ${rawSample.status === 'VERIFIED' ? verDateStr : 'Pending'}`, 400, infoY + 36);
+      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 50, infoY + 50);
 
       doc.moveDown(3);
 
@@ -401,6 +430,10 @@ export class PdfService {
       // Results Rows
       let rowY = tableY + 25;
       for (const res of data.results || []) {
+        if (rowY > 660) {
+          doc.addPage();
+          rowY = 50;
+        }
         const isAbnormal = res.flag && res.flag !== 'NORMAL';
         doc.font(isAbnormal ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
         doc.fillColor(isAbnormal ? '#b91c1c' : '#1e293b');

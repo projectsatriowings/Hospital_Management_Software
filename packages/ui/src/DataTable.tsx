@@ -36,6 +36,8 @@ export interface DataTableProps<TData, TValue> {
   enableExport?: boolean;
   exportFileName?: string;
   searchPlaceholder?: string;
+  hideSearch?: boolean;
+  hidePagination?: boolean;
   className?: string;
 }
 
@@ -50,6 +52,8 @@ export function DataTable<TData, TValue>({
   enableExport = true,
   exportFileName = 'export-data',
   searchPlaceholder = 'Search records...',
+  hideSearch = false,
+  hidePagination = false,
   className,
 }: DataTableProps<TData, TValue>) {
   const [sorting, setSorting] = useState<SortingState>([]);
@@ -135,7 +139,7 @@ export function DataTable<TData, TValue>({
     <div className={cn('w-full space-y-3', className)}>
       {/* Table Toolbar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-        {/* Search */}
+        {!hideSearch ? (
         <div className="relative flex-1 max-w-sm">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
           <input
@@ -147,6 +151,7 @@ export function DataTable<TData, TValue>({
             className="w-full text-xs rounded-md border border-border bg-surface pl-9 pr-3 py-1.5 text-text placeholder:text-subtle focus:outline-none focus:ring-2 focus:ring-ring"
           />
         </div>
+        ) : <div />}
 
         {/* Actions */}
         <div className="flex items-center gap-2 self-end sm:self-auto">
@@ -292,7 +297,7 @@ export function DataTable<TData, TValue>({
       </div>
 
       {/* Pagination Footer */}
-      {!isLoading && table.getRowModel().rows.length > 0 && (
+      {!hidePagination && !isLoading && table.getRowModel().rows.length > 0 && (
         <div className="flex flex-col sm:flex-row items-center justify-between gap-2 px-1 text-xs text-muted">
           <div className="flex items-center gap-1.5">
             <span>Showing</span>

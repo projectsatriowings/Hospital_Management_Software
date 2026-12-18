@@ -193,7 +193,7 @@ export function computePreliminaryAcuityIndicator(
 // GET /api/v1/icu/flowsheets
 router.get(
   '/flowsheets',
-  requireAnyPermission(['icu.read', 'ipd.read', 'clinical.read']),
+  requireAnyPermission(['icu.read', 'ipd.read', 'ipd.admissions.read', 'clinical.read']),
   async (req, res, next) => {
     try {
       const encounterId = req.query.encounterId as string | undefined;

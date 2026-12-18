@@ -1,17 +1,28 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { ShieldCheck, Plus, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ShieldCheck, Plus, RefreshCw, History, Search } from 'lucide-react';
 import { insuranceApi, billingApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { Button, Badge, Dialog, Input, Select, Skeleton, TableSkeletonRows } from '@enterprise-hms/ui';
 
 export default function InsuranceDashboard() {
   const [providers, setProviders] = useState<any[]>([]);
   const [claims, setClaims] = useState<any[]>([]);
+  const [claimSummary, setClaimSummary] = useState<any>(null);
   const [bills, setBills] = useState<any[]>([]);
   const [preAuths, setPreAuths] = useState<any[]>([]);
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
+
+  // Audit Trail Modal
+  const [auditClaim, setAuditClaim] = useState<any | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditData, setAuditData] = useState<{ auditLogs: any[]; settlements: any[] }>({
+    auditLogs: [],
+    settlements: [],
+  });
 
   // Adjudicate Claim Modal
   const [isAdjOpen, setIsAdjOpen] = useState(false);
@@ -63,31 +74,59 @@ export default function InsuranceDashboard() {
   const [settleAmount, setSettleAmount] = useState('');
   const [deductAmount, setDeductAmount] = useState('0');
   const [settleRef, setSettleRef] = useState('');
+  const [settleError, setSettleError] = useState<string | null>(null);
   const [isSubmittingSettle, setIsSubmittingSettle] = useState(false);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [pRes, cRes, bRes, paRes] = await Promise.all([
         insuranceApi.getProviders(),
-        insuranceApi.getClaims(),
-        billingApi.getBills({ limit: 50 }),
+        insuranceApi.getClaims({
+          status: statusFilter !== 'ALL' ? statusFilter : undefined,
+          search: searchTerm.trim() || undefined,
+          limit: 100,
+        }),
+        billingApi.getBills({ limit: 100 }),
         insuranceApi.getPreAuths().catch(() => ({ data: [] })),
       ]);
       if (pRes.data) setProviders(pRes.data);
       if (cRes.data) setClaims(cRes.data);
+      if ((cRes as any).summary) setClaimSummary((cRes as any).summary);
       if (bRes.data) setBills(bRes.data);
       if (paRes.data) setPreAuths(paRes.data);
     } catch (err: any) {
-      console.error(err);
+      setFeedback({ type: 'error', message: err?.message || 'Failed to load insurance records' });
     } finally {
       setLoading(false);
     }
-  };
+  }, [statusFilter, searchTerm]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    const t = setTimeout(() => {
+      void loadData();
+    }, 200);
+    return () => clearTimeout(t);
+  }, [loadData]);
+
+  const openClaimAudit = async (claim: any) => {
+    setAuditClaim(claim);
+    setAuditLoading(true);
+    setAuditData({ auditLogs: [], settlements: [] });
+    try {
+      const res = await insuranceApi.getClaimAudit(claim.id);
+      if (res?.data) {
+        setAuditData({
+          auditLogs: res.data.auditLogs || [],
+          settlements: res.data.settlements || [],
+        });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Failed to load claim audit history' });
+    } finally {
+      setAuditLoading(false);
+    }
+  };
 
   const handleSubmitClaim = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,8 +161,10 @@ export default function InsuranceDashboard() {
     }
   };
 
-  const handleOpenSettle = (claim: any) => {
-    setActiveClaim(claim);
+  const getClaimSettleableBalance = (claim: any) => {
+    if (typeof claim.settleableBalance === 'number') {
+      return Math.max(0, claim.settleableBalance);
+    }
     const alreadySettled = (claim.settlements || []).reduce(
       (sum: number, s: any) => sum + (s.amount || 0),
       0
@@ -134,7 +175,13 @@ export default function InsuranceDashboard() {
       claim.bill != null
         ? Math.max(0, (claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0))
         : remainingCap;
-    const defaultAmt = Math.min(remainingCap, billUnpaid);
+    return Math.max(0, Number(Math.min(remainingCap, billUnpaid).toFixed(2)));
+  };
+
+  const handleOpenSettle = (claim: any) => {
+    setActiveClaim(claim);
+    setSettleError(null);
+    const defaultAmt = getClaimSettleableBalance(claim);
     setSettleAmount(defaultAmt.toFixed(2));
     setDeductAmount('0');
     setSettleRef(`SETTLE-${Date.now().toString().slice(-6)}`);
@@ -145,11 +192,23 @@ export default function InsuranceDashboard() {
     e.preventDefault();
     if (!activeClaim || isSubmittingSettle) return;
 
+    const maxSettleable = getClaimSettleableBalance(activeClaim);
+    const parsedAmt = parseFloat(settleAmount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setSettleError('Settlement amount must be greater than ₹0.00.');
+      return;
+    }
+    if (parsedAmt > maxSettleable + 0.01) {
+      setSettleError(`Settlement amount (₹${parsedAmt.toFixed(2)}) exceeds settleable balance (₹${maxSettleable.toFixed(2)}).`);
+      return;
+    }
+
     setIsSubmittingSettle(true);
+    setSettleError(null);
     setFeedback(null);
     try {
       await insuranceApi.settleClaim(activeClaim.id, {
-        settledAmount: parseFloat(settleAmount),
+        settledAmount: parsedAmt,
         deductionAmount: parseFloat(deductAmount) || 0,
         transactionRef: settleRef || undefined,
       });
@@ -157,14 +216,42 @@ export default function InsuranceDashboard() {
       setFeedback({ type: 'success', message: `Claim ${activeClaim.claimNumber} settled successfully.` });
       await loadData();
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err.message || 'Settlement failed' });
+      const msg = err.message || 'Settlement failed';
+      setSettleError(msg);
+      setFeedback({ type: 'error', message: msg });
     } finally {
       setIsSubmittingSettle(false);
     }
   };
 
-  const totalClaimed = claims.reduce((sum, c) => sum + (c.claimedAmount || 0), 0);
-  const activeCount = claims.filter((c) => c.status !== 'SETTLED' && c.status !== 'REJECTED').length;
+  const totalClaimed = Number(
+    claimSummary?.totalClaimed ?? claims.reduce((sum, c) => sum + (c.claimedAmount || 0), 0)
+  );
+  const pendingAdjudicationCount = Number(
+    claimSummary?.pendingAdjudicationCount ??
+      claims.filter((c) => c.status === 'SUBMITTED' || c.status === 'UNDER_REVIEW').length
+  );
+  const readyToSettleCount = Number(
+    claimSummary?.readyToSettleCount ??
+      claims.filter((c) => {
+        const st = c.effectiveStatus || c.status;
+        return ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(st) && Number(c.settleableBalance ?? 1) > 0.009;
+      }).length
+  );
+  const settledCount = Number(
+    claimSummary?.settledCount ??
+      claims.filter((c) => (c.effectiveStatus || c.status) === 'SETTLED').length
+  );
+  const totalSettledValue = Number(
+    claimSummary?.totalSettled ??
+      claims.reduce(
+        (sum, c) => sum + (c.settlements || []).reduce((s: number, st: any) => s + Number(st.amount || 0), 0),
+        0
+      )
+  );
+  const claimableBills = bills.filter(
+    (b) => !['DRAFT', 'CANCELLED', 'PAID'].includes(b.status) && (b.grossTotal || 0) - (b.paidAmount || 0) > 0.01
+  );
 
   return (
     <div className="space-y-6">
@@ -200,7 +287,7 @@ export default function InsuranceDashboard() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Recognized Payers & TPAs</span>
           {loading && providers.length === 0 ? (
@@ -211,27 +298,71 @@ export default function InsuranceDashboard() {
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/20">
-          <span className="text-xs font-semibold text-warning-text uppercase">Active / Pending Adjudication</span>
-          {loading && claims.length === 0 ? (
+          <span className="text-xs font-semibold text-warning-text uppercase">Pending Adjudication</span>
+          {loading && claims.length === 0 && !claimSummary ? (
             <Skeleton className="h-9 w-16 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">{activeCount}</p>
+            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">
+              {pendingAdjudicationCount}
+              <span className="block text-[11px] font-normal text-text-muted mt-1">
+                Ready to Settle: {readyToSettleCount}
+              </span>
+            </p>
           )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Claimed Value</span>
-          {loading && claims.length === 0 ? (
+          {loading && claims.length === 0 && !claimSummary ? (
             <Skeleton className="h-9 w-28 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalClaimed.toFixed(2)}</p>
+            <p className="text-3xl font-bold text-text mt-2 tabular-nums">₹{totalClaimed.toFixed(2)}</p>
+          )}
+        </div>
+
+        <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
+          <span className="text-xs font-semibold text-text-muted uppercase">Total Settled Value</span>
+          {loading && claims.length === 0 && !claimSummary ? (
+            <Skeleton className="h-9 w-28 mt-2" />
+          ) : (
+            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">
+              ₹{totalSettledValue.toFixed(2)}
+              <span className="block text-[11px] font-normal text-text-muted mt-1">
+                Settled Claims: {settledCount}
+              </span>
+            </p>
           )}
         </div>
       </div>
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-border bg-surface-subtle/60">
+        <div className="p-4 border-b border-border bg-surface-subtle/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h3 className="font-semibold text-text text-sm">Insurance Claims Ledger</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-2.5" />
+              <Input
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Claim #, Bill #, Patient..."
+                className="pl-8 h-8 text-xs w-48"
+              />
+            </div>
+            <Select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-8 text-xs"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="SUBMITTED">Submitted</option>
+              <option value="UNDER_REVIEW">Under Review</option>
+              <option value="APPROVED">Approved</option>
+              <option value="PARTIALLY_APPROVED">Partially Approved</option>
+              <option value="PARTIALLY_SETTLED">Partially Settled</option>
+              <option value="SETTLED">Settled</option>
+              <option value="REJECTED">Rejected</option>
+            </Select>
+          </div>
         </div>
 
         {loading && claims.length === 0 ? (
@@ -270,19 +401,26 @@ export default function InsuranceDashboard() {
                   </td>
                   <td className="px-5 py-3.5 text-right font-bold text-stable tabular-nums">
                     {c.approvedAmount != null ? `₹${c.approvedAmount.toFixed(2)}` : '—'}
+                    {c.bill && (
+                      <div className="text-[11px] font-normal text-text-muted">
+                        Due: ₹{Math.max(0, Number(c.billOutstanding ?? (c.bill.grossTotal || 0) - (c.bill.paidAmount || 0))).toFixed(2)}
+                      </div>
+                    )}
                   </td>
                   <td className="px-5 py-3.5">
                     <Badge
                       variant={
                         c.status === 'SETTLED'
                           ? 'stable'
+                          : c.status === 'REJECTED' || c.status === 'CANCELLED'
+                          ? 'critical'
                           : c.status === 'APPROVED' || c.status === 'PARTIALLY_APPROVED' || c.status === 'PARTIALLY_SETTLED'
                           ? 'info'
                           : 'warning'
                       }
                       size="sm"
                     >
-                      {c.status.replace(/_/g, ' ')}
+                      {String(c.status || '').replace(/_/g, ' ')}
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
@@ -307,18 +445,26 @@ export default function InsuranceDashboard() {
                         Adjudicate
                       </Button>
                     )}
-                    {canSettleClaims && ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) && (
-                      <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
-                        Settle
-                      </Button>
-                    )}
+                    {canSettleClaims &&
+                      ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(c.status) &&
+                      getClaimSettleableBalance(c) > 0.009 && (
+                        <Button size="sm" variant="secondary" onClick={() => handleOpenSettle(c)}>
+                          Settle
+                        </Button>
+                      )}
+                    <Button size="sm" variant="ghost" onClick={() => void openClaimAudit(c)} title="View Claim Audit & Settlements">
+                      <History className="w-3.5 h-3.5 mr-1" />
+                      Audit
+                    </Button>
                   </td>
                 </tr>
               ))}
               {claims.length === 0 && !loading && (
                 <tr>
                   <td colSpan={7} className="px-5 py-8 text-center text-sm text-text-muted">
-                    No insurance claims submitted yet.
+                    {statusFilter !== 'ALL' || searchTerm.trim()
+                      ? 'No matching insurance claims found for current filters.'
+                      : 'No insurance claims submitted yet.'}
                   </td>
                 </tr>
               )}
@@ -343,17 +489,23 @@ export default function InsuranceDashboard() {
               value={selectedBillId}
               onChange={(e) => {
                 setSelectedBillId(e.target.value);
-                const b = bills.find((x) => x.id === e.target.value);
-                if (b) setClaimAmount(String(b.grossTotal));
+                const b = claimableBills.find((x) => x.id === e.target.value);
+                if (b) {
+                  const unpaid = Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0));
+                  setClaimAmount(unpaid.toFixed(2));
+                }
               }}
               required
             >
-              <option value="">-- Choose Finalized Bill --</option>
-              {bills.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.billNumber} - {b.patient?.firstName} {b.patient?.lastName} (₹{b.grossTotal.toFixed(2)})
-                </option>
-              ))}
+              <option value="">-- Choose Finalized Unpaid Bill --</option>
+              {claimableBills.map((b) => {
+                const unpaid = Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0));
+                return (
+                  <option key={b.id} value={b.id}>
+                    {b.billNumber} - {b.patient?.firstName} {b.patient?.lastName} (Due: ₹{unpaid.toFixed(2)})
+                  </option>
+                );
+              })}
             </Select>
           </div>
 
@@ -406,16 +558,29 @@ export default function InsuranceDashboard() {
       </Dialog>
 
       {/* Settle Claim Modal */}
-      <Dialog isOpen={isSettleOpen} onClose={() => setIsSettleOpen(false)} title={`Settle Claim ${activeClaim?.claimNumber}`}>
+      <Dialog isOpen={isSettleOpen} onClose={() => setIsSettleOpen(false)} title={`Settle Claim ${activeClaim?.claimNumber || ''}`}>
         <form onSubmit={handleProcessSettle} className="space-y-4">
-          <div className="p-3 bg-surface-subtle rounded-lg text-xs space-y-1">
+          {settleError && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+              {settleError}
+            </div>
+          )}
+          <div className="p-3 bg-surface-subtle rounded-lg text-xs space-y-1.5">
             <div className="flex justify-between">
               <span className="text-text-muted">Payer:</span>
               <span className="font-semibold text-text">{activeClaim?.provider?.name}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-text-muted">Claimed Amount:</span>
-              <span className="font-bold text-text">₹{(activeClaim?.claimedAmount || 0).toFixed(2)}</span>
+              <span className="font-bold text-text tabular-nums">₹{(activeClaim?.claimedAmount || 0).toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-text-muted">Already Settled:</span>
+              <span className="font-semibold text-text tabular-nums">₹{Number(activeClaim?.alreadySettled || 0).toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between border-t border-border pt-1">
+              <span className="text-text-muted font-medium">Settleable Balance:</span>
+              <span className="font-bold text-stable tabular-nums">₹{activeClaim ? getClaimSettleableBalance(activeClaim).toFixed(2) : '0.00'}</span>
             </div>
           </div>
 
@@ -475,9 +640,10 @@ export default function InsuranceDashboard() {
                 remarks: adjRemarks || undefined,
               });
               setIsAdjOpen(false);
-              loadData();
+              setFeedback({ type: 'success', message: `Claim ${activeClaim.claimNumber} marked as ${adjStatus.replace(/_/g, ' ')}.` });
+              await loadData();
             } catch (err: any) {
-              alert(err.message || 'Failed to adjudicate claim');
+              setFeedback({ type: 'error', message: err.message || 'Failed to adjudicate claim' });
             } finally {
               setIsSubmittingAdj(false);
             }
@@ -486,7 +652,29 @@ export default function InsuranceDashboard() {
         >
           <div>
             <label className="block text-xs font-semibold text-text mb-1">Adjudication Decision</label>
-            <Select value={adjStatus} onChange={(e: any) => setAdjStatus(e.target.value)}>
+            <Select
+              value={adjStatus}
+              onChange={(e: any) => {
+                const next = e.target.value;
+                setAdjStatus(next);
+                if (next === 'REJECTED') {
+                  setAdjApproved('0.00');
+                  const billUnpaid =
+                    activeClaim?.bill != null
+                      ? Math.max(0, (activeClaim.bill.grossTotal || 0) - (activeClaim.bill.paidAmount || 0))
+                      : activeClaim?.claimedAmount || 0;
+                  setAdjResp(billUnpaid.toFixed(2));
+                } else if (next === 'APPROVED' && activeClaim) {
+                  const billUnpaid =
+                    activeClaim.bill != null
+                      ? Math.max(0, (activeClaim.bill.grossTotal || 0) - (activeClaim.bill.paidAmount || 0))
+                      : activeClaim.claimedAmount;
+                  const def = Math.min(activeClaim.claimedAmount || 0, billUnpaid || 0);
+                  setAdjApproved(def.toFixed(2));
+                  setAdjResp(Math.max(0, (billUnpaid || 0) - def).toFixed(2));
+                }
+              }}
+            >
               <option value="APPROVED">Approved</option>
               <option value="PARTIALLY_APPROVED">Partially Approved</option>
               <option value="UNDER_REVIEW">Under Review</option>
@@ -538,6 +726,63 @@ export default function InsuranceDashboard() {
           </div>
         </div>
       )}
+
+      {/* Claim Audit & Settlement History Modal */}
+      <Dialog
+        isOpen={Boolean(auditClaim)}
+        onClose={() => setAuditClaim(null)}
+        title={`Claim Audit Trail — ${auditClaim?.claimNumber || ''}`}
+      >
+        {auditLoading ? (
+          <div className="py-6 text-center text-xs text-text-muted">Loading claim audit history...</div>
+        ) : (
+          <div className="space-y-4 text-xs">
+            <div>
+              <h4 className="font-semibold text-text mb-1.5">Settlement Transactions ({auditData.settlements.length})</h4>
+              {auditData.settlements.length === 0 ? (
+                <p className="text-text-muted">No settlements recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-border border border-border rounded-lg">
+                  {auditData.settlements.map((s: any) => (
+                    <div key={s.id} className="p-2.5 flex items-center justify-between">
+                      <div>
+                        <div className="font-mono font-semibold text-text">{s.transactionRef}</div>
+                        <div className="text-text-muted">
+                          {formatDateTimeIN(s.settlementDate)} · {s.recordedBy ? `${s.recordedBy.firstName} ${s.recordedBy.lastName}` : 'System'}
+                        </div>
+                      </div>
+                      <span className="font-bold text-stable tabular-nums">₹{Number(s.amount || 0).toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <h4 className="font-semibold text-text mb-1.5">Audit Events ({auditData.auditLogs.length})</h4>
+              {auditData.auditLogs.length === 0 ? (
+                <p className="text-text-muted">No audit events logged yet.</p>
+              ) : (
+                <div className="divide-y divide-border border border-border rounded-lg max-h-60 overflow-y-auto">
+                  {auditData.auditLogs.map((log: any) => (
+                    <div key={log.id} className="p-2.5 space-y-0.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-text">{String(log.action).replace(/_/g, ' ')}</span>
+                        <span className="text-text-muted">{formatDateTimeIN(log.createdAt)}</span>
+                      </div>
+                      <div className="text-text-muted">
+                        By {log.user ? `${log.user.firstName} ${log.user.lastName}` : 'System'}
+                        {log.after?.status ? ` · Status: ${log.after.status}` : ''}
+                        {log.after?.approvedAmount !== undefined ? ` · Approved: ₹${Number(log.after.approvedAmount).toFixed(2)}` : ''}
+                        {log.after?.settledAmount !== undefined ? ` · Settled: ₹${Number(log.after.settledAmount).toFixed(2)}` : ''}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

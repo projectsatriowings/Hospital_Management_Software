@@ -3,7 +3,8 @@
 import { formatTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Select, Button, Dialog, Textarea, Input, Skeleton, ErrorState, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2 } from '@enterprise-hms/types';
@@ -11,6 +12,8 @@ import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-reac
 
 export default function NursingStationPage() {
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeAdmissions, setActiveAdmissions] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -71,22 +74,43 @@ export default function NursingStationPage() {
     }, 4500);
   }, []);
 
-  const loadData = async () => {
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(handoverModalOpen || vitalsModalOpen);
+
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
       setLoadError(null);
       const res = await ipdApi.getNursingWorklist();
       setActiveAdmissions(res.data || []);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setLoadError(err?.message || 'Failed to load nursing worklist data');
+      if (!silent) {
+        setLoadError(err?.message || 'Failed to load nursing worklist data');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadData]);
 
   const filtered = activeAdmissions.filter((adm) => {
     const name = `${adm.patient?.firstName || ''} ${adm.patient?.lastName || ''}`.toLowerCase();
@@ -120,7 +144,8 @@ export default function NursingStationPage() {
       setHandoverModalOpen(false);
       setHandoverNote('');
       setSelectedAdmForHandover(null);
-      await loadData();
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
     } catch (err) {
       console.error(err);
     } finally {
@@ -148,6 +173,21 @@ export default function NursingStationPage() {
 
   const handleSaveVitals = async () => {
     if (!selectedAdmForVitals || vitalsSubmitLockRef.current || submittingVitals) return;
+    if (
+      !vitals.respRate.trim() ||
+      !vitals.spo2.trim() ||
+      !vitals.bpSystolic.trim() ||
+      !vitals.bpDiastolic.trim() ||
+      !vitals.pulse.trim() ||
+      !vitals.temperature.trim()
+    ) {
+      showToast(
+        'Vitals required',
+        'Please enter RR, SpO2, Systolic BP, Diastolic BP, Pulse, and Temperature before saving.',
+        'error'
+      );
+      return;
+    }
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
     vitalsSubmitLockRef.current = true;
     try {
@@ -170,7 +210,8 @@ export default function NursingStationPage() {
       const savedNews2 = res.data?.news2 || null;
       setNews2Result(savedNews2);
       setVitalsModalOpen(false);
-      await loadData();
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       showToast(
         'NEWS2 assessment saved',
@@ -191,11 +232,15 @@ export default function NursingStationPage() {
     }
   };
 
-  // KPIs
+  // KPIs — count due/overdue MAR doses (scheduled <= now + 30 min window or DELAYED)
+  const dueCutoffMs = Date.now() + 30 * 60 * 1000;
+  const isDueNow = (a: any) =>
+    a.status === 'DELAYED' || !a.scheduledTime || new Date(a.scheduledTime).getTime() <= dueCutoffMs;
+
   const totalMedsDue = filtered.reduce((acc, adm) => {
     let due = 0;
     adm.medicationOrders?.forEach((o: any) => {
-      due += o.administrations?.length || 0;
+      due += (o.administrations || []).filter(isDueNow).length;
     });
     return acc + due;
   }, 0);
@@ -217,12 +262,20 @@ export default function NursingStationPage() {
             Manage your ward worklist: monitor tasks due, track medications, and record shift handovers.
           </p>
         </div>
-        <Link
-          href="/ipd/bed-board"
-          className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
-        >
-          Bed Board Visualizer
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
+          <Link
+            href="/ipd/bed-board"
+            className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
+          >
+            Bed Board Visualizer
+          </Link>
+        </div>
       </div>
 
       {/* Summary KPI Strip */}
@@ -311,7 +364,12 @@ export default function NursingStationPage() {
                   
                   const age = adm.patient?.dateOfBirth ? Math.floor((new Date().getTime() - new Date(adm.patient.dateOfBirth).getTime()) / 31557600000) : '?';
                   
-                  const medsCount = adm.medicationOrders?.reduce((acc: number, curr: any) => acc + (curr.administrations?.length || 0), 0) || 0;
+                  const medsCount =
+                    adm.medicationOrders?.reduce(
+                      (acc: number, curr: any) =>
+                        acc + (curr.administrations || []).filter(isDueNow).length,
+                      0
+                    ) || 0;
                   const ordersCount = adm.inpatientOrders?.length || 0;
                   
                   const activeAllergies = adm.patient?.allergies || [];
@@ -338,8 +396,19 @@ export default function NursingStationPage() {
                         <div className="font-semibold text-text">
                           {adm.patient?.firstName} {adm.patient?.lastName}
                         </div>
-                        <div className="text-xs text-text-muted mt-0.5">
-                          {adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}
+                        <div className="text-xs text-text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}</span>
+                          {adm.latestNews2 && adm.latestNews2.news2Score !== null && adm.latestNews2.news2Score !== undefined && (
+                            <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                              adm.latestNews2.news2Risk === 'HIGH'
+                                ? 'bg-critical-bg text-critical-text border border-critical-border'
+                                : adm.latestNews2.news2Risk === 'MEDIUM'
+                                ? 'bg-warning-bg text-warning-text border border-warning-border'
+                                : 'bg-stable-bg text-stable-text border border-stable-border'
+                            }`}>
+                              NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
+                            </span>
+                          )}
                         </div>
                         
                         {(activeAllergies.length > 0 || activeAlerts.length > 0) && (
@@ -418,8 +487,14 @@ export default function NursingStationPage() {
                       </td>
                       <td className="px-6 py-4 align-top text-right space-y-2">
                         <Link
-                          href={`/ipd/chart/${adm.id}`}
+                          href={`/ipd/chart/${adm.id}?tab=mar`}
                           className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-brand hover:text-brand-hover bg-brand-bg px-3 py-1.5 rounded-lg border border-brand/20 transition-colors"
+                        >
+                          <Pill className="w-3.5 h-3.5" /> {medsCount > 0 ? `Administer MAR (${medsCount})` : 'Open MAR'}
+                        </Link>
+                        <Link
+                          href={`/ipd/chart/${adm.id}`}
+                          className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-text hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border transition-colors"
                         >
                           <FileText className="w-3.5 h-3.5" /> Open Chart
                         </Link>
@@ -487,28 +562,28 @@ export default function NursingStationPage() {
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min)</label>
-              <Input type="number" value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="e.g. 16" />
+              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min) *</label>
+              <Input type="number" required value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="Enter RR" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%)</label>
-              <Input type="number" value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="e.g. 98" />
+              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%) *</label>
+              <Input type="number" required value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="Enter SpO2" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="e.g. 120" />
+              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="Enter SBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="e.g. 80" />
+              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="Enter DBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min)</label>
-              <Input type="number" value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="e.g. 72" />
+              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min) *</label>
+              <Input type="number" required value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="Enter Pulse" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C)</label>
-              <Input type="number" step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="e.g. 36.8" />
+              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C) *</label>
+              <Input type="number" required step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="Enter Temp" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-text mb-1">Consciousness</label>

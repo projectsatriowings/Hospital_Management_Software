@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Button } from '@enterprise-hms/ui';
+import { BUILD_INFO } from '@/lib/buildInfo';
 import { authApi } from '@/lib/api';
 
 const PLATFORM_NAV = [
@@ -182,15 +183,15 @@ export function PlatformShell({ children }: { children: ReactNode }) {
               onClick={() => setTheme((resolvedTheme || theme) === 'dark' ? 'light' : 'dark')}
             >
               {(resolvedTheme || theme) === 'dark' ? (
-                <Sun className="w-3.5 h-3.5 mr-1.5" />
+                <Sun className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <Moon className="w-3.5 h-3.5 mr-1.5" />
+                <Moon className="w-3.5 h-3.5 shrink-0" />
               )}
               Theme
             </Button>
           )}
           <Button variant="outline" size="sm" className="flex-1" onClick={handleLogout}>
-            <LogOut className="w-3.5 h-3.5 mr-1.5" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             Sign Out
           </Button>
         </div>
@@ -220,32 +221,38 @@ export function PlatformShell({ children }: { children: ReactNode }) {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
-        <header className="h-14 bg-surface border-b border-border px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              className="lg:hidden p-1.5 rounded-md border border-border text-text"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Open menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <span className="text-xs font-semibold text-text-muted truncate">
-              Atriowings Hospital Management Software &mdash; Central Platform Control
-            </span>
+        <header className="h-14 bg-surface border-b border-border sticky top-0 z-20">
+          <div className="h-full max-w-7xl w-full mx-auto px-4 sm:px-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                className="lg:hidden p-1.5 rounded-md border border-border text-text"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-semibold text-text-muted truncate">
+                Atriowings Hospital Management Software &mdash; Central Platform Control
+              </span>
+            </div>
+            {!pathname.startsWith('/platform/onboarding') && (
+              <Link href="/platform/onboarding" className="shrink-0">
+                <Button variant="primary" size="sm" className="h-8 whitespace-nowrap">
+                  <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                  Add New Hospital
+                </Button>
+              </Link>
+            )}
           </div>
-          <Link href="/platform/onboarding" className="shrink-0">
-            <Button variant="primary" size="sm">
-              <PlusCircle className="w-3.5 h-3.5 mr-1.5" />
-              Add New Hospital
-            </Button>
-          </Link>
         </header>
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
-        <footer className="px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
-          <span>Atriowings Enterprise HMS</span>
-          <span>Build v{process.env.NEXT_PUBLIC_BUILD_VERSION || '1.0.0'}</span>
+        <footer className="border-t border-border/50">
+          <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-2 text-[11px] text-text-muted flex items-center justify-between gap-3">
+            <span>Atriowings Enterprise HMS</span>
+            <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+          </div>
         </footer>
       </div>
     </div>

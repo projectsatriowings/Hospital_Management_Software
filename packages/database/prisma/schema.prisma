@@ -391,6 +391,7 @@ model AuditLog {
 
   @@index([tenantId, createdAt])
   @@index([tenantId, action, createdAt])
+  @@index([tenantId, entity, createdAt])
   @@index([entity, entityId])
   @@index([userId])
   @@map("audit_logs")
@@ -1027,6 +1028,7 @@ model Admission {
   branchId              String
   patientId             String
   encounterId           String    @unique
+  sourceEncounterId     String?   @unique
   admissionNumber       String    @unique
   admissionDate         DateTime  @default(now())
   admissionType         String // PLANNED, EMERGENCY, TRANSFER, DAY_CARE
@@ -1496,6 +1498,7 @@ model DischargeSummary {
   approvals     DischargeApproval[]
 
   @@index([tenantId, status])
+  @@index([tenantId, status, updatedAt])
   @@index([patientId])
   @@map("discharge_summaries")
 }
@@ -3337,6 +3340,7 @@ model DataPrincipalRequest {
   updatedAt                  DateTime  @updatedAt
 
   @@index([tenantId, status])
+  @@index([tenantId, status, createdAt])
   @@index([tenantId, patientId])
   @@map("data_principal_requests")
 }

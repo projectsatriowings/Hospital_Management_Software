@@ -111,7 +111,8 @@ export function PatientPicker({
       try {
         const res = await patientsApi.list({
           q: trimmed || undefined,
-          limit: 10,
+          status: 'ACTIVE',
+          limit: 15,
         });
         if (seq !== requestSeqRef.current) return;
         setResults(res.data || []);

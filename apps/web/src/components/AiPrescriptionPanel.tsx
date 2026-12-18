@@ -39,6 +39,8 @@ interface AiPrescriptionPanelProps {
   encounterId?: string;
   /** Persisted encounter-level voice/AI consent state loaded from the backend. */
   initialVoiceConsent?: VoiceConsentInfo | null;
+  /** When true, locks voice/photo/drafting controls (e.g. completed encounter). */
+  disabled?: boolean;
 }
 
 interface AllergyConflict {
@@ -106,6 +108,7 @@ export default function AiPrescriptionPanel({
   onAllergyConflicts,
   encounterId,
   initialVoiceConsent,
+  disabled = false,
 }: AiPrescriptionPanelProps) {
   const [mode, setMode] = useState<Mode>('voice');
   const [stage, setStage] = useState<VoiceStage>('idle');
@@ -229,14 +232,17 @@ export default function AiPrescriptionPanel({
   };
 
   const toParsedItem = (raw: any): ParsedRxItem => {
+    const durationDays = typeof raw.durationDays === 'number' && raw.durationDays > 0 ? raw.durationDays : undefined;
+    const explicitQty = typeof raw.quantity === 'number' && raw.quantity > 0 ? Math.round(raw.quantity) : undefined;
     const item: ParsedRxItem = {
       medicationName: [raw.medicationName, raw.strength].filter(Boolean).join(' ').trim(),
       strength: raw.strength || undefined,
       dosage: raw.dosage || '',
       route: raw.route || '',
       frequency: raw.frequency || '',
-      duration: raw.duration || '',
-      durationDays: typeof raw.durationDays === 'number' ? raw.durationDays : undefined,
+      duration: raw.duration || (durationDays ? `${durationDays} days` : ''),
+      durationDays,
+      quantity: explicitQty,
       timing: raw.timing || '',
       instructions: raw.instructions || undefined,
     };
@@ -554,7 +560,7 @@ export default function AiPrescriptionPanel({
                   variant="primary"
                   size="sm"
                   onClick={startListening}
-                  disabled={!micConsent || consentSaving || aiBusy}
+                  disabled={disabled || !micConsent || consentSaving || aiBusy}
                   title={!micConsent ? 'Patient consent is required before starting voice dictation' : undefined}
                 >
                   <Mic className="w-3.5 h-3.5 mr-1" />
@@ -597,7 +603,7 @@ export default function AiPrescriptionPanel({
           <Button
             variant="primary"
             size="sm"
-            disabled={!micConsent || consentSaving || ocrProgress !== null || aiBusy}
+            disabled={disabled || !micConsent || consentSaving || ocrProgress !== null || aiBusy}
             title={!micConsent ? 'Patient consent is required before using AI prescription parsing' : undefined}
             onClick={() => fileInputRef.current?.click()}
           >
@@ -623,7 +629,7 @@ export default function AiPrescriptionPanel({
         <input
           type="checkbox"
           checked={micConsent}
-          disabled={consentSaving}
+          disabled={disabled || consentSaving}
           onChange={(e) => void handleConsentToggle(e.target.checked)}
           className="mt-0.5"
         />
@@ -698,7 +704,8 @@ export default function AiPrescriptionPanel({
 
       <textarea
         aria-label="Prescription transcript"
-        className="w-full px-3 py-2 rounded-lg border border-border bg-surface text-text text-xs min-h-[88px]"
+        disabled={disabled}
+        className="w-full px-3 py-2 rounded-lg border border-border bg-surface text-text text-xs min-h-[88px] disabled:opacity-60"
         placeholder={
           'Dictated or typed prescription (one medicine per line):\nTab Paracetamol 500mg 1 tablet 1-0-1 x 5 days after food'
         }

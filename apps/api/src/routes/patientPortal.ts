@@ -37,7 +37,7 @@ const LoginPortalSchema = z
     identifier: z.string().min(2).optional(),
     mrn: z.string().min(2).optional(),
     password: z.string().min(1),
-    tenantCode: z.string().min(2, 'Hospital organization code is required'),
+    tenantCode: z.string().optional(),
   })
   .refine((d) => Boolean((d.identifier || d.mrn)?.trim()), {
     message: 'MRN, email, or mobile number is required',
@@ -67,6 +67,16 @@ function signPatientToken(payload: PatientJwtPayload): string {
   return jwt.sign(payload, secret, { expiresIn: '24h' });
 }
 
+async function assertPortalModuleNotDisabled(tenantId: string) {
+  if (process.env.NODE_ENV === 'test') {
+    entitlementService.invalidateCache(tenantId);
+  }
+  const enabled = await entitlementService.isModuleEnabled(tenantId, 'patient_portal');
+  if (!enabled) {
+    throw AppError.notFound('Patient Self-Service Portal is disabled for this hospital', 'MODULE_NOT_ENABLED');
+  }
+}
+
 async function authenticatePatient(req: any, _res: any, next: any) {
   try {
     const authHeader = req.headers.authorization;
@@ -85,6 +95,8 @@ async function authenticatePatient(req: any, _res: any, next: any) {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.forbidden('Hospital organization is inactive or suspended');
     }
+
+    await assertPortalModuleNotDisabled(decoded.tenantId);
 
     req.patientPortal = decoded;
     next();
@@ -131,28 +143,35 @@ router.get('/public/hospital-info', async (req, res, next) => {
     const tenant = await resolvePortalTenant(req, requestedCode);
 
     if (!tenant) {
-      throw AppError.badRequest('Hospital code is required to load hospital details');
+      if (!requestedCode) {
+        throw AppError.badRequest('Hospital code is required to load hospital details');
+      }
+      throw AppError.notFound(`No active hospital found for code "${requestedCode}"`, 'HOSPITAL_NOT_FOUND');
     }
     if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
     });
-    const branches = hospital
-      ? await prisma.branch.findMany({
-          where: { hospitalId: hospital.id, isActive: true },
-          select: { id: true, name: true, code: true },
-          orderBy: { name: 'asc' },
-        })
-      : [];
+    if (!hospital) {
+      throw AppError.notFound('Hospital profile not configured or inactive', 'HOSPITAL_NOT_FOUND');
+    }
+    const branches = await prisma.branch.findMany({
+      where: { hospitalId: hospital.id, isActive: true },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: 'asc' },
+    });
 
     res.json({
       success: true,
       data: {
         tenantCode: tenant.code,
-        hospitalName: hospital?.name || tenant.name,
+        hospitalName: hospital.name || tenant.name,
+        patientPortalEnabled: true,
+        requiresBranch: branches.length > 1,
         branches,
       },
     });
@@ -169,6 +188,7 @@ router.post('/auth/register', authRateLimiter, async (req, res, next) => {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
@@ -318,9 +338,11 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
     if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Organization not found or inactive');
     }
+    await assertPortalModuleNotDisabled(tenant.id);
 
+    const cleanMrn = body.mrn.trim();
     const patient = await prisma.patient.findFirst({
-      where: { mrn: body.mrn, tenantId: tenant.id },
+      where: { mrn: { equals: cleanMrn, mode: 'insensitive' }, tenantId: tenant.id },
     });
     if (!patient) {
       authService.recordFailedLogin(lockKey);
@@ -330,15 +352,27 @@ router.post('/auth/activate', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    // Verify mobile AND dateOfBirth before linking (possession of MRN/ID alone is insufficient)
+    // Verify mobile AND dateOfBirth in IST calendar date before linking (handles UTC midnight & IST-stored DOBs)
     const rawDob = body.dateOfBirth.trim();
     const ddmmyyyy = rawDob.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+    const yyyymmdd = rawDob.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const toIstDateKey = (d: Date) =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
     const normalizedInputDob = ddmmyyyy
       ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`
-      : new Date(rawDob).toISOString().slice(0, 10);
+      : yyyymmdd
+      ? rawDob
+      : toIstDateKey(new Date(rawDob));
+    const storedDobIst = patient.dateOfBirth ? toIstDateKey(new Date(patient.dateOfBirth)) : '';
+    const storedDobUtc = patient.dateOfBirth ? new Date(patient.dateOfBirth).toISOString().slice(0, 10) : '';
     const dobMatch = Boolean(
       patient.dateOfBirth &&
-        new Date(patient.dateOfBirth).toISOString().slice(0, 10) === normalizedInputDob
+        (storedDobIst === normalizedInputDob || storedDobUtc === normalizedInputDob)
     );
     const cleanInputMob = body.mobile.replace(/\D/g, '').slice(-10);
     const cleanPatMob = (patient.mobile || '').replace(/\D/g, '').slice(-10);
@@ -418,47 +452,97 @@ router.post('/auth/login', authRateLimiter, async (req, res, next) => {
   try {
     const body = LoginPortalSchema.parse(req.body);
     const loginId = (body.identifier || body.mrn || '').trim();
-    const lockKey = `portal:${body.tenantCode.toLowerCase()}:${loginId.toLowerCase()}`;
+    const rawTenantCode = body.tenantCode?.trim();
+    const lockKey = `portal:${(rawTenantCode || 'global').toLowerCase()}:${loginId.toLowerCase()}`;
     authService.checkAccountLockout(lockKey);
 
-    const tenant = await prisma.tenant.findFirst({
-      where: { code: { equals: body.tenantCode.trim(), mode: 'insensitive' } },
-    });
-    if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid credentials');
-    }
-
     const cleanMobile = loginId.replace(/\D/g, '').slice(-10);
-    const patient = await prisma.patient.findFirst({
-      where: {
-        tenantId: tenant.id,
-        OR: [
-          { mrn: loginId },
-          { email: { equals: loginId, mode: 'insensitive' } },
-          ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
-        ],
-      },
-    });
-    if (!patient) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid credentials');
+    const identifierFilter = [
+      { mrn: { equals: loginId, mode: 'insensitive' as const } },
+      { email: { equals: loginId, mode: 'insensitive' as const } },
+      ...(cleanMobile.length >= 6 ? [{ mobile: { endsWith: cleanMobile } }] : []),
+    ];
+
+    let patient: any = null;
+
+    if (rawTenantCode) {
+      const tenant = await prisma.tenant.findFirst({
+        where: { code: { equals: rawTenantCode, mode: 'insensitive' } },
+      });
+      if (!tenant || !tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+      await assertPortalModuleNotDisabled(tenant.id);
+
+      patient = await prisma.patient.findFirst({
+        where: {
+          tenantId: tenant.id,
+          OR: identifierFilter,
+        },
+      });
+      if (!patient) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+
+      const acctSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId: patient.tenantId, key: `portal_acct_${patient.id}` },
+      });
+      if (!acctSetting) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid MRN or password');
+      }
+
+      const account = JSON.parse(acctSetting.value);
+      const valid = await authService.verifyPassword(body.password, account.passwordHash);
+      if (!valid) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid MRN or password');
+      }
+    } else {
+      const candidates = await prisma.patient.findMany({
+        where: {
+          OR: identifierFilter,
+        },
+        take: 15,
+      });
+
+      const verifiedMatches: any[] = [];
+      for (const cand of candidates) {
+        const activeTenant = await prisma.tenant.findFirst({
+          where: { id: cand.tenantId, isActive: true, status: { notIn: ['SUSPENDED', 'INACTIVE'] } },
+          select: { id: true },
+        });
+        if (!activeTenant) continue;
+
+        const acctSetting = await prisma.systemSetting.findFirst({
+          where: { tenantId: cand.tenantId, key: `portal_acct_${cand.id}` },
+        });
+        if (!acctSetting) continue;
+        try {
+          const account = JSON.parse(acctSetting.value);
+          if (await authService.verifyPassword(body.password, account.passwordHash)) {
+            verifiedMatches.push(cand);
+          }
+        } catch {
+          // Ignore malformed account setting
+        }
+      }
+
+      if (verifiedMatches.length === 0) {
+        authService.recordFailedLogin(lockKey);
+        throw AppError.unauthorized('Invalid credentials');
+      }
+      if (verifiedMatches.length > 1) {
+        throw AppError.conflict(
+          'Multiple hospital accounts match these credentials. Please open your hospital portal link.'
+        );
+      }
+      patient = verifiedMatches[0];
+      await assertPortalModuleNotDisabled(patient.tenantId);
     }
 
-    const acctSetting = await prisma.systemSetting.findFirst({
-      where: { tenantId: patient.tenantId, key: `portal_acct_${patient.id}` },
-    });
-    if (!acctSetting) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid MRN or password');
-    }
-
-    const account = JSON.parse(acctSetting.value);
-    const valid = await authService.verifyPassword(body.password, account.passwordHash);
-    if (!valid) {
-      authService.recordFailedLogin(lockKey);
-      throw AppError.unauthorized('Invalid MRN or password');
-    }
     authService.resetFailedAttempts(lockKey);
 
     const token = signPatientToken({
@@ -542,17 +626,21 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
     const hasBilling = enabledModules.includes('billing');
 
     const hasOpd = enabledModules.includes('opd');
+    const hasIpd = enabledModules.includes('ipd');
 
     const [
       patient,
       appointments,
-      verifiedLabs,
-      verifiedRadiology,
+      verifiedLabsRaw,
+      verifiedRadiologyRaw,
       bills,
       consents,
       allergies,
       encounters,
       prescriptions,
+      followUps,
+      admissions,
+      activeHospital,
     ] = await Promise.all([
       prisma.patient.findFirst({
         where: { id: targetPatientId, tenantId: session.tenantId },
@@ -591,7 +679,12 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       hasLab
         ? prisma.labSample.findMany({
             where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'VERIFIED' },
-            include: { results: true, orderItem: { select: { testName: true } } },
+            include: {
+              results: {
+                include: { verifiedBy: { select: { firstName: true, lastName: true } } },
+              },
+              orderItem: { select: { testName: true } },
+            },
             orderBy: { updatedAt: 'desc' },
             take: 15,
           })
@@ -680,7 +773,47 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
             take: 15,
           })
         : Promise.resolve([]),
+      hasOpd
+        ? prisma.followUp.findMany({
+            where: { patientId: targetPatientId },
+            include: { doctor: { include: { user: { select: { firstName: true, lastName: true } } } } },
+            orderBy: { followUpDate: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      hasIpd
+        ? prisma.admission.findMany({
+            where: { tenantId: session.tenantId, patientId: targetPatientId },
+            include: {
+              bedAllocations: {
+                where: { status: 'ACTIVE' },
+                include: { bed: { include: { ward: { select: { name: true } } } } },
+              },
+              dischargeSummary: true,
+            },
+            orderBy: { admissionDate: 'desc' },
+            take: 15,
+          })
+        : Promise.resolve([]),
+      prisma.hospital.findFirst({
+        where: { tenantId: session.tenantId, isActive: true },
+        select: { name: true },
+      }),
     ]);
+
+    const verifiedLabs = verifiedLabsRaw.map((l: any) => {
+      const verifier = l.results?.find((r: any) => r.verifiedBy)?.verifiedBy;
+      return {
+        ...l,
+        verifiedByName: verifier ? `${verifier.firstName} ${verifier.lastName}`.trim() : null,
+        verifiedAt: l.updatedAt,
+      };
+    });
+
+    const verifiedRadiology = verifiedRadiologyRaw.map((r: any) => ({
+      ...r,
+      hospitalName: activeHospital?.name || null,
+    }));
 
     await prisma.auditLog.create({
       data: {
@@ -704,6 +837,8 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
         allergies,
         encounters,
         prescriptions,
+        followUps,
+        admissions,
       },
     });
   } catch (error) {

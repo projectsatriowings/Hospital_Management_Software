@@ -21,7 +21,27 @@ export default function PatientJoinPage() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [consenting, setConsenting] = useState(false);
   const [joined, setJoined] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [mediaMessage, setMediaMessage] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const handleMediaTest = async () => {
+    setMediaMessage(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMediaStatus('error');
+      setMediaMessage('Camera/microphone test is unavailable in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setMediaStatus('ok');
+      setMediaMessage('Camera and microphone are working and permitted.');
+    } catch (err: any) {
+      setMediaStatus('error');
+      setMediaMessage(err?.message || 'Please allow camera and microphone access in your browser settings.');
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30000);
@@ -200,15 +220,30 @@ export default function PatientJoinPage() {
                   : `The video room opens 15 minutes before your scheduled slot (${formatDateTime(info.startTime)}).`}
               </p>
             </div>
-            <Button
-              variant="primary"
-              className="w-full py-3 text-base"
-              disabled={!isNearSlotTime}
-              onClick={handleJoin}
-            >
-              <Video className="w-5 h-5 mr-2" />
-              {isNearSlotTime ? 'Join Video Call' : 'Join Opens 15 Min Before Slot'}
-            </Button>
+            <div className="space-y-3">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={handleMediaTest}
+              >
+                Test Camera &amp; Microphone
+              </Button>
+              {mediaMessage && (
+                <p className={`text-xs ${mediaStatus === 'ok' ? 'text-stable-text' : 'text-critical-text'}`}>
+                  {mediaMessage}
+                </p>
+              )}
+              <Button
+                variant="primary"
+                className="w-full py-3 text-base"
+                disabled={!isNearSlotTime}
+                onClick={handleJoin}
+              >
+                <Video className="w-5 h-5 mr-2" />
+                {isNearSlotTime ? 'Join Video Call' : 'Join Opens 15 Min Before Slot'}
+              </Button>
+            </div>
           </div>
         )}
       </div>

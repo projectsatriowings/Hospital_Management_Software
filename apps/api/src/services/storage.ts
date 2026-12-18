@@ -9,10 +9,27 @@ export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 export const PERMITTED_MIME_TYPES = [
   'application/pdf',
   'image/jpeg',
+  'image/jpg',
   'image/png',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/dicom',
   'text/csv',
 ];
+
+function inferMimeFromKey(key: string): string {
+  const ext = path.extname(key).toLowerCase();
+  if (ext === '.pdf') return 'application/pdf';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.doc') return 'application/msword';
+  if (ext === '.docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (ext === '.csv') return 'text/csv';
+  if (ext === '.dcm' || ext === '.dicom') return 'application/dicom';
+  return 'application/octet-stream';
+}
 
 // Standard EICAR antivirus test signature
 const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
@@ -176,7 +193,7 @@ export class LocalStorageSimulator implements IFileStorageService {
           meta: {
             key,
             originalName: path.basename(key),
-            mimeType: 'application/octet-stream',
+            mimeType: inferMimeFromKey(key),
             sizeBytes: buffer.length,
             tenantId: 'tenant',
             uploadedAt: new Date().toISOString(),

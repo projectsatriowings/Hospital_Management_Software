@@ -88,15 +88,23 @@ export default function PatientDetailPage({
   const [emr, setEmr] = useState<any>(null);
   const [emrLoading, setEmrLoading] = useState(false);
   const [emrError, setEmrError] = useState<string | null>(null);
+  const emrAttemptedForRef = React.useRef<string | null>(null);
   useEffect(() => {
-    if (!['history', 'reports', 'treatment'].includes(activeTab) || emr || emrLoading) return;
+    emrAttemptedForRef.current = null;
+  }, [patientId]);
+  useEffect(() => {
+    if (!['history', 'reports', 'treatment'].includes(activeTab) || emr || emrAttemptedForRef.current === patientId) {
+      return;
+    }
+    emrAttemptedForRef.current = patientId;
     setEmrLoading(true);
+    setEmrError(null);
     patientsApi
       .getEmr(patientId)
       .then((res: any) => setEmr(res?.data || null))
       .catch((err: any) => setEmrError(err?.message || 'Could not load the medical record'))
       .finally(() => setEmrLoading(false));
-  }, [activeTab, emr, emrLoading, patientId]);
+  }, [activeTab, emr, patientId]);
 
   // Modals state
   const [isAddAllergyOpen, setIsAddAllergyOpen] = useState(false);
@@ -1216,18 +1224,38 @@ export default function PatientDetailPage({
             ) : (
               <div className="divide-y divide-border">
                 {patientPrescriptions.map((rx: any) => (
-                  <div key={rx.id} className="py-3 flex items-center justify-between gap-4">
-                    <div>
+                  <div key={rx.id} className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-1.5 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-text text-sm">
                           {rx.doctorName}
                         </span>
-                        <Badge variant="neutral">{rx.status || 'ISSUED'}</Badge>
+                        <Badge variant={rx.status === 'DISPENSED' ? 'stable' : rx.status === 'PARTIALLY_DISPENSED' ? 'warning' : 'neutral'}>
+                          {rx.status || 'ISSUED'}
+                        </Badge>
                       </div>
-                      <p className="text-xs text-text-muted mt-1">
+                      <p className="text-xs text-text-muted">
                         Date: {formatDateIN(rx.createdAt || rx.encounterDate)}
                         {rx.notes ? ` • ${rx.notes}` : ''}
                       </p>
+                      {(rx.items || []).length > 0 && (
+                        <ul className="mt-1.5 space-y-1 text-xs text-text bg-surface-subtle/60 border border-border rounded-lg p-2.5">
+                          {(rx.items || []).map((it: any) => (
+                            <li key={it.id} className="flex flex-wrap items-center gap-x-2">
+                              <span className="font-medium text-text">
+                                {it.medicationName}
+                                {it.strength && !String(it.medicationName || '').toLowerCase().includes(String(it.strength).toLowerCase())
+                                  ? ` ${it.strength}`
+                                  : ''}
+                              </span>
+                              <span className="text-text-muted">
+                                {[it.dosage, it.route, it.frequency, it.duration].filter(Boolean).join(' · ')}
+                                {it.quantity ? ` (Qty ${it.quantity})` : ''}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                     <Link href={`/opd/consultation/${rx.encounterId}`}>
                       <Button variant="outline" size="sm">

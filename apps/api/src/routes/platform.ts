@@ -13,6 +13,7 @@ import { csvImportService, ImportDomain } from '../services/csv-import';
 import { pdfEngine, PdfTemplateType } from '../services/pdf-engine';
 import { workerQueue, JobType } from '../services/worker';
 import { getUnacknowledgedCriticalAlertsCount } from './laboratory';
+import { invalidatePacsConfigCache } from './radiology';
 import { CACHE_TTL, getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
 import {
   isSupportedIntegrationId,
@@ -38,57 +39,57 @@ router.post(
   '/files/upload-url',
   requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
   async (req, res, next) => {
-  try {
-    const { filename, mimeType, sizeBytes } = UploadUrlSchema.parse(req.body);
-    const tenantId = req.tenantId!;
+    try {
+      const { filename, mimeType, sizeBytes } = UploadUrlSchema.parse(req.body);
+      const tenantId = req.tenantId!;
 
-    const result = await storageService.generateUploadUrl(tenantId, filename, mimeType, sizeBytes);
-    res.json({ success: true, data: result });
-  } catch (err) {
-    next(err);
-  }
-});
+      const result = await storageService.generateUploadUrl(tenantId, filename, mimeType, sizeBytes);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  });
 
 router.post(
   '/files/upload',
   requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
   async (req, res, next) => {
-  try {
-    const tenantId = req.tenantId!;
-    const filename = (req.body.filename as string) || 'upload.bin';
-    const mimeType = (req.body.mimeType as string) || 'application/pdf';
-    const base64Content = req.body.content as string;
+    try {
+      const tenantId = req.tenantId!;
+      const filename = (req.body.filename as string) || 'upload.bin';
+      const mimeType = (req.body.mimeType as string) || 'application/pdf';
+      const base64Content = req.body.content as string;
 
-    if (!base64Content) {
-      throw AppError.badRequest('File content (base64) is required');
+      if (!base64Content) {
+        throw AppError.badRequest('File content (base64) is required');
+      }
+
+      const buffer = Buffer.from(base64Content, 'base64');
+      const meta = await storageService.uploadFile(tenantId, filename, mimeType, buffer);
+
+      await authService.logSecurityEvent(
+        tenantId,
+        'file.uploaded',
+        req.user?.userId,
+        req.ip,
+        req.headers['user-agent'] as string,
+        { key: meta.key, mimeType }
+      );
+
+      res.status(201).json({ success: true, data: meta });
+    } catch (err: any) {
+      if (err.code === 'VIRUS_DETECTED') {
+        return res.status(422).json({
+          error: {
+            code: 'VIRUS_DETECTED',
+            message: 'Antivirus scan rejected the file upload: Malicious signature detected',
+            requestId: req.id,
+          },
+        });
+      }
+      next(err);
     }
-
-    const buffer = Buffer.from(base64Content, 'base64');
-    const meta = await storageService.uploadFile(tenantId, filename, mimeType, buffer);
-
-    await authService.logSecurityEvent(
-      tenantId,
-      'file.uploaded',
-      req.user?.userId,
-      req.ip,
-      req.headers['user-agent'] as string,
-      { key: meta.key, mimeType }
-    );
-
-    res.status(201).json({ success: true, data: meta });
-  } catch (err: any) {
-    if (err.code === 'VIRUS_DETECTED') {
-      return res.status(422).json({
-        error: {
-          code: 'VIRUS_DETECTED',
-          message: 'Antivirus scan rejected the file upload: Malicious signature detected',
-          requestId: req.id,
-        },
-      });
-    }
-    next(err);
-  }
-});
+  });
 
 import multer from 'multer';
 
@@ -109,40 +110,40 @@ router.post(
   requireAnyPermission(['patients.update', 'laboratory.results.enter', 'radiology.report.create', 'settings.update']),
   upload.single('file'),
   async (req: any, res, next) => {
-  try {
-    const tenantId = req.tenantId!;
-    if (!req.file) {
-      throw AppError.badRequest('No file provided in multipart upload');
+    try {
+      const tenantId = req.tenantId!;
+      if (!req.file) {
+        throw AppError.badRequest('No file provided in multipart upload');
+      }
+
+      // Verify buffer magic bytes / signature for PDF, JPG, PNG
+      const buffer = req.file.buffer;
+      let verifiedMime = req.file.mimetype;
+
+      const isPdf = buffer.slice(0, 4).toString('hex') === '25504446'; // %PDF
+      const isJpg = buffer.slice(0, 3).toString('hex') === 'ffd8ff';
+      const isPng = buffer.slice(0, 8).toString('hex') === '89504e470d0a1a0a';
+
+      if (isPdf) verifiedMime = 'application/pdf';
+      else if (isJpg) verifiedMime = 'image/jpeg';
+      else if (isPng) verifiedMime = 'image/png';
+      else if (!['application/dicom', 'text/csv'].includes(req.file.mimetype)) {
+        throw AppError.badRequest('File signature verification failed: File content does not match allowed types (PDF, JPG, PNG)');
+      }
+
+      const meta = await storageService.uploadFile(tenantId, req.file.originalname, verifiedMime, buffer);
+
+      res.status(201).json({
+        success: true,
+        data: {
+          ...meta,
+          fileUrl: `/api/v1/platform/files/download/${encodeURIComponent(meta.key)}`,
+        },
+      });
+    } catch (err: any) {
+      next(err);
     }
-
-    // Verify buffer magic bytes / signature for PDF, JPG, PNG
-    const buffer = req.file.buffer;
-    let verifiedMime = req.file.mimetype;
-
-    const isPdf = buffer.slice(0, 4).toString('hex') === '25504446'; // %PDF
-    const isJpg = buffer.slice(0, 3).toString('hex') === 'ffd8ff';
-    const isPng = buffer.slice(0, 8).toString('hex') === '89504e470d0a1a0a';
-
-    if (isPdf) verifiedMime = 'application/pdf';
-    else if (isJpg) verifiedMime = 'image/jpeg';
-    else if (isPng) verifiedMime = 'image/png';
-    else if (!['application/dicom', 'text/csv'].includes(req.file.mimetype)) {
-      throw AppError.badRequest('File signature verification failed: File content does not match allowed types (PDF, JPG, PNG)');
-    }
-
-    const meta = await storageService.uploadFile(tenantId, req.file.originalname, verifiedMime, buffer);
-
-    res.status(201).json({
-      success: true,
-      data: {
-        ...meta,
-        fileUrl: `/api/v1/platform/files/download/${encodeURIComponent(meta.key)}`,
-      },
-    });
-  } catch (err: any) {
-    next(err);
-  }
-});
+  });
 
 router.get(
   '/files/download-url',
@@ -479,47 +480,47 @@ router.post(
     'settings.update',
   ]),
   async (req, res, next) => {
-  try {
-    const input = PrintGenerateSchema.parse(req.body);
+    try {
+      const input = PrintGenerateSchema.parse(req.body);
 
-    if (input.template === 'radiology_report') {
-      const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'radiology');
-      if (!enabled) return next(AppError.moduleNotEnabled('radiology'));
+      if (input.template === 'radiology_report') {
+        const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'radiology');
+        if (!enabled) return next(AppError.moduleNotEnabled('radiology'));
+      }
+      if (input.template === 'lab_report') {
+        const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'laboratory');
+        if (!enabled) return next(AppError.moduleNotEnabled('laboratory'));
+      }
+
+      // Header always comes from the hospital's own profile, never from the browser.
+      const profile = await getHospitalProfile(req);
+      const pdfBuffer = await pdfEngine.generatePdf({
+        template: input.template as PdfTemplateType,
+        hospitalName: profile.name,
+        hospitalAddress: [profile.address, profile.phone ? `Ph: ${profile.phone}` : '', profile.gstin ? `GSTIN: ${profile.gstin}` : '']
+          .filter(Boolean)
+          .join(' | '),
+        data: input.data,
+      });
+
+      if (input.returnFormat === 'buffer' || req.query.download === 'true') {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${input.template}-${Date.now()}.pdf"`);
+        return res.send(pdfBuffer);
+      }
+
+      res.json({
+        success: true,
+        data: {
+          template: input.template,
+          sizeBytes: pdfBuffer.length,
+          base64: pdfBuffer.toString('base64'),
+        },
+      });
+    } catch (err) {
+      next(err);
     }
-    if (input.template === 'lab_report') {
-      const enabled = await entitlementService.isModuleEnabled(req.tenantId!, 'laboratory');
-      if (!enabled) return next(AppError.moduleNotEnabled('laboratory'));
-    }
-
-    // Header always comes from the hospital's own profile, never from the browser.
-    const profile = await getHospitalProfile(req);
-    const pdfBuffer = await pdfEngine.generatePdf({
-      template: input.template as PdfTemplateType,
-      hospitalName: profile.name,
-      hospitalAddress: [profile.address, profile.phone ? `Ph: ${profile.phone}` : '', profile.gstin ? `GSTIN: ${profile.gstin}` : '']
-        .filter(Boolean)
-        .join(' | '),
-      data: input.data,
-    });
-
-    if (input.returnFormat === 'buffer' || req.query.download === 'true') {
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `inline; filename="${input.template}-${Date.now()}.pdf"`);
-      return res.send(pdfBuffer);
-    }
-
-    res.json({
-      success: true,
-      data: {
-        template: input.template,
-        sizeBytes: pdfBuffer.length,
-        base64: pdfBuffer.toString('base64'),
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
+  });
 
 // ==========================================
 // 5. WORKER JOBS (BULLMQ + SIMULATOR)
@@ -643,25 +644,88 @@ router.get('/sidebar-badges', async (req, res, next) => {
             return null;
           });
 
-        const criticalPromise = getUnacknowledgedCriticalAlertsCount(tenantId, req.prismaTenant).catch(
-          (err: any) => {
-            console.error('Failed to count critical alerts badge:', err.message);
-            return 0;
-          }
-        );
+        const criticalLedgerPromise = Promise.all([
+          req.prismaTenant.criticalResult.findMany({
+            where: { tenantId, status: 'PENDING' },
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, mrn: true } },
+              orderItem: { select: { testName: true, labSample: { select: { sampleId: true } } } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          }),
+          req.prismaTenant.patientAlert.findMany({
+            where: {
+              isActive: true,
+              description: { startsWith: 'NEWS2 ' },
+              patient: { tenantId },
+            },
+            include: {
+              patient: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  mrn: true,
+                  admissions: {
+                    where: { status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
+                    select: { id: true },
+                    take: 1,
+                  },
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 15,
+          }),
+        ])
+          .then(([critRows, news2Rows]) => {
+            const items = [
+              ...critRows.map((c: any) => ({
+                id: c.id,
+                sourceType: 'LAB_CRITICAL',
+                sourceRecord: c.orderItem?.labSample?.sampleId || c.orderItem?.testName || 'Lab Result',
+                patientId: c.patientId,
+                patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName}`.trim() : 'Patient',
+                patientMrn: c.patient?.mrn || 'N/A',
+                severity: 'CRITICAL',
+                title: `Critical Lab: ${c.orderItem?.testName || 'Result'} (${c.resultValue})`,
+                createdAt: c.createdAt,
+                deepLink: '/laboratory',
+              })),
+              ...news2Rows.map((a: any) => {
+                const admId = a.patient?.admissions?.[0]?.id;
+                return {
+                  id: a.id,
+                  sourceType: 'NEWS2',
+                  sourceRecord: a.description?.split(':')[0] || 'NEWS2 Escalation',
+                  patientId: a.patientId,
+                  patientName: a.patient ? `${a.patient.firstName} ${a.patient.lastName}`.trim() : 'Patient',
+                  patientMrn: a.patient?.mrn || 'N/A',
+                  severity: a.severity || 'HIGH',
+                  title: a.description,
+                  createdAt: a.createdAt,
+                  deepLink: admId ? `/ipd/chart/${admId}` : `/patients/${a.patientId}`,
+                };
+              }),
+            ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            return { count: items.length, items: items.slice(0, 10) };
+          })
+          .catch(() => ({ count: 0, items: [] }));
 
-        const [queueCount, labCount, emergencyCount, criticalAlertsCount] = await Promise.all([
+        const [queueCount, labCount, emergencyCount, criticalLedger] = await Promise.all([
           queuePromise,
           labPromise,
           emergencyPromise,
-          criticalPromise,
+          criticalLedgerPromise,
         ]);
 
         return {
           queue: queueCount,
           lab: labCount,
           emergency: emergencyCount,
-          criticalAlerts: criticalAlertsCount,
+          criticalAlerts: criticalLedger.count,
+          alertItems: criticalLedger.items,
         };
       },
     });
@@ -689,53 +753,160 @@ router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']
     const orderDir = sortOrder?.toLowerCase() === 'asc' ? 'asc' : 'desc';
 
     const where: any = { tenantId };
-    if (action) where.action = { contains: action, mode: 'insensitive' };
-    if (entity) where.entity = { contains: entity, mode: 'insensitive' };
-    if (search) {
+    if (action) {
+      const normalizedAction = action.trim().replace(/\s+/g, '_');
       where.OR = [
-        { action: { contains: search, mode: 'insensitive' } },
-        { entity: { contains: search, mode: 'insensitive' } },
-        { entityId: { contains: search, mode: 'insensitive' } },
+        ...(where.OR || []),
+      ];
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { action: { contains: action.trim(), mode: 'insensitive' } },
+            { action: { contains: normalizedAction, mode: 'insensitive' } },
+          ],
+        },
       ];
     }
+    if (entity) where.entity = { contains: entity.trim(), mode: 'insensitive' };
 
-    const [logs, total] = await Promise.all([
-      req.prismaTenant.auditLog.findMany({
+    const rawSearch = (search || '').trim();
+    const normSearch = rawSearch.replace(/\s+/g, '_');
+
+    let matchedLogs: any[];
+    let totalCount: number;
+
+    if (rawSearch) {
+      // Include actor user matches AND JSON metadata matches (claimNumber, billNumber, sampleId, remarks)
+      const matchingUsers = await req.prismaTenant.user.findMany({
+        where: {
+          tenantId,
+          OR: [
+            { firstName: { contains: rawSearch, mode: 'insensitive' } },
+            { lastName: { contains: rawSearch, mode: 'insensitive' } },
+            { email: { contains: rawSearch, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true },
+        take: 25,
+      });
+      const matchedUserIds = matchingUsers.map((u: any) => u.id);
+
+      const candidateLogs = await req.prismaTenant.auditLog.findMany({
         where,
         orderBy: { createdAt: orderDir },
-        skip,
-        take,
-      }),
-      req.prismaTenant.auditLog.count({ where }),
-    ]);
+        take: 500,
+      });
 
-    const userIds = Array.from(new Set(logs.map((l: any) => l.userId).filter(Boolean))) as string[];
+      const qLower = rawSearch.toLowerCase();
+      const qNorm = normSearch.toLowerCase();
+      const userIdSet = new Set(matchedUserIds);
+
+      const filtered = candidateLogs.filter((l: any) => {
+        const hay = [
+          l.action,
+          String(l.action || '').replace(/_/g, ' '),
+          l.entity,
+          l.entityId,
+          l.after ? JSON.stringify(l.after) : '',
+          l.before ? JSON.stringify(l.before) : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return (
+          hay.includes(qLower) ||
+          hay.includes(qNorm) ||
+          (l.userId && userIdSet.has(l.userId))
+        );
+      });
+
+      totalCount = filtered.length;
+      matchedLogs = filtered.slice(skip, skip + take);
+    } else {
+      const [logs, total] = await Promise.all([
+        req.prismaTenant.auditLog.findMany({
+          where,
+          orderBy: { createdAt: orderDir },
+          skip,
+          take,
+        }),
+        req.prismaTenant.auditLog.count({ where }),
+      ]);
+      matchedLogs = logs;
+      totalCount = total;
+    }
+
+    const userIds = Array.from(new Set(matchedLogs.map((l: any) => l.userId).filter(Boolean))) as string[];
     const users = userIds.length
       ? await req.prismaTenant.user.findMany({
-          where: { tenantId, id: { in: userIds } },
-          select: { id: true, firstName: true, lastName: true, email: true },
-        })
+        where: { tenantId, id: { in: userIds } },
+        select: { id: true, firstName: true, lastName: true, email: true },
+      })
       : [];
     const userMap = new Map(users.map((u: any) => [u.id, `${u.firstName} ${u.lastName}`.trim() || u.email]));
 
+    const summarizeAfter = (after: any): string | null => {
+      if (!after || typeof after !== 'object') return null;
+      const parts: string[] = [];
+      if (after.claimNumber) parts.push(String(after.claimNumber));
+      if (after.billNumber) parts.push(`Bill ${after.billNumber}`);
+      if (after.status) parts.push(String(after.status).replace(/_/g, ' '));
+      if (after.settledAmount != null) parts.push(`₹${Number(after.settledAmount).toFixed(2)}`);
+      else if (after.approvedAmount != null) parts.push(`Approved ₹${Number(after.approvedAmount).toFixed(2)}`);
+      return parts.length > 0 ? parts.join(' • ') : null;
+    };
+
     res.json({
       success: true,
-      data: logs.map((l: any) => ({
+      data: matchedLogs.map((l: any) => ({
         id: l.id,
         action: l.action,
         entity: l.entity,
         entityId: l.entityId,
         actorName: l.userId ? userMap.get(l.userId) || 'Staff User' : 'System',
         ipAddress: l.ipAddress || null,
+        details: summarizeAfter(l.after),
         createdAt: l.createdAt,
       })),
       pagination: {
         page: pageNum,
         limit: take,
-        total,
-        totalPages: Math.max(1, Math.ceil(total / take)),
+        total: totalCount,
+        totalPages: Math.max(1, Math.ceil(totalCount / take)),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/integration-channels', async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const hospitalId = req.hospitalId || (req.user as any)?.hospitalId;
+    const { data: channels } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'platform:integration-channels',
+      key: String(hospitalId || 'default'),
+      ttlSeconds: 60,
+      loader: async () => {
+        const items = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
+        const isReady = (id: string) => {
+          const item = items.find((i: any) => i.id === id);
+          return Boolean(item && (item.status === 'ACTIVE' || item.status === 'CONFIGURED'));
+        };
+        return {
+          whatsapp: isReady('whatsapp'),
+          sms: isReady('sms'),
+          email: isReady('smtp'),
+          payment: isReady('razorpay'),
+          abha: isReady('abdm'),
+          pacs: isReady('pacs'),
+        };
+      },
+    });
+    res.json({ success: true, data: channels });
   } catch (err) {
     next(err);
   }
@@ -763,6 +934,9 @@ router.put('/integrations/:id', requireAnyPermission(['settings.update']), async
     const configPayload = z.record(z.string(), z.string()).parse(req.body?.config ?? req.body ?? {});
 
     await saveTenantIntegrationConfig(req.prismaTenant, tenantId, id, configPayload, hospitalId);
+    if (id === 'pacs') {
+      invalidatePacsConfigCache(tenantId);
+    }
 
     await prisma.auditLog
       .create({
@@ -775,7 +949,7 @@ router.put('/integrations/:id', requireAnyPermission(['settings.update']), async
           after: { integrationId: id, updatedKeys: Object.keys(configPayload) },
         },
       })
-      .catch(() => {});
+      .catch(() => { });
 
     const updated = await listTenantIntegrations(req.prismaTenant, tenantId, hospitalId);
     res.json({

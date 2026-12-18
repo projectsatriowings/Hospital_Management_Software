@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { findAllergyConflicts } from '@enterprise-hms/types';
 import {
   Button,
   Badge,
@@ -21,11 +22,91 @@ import {
   CheckCircle2,
   AlertTriangle,
   ArrowLeft,
-  RefreshCw,
+  Printer,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
+import { formatDateIN, formatTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+
+function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const pat = rx?.patient || {};
+  const rows = (rx?.items || [])
+    .map(
+      (it: any, idx: number) => `<tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.medicationName || it.drugName || 'Medication')}</strong></td>
+        <td>${esc(it.dosage || '—')}</td>
+        <td>${esc(it.frequency || '—')}</td>
+        <td>${esc(it.duration || '—')}</td>
+        <td style="text-align:right">${esc(it.quantity ?? '—')}</td>
+        <td>${esc(it.instructions || '—')}</td>
+      </tr>`
+    )
+    .join('');
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Prescription - ${esc(rx.prescriptionNumber || rx.id)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .hdr h1 { margin: 0; font-size: 16px; }
+    .meta { background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid silver; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th { background: whitesmoke; text-transform: uppercase; font-size: 10px; }
+    .sig { margin-top: 28px; text-align: right; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Prescription</h1>
+      <div>Rx #: <strong>${esc(rx.prescriptionNumber || rx.id?.slice(0, 8))}</strong> · Status: ${esc(rx.status || 'ACTIVE')}</div>
+    </div>
+    <div style="text-align:right">
+      <div><strong>Prescriber:</strong> ${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</div>
+      <div><strong>Date:</strong> ${esc(formatDateIN(rx.createdAt || new Date()))}</div>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
+    <div><strong>MRN:</strong> ${esc(pat.mrn || '—')}</div>
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th style="text-align:right">Qty</th><th>Instructions</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="7">No medication items</td></tr>'}</tbody>
+  </table>
+  <div class="sig"><div>__________________________</div><div><strong>Authorized Prescriber / Pharmacist</strong></div></div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+}
+
+function writePrintWindow(target: Window | null, html: string): boolean {
+  if (!target || target.closed) return false;
+  target.document.open();
+  target.document.write(html);
+  target.document.close();
+  return true;
+}
+
+function openPrescriptionPrintWindow(rx: any, hospitalName: string, targetWindow?: Window | null) {
+  const html = buildPrescriptionPrintHtml(rx, hospitalName);
+  const w = targetWindow && !targetWindow.closed
+    ? targetWindow
+    : window.open('', '_blank', 'width=850,height=900');
+  return writePrintWindow(w, html);
+}
 
 function medCore(raw: string): string {
   return String(raw || '')
@@ -54,9 +135,13 @@ function medMatchesProduct(prescribedName: string, productName: string, genericN
 
 export default function PrescriptionQueuePage() {
   const { can, ready: permsReady } = usePermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const canDispense = can('pharmacy.dispense');
   const [queue, setQueue] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [printingRxId, setPrintingRxId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -69,7 +154,11 @@ export default function PrescriptionQueuePage() {
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string }>>({});
+  const [dispenseFormItems, setDispenseFormItems] = useState<Record<string, { quantity: number | string; batchId: string; productId?: string; skipReason?: string }>>({});
+  const [creatingIndentId, setCreatingIndentId] = useState<string | null>(null);
+  const [createdIndents, setCreatedIndents] = useState<Record<string, string>>({});
+  const [allergyOverrideChecked, setAllergyOverrideChecked] = useState(false);
+  const [allergyOverrideReason, setAllergyOverrideReason] = useState('');
   const dispenseLockRef = React.useRef(false);
   const dispenseIdempKeyRef = React.useRef<string>('');
 
@@ -92,6 +181,7 @@ export default function PrescriptionQueuePage() {
   const fetchQueue = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setError(null);
       const [queueRes, locsRes, itemsRes] = await Promise.all([
         pharmacyApi.getQueue(),
@@ -106,15 +196,33 @@ export default function PrescriptionQueuePage() {
         const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
         setSelectedLocationId((prev) => prev || preferredLoc.id);
       }
+      setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) setError(err?.message || 'Failed to load prescription queue');
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
+  const modalOpenRef = React.useRef(false);
+  modalOpenRef.current = isDispenseOpen;
+
   useEffect(() => {
-    fetchQueue();
+    void fetchQueue();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void fetchQueue(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void fetchQueue(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [fetchQueue]);
 
   const handleOpenDispense = async (rx: any) => {
@@ -153,12 +261,18 @@ export default function PrescriptionQueuePage() {
         const locBatches = (item.fefoBatches || []).filter(
           (b: any) => !stockedLocationId || b.locationId === stockedLocationId
         );
+        const locStock = locBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+        const canDispenseLine = Boolean(item.productId) && locStock > 0 && defaultQty > 0;
         initial[item.id] = {
-          quantity: defaultQty,
+          quantity: canDispenseLine ? Math.min(defaultQty, locStock) : 0,
           batchId: locBatches[0]?.id || '',
           productId: item.productId || '',
+          skipReason: canDispenseLine ? '' : 'not-in-stock-indent',
         };
       });
+      setCreatedIndents({});
+      setAllergyOverrideChecked(false);
+      setAllergyOverrideReason('');
       setDispenseFormItems(initial);
       setIsDispenseOpen(true);
     } catch (err: any) {
@@ -186,22 +300,24 @@ export default function PrescriptionQueuePage() {
       const itemsToDispense = [];
       
       for (const item of selectedRx.items || []) {
-        const formItem = dispenseFormItems[item.id] || { quantity: item.quantity || 1, batchId: '', productId: item.productId || '' };
-        const qty = parseInt(String(formItem.quantity), 10);
+        const formItem = dispenseFormItems[item.id] || { quantity: 0, batchId: '', productId: item.productId || '' };
+        const qty = parseInt(String(formItem.quantity || 0), 10);
         const resolvedProductId = formItem.productId || item.productId;
-        
+        const linkedProd = resolvedProductId && !item.productId ? products.find((p: any) => p.id === resolvedProductId) : null;
+        const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
+        const locationBatches = allItemBatches.filter((b: any) => b.locationId === selectedLocationId);
+        const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+
+        // Per-line skip for non-stock / indent items so mixed Rx in-stock lines dispense cleanly
+        if (!resolvedProductId || locationStock <= 0 || qty <= 0) {
+          continue;
+        }
+
         if (qty > 0) {
            const medLabel = item.medicationName || item.drugName || 'Medication';
-           if (!resolvedProductId) {
-              throw new Error(`Select an inventory product for "${medLabel}" before dispensing.`);
-           }
-           const linkedProd = !item.productId ? products.find((p: any) => p.id === resolvedProductId) : null;
-           const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
-           const locationBatches = allItemBatches.filter((b: any) => b.locationId === selectedLocationId);
            const batch = formItem.batchId
              ? locationBatches.find((b: any) => b.id === formItem.batchId)
              : locationBatches[0];
-           const locationStock = locationBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
            if (locationStock < qty || (batch && qty > batch.availableQty && locationBatches.length === 1)) {
               throw new Error(`Not enough stock for ${medLabel} in the selected location. Available: ${batch ? batch.availableQty : locationStock}, Requested: ${qty}`);
            }
@@ -219,17 +335,34 @@ export default function PrescriptionQueuePage() {
          throw new Error("No valid items to dispense. Check quantities and stock.");
       }
 
+      const activeAllergies = (selectedRx.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+      const dispensingMedNames = (selectedRx.items || [])
+        .filter((it: any) => {
+          const fi = dispenseFormItems[it.id];
+          return fi && parseInt(String(fi.quantity || 0), 10) > 0;
+        })
+        .map((it: any) => it.medicationName || it.drugName || '');
+      const rxAllergyConflicts = findAllergyConflicts(dispensingMedNames, activeAllergies);
+      if (rxAllergyConflicts.length > 0 && (!allergyOverrideChecked || allergyOverrideReason.trim().length < 5)) {
+        throw new Error(
+          `${rxAllergyConflicts[0].warning} Confirm override and enter clinical rationale (min 5 chars) to dispense.`
+        );
+      }
+
       const dispRes = await pharmacyApi.dispense(
         {
           prescriptionId: selectedRx.id,
           patientId: selectedRx.patientId,
           locationId: selectedLocationId,
           items: itemsToDispense,
+          ...(rxAllergyConflicts.length > 0 && allergyOverrideChecked
+            ? { overrideAllergyRationale: allergyOverrideReason.trim() }
+            : {}),
         },
         dispenseIdempKeyRef.current
       );
 
-      const newRxStatus = dispRes?.data?.status || 'DISPENSED';
+      const newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
           ? prev.filter((r) => r.id !== selectedRx.id)
@@ -282,10 +415,12 @@ export default function PrescriptionQueuePage() {
           </p>
         </div>
         <div className="flex items-center space-x-3">
-          <Button variant="secondary" onClick={() => fetchQueue()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void fetchQueue()}
+            intervalSeconds={10}
+          />
         </div>
       </div>
 
@@ -364,24 +499,79 @@ export default function PrescriptionQueuePage() {
                   </td>
 
                   <td className="px-5 py-3">
-                    <Badge variant="warning">{rx.status}</Badge>
+                    <Badge variant="warning">{formatStatusLabel(rx.status)}</Badge>
                   </td>
 
                   <td className="px-5 py-3 text-right">
-                    {canDispense ? (
+                    <div className="inline-flex items-center gap-2">
                       <Button
-                        variant="primary"
+                        variant="outline"
                         size="sm"
-                        isLoading={openingDispenseId === rx.id}
-                        disabled={openingDispenseId === rx.id}
-                        onClick={() => handleOpenDispense(rx)}
+                        disabled={printingRxId === rx.id}
+                        onClick={async () => {
+                          if (printingRxId === rx.id) return;
+                          // Queue payload already includes items/patient/prescriber — print synchronously so popups are never blocked or stuck loading
+                          if (Array.isArray(rx.items) && (rx.items.length > 0 || rx.itemCount === 0)) {
+                            const ok = openPrescriptionPrintWindow(rx, hospitalName);
+                            if (!ok) {
+                              addToast({
+                                title: 'Popup Blocked',
+                                description: 'Please allow popups to print prescription.',
+                                variant: 'error',
+                              });
+                            }
+                            return;
+                          }
+                          const preOpened = window.open('', '_blank', 'width=850,height=900');
+                          if (!preOpened) {
+                            addToast({
+                              title: 'Popup Blocked',
+                              description: 'Please allow popups to print prescription.',
+                              variant: 'error',
+                            });
+                            return;
+                          }
+                          writePrintWindow(
+                            preOpened,
+                            '<!doctype html><html><body style="font-family:Arial,sans-serif;padding:32px;text-align:center"><h3>Preparing prescription print view…</h3><p>Please wait a moment.</p></body></html>'
+                          );
+                          try {
+                            setPrintingRxId(rx.id);
+                            const detail = await pharmacyApi.getPrescription(rx.id, { timeoutMs: 8000 });
+                            openPrescriptionPrintWindow(detail?.data || rx, hospitalName, preOpened);
+                          } catch (err: any) {
+                            writePrintWindow(
+                              preOpened,
+                              `<!doctype html><html><body style="font-family:Arial,sans-serif;padding:32px;max-width:480px;margin:40px auto"><h3>Unable to load prescription</h3><p>${String(err?.message || 'Please close this window and click Print again.')}</p><button onclick="window.close()" style="padding:8px 16px;cursor:pointer">Close Window</button></body></html>`
+                            );
+                            addToast({
+                              title: 'Print Failed',
+                              description: err?.message || 'Could not load prescription for printing',
+                              variant: 'error',
+                            });
+                          } finally {
+                            setPrintingRxId(null);
+                          }
+                        }}
                       >
-                        <Pill className="w-3.5 h-3.5 mr-1" />
-                        {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
+                        <Printer className="w-3.5 h-3.5 mr-1" />
+                        {printingRxId === rx.id ? 'Printing...' : 'Print'}
                       </Button>
-                    ) : (
-                      <span className="text-xs text-text-muted">Pharmacist role required</span>
-                    )}
+                      {canDispense ? (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          isLoading={openingDispenseId === rx.id}
+                          disabled={openingDispenseId === rx.id}
+                          onClick={() => handleOpenDispense(rx)}
+                        >
+                          <Pill className="w-3.5 h-3.5 mr-1" />
+                          {openingDispenseId === rx.id ? 'Loading...' : 'Dispense'}
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-text-muted">Pharmacist role required</span>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -396,6 +586,17 @@ export default function PrescriptionQueuePage() {
         isOpen={isDispenseOpen}
         onClose={() => setIsDispenseOpen(false)}
         title="Fulfill Prescription (FEFO Batch Picking)"
+        maxWidth="2xl"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={handleConfirmDispense} disabled={isSubmitting}>
+              {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
+            </Button>
+          </>
+        }
       >
         {selectedRx && (
           <div className="space-y-4">
@@ -407,6 +608,43 @@ export default function PrescriptionQueuePage() {
                 Prescription #{selectedRx.prescriptionNumber || selectedRx.id.slice(0, 8)}
               </div>
             </div>
+
+            {(() => {
+              const activeAllergies = (selectedRx.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+              if (activeAllergies.length === 0) return null;
+              const medNames = (selectedRx.items || []).map((it: any) => it.medicationName || it.drugName || '');
+              const conflicts = findAllergyConflicts(medNames, activeAllergies);
+              return (
+                <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                  <div>
+                    <strong>Patient Allergies:</strong>{' '}
+                    {activeAllergies.map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`).join(', ')}
+                  </div>
+                  {conflicts.length > 0 && (
+                    <>
+                      <p className="font-semibold">{conflicts[0].warning}</p>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allergyOverrideChecked}
+                          onChange={(e) => setAllergyOverrideChecked(e.target.checked)}
+                        />
+                        <span>Confirm prescriber-approved allergy override</span>
+                      </label>
+                      {allergyOverrideChecked && (
+                        <input
+                          type="text"
+                          value={allergyOverrideReason}
+                          onChange={(e) => setAllergyOverrideReason(e.target.value)}
+                          placeholder="Override rationale / prescriber confirmation (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             <Select
               label="Dispensing Pharmacy Location"
@@ -552,16 +790,65 @@ export default function PrescriptionQueuePage() {
                           />
                         </div>
                       ) : !alreadyComplete ? (
-                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex items-center justify-between gap-2">
+                        <div className="mt-2 text-xs bg-warning-bg text-warning-text p-2 rounded border border-warning-border flex flex-wrap items-center justify-between gap-2">
                           <span className="flex items-center">
                             <AlertTriangle className="w-3.5 h-3.5 mr-1 shrink-0" />
                             {!activeProductId
-                              ? 'Not in stock — order / purchase indent required. Substitution with another medicine requires doctor approval.'
-                              : `Out of stock in selected location (Location stock: ${locationStock}, Total across locations: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
+                              ? 'Skipped (not-in-stock-indent) — order / purchase indent required. Substitution requires doctor approval.'
+                              : `Skipped (not-in-stock-indent in selected location: ${locationStock}, Total: ${item.availableStock ?? linkedProd?.totalStock ?? 0}).`}
                           </span>
-                          <Link href="/inventory" className="font-semibold underline shrink-0">
-                            Order / Indent &rarr;
-                          </Link>
+                          {createdIndents[item.id] ? (
+                            <span className="font-mono font-semibold text-stable-text">
+                              Indent {createdIndents[item.id]}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={creatingIndentId === item.id}
+                              onClick={async () => {
+                                try {
+                                  setCreatingIndentId(item.id);
+                                  const medName = item.medicationName || item.drugName || 'Medication';
+                                  const reqQty = Math.max(1, Number(item.remainingQuantity ?? item.quantity ?? 1));
+                                  const patientName = selectedRx.patient
+                                    ? `${selectedRx.patient.firstName} ${selectedRx.patient.lastName}`.trim()
+                                    : undefined;
+                                  const prescriberName = selectedRx.doctor?.user
+                                    ? `Dr. ${selectedRx.doctor.user.firstName} ${selectedRx.doctor.user.lastName}`.trim()
+                                    : undefined;
+                                  const res = await pharmacyApi.createIndent({
+                                    prescriptionId: selectedRx.id,
+                                    prescriptionItemId: item.id,
+                                    medicineName: medName,
+                                    requestedQty: reqQty,
+                                    patientId: selectedRx.patientId,
+                                    patientName,
+                                    prescriberName,
+                                  });
+                                  const indentId = res?.data?.indentId;
+                                  if (indentId) {
+                                    setCreatedIndents((prev) => ({ ...prev, [item.id]: indentId }));
+                                    addToast({
+                                      title: `Indent ${indentId} Created`,
+                                      description: `${medName} × ${reqQty} for ${patientName || 'Patient'}`,
+                                      variant: 'success',
+                                    });
+                                  }
+                                } catch (err: any) {
+                                  addToast({
+                                    title: 'Indent Failed',
+                                    description: err?.message || 'Could not create indent',
+                                    variant: 'error',
+                                  });
+                                } finally {
+                                  setCreatingIndentId(null);
+                                }
+                              }}
+                              className="font-semibold underline shrink-0 cursor-pointer"
+                            >
+                              {creatingIndentId === item.id ? 'Creating Indent...' : 'Create Prefilled Indent →'}
+                            </button>
+                          )}
                         </div>
                       ) : null}
                     </div>
@@ -575,15 +862,6 @@ export default function PrescriptionQueuePage() {
                 {modalError}
               </div>
             )}
-
-            <div className="flex justify-end space-x-3 pt-3 border-t border-border">
-              <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
-                Cancel
-              </Button>
-              <Button variant="primary" onClick={handleConfirmDispense} disabled={isSubmitting}>
-                {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
-              </Button>
-            </div>
           </div>
         )}
       </Dialog>

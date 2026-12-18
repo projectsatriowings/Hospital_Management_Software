@@ -40,17 +40,31 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
   ) {
     return true;
   }
-  const prefix = target.split('.')[0];
-  return perms.includes(target) || perms.includes(`${prefix}.*`);
+  if (perms.includes(target)) return true;
+  return perms.some((p) => {
+    if (p.endsWith('.*')) return target.startsWith(p.slice(0, -1));
+    if (p.endsWith('.')) return target.startsWith(p);
+    return false;
+  });
 }
 
 function localDateStr(d = new Date()): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
 function buildFallbackBoard(items: any[]) {
   const calling = items
     .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
+    .sort((a: any, b: any) => {
+      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : a.consultStartTime ? new Date(a.consultStartTime).getTime() : 0;
+      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : b.consultStartTime ? new Date(b.consultStartTime).getTime() : 0;
+      return bTime - aTime;
+    })
     .slice(0, 5);
   const waiting = items.filter((w: any) => w.status === 'WAITING').slice(0, 10);
   const completed = items.filter((cmp: any) => cmp.status === 'COMPLETED').slice(0, 5);
@@ -123,10 +137,10 @@ export default function QueueBoardPage() {
       .catch(() => {});
   }, []);
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (silent = false) => {
     const seq = ++requestSeqRef.current;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const qRes = await schedulingApi.getQueue({
         date: dateFilter || undefined,
@@ -143,7 +157,7 @@ export default function QueueBoardPage() {
       setError(msg);
       showToast('Queue sync failed', msg, 'error');
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !silent) {
         setLoading(false);
       }
     }
@@ -151,7 +165,7 @@ export default function QueueBoardPage() {
 
   useEffect(() => {
     loadQueue();
-    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(), 15000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(true), 15000);
     return () => clearInterval(interval);
   }, [loadQueue]);
 
@@ -181,7 +195,7 @@ export default function QueueBoardPage() {
       showToast('Queue updated', `Queue token updated to ${statusLabel}.`, 'success');
       invalidateClientGetCache('/scheduling');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
-      void loadQueue();
+      void loadQueue(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
       showToast('Queue update failed', err?.message || 'Please retry.', 'error');
@@ -316,7 +330,7 @@ export default function QueueBoardPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadQueue} isLoading={loading}>
+          <Button variant="outline" size="sm" onClick={() => loadQueue()} isLoading={loading}>
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Refresh Queue
           </Button>
@@ -589,18 +603,20 @@ export default function QueueBoardPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {canManageQueue && item.status === 'WAITING' && (
+                          {item.status === 'WAITING' && (
                             <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                isLoading={isRowBusy}
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
-                              >
-                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
-                                Call
-                              </Button>
+                              {canManageQueue && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                                >
+                                  <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                  Call
+                                </Button>
+                              )}
                               {canConsult && (
                                 <Button
                                   variant="primary"
@@ -625,34 +641,38 @@ export default function QueueBoardPage() {
                                   Record Vitals
                                 </Button>
                               )}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Skip Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
-                              >
-                                Skip
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Cancel Token"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                title="Mark No Show"
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
-                                className="text-critical hover:text-critical-text hover:bg-critical-bg"
-                              >
-                                <UserX className="w-3.5 h-3.5" />
-                              </Button>
+                              {canManageQueue && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Skip Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                                  >
+                                    Skip
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Cancel Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Mark No Show"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
+                                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" />
+                                  </Button>
+                                </>
+                              )}
                             </>
                           )}
 

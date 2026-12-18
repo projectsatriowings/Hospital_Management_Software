@@ -1,18 +1,42 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { CreditCard, FileText, ArrowUpRight, IndianRupee, Clock, CheckCircle2, AlertCircle, Plus } from 'lucide-react';
+import { CreditCard, FileText, ArrowUpRight, IndianRupee, Clock, AlertCircle, Plus } from 'lucide-react';
 import { billingApi, patientsApi } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Dialog, Input, Select, Skeleton } from '@enterprise-hms/ui';
+
+function toIstDateStr(d = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function getBillingScopeBounds(scope: 'all' | 'today' | '7d' | '30d'): { from?: string; to?: string; label: string } {
+  if (scope === 'all') return { label: 'All Time' };
+  const now = new Date();
+  const to = toIstDateStr(now);
+  if (scope === 'today') return { from: to, to, label: 'Today' };
+  const start = new Date(now);
+  start.setUTCDate(start.getUTCDate() - (scope === '7d' ? 6 : 29));
+  return { from: toIstDateStr(start), to, label: scope === '7d' ? 'Last 7 Days' : 'Last 30 Days' };
+}
 
 export default function BillingDashboard() {
   const { can } = useUserPermissions();
   const [bills, setBills] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
+  const [summary, setSummary] = useState<any>(null);
   const [patients, setPatients] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [scope, setScope] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [error, setError] = useState<string | null>(null);
 
   // Quick Bill Modal
@@ -26,29 +50,59 @@ export default function BillingDashboard() {
     unitPrice: 50.0,
   });
 
-  const loadData = async () => {
-    setLoading(true);
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = isCreateOpen;
+
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    else setRefreshing(true);
     setError(null);
     try {
-      const [billsRes, paymentsRes, patientsRes] = await Promise.all([
+      const bounds = getBillingScopeBounds(scope);
+      const [summaryRes, billsRes, paymentsRes] = await Promise.all([
+        billingApi.getSummary(bounds.from && bounds.to ? { from: bounds.from, to: bounds.to } : undefined).catch(() => null),
         billingApi.getBills({ limit: 50 }),
         billingApi.getPayments(),
-        patientsApi.list({ limit: 50 }),
       ]);
 
+      if (summaryRes?.data) setSummary(summaryRes.data);
       if (billsRes.data) setBills(billsRes.data);
       if (paymentsRes.data) setPayments(paymentsRes.data);
-      if (patientsRes.data) setPatients(patientsRes.data);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setError(err.message || 'Failed to load billing metrics');
+      if (!silent) setError(err.message || 'Failed to load billing metrics');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [scope]);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!isCreateOpen || patients.length > 0) return;
+    patientsApi
+      .list({ limit: 50 })
+      .then((res) => {
+        if (res?.data) setPatients(res.data);
+      })
+      .catch(() => { });
+  }, [isCreateOpen, patients.length]);
 
   const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,11 +130,24 @@ export default function BillingDashboard() {
     }
   };
 
-  const totalRevenue = payments
-    .filter((p) => !p.status || p.status === 'SUCCESS' || p.status === 'COMPLETED')
+  const fallbackCollected = payments
+    .filter((p) => p.paymentType !== 'ADVANCE' && (!p.status || p.status === 'SUCCESS' || p.status === 'COMPLETED'))
     .reduce((sum, p) => sum + (p.amount || 0), 0);
-  const totalOutstanding = bills.reduce((sum, b) => sum + (b.outstandingAmount || 0), 0);
+  const totalRevenue = Number(summary?.collectedRevenue ?? fallbackCollected);
+  const totalBilled = Number(
+    summary?.billedRevenue ??
+    bills.filter((b) => b.status !== 'CANCELLED').reduce((s, b) => s + (b.grossTotal || 0), 0)
+  );
+  const totalOutstanding = Number(
+    summary?.outstandingBalance ??
+    bills.filter((b) => b.status !== 'CANCELLED').reduce((sum, b) => sum + Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)), 0)
+  );
+  const scopeMeta = getBillingScopeBounds(scope);
+  const totalInvoiceCount = Number(summary?.totalBills ?? bills.length);
+  const pendingBillsCount = Number(summary?.outstandingCount ?? bills.filter((b) => b.status !== 'CANCELLED' && Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)) > 0).length);
   const draftBills = bills.filter((b) => b.status === 'DRAFT').length;
+  const fmtInr = (val: number) =>
+    Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   return (
     <div className="space-y-6">
@@ -89,10 +156,28 @@ export default function BillingDashboard() {
           <div className="flex items-center space-x-2">
             <CreditCard className="w-6 h-6 text-info" />
             <h1 className="text-2xl font-bold text-text tracking-tight">Revenue & Billing Hub</h1>
+            <Badge variant="info" size="sm">Scope: {scopeMeta.label}</Badge>
           </div>
-          <p className="text-text-muted mt-1">Financial operations, patient invoices, payments, and claims</p>
+          <p className="text-text-muted mt-1">Financial operations, patient invoices, payments, and claims ({scopeMeta.label})</p>
         </div>
-        <div className="flex space-x-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={scope}
+            onChange={(e) => setScope(e.target.value as 'all' | 'today' | '7d' | '30d')}
+            aria-label="Billing summary scope"
+            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+          >
+            <option value="all">All Time</option>
+            <option value="today">Today</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+          </select>
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
           <Link href="/billing/invoices">
             <Button variant="secondary">All Invoices</Button>
           </Link>
@@ -119,10 +204,13 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-text-muted uppercase">Total Collections</span>
             <IndianRupee className="w-4 h-4 text-stable" />
           </div>
-          {loading && payments.length === 0 ? (
+          {loading && !summary && payments.length === 0 ? (
             <Skeleton className="h-9 w-32 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{totalRevenue.toFixed(2)}</p>
+            <>
+              <p className="text-3xl font-bold text-stable mt-2 tabular-nums">₹{fmtInr(totalRevenue)}</p>
+              <p className="text-xs text-text-muted mt-1 tabular-nums">Billed: ₹{fmtInr(totalBilled)}</p>
+            </>
           )}
         </div>
 
@@ -131,22 +219,28 @@ export default function BillingDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Outstanding Receivables</span>
             <Clock className="w-4 h-4 text-warning" />
           </div>
-          {loading && bills.length === 0 ? (
+          {loading && !summary && bills.length === 0 ? (
             <Skeleton className="h-9 w-32 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{totalOutstanding.toFixed(2)}</p>
+            <>
+              <p className="text-3xl font-bold text-warning-text mt-2 tabular-nums">₹{fmtInr(totalOutstanding)}</p>
+              <p className="text-xs text-text-muted mt-1 tabular-nums">{pendingBillsCount} pending bill(s) · {scopeMeta.label}</p>
+            </>
           )}
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-text-muted uppercase">Recent Invoices</span>
+            <span className="text-xs font-semibold text-text-muted uppercase">Active Invoices</span>
             <FileText className="w-4 h-4 text-text-muted" />
           </div>
-          {loading && bills.length === 0 ? (
+          {loading && !summary && bills.length === 0 ? (
             <Skeleton className="h-9 w-16 mt-2" />
           ) : (
-            <p className="text-3xl font-bold text-text mt-2 tabular-nums">{bills.length}</p>
+            <>
+              <p className="text-3xl font-bold text-text mt-2 tabular-nums">{totalInvoiceCount}</p>
+              <p className="text-xs text-text-muted mt-1 tabular-nums">{scopeMeta.label} (excl. cancelled)</p>
+            </>
           )}
         </div>
 

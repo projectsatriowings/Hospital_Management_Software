@@ -7,6 +7,7 @@ import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { formatDateIN } from '../utils/hospitalTime';
+import { findAllergyConflicts } from '@enterprise-hms/types';
 
 const router = Router();
 
@@ -30,6 +31,7 @@ const DispenseSchema = z.object({
   items: z.array(DispenseItemSchema).min(1, 'At least one item must be dispensed'),
   isNarcotic: z.boolean().default(false),
   doctorLicense: z.string().nullish(),
+  overrideAllergyRationale: z.string().trim().optional(),
   notes: z.string().nullish(),
 });
 
@@ -217,68 +219,54 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
     }
 
     const now = new Date();
-    const itemsWithBatches = await Promise.all(
-      rx.items.map(async (item: any) => {
-        const medName = String(item.medicationName || item.drugName || '').trim();
-        const baseMedName = medName
-          .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2)));
-        let product = null;
+    // Single upfront catalog+FEFO load avoids slow N+1 product queries on multi-line prescriptions
+    const catalogProducts = await req.prismaTenant.product.findMany({
+      where: { tenantId, isActive: true },
+      include: {
+        generic: { select: { name: true } },
+        batches: {
+          where: {
+            availableQty: { gt: 0 },
+            expiryDate: { gt: now },
+            status: 'ACTIVE',
+          },
+          orderBy: { expiryDate: 'asc' },
+        },
+      },
+      take: 1000,
+    });
 
-        for (const term of searchTerms) {
-          product = await req.prismaTenant.product.findFirst({
-            where: {
-              tenantId,
-              isActive: true,
-              OR: [
-                { name: { contains: term, mode: 'insensitive' } },
-                { code: { equals: term, mode: 'insensitive' } },
-                { generic: { name: { contains: term, mode: 'insensitive' } } },
-              ],
-            },
-            include: {
-              batches: {
-                where: {
-                  availableQty: { gt: 0 },
-                  expiryDate: { gt: now },
-                  status: 'ACTIVE',
-                },
-                orderBy: { expiryDate: 'asc' }, // FEFO
-              },
-            },
-          });
-          if (product) break;
-        }
-
-        // Reverse match: e.g. prescribed "Paracetamol 500mg", inventory item named "Paracetamol"
-        if (!product && baseMedName.length >= 3) {
-          const candidates = await req.prismaTenant.product.findMany({
-            where: { tenantId, isActive: true },
-            select: { id: true, name: true },
-            take: 250,
-          });
-          const lowerMed = medName.toLowerCase();
-          const matched = candidates.find(
+    const findMatchingProduct = (medName: string, baseMedName: string) => {
+      const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2))).map((t) =>
+        t.toLowerCase()
+      );
+      for (const term of searchTerms) {
+        const hit = catalogProducts.find((p: any) => {
+          const pName = String(p.name || '').toLowerCase();
+          const pCode = String(p.code || '').toLowerCase();
+          const gName = String(p.generic?.name || '').toLowerCase();
+          return pName.includes(term) || pCode === term || (gName && gName.includes(term));
+        });
+        if (hit) return hit;
+      }
+      if (baseMedName.length >= 3) {
+        const lowerMed = medName.toLowerCase();
+        return (
+          catalogProducts.find(
             (c: any) => c.name && c.name.trim().length >= 3 && lowerMed.includes(c.name.trim().toLowerCase())
-          );
-          if (matched) {
-            product = await req.prismaTenant.product.findFirst({
-              where: { id: matched.id, tenantId },
-              include: {
-                batches: {
-                  where: {
-                    availableQty: { gt: 0 },
-                    expiryDate: { gt: now },
-                    status: 'ACTIVE',
-                  },
-                  orderBy: { expiryDate: 'asc' },
-                },
-              },
-            });
-          }
-        }
+          ) || null
+        );
+      }
+      return null;
+    };
+
+    const itemsWithBatches = rx.items.map((item: any) => {
+      const medName = String(item.medicationName || item.drugName || '').trim();
+      const baseMedName = medName
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const product = findMatchingProduct(medName, baseMedName);
 
         const medLower = medName.toLowerCase();
         let dispensedQuantity = 0;
@@ -308,8 +296,7 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
           fefoBatches: product?.batches || [],
           recommendedBatch: product?.batches[0] || null,
         };
-      })
-    );
+      });
 
     res.json({
       success: true,
@@ -367,6 +354,46 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       });
       if (!location) {
         throw AppError.notFound('Pharmacy dispensing location not found in your organization');
+      }
+
+      if (body.patientId) {
+        const [patientAllergies, dispensedProducts] = await Promise.all([
+          tx.patientAllergy.findMany({
+            where: { patientId: body.patientId, status: 'ACTIVE' },
+            select: { allergen: true, severity: true, reaction: true, status: true },
+          }),
+          tx.inventoryProduct.findMany({
+            where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
+            select: { id: true, name: true, generic: { select: { name: true } } },
+          }),
+        ]);
+        const medNames = dispensedProducts.flatMap((p: any) =>
+          [p.name, p.generic?.name].filter(Boolean)
+        );
+        const conflicts = findAllergyConflicts(medNames, patientAllergies);
+        if (conflicts.length > 0) {
+          const rationale = (body.overrideAllergyRationale || '').trim();
+          if (rationale.length < 5) {
+            throw AppError.badRequest(
+              `${conflicts[0].warning} Provide overrideAllergyRationale (min 5 characters) to dispense.`,
+              'DRUG_ALLERGY_CONFLICT'
+            );
+          }
+          await tx.auditLog.create({
+            data: {
+              tenantId,
+              userId,
+              action: 'PHARMACY_ALLERGY_OVERRIDE',
+              entity: 'Patient',
+              entityId: body.patientId,
+              after: {
+                prescriptionId: body.prescriptionId || null,
+                conflicts,
+                overrideRationale: rationale,
+              },
+            },
+          });
+        }
       }
 
       const hospitalId = req.hospitalId || (req.user as any)?.hospitalId || location.hospitalId;
@@ -612,17 +639,35 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             },
           },
         });
-        const totalPrescribedQty = (rxWithDispensings?.items || []).reduce(
-          (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 0),
+        const rxItems = rxWithDispensings?.items || [];
+        const totalPrescribedQty = rxItems.reduce(
+          (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 1),
           0
         );
-        const totalDispensedQty = (rxWithDispensings?.dispensings || []).reduce(
-          (sum: number, d: any) =>
-            sum + (d.items || []).reduce((s: number, di: any) => s + (di.quantity || 0), 0),
-          0
+        const dispensedByProduct = new Map<string, number>();
+        let totalDispensedQty = 0;
+        for (const d of rxWithDispensings?.dispensings || []) {
+          for (const di of d.items || []) {
+            const q = Number(di.quantity || 0);
+            totalDispensedQty += q;
+            if (di.productId) {
+              dispensedByProduct.set(di.productId, (dispensedByProduct.get(di.productId) || 0) + q);
+            }
+          }
+        }
+        const missingLinkedItem = rxItems.some(
+          (it: any) =>
+            it.productId &&
+            (dispensedByProduct.get(it.productId) || 0) < (it.quantity && it.quantity > 0 ? it.quantity : 1)
         );
+        const distinctRequired =
+          rxItems.length <= 1
+            ? rxItems.length
+            : new Set(rxItems.map((it: any) => it.productId || it.id)).size;
         nextPrescriptionStatus =
-          totalPrescribedQty > 0 && totalDispensedQty < totalPrescribedQty
+          missingLinkedItem ||
+          dispensedByProduct.size < distinctRequired ||
+          totalDispensedQty < totalPrescribedQty
             ? 'PARTIALLY_DISPENSED'
             : 'DISPENSED';
 
@@ -692,6 +737,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
       return {
         dispensing,
+        prescriptionStatus: nextPrescriptionStatus || 'DISPENSED',
         patientId,
         subtotal: totalAmount,
         taxAmount: totalTaxAmount,
@@ -714,6 +760,8 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         taxAmount: outcome.taxAmount,
         totalAmount: outcome.totalAmount,
         status: outcome.dispensing.status,
+        prescriptionStatus: outcome.prescriptionStatus,
+        billId: outcome.charge?.billId || null,
         items: outcome.items,
         charge: outcome.charge,
         receiptMode: outcome.charge?.receiptMode || 'INVOICE',
@@ -757,6 +805,19 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
     }
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        const posLockKey = `pos:${tenantId}:${idempotencyKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${posLockKey}))`.catch(() => {});
+        const priorInTx = await tx.auditLog.findFirst({
+          where: { tenantId, action: 'POS_IDEMPOTENCY', entityId: idempotencyKey },
+          orderBy: { createdAt: 'desc' },
+        });
+        const cachedInTx = priorInTx?.after as any;
+        if (cachedInTx?.dispensingId) {
+          return { ...cachedInTx, idempotentReplay: true };
+        }
+      }
+
       const location = await tx.inventoryLocation.findFirst({
         where: { tenantId, id: body.locationId, isActive: true },
       });
@@ -1259,6 +1320,90 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       success: true,
       message: 'Medications returned and stock restored',
       data: outcome,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const CreatePharmacyIndentSchema = z.object({
+  prescriptionId: z.string().min(1),
+  prescriptionItemId: z.string().optional(),
+  medicineName: z.string().min(1),
+  requestedQty: z.number().int().positive().max(10000),
+  patientId: z.string().optional(),
+  patientName: z.string().optional(),
+  prescriberName: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+// POST /api/v1/pharmacy/indents (Create prefilled procurement indent for non-stock Rx line)
+router.post('/indents', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const body = CreatePharmacyIndentSchema.parse(req.body);
+
+    const rx = await req.prismaTenant.prescription.findFirst({
+      where: { tenantId, id: body.prescriptionId },
+      select: {
+        id: true,
+        patientId: true,
+        patient: { select: { firstName: true, lastName: true, mrn: true } },
+        doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+      },
+    });
+    if (!rx) {
+      throw AppError.notFound('Prescription not found');
+    }
+
+    const now = new Date();
+    const ymd = now.toISOString().slice(0, 10).replace(/-/g, '');
+    const indentId = `IND-${ymd}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const patientName =
+      body.patientName ||
+      (rx.patient ? `${rx.patient.firstName} ${rx.patient.lastName}`.trim() : 'Unknown Patient');
+    const prescriberName =
+      body.prescriberName ||
+      (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`.trim() : 'Prescriber');
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'PHARMACY_INDENT_CREATED',
+        entity: 'Prescription',
+        entityId: rx.id,
+        after: {
+          indentId,
+          prescriptionId: rx.id,
+          prescriptionItemId: body.prescriptionItemId || null,
+          medicineName: body.medicineName,
+          requestedQty: body.requestedQty,
+          patientId: body.patientId || rx.patientId,
+          patientName,
+          prescriberName,
+          reason: 'not-in-stock-indent',
+          notes: body.notes || null,
+        },
+      },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Procurement indent ${indentId} created for ${body.medicineName}`,
+      data: {
+        indentId,
+        prescriptionId: rx.id,
+        prescriptionItemId: body.prescriptionItemId || null,
+        medicineName: body.medicineName,
+        requestedQty: body.requestedQty,
+        patientId: body.patientId || rx.patientId,
+        patientName,
+        prescriberName,
+        status: 'PENDING_PROCUREMENT',
+        createdAt: now.toISOString(),
+      },
     });
   } catch (error) {
     next(error);

@@ -24,13 +24,19 @@ export function getRateLimitRedisClient(): Redis | null {
   const redisUrl = process.env.REDIS_URL;
   if (!redisUrl) return null;
   try {
+    const useTls = redisUrl.startsWith('rediss://');
     sharedRedisClient = new Redis(redisUrl, {
       maxRetriesPerRequest: 1,
       enableOfflineQueue: false,
       lazyConnect: true,
+      connectTimeout: 5000,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
     });
     sharedRedisClient.on('error', () => {
       // Fallback to in-memory store on transient Redis errors
+    });
+    sharedRedisClient.connect().catch(() => {
+      // Non-fatal: falls back to in-memory rate limit and cache until Redis becomes reachable
     });
     return sharedRedisClient;
   } catch {

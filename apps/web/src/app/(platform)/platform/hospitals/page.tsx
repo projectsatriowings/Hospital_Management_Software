@@ -5,7 +5,6 @@ import Link from 'next/link';
 import {
   Search,
   RefreshCw,
-  PlusCircle,
   Eye,
   Boxes,
   KeyRound,
@@ -98,7 +97,7 @@ export default function PlatformHospitalsPage() {
       setCustomers(res.data || []);
       if (res.meta) setMeta(res.meta);
     } catch (err: any) {
-      if (err?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+      if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== reqSeqRef.current) return;
       setError(err.message || 'Failed to load customer hospitals');
     } finally {
       if (seq === reqSeqRef.current) setLoading(false);
@@ -290,37 +289,27 @@ export default function PlatformHospitalsPage() {
             Manage all customer organizations, modules, licenses, and account status.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadCustomers} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <div className="flex items-center gap-2 shrink-0">
+          <Button variant="outline" size="sm" onClick={loadCustomers} disabled={loading} className="h-8 whitespace-nowrap">
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
-          <Link href="/platform/onboarding">
-            <Button variant="primary" size="sm">
-              <PlusCircle className="w-4 h-4 mr-1.5" />
-              Add New Hospital
-            </Button>
-          </Link>
         </div>
       </div>
 
       {error && <ErrorState title="Error" message={error} onRetry={loadCustomers} />}
 
       {/* Search & Filters */}
-      <div className="bg-surface border border-border rounded-xl p-4 grid grid-cols-1 sm:grid-cols-4 gap-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="Search name, code, branch code, city..."
-            value={search}
-            onChange={(e) => {
-              setPage(1);
-              setSearch(e.target.value);
-            }}
-            className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-border bg-background text-xs"
-          />
-        </div>
+      <div className="bg-surface border border-border rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+        <Input
+          leftAdornment={<Search className="w-4 h-4" />}
+          placeholder="Search name, code, branch code, city..."
+          value={search}
+          onChange={(e) => {
+            setPage(1);
+            setSearch(e.target.value);
+          }}
+        />
         <Select
           value={orgType}
           onChange={(e) => {

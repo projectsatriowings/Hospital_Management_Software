@@ -43,6 +43,7 @@ import {
   prescriptionWhatsAppMessage,
   feedbackWhatsAppMessage,
 } from '@/lib/whatsapp';
+import { useIntegrationChannels } from '@/lib/useIntegrationChannels';
 
 export default function ConsultationWorkspacePage({
   params,
@@ -52,6 +53,7 @@ export default function ConsultationWorkspacePage({
   const resolvedParams = use(params);
   const encounterId = resolvedParams.id;
   const router = useRouter();
+  const integrationChannels = useIntegrationChannels();
 
   const [encounter, setEncounter] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -108,6 +110,8 @@ export default function ConsultationWorkspacePage({
 
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
+  const rxDraftHydratedRef = useRef(false);
+  const rxDraftStorageKey = `hms_rx_draft_${encounterId}`;
   const [voiceAllergyConflicts, setVoiceAllergyConflicts] = useState<AllergyConflict[]>([]);
   const [voiceSttAlerts, setVoiceSttAlerts] = useState<SttAlert[]>([]);
   const [overrideRationale, setOverrideRationale] = useState('');
@@ -128,6 +132,7 @@ export default function ConsultationWorkspacePage({
   const [savingDiagnosis, setSavingDiagnosis] = useState(false);
   const [savingPrescription, setSavingPrescription] = useState(false);
   const [closingEncounter, setClosingEncounter] = useState(false);
+  const [reopeningEncounter, setReopeningEncounter] = useState(false);
 
   const { can } = usePermissions();
   const canConsult = can('opd.consultation.create');
@@ -142,6 +147,7 @@ export default function ConsultationWorkspacePage({
   const [savingFollowUp, setSavingFollowUp] = useState(false);
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [followUpSuccess, setFollowUpSuccess] = useState<string | null>(null);
+  const [followUpDateError, setFollowUpDateError] = useState<string | null>(null);
   const [followUpForm, setFollowUpForm] = useState({
     followUpDate: '',
     reason: '',
@@ -172,6 +178,33 @@ export default function ConsultationWorkspacePage({
       setError(null);
       const res = await opdApi.getEncounter(encounterId);
       setEncounter(res.data);
+
+      // Restore unsaved prescription draft across reloads while encounter remains open
+      const encStatus = res.data?.status;
+      const encClosed = encStatus === 'COMPLETED' || encStatus === 'CANCELLED';
+      if (typeof window !== 'undefined') {
+        if (encClosed) {
+          try {
+            window.localStorage.removeItem(rxDraftStorageKey);
+          } catch {
+            // ignore storage errors
+          }
+          rxDraftHydratedRef.current = true;
+        } else if (!rxDraftHydratedRef.current) {
+          rxDraftHydratedRef.current = true;
+          try {
+            const rawDraft = window.localStorage.getItem(rxDraftStorageKey);
+            if (rawDraft) {
+              const parsed = JSON.parse(rawDraft);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                setPrescriptionItems((prev) => (prev.length === 0 ? parsed : prev));
+              }
+            }
+          } catch {
+            // ignore corrupt draft
+          }
+        }
+      }
 
       if (res.data?.patientId) {
         setLoadingFollowUps(true);
@@ -227,11 +260,37 @@ export default function ConsultationWorkspacePage({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [encounterId]);
+  }, [encounterId, rxDraftStorageKey]);
 
   useEffect(() => {
     loadEncounter();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadEncounter(true);
+      }
+    }, 15000);
+    const onFocus = () => void loadEncounter(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadEncounter]);
+
+  // Persist unsaved prescription draft in localStorage until signed or encounter closed
+  useEffect(() => {
+    if (!rxDraftHydratedRef.current || typeof window === 'undefined') return;
+    const encClosed = encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
+    try {
+      if (encClosed || prescriptionItems.length === 0) {
+        window.localStorage.removeItem(rxDraftStorageKey);
+      } else {
+        window.localStorage.setItem(rxDraftStorageKey, JSON.stringify(prescriptionItems));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [prescriptionItems, encounter?.status, rxDraftStorageKey]);
 
   // Live drug-allergy interaction check
   useEffect(() => {
@@ -388,8 +447,8 @@ export default function ConsultationWorkspacePage({
     setFollowUpSuccess(null);
 
     const normalizedFollowUpDate = parseDateInputIN(followUpForm.followUpDate);
-    if (!normalizedFollowUpDate) {
-      setFollowUpError('Please enter a valid follow-up date (DD/MM/YYYY or YYYY-MM-DD).');
+    if (followUpDateError || !normalizedFollowUpDate) {
+      setFollowUpError(followUpDateError || 'Please enter a valid follow-up date (DD/MM/YYYY or YYYY-MM-DD).');
       return;
     }
     if (!followUpForm.reason.trim()) {
@@ -431,6 +490,11 @@ export default function ConsultationWorkspacePage({
     try {
       const res = await opdApi.getPrintSummary(encounterId);
       const r: any = (res as any)?.printableReport || res?.data || {};
+      const esc = (v: any) =>
+        String(v ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
       const rawPrescriptions =
         Array.isArray(r.prescriptions) && r.prescriptions.length > 0
           ? r.prescriptions
@@ -439,32 +503,110 @@ export default function ConsultationWorkspacePage({
         Array.isArray(p?.items) ? p.items : p ? [p] : []
       );
       const rxRows = rxItems
-        .map(
-          (it: any) =>
-            `<tr><td>${it.medicationName || it.drugName || it.medicineName || 'Medication'}${it.strength ? ` (${it.strength})` : ''}</td><td>${it.dosage || ''}</td><td>${it.frequency || ''}</td><td>${it.duration || ''}</td><td>${it.instructions || ''}</td></tr>`
-        )
+        .map((it: any, idx: number) => {
+          const medLabel = `${it.medicationName || it.drugName || it.medicineName || 'Medication'}${
+            it.strength && !String(it.medicationName || '').toLowerCase().includes(String(it.strength).toLowerCase())
+              ? ` ${it.strength}`
+              : ''
+          }`;
+          const timingLabel = it.timing ? String(it.timing).replace(/_/g, ' ') : '—';
+          return `<tr>
+            <td>${idx + 1}</td>
+            <td><strong>${esc(medLabel)}</strong></td>
+            <td>${esc(it.dosage || '—')}</td>
+            <td>${esc(it.route || 'ORAL')}</td>
+            <td>${esc(it.frequency || '—')}</td>
+            <td>${esc(timingLabel)}</td>
+            <td>${esc(it.duration || '—')}</td>
+            <td>${esc(it.quantity ?? '—')}</td>
+            <td>${esc(it.instructions || '—')}</td>
+          </tr>`;
+        })
         .join('');
       const diagRows = (r.diagnoses || encounter?.diagnoses || [])
-        .map((d: any) => `<li>${d.description} ${d.icdCode || d.diagnosisCode ? `(${d.icdCode || d.diagnosisCode})` : ''}</li>`)
+        .map((d: any) => `<li>${esc(d.description)} ${d.icdCode || d.diagnosisCode ? `(${esc(d.icdCode || d.diagnosisCode)})` : ''}</li>`)
         .join('');
+      const invRows = (r.investigations || encounter?.investigations?.flatMap((i: any) => i.items || []) || [])
+        .map((inv: any) => `<li>${esc(inv.testName)}${inv.category ? ` [${esc(inv.category)}]` : ''}</li>`)
+        .join('');
+      const ch = r.clinicalHistory || savedClinicalHistory || soap;
+      const latestExamFinding =
+        r.examinations?.[0]?.findings || encounter?.examinations?.[0]?.findings || soap.examinationFindings || '';
+      const assessmentNote =
+        (r.notes || encounter?.notes || []).find((n: any) => n.noteType === 'ASSESSMENT_PLAN')?.content ||
+        soap.assessmentPlan ||
+        '';
+      const v = r.vitals || encounter?.vitals?.[0] || null;
+      const vitalParts = v
+        ? [
+            v.bpSystolic && v.bpDiastolic ? `BP ${v.bpSystolic}/${v.bpDiastolic} mmHg` : null,
+            v.pulse ? `PR ${v.pulse} bpm` : null,
+            v.temperature ? `Temp ${Number(v.temperature).toFixed(1)} °C` : null,
+            v.spo2 ? `SpO2 ${v.spo2}%` : null,
+            v.respiratoryRate ? `RR ${v.respiratoryRate}/min` : null,
+            v.weight ? `Wt ${v.weight} kg` : null,
+          ].filter(Boolean)
+        : [];
+      const activeAllergies: string[] =
+        r.patient?.allergies ||
+        (encounter?.patient?.allergies || []).filter((a: any) => a.status === 'ACTIVE').map((a: any) => a.allergen);
+      const nextFu = (r.followUps || followUps || [])[0];
+      const clinicTitle = [r.clinic?.hospitalName || hospitalName, r.clinic?.branchName].filter(Boolean).join(' · ');
+      const clinicDept = r.clinic?.department || encounter?.department?.name || 'Outpatient Department';
       const patientName = r.patient?.name || r.patientName || encounter?.patientBanner?.name || '';
       const patientMrn = r.patient?.mrn || r.mrn || encounter?.patientBanner?.mrn || '';
+      const patientDemographics = [
+        r.patient?.gender || encounter?.patient?.gender,
+        r.patient?.mobile || encounter?.patient?.mobile ? `Mob: ${r.patient?.mobile || encounter?.patient?.mobile}` : null,
+        r.patient?.bloodGroup ? `BG: ${r.patient.bloodGroup}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       const doctorName =
         r.doctor?.name ||
         r.doctorName ||
         (encounter?.doctor?.user
           ? `Dr. ${encounter.doctor.user.firstName || ''} ${encounter.doctor.user.lastName || ''}`.trim()
-          : '');
+          : 'Attending Physician');
+      const doctorMeta = [
+        r.doctor?.specialization || encounter?.doctor?.specialization,
+        r.doctor?.licenseNumber ? `Reg: ${r.doctor.licenseNumber}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
       const consultDate = r.consultationDate ? formatDateIN(new Date(r.consultationDate)) : formatDateIN(new Date());
       win.document.open();
       win.document.write(`<!doctype html><html><head><title>OPD Prescription & Summary</title>
-        <style>body{font-family:Arial,sans-serif;padding:24px;color:#111}h1,h2{margin:0 0 8px}table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}.meta{font-size:12px;color:#444;margin-bottom:16px}</style>
+        <style>body{font-family:Arial,sans-serif;padding:24px;color:black;font-size:12px}h1{margin:0;font-size:18px}h2{margin:14px 0 6px;font-size:13px;border-bottom:1px solid lightgray;padding-bottom:3px}.header{border-bottom:2px solid black;padding-bottom:10px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-end}.meta{font-size:12px;color:dimgray;background:whitesmoke;border:1px solid lightgray;padding:8px 10px;border-radius:4px;margin-bottom:12px;line-height:1.6}table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid silver;padding:6px 8px;font-size:11px;text-align:left}th{background:whitesmoke}.allergy{color:darkred;font-weight:bold;margin-top:4px}ul{margin:4px 0 8px 18px;padding:0}.sig{margin-top:28px;text-align:right;font-size:12px}</style>
         </head><body>
-        <h1>OPD Consultation &amp; Prescription</h1>
-        <div class="meta"><strong>Patient:</strong> ${patientName} (${patientMrn}) &nbsp;|&nbsp; <strong>Doctor:</strong> ${doctorName || 'Attending Physician'} &nbsp;|&nbsp; <strong>Date:</strong> ${consultDate}</div>
+        <div class="header">
+          <div>
+            <h1>${esc(clinicTitle || 'OPD Consultation & Prescription')}</h1>
+            <div style="color:dimgray;margin-top:2px">${esc(clinicDept)}</div>
+          </div>
+          <div style="text-align:right">
+            <strong>${esc(doctorName)}</strong>${doctorMeta ? `<div style="color:dimgray">${esc(doctorMeta)}</div>` : ''}
+            <div><strong>Date:</strong> ${esc(consultDate)}</div>
+          </div>
+        </div>
+        <div class="meta">
+          <div><strong>Patient:</strong> ${esc(patientName)} (${esc(patientMrn)}) ${patientDemographics ? `&nbsp;|&nbsp; ${esc(patientDemographics)}` : ''}</div>
+          ${vitalParts.length > 0 ? `<div><strong>Vitals:</strong> ${esc(vitalParts.join(' · '))}</div>` : ''}
+          ${activeAllergies.length > 0 ? `<div class="allergy">Known Allergies: ${esc(activeAllergies.join(', '))}</div>` : ''}
+        </div>
+        ${ch?.chiefComplaint || ch?.historyOfPresent || latestExamFinding || assessmentNote ? `
+          <h2>Clinical Summary</h2>
+          ${ch?.chiefComplaint ? `<p><strong>Chief Complaint:</strong> ${esc(ch.chiefComplaint)}</p>` : ''}
+          ${ch?.historyOfPresent ? `<p><strong>History:</strong> ${esc(ch.historyOfPresent)}</p>` : ''}
+          ${latestExamFinding ? `<p><strong>Examination:</strong> ${esc(latestExamFinding)}</p>` : ''}
+          ${assessmentNote ? `<p><strong>Assessment &amp; Plan:</strong> ${esc(assessmentNote)}</p>` : ''}
+        ` : ''}
         ${diagRows ? `<h2>Diagnoses</h2><ul>${diagRows}</ul>` : ''}
-        <h2>Prescriptions</h2>
-        ${rxRows ? `<table><thead><tr><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Instructions</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p>No medicines prescribed.</p>'}
+        <h2>Rx · Prescriptions</h2>
+        ${rxRows ? `<table><thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Route</th><th>Frequency</th><th>Timing</th><th>Duration</th><th>Qty</th><th>Instructions</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p>No medicines prescribed.</p>'}
+        ${invRows ? `<h2>Ordered Investigations</h2><ul>${invRows}</ul>` : ''}
+        ${nextFu ? `<h2>Follow-up Plan</h2><p>Next Visit: <strong>${esc(formatDateIN(nextFu.followUpDate))}</strong>${nextFu.reason ? ` — ${esc(nextFu.reason)}` : ''}${nextFu.instructions ? ` (${esc(nextFu.instructions)})` : ''}</p>` : ''}
+        <div class="sig"><div>__________________________</div><div><strong>${esc(doctorName)}</strong></div></div>
         <script>window.onload=function(){window.print();}</script></body></html>`);
       win.document.close();
     } catch (err: any) {
@@ -472,7 +614,7 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'error', message: msg });
       try {
         win.document.open();
-        win.document.write(`<p style="font-family:Arial,sans-serif;padding:24px;color:#b91c1c;">${msg}</p>`);
+        win.document.write(`<p style="font-family:Arial,sans-serif;padding:24px;color:firebrick;">${msg}</p>`);
         win.document.close();
       } catch {}
     } finally {
@@ -591,6 +733,13 @@ export default function ConsultationWorkspacePage({
       setAllergyConflictWarning(null);
       setDuplicateWarning(null);
       setPrescriptionItems([]);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(rxDraftStorageKey);
+        } catch {
+          // ignore
+        }
+      }
       setFeedback({ type: 'success', message: 'Prescription signed and sent to pharmacy queue.' });
       await loadEncounter(true);
     } catch (err: any) {
@@ -649,6 +798,20 @@ export default function ConsultationWorkspacePage({
       );
       return;
     }
+    if (prescriptionItems.length > 0 && canPrescribe) {
+      if (hasIncompleteRx) {
+        setCloseValidationError(
+          'You have incomplete draft medicine(s) in the E-Prescription panel. Complete all required fields (Name, Dosage, Route, Frequency, Duration) or remove them before completing.'
+        );
+        return;
+      }
+      if ((overrideAllergyAlerts || overrideDuplicateAlerts) && overrideRationale.trim().length < 5) {
+        setCloseValidationError(
+          'Please enter a clinical benefit/risk rationale (at least 5 characters) for your prescription override before completing.'
+        );
+        return;
+      }
+    }
     try {
       setClosingEncounter(true);
       if (dirtyVitalsRef.current && canRecordVitals) {
@@ -672,6 +835,61 @@ export default function ConsultationWorkspacePage({
           setDirtySoap(false);
         }
       }
+      // Auto-sign & transmit any pending draft prescription items instead of discarding them on encounter close
+      if (prescriptionItems.length > 0 && canPrescribe) {
+        try {
+          const rxRes = await opdApi.createPrescription(encounterId, {
+            items: prescriptionItems.map((item) => ({
+              medicationName: item.medicationName,
+              strength: item.strength || undefined,
+              dosage: item.dosage,
+              route: item.route || undefined,
+              frequency: item.frequency,
+              duration: item.duration,
+              durationDays: item.durationDays,
+              quantity: item.quantity,
+              timing: item.timing || undefined,
+              instructions: item.instructions || undefined,
+            })),
+            overrideAllergyAlerts,
+            overrideDuplicateAlerts,
+            overrideRationale:
+              overrideAllergyAlerts || overrideDuplicateAlerts ? overrideRationale.trim() : undefined,
+          });
+          if (rxRes?.data) {
+            setEncounter((prev: any) =>
+              prev
+                ? {
+                    ...prev,
+                    prescriptions: [
+                      rxRes.data,
+                      ...(prev.prescriptions || []).filter((p: any) => p.id !== rxRes.data.id),
+                    ],
+                  }
+                : prev
+            );
+          }
+          setPrescriptionItems([]);
+          setOverrideAllergyAlerts(false);
+          setOverrideDuplicateAlerts(false);
+          setOverrideRationale('');
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.removeItem(rxDraftStorageKey);
+            } catch {
+              // ignore
+            }
+          }
+        } catch (rxErr: any) {
+          if (rxErr?.code === 'DRUG_ALLERGY_CONFLICT') {
+            setAllergyConflictWarning(rxErr.message);
+          } else if (rxErr?.code === 'DUPLICATE_MEDICATION_CONFLICT') {
+            setDuplicateWarning(rxErr.message);
+          }
+          setCloseValidationError(rxErr?.message || 'Could not sign draft prescription before completing consultation.');
+          return;
+        }
+      }
       const closeRes = await opdApi.closeEncounter(encounterId);
       if (closeRes?.data) {
         setEncounter((prev: any) =>
@@ -689,6 +907,24 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'error', message: `Failed to close encounter: ${err.message}` });
     } finally {
       setClosingEncounter(false);
+    }
+  };
+
+  const handleReopenEncounter = async () => {
+    if (reopeningEncounter || encounter?.status !== 'COMPLETED') return;
+    setFeedback(null);
+    try {
+      setReopeningEncounter(true);
+      const res = await opdApi.reopenEncounter(encounterId, 'Reopened by clinician from consultation workspace');
+      if (res?.data) {
+        setEncounter((prev: any) => (prev ? { ...prev, ...res.data, status: 'IN_PROGRESS' } : prev));
+      }
+      setFeedback({ type: 'success', message: 'Consultation reopened. Clinical editing is unlocked.' });
+      await loadEncounter(true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Failed to reopen encounter: ${err.message}` });
+    } finally {
+      setReopeningEncounter(false);
     }
   };
 
@@ -782,6 +1018,17 @@ export default function ConsultationWorkspacePage({
           >
             Consultation {encounter.status}
           </Badge>
+          {canUpdateEncounter && encounter.status === 'COMPLETED' && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleReopenEncounter}
+              isLoading={reopeningEncounter}
+              disabled={reopeningEncounter}
+            >
+              Reopen Consultation
+            </Button>
+          )}
           {canUpdateEncounter && (
             <Button
               variant="primary"
@@ -1153,7 +1400,12 @@ export default function ConsultationWorkspacePage({
 
           {/* Lab and scan orders for this visit */}
           {encounter?.patientId && !isClosed && (
-            <OrderTestsPanel patientId={encounter.patientId} encounterId={encounterId} doctorId={encounter.doctorId} />
+            <OrderTestsPanel
+              patientId={encounter.patientId}
+              encounterId={encounterId}
+              doctorId={encounter.doctorId}
+              onOrderPlaced={() => loadEncounter(true)}
+            />
           )}
         </div>
 
@@ -1320,6 +1572,7 @@ export default function ConsultationWorkspacePage({
             <AiPrescriptionPanel
               encounterId={encounterId}
               initialVoiceConsent={encounter?.voiceConsent ?? null}
+              disabled={isClosed || !canPrescribe}
               onItemsParsed={(parsed: ParsedRxItem[]) => {
                 setPrescriptionItems((prev) => [...prev, ...parsed]);
               }}
@@ -1361,11 +1614,12 @@ export default function ConsultationWorkspacePage({
                           )}
                           <button
                             type="button"
+                            disabled={isClosed}
                             aria-label={`Remove medicine ${idx + 1}`}
                             onClick={() =>
                               setPrescriptionItems((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="p-1 text-text-muted hover:text-critical"
+                            className="p-1 text-text-muted hover:text-critical disabled:opacity-40"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1376,6 +1630,7 @@ export default function ConsultationWorkspacePage({
                         <div className="sm:col-span-2">
                           <Input
                             label="Medication Name *"
+                            disabled={isClosed}
                             placeholder="e.g. Paracetamol"
                             value={item.medicationName}
                             onChange={(e) => {
@@ -1522,13 +1777,14 @@ export default function ConsultationWorkspacePage({
                 </p>
               )}
 
-              {whatsAppLink(
-                encounter.patient?.mobile,
-                prescriptionWhatsAppMessage(
-                  `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
-                  prescriptionItems
-                )
-              ) && (
+              {integrationChannels.whatsapp &&
+                whatsAppLink(
+                  encounter.patient?.mobile,
+                  prescriptionWhatsAppMessage(
+                    `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
+                    prescriptionItems
+                  )
+                ) && (
                 <a
                   href={whatsAppLink(
                     encounter.patient?.mobile,
@@ -1547,7 +1803,8 @@ export default function ConsultationWorkspacePage({
                 </a>
               )}
 
-              {encounter.patient?.id &&
+              {integrationChannels.whatsapp &&
+                encounter.patient?.id &&
                 whatsAppLink(
                   encounter.patient?.mobile,
                   feedbackWhatsAppMessage(
@@ -1662,7 +1919,7 @@ export default function ConsultationWorkspacePage({
                   onChange={(e) => setAmendmentContent(e.target.value)}
                   rows={2}
                 />
-                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment}>
+                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment} disabled={!canUpdateEncounter}>
                   Append Clinical Amendment
                 </Button>
               </form>
@@ -1692,6 +1949,8 @@ export default function ConsultationWorkspacePage({
                   <DateInput
                     label="Follow-up Date"
                     value={followUpForm.followUpDate}
+                    error={followUpDateError || undefined}
+                    onValidationChange={(state) => setFollowUpDateError(state.valid ? null : state.error)}
                     onChange={(e) =>
                       setFollowUpForm((prev) => ({ ...prev, followUpDate: e.target.value }))
                     }

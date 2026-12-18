@@ -80,6 +80,7 @@ router.get(['/', '/assets'], requirePermission('assets.manage'), async (req, res
         },
       },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
 
     res.json({ success: true, data: assets });
@@ -167,6 +168,7 @@ router.get('/tasks', requirePermission('assets.manage'), async (req, res, next) 
         assignedTo: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
       orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
+      take: 200,
     });
 
     res.json({ success: true, data: tasks });

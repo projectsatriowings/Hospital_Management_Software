@@ -119,6 +119,8 @@ export default function UsersPage() {
   }>({ name: '', description: '', permissionIds: [] });
   const [roleModalError, setRoleModalError] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
+  const [permSearch, setPermSearch] = useState('');
+  const [loadingPerms, setLoadingPerms] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -130,10 +132,13 @@ export default function UsersPage() {
       const isAdminRole =
         storedRoles.includes('Super Admin') ||
         storedRoles.includes('System Administrator') ||
+        storedRoles.includes('Hospital Admin') ||
         storedPerms.includes('*');
       const canReadPerms =
         isAdminRole ||
-        storedPerms.some((p) => p === 'roles.read' || p === 'roles.manage' || p === 'permissions.read' || p === 'roles.*');
+        storedPerms.some((p) =>
+          ['roles.read', 'roles.manage', 'roles.create', 'roles.update', 'roles.assign', 'permissions.read', 'roles.*'].includes(p)
+        );
 
       const [usersRes, rolesRes, permsRes, branchesRes, capRes, tplRes] = await Promise.all([
         userApi.getUsers(branchFilter, { search: searchTerm.trim() || undefined, page, limit: 20, sortBy, sortOrder }),
@@ -308,11 +313,26 @@ export default function UsersPage() {
     }
   };
 
+  const ensurePermissionsLoaded = async () => {
+    if (permissions.length > 0 || loadingPerms) return;
+    setLoadingPerms(true);
+    try {
+      const res = await permissionsApi.getPermissions();
+      if (Array.isArray(res?.data)) setPermissions(res.data);
+    } catch (err: any) {
+      setRoleModalError(err?.message || 'Could not load permissions list.');
+    } finally {
+      setLoadingPerms(false);
+    }
+  };
+
   const openCreateRole = () => {
     setEditingRole(null);
     setRoleForm({ name: '', description: '', permissionIds: [] });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
   const openEditRole = (role: RoleDef) => {
@@ -323,7 +343,9 @@ export default function UsersPage() {
       permissionIds: (role.permissions || []).map((p) => p.id),
     });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
   const openCloneRole = (role: RoleDef) => {
@@ -334,7 +356,9 @@ export default function UsersPage() {
       permissionIds: (role.permissions || []).map((p) => p.id),
     });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
   const handleApplyTemplate = (templateKey: string) => {
@@ -552,7 +576,7 @@ export default function UsersPage() {
               </select>
             </div>
             <span className="text-xs text-text-muted font-medium">
-              {pagination.total || filteredUsers.length} users total
+              {pagination.total || filteredUsers.length} {(pagination.total || filteredUsers.length) === 1 ? 'user' : 'users'} total
             </span>
           </div>
 
@@ -669,7 +693,7 @@ export default function UsersPage() {
           {pagination.totalPages > 1 && (
             <div className="px-6 py-3 border-t border-border bg-surface-subtle/30 flex items-center justify-between text-xs text-text-muted">
               <span>
-                Page {pagination.page} of {pagination.totalPages} ({pagination.total} users)
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} {pagination.total === 1 ? 'user' : 'users'})
               </span>
               <div className="flex items-center gap-2">
                 <Button
@@ -715,7 +739,7 @@ export default function UsersPage() {
                 </div>
                 {role.description && <p className="text-xs text-text-muted">{role.description}</p>}
                 <div className="text-[11px] text-text-muted pt-1">
-                  {role.userCount ?? 0} users · {role.permissions?.length ?? 0} permissions
+                  {role.userCount ?? 0} {(role.userCount ?? 0) === 1 ? 'user' : 'users'} · {role.permissions?.length ?? 0} permissions
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border">
@@ -1122,31 +1146,57 @@ export default function UsersPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto border border-border rounded-lg p-3 space-y-3">
-              <div className="text-xs font-semibold text-text">
-                Granular Permissions (filtered to your organization&apos;s approved modules)
-              </div>
-              {permissionsByCategory.map(([category, perms]) => (
-                <div key={category} className="space-y-1.5 pb-2 border-b border-border last:border-b-0">
-                  <div className="text-[11px] font-bold uppercase text-text-muted">{category}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {perms.map((p) => (
-                      <label key={p.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={roleForm.permissionIds.includes(p.id)}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? [...roleForm.permissionIds, p.id]
-                              : roleForm.permissionIds.filter((id) => id !== p.id);
-                            setRoleForm({ ...roleForm, permissionIds: next });
-                          }}
-                        />
-                        <span className="font-mono text-[11px]">{p.code}</span>
-                      </label>
-                    ))}
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-text">
+                  Granular Permissions (filtered to your organization&apos;s approved modules)
                 </div>
-              ))}
+                <input
+                  type="text"
+                  value={permSearch}
+                  onChange={(e) => setPermSearch(e.target.value)}
+                  placeholder="Filter permissions..."
+                  className="px-2.5 py-1 border border-border rounded-md text-xs bg-surface w-48"
+                />
+              </div>
+              {loadingPerms ? (
+                <div className="py-6 text-center text-xs text-text-muted">Loading permissions catalog...</div>
+              ) : permissionsByCategory.length === 0 ? (
+                <div className="py-6 text-center text-xs text-text-muted">
+                  No permissions available for this role or module scope.
+                </div>
+              ) : (
+                permissionsByCategory
+                  .map(([category, perms]) => {
+                    const q = permSearch.trim().toLowerCase();
+                    const filteredPerms = q
+                      ? perms.filter((p) => p.code.toLowerCase().includes(q) || category.toLowerCase().includes(q))
+                      : perms;
+                    return [category, filteredPerms] as const;
+                  })
+                  .filter(([, perms]) => perms.length > 0)
+                  .map(([category, perms]) => (
+                    <div key={category} className="space-y-1.5 pb-2 border-b border-border last:border-b-0">
+                      <div className="text-[11px] font-bold uppercase text-text-muted">{category}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {perms.map((p) => (
+                          <label key={p.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={roleForm.permissionIds.includes(p.id)}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...roleForm.permissionIds, p.id]
+                                  : roleForm.permissionIds.filter((id) => id !== p.id);
+                                setRoleForm({ ...roleForm, permissionIds: next });
+                              }}
+                            />
+                            <span className="font-mono text-[11px]">{p.code}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

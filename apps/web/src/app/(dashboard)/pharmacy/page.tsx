@@ -21,16 +21,83 @@ import {
   AlertOctagon,
   ShoppingCart,
   CheckCircle2,
-  RefreshCw,
   Plus,
   Trash2,
+  Printer,
 } from 'lucide-react';
 import { pharmacyApi, inventoryApi, settingsApi } from '@/lib/api';
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+
+function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPos = false) {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const patName = isPos
+    ? disp.customerName || 'Walk-in Customer'
+    : `${disp.patient?.firstName || ''} ${disp.patient?.lastName || ''}`.trim() || 'Patient';
+  const rows = (disp.items || [])
+    .map(
+      (it: any, idx: number) => `<tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.productName || it.product?.name || 'Medication')}</strong></td>
+        <td>${esc(it.batchNumber || it.batch?.batchNumber || 'FEFO')}</td>
+        <td style="text-align:right">${esc(it.quantity)}</td>
+        <td style="text-align:right">Rs. ${Number(it.totalPrice ?? (Number(it.unitPrice || 0) * Number(it.quantity || 1))).toFixed(2)}</td>
+      </tr>`
+    )
+    .join('');
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Pharmacy Receipt - ${esc(disp.receiptNumber || disp.id)}</title>
+  <style>
+    @page { size: A5; margin: 14mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 11px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 6px; margin-bottom: 10px; }
+    .hdr h1 { margin: 0; font-size: 15px; }
+    .meta { background: whitesmoke; padding: 8px; border-radius: 4px; margin-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+    th, td { border: 1px solid silver; padding: 5px 6px; text-align: left; }
+    th { background: whitesmoke; font-size: 10px; text-transform: uppercase; }
+    .tot { margin-top: 10px; text-align: right; font-weight: bold; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Dispensing Receipt</h1>
+    <div>${disp.receiptNumber ? `Receipt: ${esc(disp.receiptNumber)} · ` : ''}Date: ${esc(formatDateTimeIN(disp.createdAt || new Date()))}</div>
+  </div>
+  <div class="meta">
+    <div><strong>Customer / Patient:</strong> ${esc(patName)}${disp.patient?.mrn ? ` (MRN: ${esc(disp.patient.mrn)})` : ''}</div>
+    ${disp.paymentMethod ? `<div><strong>Payment Mode:</strong> ${esc(disp.paymentMethod)}</div>` : ''}
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Item</th><th>Batch</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5">No items</td></tr>'}</tbody>
+  </table>
+  <div class="tot">Total: Rs. ${Number(disp.totalAmount || 0).toFixed(2)}</div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=760,height=820');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
 
 export default function PharmacyDashboard() {
   const { can, ready: permsReady } = usePermissions();
+  const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const canDispense = can('pharmacy.dispense');
   const canPos = can('pharmacy.pos');
   const [dispensings, setDispensings] = useState<any[]>([]);
@@ -40,6 +107,8 @@ export default function PharmacyDashboard() {
     expiringBatches: [],
   });
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Walk-in POS Sale Modal State
@@ -81,10 +150,11 @@ export default function PharmacyDashboard() {
   const canInventoryView = can('inventory.view');
   const canReadSettings = can('settings.update') || can('settings.read');
 
-  const loadData = useCallback(async () => {
+  const hasLoadedOnceRef = React.useRef(false);
+  const loadData = useCallback(async (silent = false) => {
     if (!permsReady) return;
     try {
-      setLoading(true);
+      if (!silent && !hasLoadedOnceRef.current) setLoading(true);
       setError(null);
       const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes, tenantSettingsRes] = await Promise.all([
         pharmacyApi.getDispensings().catch(() => ({ data: [] })),
@@ -116,15 +186,35 @@ export default function PharmacyDashboard() {
         const defaultLocId = stockedLocId || pharmacyLocId || locList[0].id;
         setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: defaultLocId }));
       }
+      hasLoadedOnceRef.current = true;
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setError(err?.message || 'Failed to load pharmacy data');
+      if (!silent) setError(err?.message || 'Failed to load pharmacy data');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   }, [permsReady, canInventoryView, canReadSettings]);
 
+  const modalOpenRef = React.useRef(false);
+  modalOpenRef.current = Boolean(isPosOpen || returnTarget);
+
   useEffect(() => {
-    loadData();
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        setRefreshing(true);
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadData]);
 
   const getLocationStock = (prod: any, locId: string) => {
@@ -265,11 +355,16 @@ export default function PharmacyDashboard() {
             Prescription queue fulfillment, FEFO batch picking, walk-in POS, and stock control.
           </p>
         </div>
-        <div className="flex items-center space-x-3">
-          <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void loadData(true);
+            }}
+            intervalSeconds={10}
+          />
           {canPos && (
             <Button variant="secondary" onClick={() => { setPosSuccess(null); setPosError(null); setIsPosOpen(true); }}>
               <ShoppingCart className="w-4 h-4 mr-1.5" />
@@ -394,6 +489,17 @@ export default function PharmacyDashboard() {
                 </div>
 
                 <div className="text-right flex items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const ok = openPharmacyDispensingPrintWindow(disp, hospitalName, false);
+                      if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
+                    }}
+                  >
+                    <Printer className="w-3.5 h-3.5 mr-1" />
+                    Print
+                  </Button>
                   {canDispense && disp.status === 'COMPLETED' && disp.items?.length > 0 && (
                     <Button size="sm" variant="secondary" onClick={() => setReturnTarget(disp)}>
                       Return
@@ -482,6 +588,17 @@ export default function PharmacyDashboard() {
               Mode: {posSuccess.receiptMode} &bull; Stock ledger updated with FEFO deduction.
             </p>
             <div className="flex justify-center gap-2">
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => {
+                  const ok = openPharmacyDispensingPrintWindow(posSuccess, hospitalName, true);
+                  if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
+                }}
+              >
+                <Printer className="w-3.5 h-3.5 mr-1.5" />
+                Print Receipt
+              </Button>
               {posSuccess.billId && (
                 <Link href={`/billing?billId=${posSuccess.billId}`}>
                   <Button variant="secondary" type="button">View Invoice</Button>

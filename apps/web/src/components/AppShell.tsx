@@ -254,6 +254,62 @@ function userHasAnyPermission(
   );
 }
 
+interface ContentBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppContentErrorBoundary extends React.Component<
+  { pathname: string; children: ReactNode },
+  ContentBoundaryState
+> {
+  constructor(props: { pathname: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ContentBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+
+  componentDidUpdate(prevProps: { pathname: string }) {
+    if (prevProps.pathname !== this.props.pathname && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[50vh] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-surface border border-border rounded-xl p-6 text-center space-y-4 shadow-sm">
+            <AlertTriangle className="w-8 h-8 text-warning mx-auto" />
+            <h2 className="text-lg font-bold text-text">Screen Recovery</h2>
+            <p className="text-xs text-text-muted break-words">{this.state.message}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-hover cursor-pointer"
+              >
+                Retry Screen
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-lg border border-border bg-surface text-text text-xs font-semibold hover:bg-surface-subtle cursor-pointer"
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Helper to determine exact current route match only
 export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -313,11 +369,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     lab: number;
     emergency: number;
     criticalAlerts: number;
+    alertItems?: any[];
   }>({
     queue: 0,
     lab: 0,
     emergency: 0,
     criticalAlerts: 0,
+    alertItems: [],
   });
   const [inAppNotifs, setInAppNotifs] = useState<any[]>([]);
 
@@ -408,7 +466,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     // If cached user + module list are already available from login/previous load,
     // render the workspace immediately (with page skeletons) while refreshing in background.
-    if (hasCachedUserAndModules && !cachedIsPlatform) {
+    if (hasCachedUserAndModules) {
       setSessionReady(true);
     }
 
@@ -434,15 +492,37 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     } catch {}
 
-    // Load active branch from storage immediately so header & selector never flash blank
+    // Load active branch from storage or cached user immediately so header & selector never flash "Loading branch..."
     const savedBranchName = localStorage.getItem('hms_selected_branch');
     const savedBranchId = localStorage.getItem('hms_selected_branch_id') || '';
     if (savedBranchId && savedBranchName) {
       setSelectedBranch({ id: savedBranchId, displayName: savedBranchName });
       setBranchReady(true);
+    } else if (hasCachedUserAndModules) {
+      try {
+        const rawUser = localStorage.getItem('hms_user');
+        const parsed = rawUser ? JSON.parse(rawUser) : null;
+        if (parsed?.branchId) {
+          const bName = parsed.branchName || 'Assigned Branch';
+          setSelectedBranch({ id: parsed.branchId, displayName: bName });
+          setBranchReady(true);
+        } else if (
+          parsed?.roles?.includes('Hospital Admin') ||
+          parsed?.roles?.includes('System Administrator') ||
+          parsed?.roles?.includes('Super Admin')
+        ) {
+          setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+          setBranchReady(true);
+        }
+      } catch {}
     }
 
     // Fetch user details, capabilities, branches & license status in parallel
+    const unlockTimer = setTimeout(() => {
+      setBranchReady(true);
+      setSessionReady(true);
+    }, 5000);
+
     async function initUserSession() {
       try {
         const [meRes, capRes, branchesRes, licRes] = await Promise.all([
@@ -543,12 +623,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       } catch {
         // Fallback gracefully to default state
       } finally {
+        clearTimeout(unlockTimer);
         setBranchReady(true);
         setSessionReady(true);
       }
     }
 
     initUserSession();
+    return () => clearTimeout(unlockTimer);
   }, [pathname, sessionSyncTick]);
 
   // 2. Poll / Fetch Live Badges from API
@@ -566,6 +648,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             lab: Number(res.data.lab) || 0,
             emergency: Number(res.data.emergency) || 0,
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
+            alertItems: Array.isArray(res.data.alertItems) ? res.data.alertItems : [],
           });
         }
         if (Array.isArray(notifRes?.data) && isMounted) {
@@ -579,10 +662,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       void fetchBadges();
     };
     window.addEventListener('hms:refresh-badges', handleRefreshBadges);
-    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
+    window.addEventListener('focus', handleRefreshBadges);
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 15000); // 15s refresh
     return () => {
       isMounted = false;
       window.removeEventListener('hms:refresh-badges', handleRefreshBadges);
+      window.removeEventListener('focus', handleRefreshBadges);
       clearInterval(interval);
     };
   }, []);
@@ -1032,7 +1117,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (item.badgeKey === 'queue') {
       tooltip = `${count} patient${count === 1 ? '' : 's'} waiting today`;
     } else if (item.badgeKey === 'emergency') {
-      tooltip = `${count} active patient${count === 1 ? '' : 's'} in ER`;
+      tooltip = `${count} active open ER patient${count === 1 ? '' : 's'} (all dates, unadmitted)`;
     } else if (item.badgeKey === 'lab') {
       tooltip = `${count} pending lab test${count === 1 ? '' : 's'}`;
     }
@@ -1649,7 +1734,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }`}
       >
         {/* Sticky Topbar Header */}
-        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-4 sm:px-6">
+        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-3 sm:px-4 lg:px-6">
           <div className="flex items-center gap-3 min-w-0">
             {/* Mobile / Tablet Drawer Trigger */}
             <button
@@ -1727,22 +1812,29 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Bell className="w-4 h-4" aria-hidden="true" />
                 {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length > 0 && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
-                    {badges.criticalAlerts + badges.emergency + badges.lab + badges.queue + inAppNotifs.filter((n) => !n.isRead).length}
+                    {badges.criticalAlerts +
+                      badges.emergency +
+                      badges.lab +
+                      badges.queue +
+                      ((badges.alertItems?.length || 0) === 0
+                        ? inAppNotifs.filter((n) => !n.isRead && !n.title?.includes('NEWS2')).length
+                        : 0)}
                   </span>
                 )}
               </button>
 
               {isNotificationsOpen && (() => {
-                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead);
+                const alertItems = Array.isArray(badges.alertItems) ? badges.alertItems : [];
+                const unreadNotifs = inAppNotifs.filter((n) => !n.isRead && !n.title?.includes('NEWS2'));
                 const totalNotifs =
                   badges.criticalAlerts +
                   badges.emergency +
                   badges.lab +
                   badges.queue +
-                  unreadNotifs.length;
-                const hasAnyItems = totalNotifs > 0 || inAppNotifs.length > 0;
+                  (alertItems.length === 0 ? unreadNotifs.length : 0);
+                const hasAnyItems = totalNotifs > 0 || alertItems.length > 0 || inAppNotifs.length > 0;
                 return (
-                <div className="absolute right-0 mt-1.5 w-[min(20rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2 max-h-[75vh] overflow-y-auto">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
@@ -1759,7 +1851,25 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </div>
                     ) : (
                       <>
-                        {badges.criticalAlerts > 0 && (
+                        {alertItems.length > 0 ? (
+                          alertItems.map((al: any) => (
+                            <Link
+                              key={`${al.sourceType}-${al.id}`}
+                              href={al.deepLink || '/dashboard'}
+                              onClick={() => setIsNotificationsOpen(false)}
+                              className="block p-2 rounded bg-critical-bg border border-critical-border text-critical-text hover:opacity-90"
+                            >
+                              <div className="font-semibold flex items-center justify-between gap-1">
+                                <span className="truncate">{al.patientName} ({al.patientMrn})</span>
+                                <span className="text-[10px] font-mono shrink-0">{al.severity}</span>
+                              </div>
+                              <div className="text-[11px] opacity-90 truncate">{al.title}</div>
+                              <div className="text-[10px] opacity-75 mt-0.5">
+                                {al.sourceRecord} &bull; {formatDateTimeIN(al.createdAt)}
+                              </div>
+                            </Link>
+                          ))
+                        ) : badges.criticalAlerts > 0 ? (
                           <Link
                             href="/laboratory"
                             onClick={() => setIsNotificationsOpen(false)}
@@ -1767,11 +1877,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                           >
                             <div className="font-semibold flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3 text-critical" />
-                              <span>{badges.criticalAlerts} Critical Lab Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
+                              <span>{badges.criticalAlerts} Critical Clinical Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
                             </div>
                             <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
                           </Link>
-                        )}
+                        ) : null}
                         {badges.emergency > 0 && (
                           <Link
                             href="/operations/emergency"
@@ -1846,7 +1956,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                               </div>
                               <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
                               <div className="text-[10px] opacity-75 mt-0.5">
-                                {formatDateTimeIN(n.createdAt)} IST
+                                {formatDateTimeIN(n.createdAt)}
                               </div>
                             </div>
                           );
@@ -1967,13 +2077,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
           <motion.div
             key={pathname}
-            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            initial={false}
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
             transition={{
               duration: prefersReducedMotion ? 0.01 : MOTION_DURATIONS.normal,
               ease: MOTION_EASINGS.decelerate,
             }}
           >
+            <AppContentErrorBoundary pathname={pathname}>
             {sessionReady && isPlatformTenant ? null : routeBlockReason ? (
               <div className="max-w-lg mx-auto mt-12 bg-surface border border-border rounded-xl p-6 text-center space-y-3 shadow-xs">
                 <ShieldCheck className="w-8 h-8 text-text-muted mx-auto" />
@@ -2009,11 +2120,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             ) : (
               children
             )}
+            </AppContentErrorBoundary>
           </motion.div>
         </main>
-        <footer className="px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+        <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
           <span>Atriowings Enterprise HMS</span>
-          <span>Build v{process.env.NEXT_PUBLIC_BUILD_VERSION || '1.0.0'}</span>
+          <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
         </footer>
       </div>
 

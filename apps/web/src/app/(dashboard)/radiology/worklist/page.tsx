@@ -2,10 +2,11 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { radiologyApi, patientsApi } from '@/lib/api';
-import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { radiologyApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Badge, Button, Input, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
 function openRadiologyPrintWindow(study: any, hospitalName: string) {
@@ -148,6 +149,8 @@ export default function RadiologyWorklist() {
   const hospitalName = useHospitalProfile()?.name || 'Hospital';
   const [studies, setStudies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
@@ -219,33 +222,52 @@ export default function RadiologyWorklist() {
   useEffect(() => {
     if (error) return;
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        !reportingStudy &&
+        !schedulingStudy &&
+        !isOrderOpen &&
+        !imagesStudy &&
+        !viewingStudy
+      ) {
         void loadWorklist(true);
       }
     }, 4000);
     return () => clearInterval(timer);
-  }, [error]);
+  }, [error, reportingStudy, schedulingStudy, isOrderOpen, imagesStudy, viewingStudy]);
 
   const formatIst = (value?: string | null) => {
     if (!value) return '—';
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return '—';
-    return `${formatDateTimeIN(d)} IST`;
+    return formatDateTimeIN(d);
   };
 
   const loadWorklist = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
+      else setRefreshing(true);
       setError(null);
       const res: any = await radiologyApi.getWorklist({ limit: 50 });
       const list = res.data?.studies || res.data || [];
       setStudies(Array.isArray(list) ? list : []);
       if (res.pacsConfigured !== undefined) setPacsConfigured(res.pacsConfigured);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setStudies([]);
-      setError(err?.message || 'Failed to load radiology worklist.');
+      if (!silent) {
+        setStudies((prev) => {
+          if (prev.length === 0) {
+            setError(err?.message || 'Failed to load radiology worklist.');
+          } else {
+            setActionError(err?.message || 'Failed to refresh radiology worklist.');
+          }
+          return prev;
+        });
+      }
     } finally {
       if (!silent) setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -257,6 +279,8 @@ export default function RadiologyWorklist() {
         prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
       );
       setOrderBanner('Study marked In Progress.');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to update study status.');
@@ -320,7 +344,9 @@ export default function RadiologyWorklist() {
       );
       setIsOrderOpen(false);
       setOrderRepeatPrompt(null);
-      void loadWorklist();
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void loadWorklist(true);
     } catch (err: any) {
       if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
         setOrderRepeatPrompt({
@@ -347,7 +373,8 @@ export default function RadiologyWorklist() {
       setError(null);
       await radiologyApi.scheduleStudy(schedulingStudy.id, { scheduledTime: new Date(scheduleTime).toISOString() });
       setSchedulingStudy(null);
-      await loadWorklist();
+      invalidateClientGetCache('/radiology');
+      await loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to schedule study.');
     }
@@ -369,6 +396,8 @@ export default function RadiologyWorklist() {
       );
       setReportingStudy(null);
       setOrderBanner('Diagnostic report saved.');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);
     } catch (err: any) {
       setError(err.message || 'Failed to save diagnostic report.');
@@ -437,8 +466,17 @@ export default function RadiologyWorklist() {
             : s
         )
       );
+      setViewingStudy((prev: any) =>
+        prev?.id === studyId
+          ? { ...prev, status: 'VERIFIED', report: prev.report ? { ...prev.report, status: 'VERIFIED' } : prev.report }
+          : prev
+      );
       setOrderBanner('Radiology report signed & verified.');
-      void loadWorklist();
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
+      void loadWorklist(true);
     } catch (err: any) {
       setActionError(err.message || 'Failed to verify radiology report.');
     } finally {
@@ -460,21 +498,42 @@ export default function RadiologyWorklist() {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Radiology Worklist & PACS</h1>
           <p className="text-sm text-text-muted mt-1">Manage modality acquisition, radiological review, and diagnostic reports</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadWorklist()}
+            intervalSeconds={4}
+          />
           <Link href="/radiology">
             <Button variant="outline">Back to Dashboard</Button>
           </Link>
           {can('radiology.orders.create') && (
             <Button variant="secondary" onClick={handleOpenOrderModal}>+ New Imaging Order</Button>
           )}
-          <Button variant="primary" onClick={() => loadWorklist()}>Refresh Worklist</Button>
         </div>
       </div>
+
+      {!loading && !pacsConfigured && (
+        <div className="p-3.5 rounded-xl bg-surface-subtle border border-border text-xs text-text flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Badge variant="neutral" size="sm">PACS Viewer Disabled</Badge>
+            <span className="text-text-muted">
+              External DICOM PACS URL is not configured; local PACS-lite scan image uploads and reporting remain active.
+            </span>
+          </div>
+          {can('settings.update') && (
+            <Link href="/settings/integrations" className="font-semibold text-brand hover:underline shrink-0">
+              Configure in Integrations &rarr;
+            </Link>
+          )}
+        </div>
+      )}
 
       {orderBanner && (
         <div className="p-4 bg-stable-bg border border-stable-border text-stable-text text-sm rounded-lg flex items-center justify-between gap-2">
@@ -597,7 +656,7 @@ export default function RadiologyWorklist() {
                             : 'neutral'
                         }
                       >
-                        {study.status}
+                        {formatStatusLabel(study.status)}
                       </Badge>
                     </td>
                     <td className="px-6 py-4">
@@ -617,9 +676,9 @@ export default function RadiologyWorklist() {
                       ) : study.attachmentUrl ? (
                          <Button variant="outline" size="sm" onClick={() => setViewingStudy(study)}>View Attached Image</Button>
                       ) : !pacsConfigured ? (
-                        <div className="flex flex-col gap-1">
-                          <span className="text-xs text-text-muted">PACS viewer not configured</span>
-                          <span className="text-[11px] text-text-muted">Ask your administrator to connect the PACS viewer.</span>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-text-muted">External PACS: Disabled</span>
+                          <span className="text-[11px] text-text-muted">Use Images button for PACS-lite viewer.</span>
                         </div>
                       ) : (
                         <span className="text-xs text-text-muted">PACS unreachable</span>
@@ -813,11 +872,20 @@ export default function RadiologyWorklist() {
                   {viewingStudy.report?.reportedAt && (
                     <div><span className="font-semibold text-text-muted">Reported:</span> {formatDateTimeIN(viewingStudy.report.reportedAt)}</div>
                   )}
+                  {(viewingStudy.report?.reportedByName || viewingStudy.report?.reportedById) && (
+                    <div>
+                      <span className="font-semibold text-text-muted">Reported By:</span>{' '}
+                      {viewingStudy.report.reportedByName || 'Clinical Staff'} ({viewingStudy.report.reportedByRole || 'Radiographer / Reporter'})
+                    </div>
+                  )}
                   {viewingStudy.report?.verifiedAt && (
                     <div><span className="font-semibold text-text-muted">Verified:</span> {formatDateTimeIN(viewingStudy.report.verifiedAt)}</div>
                   )}
                   {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
-                    <div><span className="font-semibold text-text-muted">Verified By:</span> {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById}</div>
+                    <div>
+                      <span className="font-semibold text-text-muted">Verified By:</span>{' '}
+                      {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById} ({viewingStudy.report.verifiedByRole || 'Radiologist'})
+                    </div>
                   )}
                 </div>
                 <div>

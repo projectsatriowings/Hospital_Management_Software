@@ -1,10 +1,42 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { otApi, patientsApi, encountersApi, schedulingApi } from '@/lib/api';
+import { otApi, encountersApi, schedulingApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
+import { formatStatusLabel } from '@/lib/dateFormat';
+import { formatBloodGroup } from '@/lib/validation';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
+
+function cleanDiagnosisDisplay(raw?: string | null): { diagnosis: string; anaesthesiaTag: string | null } {
+  const text = String(raw || '').trim();
+  if (!text) return { diagnosis: '', anaesthesiaTag: null };
+  const match = text.match(/(?:^|\|\s*)Anaesthesia:\s*([^|]+?)(?=\s*\||$)/i);
+  const cleaned = text
+    .replace(/(?:^|\|\s*)Anaesthesia:\s*[^|]+?(?=\s*\||$)/gi, '')
+    .replace(/^[\s|]+|[\s|]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const rawTag = match ? match[1].trim() : '';
+  return {
+    diagnosis: cleaned,
+    anaesthesiaTag: rawTag ? formatStatusLabel(rawTag.replace(/\s+/g, '_').toUpperCase()) : null,
+  };
+}
+
+function formatDoctorOptionLabel(d: any): string {
+  const fullName =
+    [d.user?.firstName || d.firstName, d.user?.lastName || d.lastName]
+      .filter(Boolean)
+      .join(' ')
+      .trim() ||
+    String(d.name || '')
+      .replace(/^Dr\.?\s+/i, '')
+      .trim();
+  return fullName ? `Dr. ${fullName}` : 'Doctor';
+}
 
 function istDateAndTimeToIso(dateStr: string, timeStr: string): string {
   const normalizedTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
@@ -33,6 +65,9 @@ export default function OTDashboard() {
   const { can } = usePermissions();
   const canCreateRequest = can('ot.requests.create');
   const canScheduleOt = can('ot.schedules.create');
+  const canUpdateSchedule = can('ot.schedules.update');
+  const canWriteOpNote = can('ot.notes.create');
+  const canLogImplant = can('ot.implants.create');
   const canCreateTheatre = can('ot.theatres.create');
   const [showTheatreModal, setShowTheatreModal] = useState(false);
   const [theatreName, setTheatreName] = useState('');
@@ -40,6 +75,8 @@ export default function OTDashboard() {
   const [theatreType, setTheatreType] = useState('MAJOR');
   const [theatreSubmitting, setTheatreSubmitting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [theatres, setTheatres] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
@@ -51,6 +88,7 @@ export default function OTDashboard() {
   const [selectedRequestId, setSelectedRequestId] = useState('');
   const [directPatientId, setDirectPatientId] = useState('');
   const [directProcedure, setDirectProcedure] = useState('');
+  const [directDiagnosis, setDirectDiagnosis] = useState('');
   const [directPriority, setDirectPriority] = useState<'ROUTINE' | 'URGENT' | 'EMERGENCY'>('ROUTINE');
   const [selectedOtId, setSelectedOtId] = useState('');
   const [surgeonUserId, setSurgeonUserId] = useState('');
@@ -72,34 +110,34 @@ export default function OTDashboard() {
 
   // New Request Modal
   const [showRequestModal, setShowRequestModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [procedureName, setProcedureName] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
   const [priority, setPriority] = useState('ROUTINE');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
 
-  // WHO Checklist Modal
-  const [checklistSchedule, setChecklistSchedule] = useState<any>(null);
-  const [whoChecklist, setWhoChecklist] = useState({
-    patientIdentityConfirmed: true,
-    surgicalSiteMarked: true,
-    anaesthesiaMachineCheckComplete: true,
-    pulseOximeterFunctioning: true,
-    knownAllergiesReviewed: true,
-    difficultAirwayAssessed: true,
-    bloodLossRiskAssessed: true,
-    teamIntroduced: true,
-    verbalConfirmationPatientSiteProcedure: true,
-    anticipatedCriticalEventsReviewed: true,
-    antibioticProphylaxisGiven: true,
-    essentialImagingDisplayed: true,
-    procedureNameRecorded: true,
-    instrumentNeedleSpongeCountComplete: true,
-    specimenLabeledCorrectly: true,
+  // WHO Checklist Modal — always starts empty/unchecked so clinician manually verifies each step
+  const emptyWhoChecklist = {
+    patientIdentityConfirmed: false,
+    surgicalSiteMarked: false,
+    anaesthesiaMachineCheckComplete: false,
+    pulseOximeterFunctioning: false,
+    knownAllergiesReviewed: false,
+    difficultAirwayAssessed: false,
+    bloodLossRiskAssessed: false,
+    teamIntroduced: false,
+    verbalConfirmationPatientSiteProcedure: false,
+    anticipatedCriticalEventsReviewed: false,
+    antibioticProphylaxisGiven: false,
+    essentialImagingDisplayed: false,
+    procedureNameRecorded: false,
+    instrumentNeedleSpongeCountComplete: false,
+    specimenLabeledCorrectly: false,
     equipmentIssuesIdentified: false,
-    keyConcernsForRecoveryReviewed: true,
-  });
+    keyConcernsForRecoveryReviewed: false,
+  };
+  const [checklistSchedule, setChecklistSchedule] = useState<any>(null);
+  const [whoChecklist, setWhoChecklist] = useState(emptyWhoChecklist);
 
   // Procedure Note Modal
   const [noteSchedule, setNoteSchedule] = useState<any>(null);
@@ -141,64 +179,100 @@ export default function OTDashboard() {
     complications: 'None',
   });
 
-  const loadData = async () => {
+  const otModalOpenRef = useRef(false);
+  otModalOpenRef.current = Boolean(
+    showTheatreModal ||
+      showScheduleModal ||
+      showRequestModal ||
+      checklistSchedule ||
+      noteSchedule ||
+      anaesthesiaSchedule ||
+      implantSchedule
+  );
+
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
-      const [thRes, schRes, reqRes] = await Promise.all([
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
+      const [thRes, schRes, reqRes] = await Promise.allSettled([
         otApi.getTheatres(),
         otApi.getSchedules(),
         otApi.getRequests(),
       ]);
-      setTheatres(thRes.data || []);
-      setSchedules(schRes.data || []);
-      setRequests(reqRes.data || []);
+      if (thRes.status === 'fulfilled') setTheatres(thRes.value.data || []);
+      if (schRes.status === 'fulfilled') setSchedules(schRes.value.data || []);
+      if (reqRes.status === 'fulfilled') setRequests(reqRes.value.data || []);
+      if (thRes.status === 'rejected' && schRes.status === 'rejected') {
+        setNotice({
+          type: 'error',
+          text: (schRes.reason as any)?.message || 'Failed to load operating theatre schedules.',
+        });
+      }
+      setLastUpdated(new Date());
     } catch (err: any) {
-      console.error('Failed to load OT data', err);
+      if (!silent) {
+        setNotice({ type: 'error', text: err?.message || 'Failed to load OT data' });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !otModalOpenRef.current) {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!otModalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadData]);
 
   const openNewRequestModal = async () => {
     setShowRequestModal(true);
     setNotice(null);
-    try {
-      const res = await patientsApi.getAll({ limit: 50 });
-      setPatients(res.data || []);
-    } catch (err: any) {
-      console.error(err);
-    }
   };
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPatientId || !procedureName) {
+    if (!selectedPatientId || !procedureName.trim()) {
       setNotice({ type: 'error', text: 'Patient and procedure name are required' });
       return;
     }
 
     try {
       setRequestSubmitting(true);
-      // Find or create encounter
-      const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
+      let encounterId: string | undefined;
+      try {
+        const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
+        encounterId = encRes?.data?.encounterId;
+      } catch {
+        // Backend will resolve or create an active IPD encounter if none exists
+      }
 
       await otApi.createRequest({
         patientId: selectedPatientId,
-        encounterId: encRes.data.encounterId,
-        procedureName,
-        diagnosis,
+        encounterId,
+        procedureName: procedureName.trim(),
+        diagnosis: diagnosis.trim() || undefined,
         priority,
       });
 
       setNotice({ type: 'success', text: 'Surgery request created successfully' });
       setShowRequestModal(false);
+      setSelectedPatientId('');
       setProcedureName('');
       setDiagnosis('');
-      await loadData();
+      invalidateClientGetCache('/ot');
+      await loadData(true);
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to create surgery request' });
     } finally {
@@ -214,11 +288,13 @@ export default function OTDashboard() {
     if (!selectedOtId && theatres.length > 0) setSelectedOtId(theatres[0].id);
     setShowScheduleModal(true);
     try {
-      const [patRes, docRes] = await Promise.all([
-        patients.length === 0 ? patientsApi.getAll({ limit: 50 }).catch(() => ({ data: [] })) : Promise.resolve({ data: patients }),
-        doctors.length === 0 ? schedulingApi.getDoctors().catch(() => ({ data: [] })) : Promise.resolve({ data: doctors }),
-      ]);
-      if (patRes?.data?.length) setPatients(patRes.data);
+      const docRes =
+        doctors.length === 0
+          ? await otApi
+              .getDoctors()
+              .catch(() => schedulingApi.getDoctors())
+              .catch(() => ({ data: [] }))
+          : { data: doctors };
       if (docRes?.data?.length) setDoctors(docRes.data);
     } catch {
       // ignore background dropdown load errors
@@ -251,6 +327,7 @@ export default function OTDashboard() {
           : {
               patientId: directPatientId,
               procedureName: directProcedure.trim(),
+              diagnosis: directDiagnosis.trim() || undefined,
               priority: directPriority,
             }),
         otId: selectedOtId,
@@ -286,8 +363,10 @@ export default function OTDashboard() {
       });
       setShowScheduleModal(false);
       setDirectProcedure('');
+      setDirectDiagnosis('');
       setSelectedRequestId('');
-      await loadData();
+      invalidateClientGetCache('/ot');
+      await loadData(true);
     } catch (err: any) {
       const msg = err.message || 'Failed to schedule surgery';
       setScheduleModalError(msg);
@@ -313,6 +392,7 @@ export default function OTDashboard() {
       const res = await otApi.submitWhoChecklist(checklistSchedule.id, whoChecklist);
       setNotice({ type: 'success', text: res.message || 'WHO checklist certified' });
       setChecklistSchedule(null);
+      await loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to save checklist' });
     }
@@ -365,7 +445,13 @@ export default function OTDashboard() {
             Surgical booking, conflict-aware theatre scheduling, WHO safety checklists, and operative records.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
           {canCreateTheatre && (
             <button
               onClick={() => {
@@ -529,6 +615,8 @@ export default function OTDashboard() {
                     Math.round((new Date(s.scheduledEnd).getTime() - new Date(s.scheduledStart).getTime()) / 60000)
                   );
 
+                  const parsedDiag = cleanDiagnosisDisplay(s.request?.diagnosis);
+
                   return (
                     <tr key={s.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-4 font-mono">
@@ -543,21 +631,42 @@ export default function OTDashboard() {
                       <td className="px-5 py-4">
                         <strong className="text-text">{patient?.firstName} {patient?.lastName}</strong>
                         <span className="text-text-muted block text-[11px]">
-                          MRN: {patient?.mrn} • Blood: {patient?.bloodGroup || 'Unspecified'}
+                          MRN: {patient?.mrn} • Blood: {formatBloodGroup(patient?.bloodGroup, 'Unspecified')}
                         </span>
                       </td>
                       <td className="px-5 py-4">
                         <strong className="text-info-text block">{s.request?.procedureName}</strong>
-                        <span className="text-text-muted text-[11px]">{s.request?.diagnosis || 'Elective procedure'}</span>
+                        <span className="text-text-muted text-[11px]">
+                          {parsedDiag.diagnosis || 'Elective procedure'}
+                        </span>
+                        {Array.isArray(s.notes) && s.notes[0] && (
+                          <span className="block text-[10px] text-text-muted mt-0.5">
+                            Pre-op: {s.notes[0].preOpDiagnosis} · Post-op: {s.notes[0].postOpDiagnosis}
+                          </span>
+                        )}
+                        {(s.anaesthesiaRecord?.anaesthesiaType || parsedDiag.anaesthesiaTag) && (
+                          <span className="block text-[10px] text-text-muted mt-0.5">
+                            Anaesthesia:{' '}
+                            {s.anaesthesiaRecord?.anaesthesiaType
+                              ? formatStatusLabel(s.anaesthesiaRecord.anaesthesiaType)
+                              : parsedDiag.anaesthesiaTag}
+                          </span>
+                        )}
                       </td>
                       <td className="px-5 py-4">
                         {s.team && s.team.length > 0 ? (
                           <div className="space-y-0.5">
-                            {s.team.map((t: any) => (
-                              <span key={t.id} className="block text-[11px] text-text-muted">
-                                <strong>{t.role}:</strong> {t.user?.name || 'Staff'}
-                              </span>
-                            ))}
+                            {s.team.map((t: any) => {
+                              const memberName =
+                                [t.user?.firstName, t.user?.lastName].filter(Boolean).join(' ').trim() ||
+                                t.user?.name ||
+                                'Staff';
+                              return (
+                                <span key={t.id} className="block text-[11px] text-text-muted">
+                                  <strong>{t.role}:</strong> {memberName}
+                                </span>
+                              );
+                            })}
                           </div>
                         ) : (
                           <span className="text-text-muted italic">Team unassigned</span>
@@ -572,12 +681,12 @@ export default function OTDashboard() {
                               : 'bg-info-bg text-info-text'
                           }`}
                         >
-                          {s.status}
+                          {formatStatusLabel(s.status)}
                         </span>
                       </td>
                       <td className="px-5 py-4 text-right space-y-1">
                         <div className="flex items-center justify-end gap-1.5">
-                          {s.status === 'SCHEDULED' && (
+                          {canUpdateSchedule && s.status === 'SCHEDULED' && (
                             <button
                               onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
                               className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold"
@@ -585,7 +694,7 @@ export default function OTDashboard() {
                               Start Surgery
                             </button>
                           )}
-                          {s.status === 'IN_PROGRESS' && (
+                          {canUpdateSchedule && s.status === 'IN_PROGRESS' && (
                             <button
                               onClick={() => handleStatusChange(s.id, 'COMPLETED')}
                               className="px-2.5 py-1 bg-stable hover:bg-stable text-brand-foreground rounded text-[11px] font-bold"
@@ -593,75 +702,88 @@ export default function OTDashboard() {
                               Complete Surgery
                             </button>
                           )}
-                          <button
-                            onClick={() => setChecklistSchedule(s)}
-                            className="px-2.5 py-1 bg-info-bg text-info-text hover:bg-info-bg rounded text-[11px] font-semibold border border-info-border"
-                          >
-                            WHO Checklist
-                          </button>
-                          <button
-                            onClick={() => {
-                              setNoteSchedule(s);
-                              setNoteError(null);
-                              const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
-                              const cleanRequestDiag = (s.request?.diagnosis || '')
-                                .replace(/\s*\|\s*Anaesthesia:\s*[A-Z_]+/gi, '')
-                                .replace(/^Anaesthesia:\s*[A-Z_]+$/gi, '')
-                                .trim();
-                              if (existingNote) {
-                                setNoteForm({
-                                  preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
-                                  postOpDiagnosis: existingNote.postOpDiagnosis || cleanRequestDiag,
-                                  findings: existingNote.findings || '',
-                                  procedureDetails: existingNote.procedureDetails || '',
-                                  complications: existingNote.complications || 'None',
-                                  bloodLoss: Number(existingNote.bloodLoss) || 0,
+                          {canUpdateSchedule && (
+                            <button
+                              onClick={() => {
+                                const saved = s.whoChecklist?.checklist;
+                                setWhoChecklist(
+                                  saved && typeof saved === 'object'
+                                    ? { ...emptyWhoChecklist, ...saved }
+                                    : { ...emptyWhoChecklist }
+                                );
+                                setChecklistSchedule(s);
+                              }}
+                              className="px-2.5 py-1 bg-info-bg text-info-text hover:bg-info-bg rounded text-[11px] font-semibold border border-info-border"
+                            >
+                              WHO Checklist
+                            </button>
+                          )}
+                          {canWriteOpNote && (
+                            <button
+                              onClick={() => {
+                                setNoteSchedule(s);
+                                setNoteError(null);
+                                const existingNote = Array.isArray(s.notes) && s.notes.length > 0 ? s.notes[0] : null;
+                                const cleanRequestDiag = cleanDiagnosisDisplay(s.request?.diagnosis).diagnosis;
+                                if (existingNote) {
+                                  setNoteForm({
+                                    preOpDiagnosis: existingNote.preOpDiagnosis || cleanRequestDiag,
+                                    postOpDiagnosis: existingNote.postOpDiagnosis || cleanRequestDiag,
+                                    findings: existingNote.findings || '',
+                                    procedureDetails: existingNote.procedureDetails || '',
+                                    complications: existingNote.complications || 'None',
+                                    bloodLoss: Number(existingNote.bloodLoss) || 0,
+                                  });
+                                } else {
+                                  setNoteForm({
+                                    preOpDiagnosis: cleanRequestDiag,
+                                    postOpDiagnosis: '',
+                                    findings: '',
+                                    procedureDetails: '',
+                                    complications: 'None',
+                                    bloodLoss: 50,
+                                  });
+                                }
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
+                            >
+                              {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note ✓' : 'Op Note'}
+                            </button>
+                          )}
+                          {(canUpdateSchedule || canWriteOpNote) && (
+                            <button
+                              onClick={() => {
+                                const rec = s.anaesthesiaRecord;
+                                setAnaesthesiaError(null);
+                                setAnaesthesiaSchedule(s);
+                                setAnaesthesiaForm({
+                                  anaesthesiaType: rec?.anaesthesiaType || 'GENERAL',
+                                  asaGrade: rec?.asaGrade || 'ASA I',
+                                  airwayManagement: rec?.airwayManagement || '',
+                                  agentsUsed: rec?.agentsUsed || '',
+                                  inductionTime: rec?.inductionTime || '',
+                                  extubationTime: rec?.extubationTime || '',
+                                  intraOpVitalsNotes: rec?.intraOpVitalsNotes || '',
+                                  recoveryStatus: rec?.recoveryStatus || 'STABLE_PACU',
+                                  complications: rec?.complications || 'None',
                                 });
-                              } else {
-                                setNoteForm({
-                                  preOpDiagnosis: cleanRequestDiag,
-                                  postOpDiagnosis: cleanRequestDiag,
-                                  findings: '',
-                                  procedureDetails: '',
-                                  complications: 'None',
-                                  bloodLoss: 50,
-                                });
-                              }
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
-                          >
-                            Op Note
-                          </button>
-                          <button
-                            onClick={() => {
-                              const rec = s.anaesthesiaRecord;
-                              setAnaesthesiaError(null);
-                              setAnaesthesiaSchedule(s);
-                              setAnaesthesiaForm({
-                                anaesthesiaType: rec?.anaesthesiaType || 'GENERAL',
-                                asaGrade: rec?.asaGrade || 'ASA I',
-                                airwayManagement: rec?.airwayManagement || '',
-                                agentsUsed: rec?.agentsUsed || '',
-                                inductionTime: rec?.inductionTime || '',
-                                extubationTime: rec?.extubationTime || '',
-                                intraOpVitalsNotes: rec?.intraOpVitalsNotes || '',
-                                recoveryStatus: rec?.recoveryStatus || 'STABLE_PACU',
-                                complications: rec?.complications || 'None',
-                              });
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
-                          >
-                            {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setImplantSchedule(s);
-                              setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
-                            }}
-                            className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
-                          >
-                            Implants
-                          </button>
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                            >
+                              {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
+                            </button>
+                          )}
+                          {canLogImplant && (
+                            <button
+                              onClick={() => {
+                                setImplantSchedule(s);
+                                setImplantForm({ itemName: '', serialNumber: '', manufacturer: '', quantity: 1, cost: 0 });
+                              }}
+                              className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
+                            >
+                              Implants
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -739,20 +861,12 @@ export default function OTDashboard() {
               ) : (
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-xs font-medium text-text mb-1">Patient *</label>
-                    <Select
+                    <PatientPicker
+                      label="Patient"
                       value={directPatientId}
-                      onChange={(e) => setDirectPatientId(e.target.value)}
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      onSelect={(patient) => setDirectPatientId(patient?.id || '')}
                       required
-                    >
-                      <option value="">-- Choose Patient --</option>
-                      {patients.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.firstName} {p.lastName} ({p.mrn})
-                        </option>
-                      ))}
-                    </Select>
+                    />
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div className="col-span-2">
@@ -778,6 +892,16 @@ export default function OTDashboard() {
                         <option value="EMERGENCY">Emergency</option>
                       </Select>
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text mb-1">Pre-Op Diagnosis</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Acute appendicitis"
+                      value={directDiagnosis}
+                      onChange={(e) => setDirectDiagnosis(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    />
                   </div>
                 </div>
               )}
@@ -809,7 +933,7 @@ export default function OTDashboard() {
                     <option value="">-- Optional / Assign Later --</option>
                     {doctors.map((d) => (
                       <option key={d.id} value={d.userId || d.user?.id || ''}>
-                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                        {formatDoctorOptionLabel(d)}
                       </option>
                     ))}
                   </Select>
@@ -859,7 +983,7 @@ export default function OTDashboard() {
                     <option value="">-- Optional / Assign Later --</option>
                     {doctors.map((d) => (
                       <option key={d.id} value={d.userId || d.user?.id || ''}>
-                        Dr. {d.user?.firstName || d.firstName} {d.user?.lastName || d.lastName}
+                        {formatDoctorOptionLabel(d)}
                       </option>
                     ))}
                   </Select>
@@ -923,7 +1047,7 @@ export default function OTDashboard() {
                     checked={whoChecklist.patientIdentityConfirmed}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, patientIdentityConfirmed: e.target.checked })}
                   />
-                  <span>Patient identity, site, and consent confirmed</span>
+                  <span>Patient identity, site, procedure, and consent confirmed</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -939,7 +1063,39 @@ export default function OTDashboard() {
                     checked={whoChecklist.anaesthesiaMachineCheckComplete}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, anaesthesiaMachineCheckComplete: e.target.checked })}
                   />
-                  <span>Anaesthesia safety check complete</span>
+                  <span>Anaesthesia machine and medication safety check complete</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.pulseOximeterFunctioning}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, pulseOximeterFunctioning: e.target.checked })}
+                  />
+                  <span>Pulse oximeter on patient and functioning</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.knownAllergiesReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, knownAllergiesReviewed: e.target.checked })}
+                  />
+                  <span>Known allergies reviewed with team</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.difficultAirwayAssessed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, difficultAirwayAssessed: e.target.checked })}
+                  />
+                  <span>Difficult airway / aspiration risk assessed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.bloodLossRiskAssessed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, bloodLossRiskAssessed: e.target.checked })}
+                  />
+                  <span>Risk of &gt;500ml blood loss (or &gt;7ml/kg in children) assessed</span>
                 </label>
               </div>
 
@@ -959,7 +1115,15 @@ export default function OTDashboard() {
                     checked={whoChecklist.verbalConfirmationPatientSiteProcedure}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, verbalConfirmationPatientSiteProcedure: e.target.checked })}
                   />
-                  <span>Verbal confirmation: patient, site, and procedure</span>
+                  <span>Verbal confirmation: patient, surgical site, and procedure</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.anticipatedCriticalEventsReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, anticipatedCriticalEventsReviewed: e.target.checked })}
+                  />
+                  <span>Anticipated critical events reviewed (surgeon, anaesthesia, nursing)</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -967,7 +1131,15 @@ export default function OTDashboard() {
                     checked={whoChecklist.antibioticProphylaxisGiven}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, antibioticProphylaxisGiven: e.target.checked })}
                   />
-                  <span>Antibiotic prophylaxis given within last 60 minutes</span>
+                  <span>Antibiotic prophylaxis given within last 60 minutes (or N/A confirmed)</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.essentialImagingDisplayed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, essentialImagingDisplayed: e.target.checked })}
+                  />
+                  <span>Essential imaging displayed</span>
                 </label>
               </div>
 
@@ -976,10 +1148,18 @@ export default function OTDashboard() {
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
+                    checked={whoChecklist.procedureNameRecorded}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, procedureNameRecorded: e.target.checked })}
+                  />
+                  <span>Name of procedure recorded as performed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
                     checked={whoChecklist.instrumentNeedleSpongeCountComplete}
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, instrumentNeedleSpongeCountComplete: e.target.checked })}
                   />
-                  <span>Instrument, sponge, and needle counts correct</span>
+                  <span>Instrument, sponge, and needle counts complete</span>
                 </label>
                 <label className="flex items-center gap-2">
                   <input
@@ -988,6 +1168,22 @@ export default function OTDashboard() {
                     onChange={(e) => setWhoChecklist({ ...whoChecklist, specimenLabeledCorrectly: e.target.checked })}
                   />
                   <span>Specimen labeled with patient MRN and name</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.keyConcernsForRecoveryReviewed}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, keyConcernsForRecoveryReviewed: e.target.checked })}
+                  />
+                  <span>Key concerns for post-op recovery and management reviewed</span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={whoChecklist.equipmentIssuesIdentified}
+                    onChange={(e) => setWhoChecklist({ ...whoChecklist, equipmentIssuesIdentified: e.target.checked })}
+                  />
+                  <span>Any equipment issues identified during surgery (optional flag)</span>
                 </label>
               </div>
 
@@ -1134,20 +1330,12 @@ export default function OTDashboard() {
             </div>
             <form onSubmit={handleCreateRequest} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>

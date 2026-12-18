@@ -9,6 +9,13 @@ import React, {
 import { Calendar } from 'lucide-react';
 import { cn } from './utils';
 
+export interface DateValidationState {
+  rawValue: string;
+  isoValue: string;
+  valid: boolean;
+  error: string | null;
+}
+
 export interface DateInputProps
   extends Omit<
     InputHTMLAttributes<HTMLInputElement>,
@@ -21,6 +28,7 @@ export interface DateInputProps
   min?: string;
   max?: string;
   onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onValidationChange?: (state: DateValidationState) => void;
 }
 
 /** Convert YYYY-MM-DD (or ISO prefix) to dd/MM/yyyy for display. */
@@ -31,9 +39,9 @@ export function isoToDdMmYyyy(value?: string | null): string {
   return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
-/** Parse and strictly validate a dd/MM/yyyy string, returning YYYY-MM-DD or null. */
+/** Parse and strictly validate a dd/MM/yyyy (or d/M/yyyy) string, returning YYYY-MM-DD or null. */
 export function parseDdMmYyyyToIso(display: string): string | null {
-  const match = display.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  const match = display.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (!match) return null;
   const dd = Number(match[1]);
   const mm = Number(match[2]);
@@ -52,8 +60,32 @@ export function parseDdMmYyyyToIso(display: string): string | null {
   return `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
 }
 
-function maskDdMmYyyy(raw: string): string {
-  const digits = raw.replace(/\D/g, '').slice(0, 8);
+export function maskDdMmYyyy(raw: string): string {
+  const normalized = raw.replace(/-/g, '/');
+  // Preserve explicit slash entry (e.g. "5/1/2026" or "19/12") while allowing continuous digit typing past month
+  if (normalized.includes('/')) {
+    const cleaned = normalized.replace(/[^0-9/]/g, '');
+    const parts = cleaned.split('/');
+    if (parts.length === 1) {
+      const digits = parts[0].slice(0, 8);
+      if (digits.length <= 2) return digits;
+      if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+      return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+    }
+    const p0 = (parts[0] || '').slice(0, 2);
+    const rawMonth = parts[1] || '';
+    const p1 = rawMonth.slice(0, 2);
+    if (parts.length === 2) {
+      if (rawMonth.length > 2) {
+        const overflow = rawMonth.slice(2, 6);
+        return `${p0}/${p1}/${overflow}`;
+      }
+      return `${p0}/${p1}`;
+    }
+    const p2 = parts.slice(2).join('').slice(0, 4);
+    return `${p0}/${p1}/${p2}`;
+  }
+  const digits = normalized.replace(/\D/g, '').slice(0, 8);
   if (digits.length <= 2) return digits;
   if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
   return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
@@ -101,6 +133,7 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
       placeholder = 'dd/mm/yyyy',
       onChange,
       onBlur,
+      onValidationChange,
       ...props
     },
     ref
@@ -112,6 +145,7 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
 
     const visibleInputRef = useRef<HTMLInputElement | null>(null);
     const pickerRef = useRef<HTMLInputElement | null>(null);
+    const partialTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const normalizedIso = (() => {
       if (!value) return '';
@@ -124,13 +158,33 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
     const lastEmittedIsoRef = useRef<string>(normalizedIso);
 
     useEffect(() => {
+      return () => {
+        if (partialTimerRef.current) clearTimeout(partialTimerRef.current);
+      };
+    }, []);
+
+    useEffect(() => {
       if (normalizedIso === lastEmittedIsoRef.current) {
+        const isFocused =
+          typeof document !== 'undefined' && visibleInputRef.current && document.activeElement === visibleInputRef.current;
+        if (!normalizedIso && !isFocused && display !== '') {
+          if (partialTimerRef.current) clearTimeout(partialTimerRef.current);
+          setDisplay('');
+          setInternalError(null);
+          onValidationChange?.({ rawValue: '', isoValue: '', valid: true, error: null });
+        }
         return;
       }
+      if (partialTimerRef.current) clearTimeout(partialTimerRef.current);
       lastEmittedIsoRef.current = normalizedIso;
-      setDisplay(isoToDdMmYyyy(normalizedIso));
+      const formatted = isoToDdMmYyyy(normalizedIso);
+      setDisplay(formatted);
       if (normalizedIso) {
         setInternalError(null);
+        onValidationChange?.({ rawValue: formatted, isoValue: normalizedIso, valid: true, error: null });
+      } else {
+        setInternalError(null);
+        onValidationChange?.({ rawValue: '', isoValue: '', valid: true, error: null });
       }
     }, [normalizedIso]);
 
@@ -153,58 +207,72 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
       emitSyntheticChange(onChange, iso, name, visibleInputRef.current);
     };
 
-    const handleTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const raw = e.target.value.trim();
-      // Allow direct paste/typing of YYYY-MM-DD (e.g. 1990-12-16)
-      const isoPaste = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-      const masked = isoPaste ? `${isoPaste[3]}/${isoPaste[2]}/${isoPaste[1]}` : maskDdMmYyyy(raw);
-      setDisplay(masked);
+    const evaluateCompleteOrPartial = (text: string, showPartialErrorNow: boolean) => {
+      if (partialTimerRef.current) clearTimeout(partialTimerRef.current);
 
-      if (masked === '') {
+      if (text.trim() === '') {
         setInternalError(null);
+        onValidationChange?.({ rawValue: '', isoValue: '', valid: true, error: null });
         emitValue('');
         return;
       }
 
-      if (masked.length === 10) {
-        const iso = parseDdMmYyyyToIso(masked);
+      const completeRegex = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+      if (completeRegex.test(text.trim())) {
+        const iso = parseDdMmYyyyToIso(text);
         if (!iso) {
-          setInternalError('Enter a valid date (dd/mm/yyyy)');
+          const msg = 'Enter a valid date (dd/mm/yyyy)';
+          setInternalError(msg);
+          onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: msg });
           emitValue('');
           return;
         }
         const rangeErr = validateRange(iso);
         if (rangeErr) {
           setInternalError(rangeErr);
+          onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: rangeErr });
           emitValue('');
           return;
         }
         setInternalError(null);
+        onValidationChange?.({ rawValue: text, isoValue: iso, valid: true, error: null });
         emitValue(iso);
+        return;
+      }
+
+      const incompleteMsg = 'Enter complete date (dd/mm/yyyy)';
+      if (showPartialErrorNow) {
+        emitValue('');
+        setInternalError(incompleteMsg);
+        onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: incompleteMsg });
       } else {
         setInternalError(null);
-        // Clear any stale parent date while user is mid-edit so old default isn't silently submitted
-        if (lastEmittedIsoRef.current !== '') {
-          emitValue('');
-        }
+        onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: null });
+        partialTimerRef.current = setTimeout(() => {
+          setInternalError(incompleteMsg);
+          onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: incompleteMsg });
+        }, 800);
       }
     };
 
+    const handleTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value.trim();
+      const isoPaste = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const masked = isoPaste ? `${isoPaste[3]}/${isoPaste[2]}/${isoPaste[1]}` : maskDdMmYyyy(raw);
+      setDisplay(masked);
+      evaluateCompleteOrPartial(masked, false);
+    };
+
     const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-      if (display.trim() !== '') {
-        const iso = parseDdMmYyyyToIso(display);
-        if (!iso) {
-          setInternalError('Enter a valid date (dd/mm/yyyy)');
-          emitValue('');
-        } else {
-          const rangeErr = validateRange(iso);
-          setInternalError(rangeErr);
-          emitValue(rangeErr ? '' : iso);
-        }
-      } else {
-        setInternalError(null);
-      }
+      evaluateCompleteOrPartial(display, true);
       onBlur?.(e);
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter' && display.trim() !== '') {
+        evaluateCompleteOrPartial(display, true);
+      }
+      props.onKeyDown?.(e);
     };
 
     const openPicker = () => {
@@ -254,6 +322,7 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
             value={display}
             onChange={handleTextChange}
             onBlur={handleBlur}
+            onKeyDown={handleKeyDown}
             aria-invalid={Boolean(effectiveError)}
             aria-describedby={
               effectiveError ? errorId : helperText ? helperId : undefined
@@ -291,9 +360,17 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
             max={maxIso}
             onChange={(e) => {
               const iso = e.target.value;
-              setDisplay(isoToDdMmYyyy(iso));
-              setInternalError(iso ? validateRange(iso) : null);
-              emitSyntheticChange(onChange, iso, name, visibleInputRef.current);
+              const rangeErr = iso ? validateRange(iso) : null;
+              const formatted = isoToDdMmYyyy(iso);
+              setDisplay(formatted);
+              setInternalError(rangeErr);
+              onValidationChange?.({
+                rawValue: formatted,
+                isoValue: rangeErr ? '' : iso,
+                valid: !rangeErr,
+                error: rangeErr,
+              });
+              emitValue(rangeErr ? '' : iso);
             }}
             className="sr-only pointer-events-none"
           />

@@ -12,7 +12,7 @@ import {
   assertRepeatAllowedOrReject,
 } from '../utils/orderDeduplication';
 import { defaultEventBus } from '@enterprise-hms/modules';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
 import multer from 'multer';
 
@@ -839,54 +839,7 @@ function checkDrugAllergies(
   prescribedItems: Array<{ medicationName: string }>,
   patientAllergies: Array<{ allergen: string; severity?: string | null; reaction?: string | null }>
 ) {
-  const conflicts: Array<{
-    medicationName: string;
-    allergen: string;
-    severity: string;
-    reaction: string;
-    warning: string;
-  }> = [];
-
-  const crossReactivityMap: Record<string, string[]> = {
-    penicillin: ['amoxicillin', 'ampicillin', 'augmentin', 'penicillin', 'piperacillin'],
-    sulfa: ['sulfamethoxazole', 'bactrim', 'septra', 'sulfadiazine'],
-    nsaid: ['ibuprofen', 'aspirin', 'naproxen', 'diclofenac', 'ketorolac'],
-    cephalosporin: ['cephalexin', 'cefuroxime', 'ceftriaxone', 'cefdinir'],
-  };
-
-  for (const item of prescribedItems) {
-    const medLower = item.medicationName.toLowerCase();
-
-    for (const allergy of patientAllergies) {
-      const allergenLower = allergy.allergen.toLowerCase();
-
-      // Direct string match
-      const directMatch = medLower.includes(allergenLower) || allergenLower.includes(medLower);
-
-      // Cross-reactivity match
-      let crossMatch = false;
-      for (const [classKey, drugs] of Object.entries(crossReactivityMap)) {
-        if (allergenLower.includes(classKey)) {
-          if (drugs.some((d) => medLower.includes(d))) {
-            crossMatch = true;
-            break;
-          }
-        }
-      }
-
-      if (directMatch || crossMatch) {
-        conflicts.push({
-          medicationName: item.medicationName,
-          allergen: allergy.allergen,
-          severity: allergy.severity || 'MODERATE',
-          reaction: allergy.reaction || 'Hypersensitivity',
-          warning: `CRITICAL ALLERGY ALERT: Patient has a documented ${allergy.severity || 'MODERATE'} allergy to "${allergy.allergen}" which conflicts with prescribed "${item.medicationName}"`,
-        });
-      }
-    }
-  }
-
-  return conflicts;
+  return findAllergyConflicts(prescribedItems, patientAllergies);
 }
 
 // POST /api/v1/opd/encounters/:id/voice-consent (Grant or revoke explicit Voice/AI consent per encounter)
@@ -1542,12 +1495,37 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
         ? [validatedData.notes, ...overrideNotes].filter(Boolean).join(' | ')
         : validatedData.notes;
 
+    let resolvedDoctorId = encounter.doctorId;
+    if (!resolvedDoctorId) {
+      const doctorScope: any = req.hospitalId
+        ? { branch: { hospitalId: req.hospitalId } }
+        : { branch: { hospital: { tenantId: req.tenantId } } };
+      const fallbackDoctor =
+        (req.user?.userId
+          ? await req.prismaTenant.doctor.findFirst({
+              where: { userId: req.user.userId, isActive: true, ...doctorScope },
+              select: { id: true },
+            })
+          : null) ||
+        (await req.prismaTenant.doctor.findFirst({
+          where: { isActive: true, ...doctorScope },
+          select: { id: true },
+        }));
+      if (!fallbackDoctor) {
+        throw AppError.badRequest(
+          'No active doctor profile is linked to this encounter or hospital for signing prescriptions.',
+          'DOCTOR_REQUIRED'
+        );
+      }
+      resolvedDoctorId = fallbackDoctor.id;
+    }
+
     const prescription = await req.prismaTenant.prescription.create({
       data: {
         tenantId: req.tenantId!,
         patientId: encounter.patientId,
         encounterId: encounter.id,
-        doctorId: encounter.doctorId,
+        doctorId: resolvedDoctorId,
         status: 'ACTIVE',
         notes: prescriptionNotes,
         items: {
@@ -1979,17 +1957,22 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     const encounter = await req.prismaTenant.encounter.findFirst({
       where: { id: req.params.id },
       include: {
-        patient: true,
+        patient: {
+          include: {
+            allergies: { where: { status: 'ACTIVE' } },
+          },
+        },
         doctor: { include: { user: true } },
         department: true,
         branch: { include: { hospital: true } },
         vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
         clinicalHistory: true,
-        examinations: true,
+        examinations: { orderBy: { createdAt: 'desc' }, take: 3 },
         diagnoses: true,
-        prescriptions: { include: { items: true } },
+        prescriptions: { orderBy: { createdAt: 'desc' }, include: { items: true } },
         investigations: { include: { items: true } },
         certificates: true,
+        notes: { orderBy: { createdAt: 'desc' } },
       },
     });
 
@@ -2033,22 +2016,34 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
       }
     }
 
-    const rawHistory = Array.isArray(encounter.clinicalHistory)
-      ? encounter.clinicalHistory[0] || null
-      : encounter.clinicalHistory;
-    const resolvedClinicalHistory =
-      rawHistory ||
-      (await req.prismaTenant.clinicalHistory.findFirst({
-        where: { encounterId: encounter.id },
-      }));
+    const [resolvedClinicalHistoryRaw, followUps] = await Promise.all([
+      Promise.resolve(
+        Array.isArray(encounter.clinicalHistory)
+          ? encounter.clinicalHistory[0] || null
+          : encounter.clinicalHistory
+      ).then((ch) =>
+        ch ||
+        req.prismaTenant.clinicalHistory.findFirst({
+          where: { encounterId: encounter.id },
+        })
+      ),
+      req.prismaTenant.followUp
+        .findMany({
+          where: { patientId: encounter.patientId, status: { not: 'CANCELLED' } },
+          orderBy: { followUpDate: 'asc' },
+          take: 5,
+        })
+        .catch(() => []),
+    ]);
+    const resolvedClinicalHistory = resolvedClinicalHistoryRaw;
 
     res.json({
       success: true,
       printableReport: {
         clinic: {
-          hospitalName: encounter.branch.hospital.name,
-          branchName: encounter.branch.name,
-          department: encounter.department.name,
+          hospitalName: encounter.branch?.hospital?.name || 'Hospital',
+          branchName: encounter.branch?.name || '',
+          department: encounter.department?.name || 'General OPD',
         },
         doctor: {
           name: encounter.doctor?.user
@@ -2061,15 +2056,21 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           mrn: encounter.patient.mrn,
           name: `${encounter.patient.firstName} ${encounter.patient.lastName}`,
           gender: encounter.patient.gender,
+          dateOfBirth: encounter.patient.dateOfBirth,
           mobile: encounter.patient.mobile,
           bloodGroup: formatBloodGroup(encounter.patient.bloodGroup) || encounter.patient.bloodGroup,
+          allergies: (encounter.patient.allergies || []).map((a: any) => a.allergen),
         },
         consultationDate: encounter.startTime,
         vitals: encounter.vitals[0] || null,
         clinicalHistory: resolvedClinicalHistory || null,
+        examinations: encounter.examinations || [],
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
+        followUps,
+        certificates: encounter.certificates || [],
+        notes: encounter.notes || [],
       },
     });
   } catch (error) {
@@ -2098,6 +2099,11 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         prescriptions: { include: { items: true } },
         investigations: { include: { items: true } },
         certificates: true,
+        notes: {
+          where: { noteType: { in: ['AMENDMENT', 'ASSESSMENT_PLAN'] } },
+          orderBy: { createdAt: 'desc' },
+          include: { author: { select: { id: true, firstName: true, lastName: true } } },
+        },
       },
     });
 
@@ -2182,6 +2188,7 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
         investigations: encounter.investigations.flatMap((inv: any) => inv.items),
         certificates: encounter.certificates || [],
+        notes: encounter.notes || [],
       },
     });
   } catch (error) {
@@ -2332,6 +2339,93 @@ const AmendmentSchema = z.object({
   section: z.enum(['SOAP', 'VITALS', 'DIAGNOSIS', 'PRESCRIPTION', 'GENERAL']).default('GENERAL'),
   reason: z.string().trim().min(5, 'Amendment reason must be at least 5 characters'),
   content: z.string().trim().min(3, 'Amendment content is required'),
+});
+
+// POST /api/v1/opd/encounters/:id/reopen (Reopen a completed encounter for authorized clinical corrections)
+router.post('/encounters/:id/reopen', requirePermission('opd.consultation.update'), async (req, res, next) => {
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    const encounter = await req.prismaTenant.encounter.findFirst({
+      where: { id: req.params.id },
+      include: {
+        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+        doctor: { include: { user: true } },
+        department: true,
+      },
+    });
+    if (!encounter) throw AppError.notFound('Encounter not found');
+    if (encounter.status !== 'COMPLETED') {
+      throw AppError.badRequest(
+        `Only COMPLETED encounters can be reopened (current status: ${encounter.status})`,
+        'ENCOUNTER_NOT_COMPLETED'
+      );
+    }
+
+    const reopenClaim = await req.prismaTenant.encounter.updateMany({
+      where: { id: encounter.id, status: 'COMPLETED' },
+      data: { status: 'IN_PROGRESS', endTime: null },
+    });
+    if (reopenClaim.count === 0) {
+      throw AppError.conflict('Encounter was already reopened or modified');
+    }
+
+    if (encounter.appointmentId) {
+      await req.prismaTenant.appointment
+        .updateMany({
+          where: { id: encounter.appointmentId, status: 'COMPLETED' },
+          data: { status: 'IN_CONSULTATION' },
+        })
+        .catch(() => {});
+      await req.prismaTenant.queue
+        .updateMany({
+          where: { appointmentId: encounter.appointmentId, status: 'COMPLETED' },
+          data: { status: 'IN_CONSULTATION', consultEndTime: null },
+        })
+        .catch(() => {});
+    }
+
+    if (reason) {
+      await req.prismaTenant.encounterNote
+        .create({
+          data: {
+            encounterId: encounter.id,
+            noteType: 'AMENDMENT',
+            content: `[REOPEN] ${reason}`,
+            authorId: req.user!.userId,
+          },
+        })
+        .catch(() => {});
+    }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId,
+        action: 'ENCOUNTER_REOPENED',
+        entity: 'Encounter',
+        entityId: encounter.id,
+        before: { status: 'COMPLETED' },
+        after: { status: 'IN_PROGRESS', reason: reason || null },
+      },
+    });
+
+    const updated = await req.prismaTenant.encounter.findFirst({
+      where: { id: encounter.id },
+      include: {
+        patient: true,
+        doctor: { include: { user: true } },
+        department: true,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Consultation encounter reopened for authorized clinical updates',
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // POST /api/v1/opd/encounters/:id/amendments (Authorized post-closure clinical addendum)

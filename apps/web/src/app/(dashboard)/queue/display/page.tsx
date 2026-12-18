@@ -9,7 +9,16 @@ import { useHospitalProfile } from '@/lib/hospitalProfile';
 // Waiting-room TV display: open this page on the TV browser (staff login once).
 // Auto-refreshes every 10 seconds. Big tokens, readable from a distance.
 export default function QueueTvDisplayPage() {
-  const [board, setBoard] = useState<any>(null);
+  const [board, setBoard] = useState<any>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const selectedBranch = localStorage.getItem('hms_selected_branch_id') || 'all';
+        const cached = sessionStorage.getItem(`hms_tv_board_cache_${selectedBranch}`);
+        if (cached) return JSON.parse(cached);
+      } catch {}
+    }
+    return null;
+  });
   const profileName = useHospitalProfile()?.name;
   const [fallbackHospitalName, setFallbackHospitalName] = useState<string>('Hospital');
   const [branchLabel, setBranchLabel] = useState<string>('');
@@ -21,14 +30,19 @@ export default function QueueTvDisplayPage() {
         if (u?.tenantName) setFallbackHospitalName(u.tenantName);
       }
       const rawBranch = localStorage.getItem('hms_selected_branch');
-      if (rawBranch) {
-        const b = JSON.parse(rawBranch);
-        if (b?.name) setBranchLabel(b.name);
+      if (rawBranch && rawBranch !== 'All Branches') {
+        try {
+          const parsed = JSON.parse(rawBranch);
+          setBranchLabel(parsed?.name || parsed?.displayName || String(rawBranch));
+        } catch {
+          setBranchLabel(rawBranch);
+        }
       }
     } catch {}
   }, []);
   const hospitalName = profileName || fallbackHospitalName;
-  const headerTitle = branchLabel ? `${hospitalName} · ${branchLabel}` : hospitalName;
+  const effectiveBranch = board?.branchName || branchLabel;
+  const headerTitle = effectiveBranch ? `${hospitalName} · ${effectiveBranch}` : hospitalName;
   const [now, setNow] = useState(new Date());
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -38,11 +52,15 @@ export default function QueueTvDisplayPage() {
       const selectedBranch =
         typeof window !== 'undefined' ? localStorage.getItem('hms_selected_branch_id') : null;
       const branchParam = selectedBranch && selectedBranch !== 'all' ? selectedBranch : undefined;
-      const res = await schedulingApi.getDisplayBoard(branchParam);
-      if (res?.data?.displayBoard) {
-        setBoard(res.data.displayBoard);
+      const res: any = await schedulingApi.getDisplayBoard(branchParam);
+      const nextBoard = res?.data?.displayBoard || res?.displayBoard;
+      if (nextBoard) {
+        setBoard(nextBoard);
         setLastUpdated(new Date());
         setLoadError(null);
+        try {
+          sessionStorage.setItem(`hms_tv_board_cache_${branchParam || 'all'}`, JSON.stringify(nextBoard));
+        } catch {}
       }
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to refresh token display');
@@ -53,9 +71,14 @@ export default function QueueTvDisplayPage() {
     loadBoard();
     const refresh = setInterval(loadBoard, 4000);
     const clock = setInterval(() => setNow(new Date()), 1000);
+    const onFocusOrStorage = () => void loadBoard();
+    window.addEventListener('focus', onFocusOrStorage);
+    window.addEventListener('storage', onFocusOrStorage);
     return () => {
       clearInterval(refresh);
       clearInterval(clock);
+      window.removeEventListener('focus', onFocusOrStorage);
+      window.removeEventListener('storage', onFocusOrStorage);
     };
   }, [loadBoard]);
 
@@ -68,7 +91,19 @@ export default function QueueTvDisplayPage() {
       <div className="flex items-center justify-between border-b border-border pb-5">
         <div>
           <h1 className="text-4xl font-bold tracking-tight">{headerTitle}</h1>
-          <p className="text-text-muted text-lg mt-1">OPD Token Display</p>
+          <div className="flex flex-wrap items-center gap-3 mt-1.5">
+            <p className="text-text-muted text-lg">OPD Token Display</p>
+            {board && (
+              <>
+                <span className="px-3 py-0.5 rounded-full text-sm font-semibold bg-stable-bg text-stable-text border border-stable-border">
+                  Calling: {board.calledCount ?? nowCalling.length}
+                </span>
+                <span className="px-3 py-0.5 rounded-full text-sm font-semibold bg-warning-bg text-warning-text border border-warning-border">
+                  Waiting: {board.waitingCount ?? nextTokens.length}
+                </span>
+              </>
+            )}
+          </div>
         </div>
         <div className="text-right">
           <div className="flex items-center gap-2 text-3xl font-semibold tabular-nums">
@@ -81,6 +116,12 @@ export default function QueueTvDisplayPage() {
         </div>
       </div>
 
+      {loadError && (
+        <div className="mt-4 px-4 py-2 rounded-xl bg-critical-bg border border-critical-border text-critical-text text-sm font-medium">
+          {loadError}
+        </div>
+      )}
+
       {/* Now Calling */}
       <div className="flex-1 py-8">
         <div className="flex items-center gap-3 mb-6">
@@ -90,7 +131,11 @@ export default function QueueTvDisplayPage() {
           </h2>
         </div>
 
-        {nowCalling.length === 0 ? (
+        {!board && !loadError ? (
+          <div className="h-64 flex items-center justify-center rounded-3xl border-2 border-dashed border-border">
+            <p className="text-2xl text-text-muted animate-pulse">Syncing live token display...</p>
+          </div>
+        ) : nowCalling.length === 0 ? (
           <div className="h-64 flex items-center justify-center rounded-3xl border-2 border-dashed border-border">
             <p className="text-3xl text-text-subtle">Please wait — tokens will appear here</p>
           </div>

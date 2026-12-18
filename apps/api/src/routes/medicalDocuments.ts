@@ -1,9 +1,13 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import multer from 'multer';
+import PDFDocument from 'pdfkit';
 import { z } from 'zod';
 import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
 import { storageService } from '../services/storage';
+import { pdfService } from '../services/pdfService';
+import { getHospitalProfile } from '../utils/hospitalProfile';
+import { renderDischargeSummaryPdf } from './dischargeSummary';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -182,8 +186,34 @@ router.get(
       const admissionId = String(req.query.admissionId || '').trim();
       const visitId = String(req.query.visitId || '').trim();
       const status = String(req.query.status || 'ACTIVE').trim();
-      const fromDate = req.query.fromDate ? new Date(String(req.query.fromDate)) : null;
-      const toDate = req.query.toDate ? new Date(String(req.query.toDate)) : null;
+      const parseDocFilterDate = (rawVal: unknown, endOfDay: boolean): Date | null => {
+        if (!rawVal) return null;
+        const s = String(rawVal).trim();
+        if (!s) return null;
+        const ddmmyyyy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        const iso = ddmmyyyy
+          ? `${ddmmyyyy[3]}-${ddmmyyyy[2].padStart(2, '0')}-${ddmmyyyy[1].padStart(2, '0')}`
+          : /^\d{4}-\d{2}-\d{2}$/.test(s)
+          ? s
+          : null;
+        if (iso) {
+          const parsed = new Date(`${iso}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:30`);
+          return Number.isNaN(parsed.getTime()) ? null : parsed;
+        }
+        const fallback = new Date(s);
+        if (Number.isNaN(fallback.getTime())) return null;
+        if (endOfDay) fallback.setHours(23, 59, 59, 999);
+        return fallback;
+      };
+      const fromDate = parseDocFilterDate(req.query.fromDate, false);
+      const toDate = parseDocFilterDate(req.query.toDate, true);
+      const dateRangeWhere =
+        fromDate || toDate
+          ? {
+              ...(fromDate ? { gte: fromDate } : {}),
+              ...(toDate ? { lte: toDate } : {}),
+            }
+          : undefined;
       const page = Math.max(1, Number(req.query.page || 1));
       const limit = Math.min(100, Math.max(1, Number(req.query.limit || 25)));
 
@@ -195,6 +225,7 @@ router.get(
         ...(admissionId ? { admissionId } : {}),
         ...(visitId ? { visitId } : {}),
         ...(status && status !== 'ALL' ? { status } : {}),
+        ...(dateRangeWhere ? { documentDate: dateRangeWhere } : {}),
       };
 
       const [docs, labReports, radReports, dsReports] = await Promise.all([
@@ -208,7 +239,12 @@ router.get(
           take: 300,
         }),
         req.prismaTenant.labSample.findMany({
-          where: { tenantId, status: 'VERIFIED', ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: 'VERIFIED',
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
             orderItem: { select: { testName: true } },
@@ -217,16 +253,27 @@ router.get(
           take: 100,
         }),
         req.prismaTenant.radiologyStudy.findMany({
-          where: { tenantId, status: 'VERIFIED', ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: 'VERIFIED',
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
             orderItem: { select: { testName: true } },
+            images: { select: { mimeType: true, fileName: true }, orderBy: { createdAt: 'asc' }, take: 1 },
           },
           orderBy: { updatedAt: 'desc' },
           take: 100,
         }),
         req.prismaTenant.dischargeSummary.findMany({
-          where: { tenantId, status: { in: ['COMPLETED', 'AMENDED'] }, ...(patientId ? { patientId } : {}) },
+          where: {
+            tenantId,
+            status: { in: ['COMPLETED', 'AMENDED'] },
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { updatedAt: dateRangeWhere } : {}),
+          },
           include: {
             admission: {
               select: {
@@ -274,29 +321,34 @@ router.get(
           createdAt: l.updatedAt,
           uploadedByName: 'Laboratory System',
           status: 'ACTIVE',
+          mimeType: 'application/pdf',
+          fileName: `LabReport-${l.sampleId || l.id}.pdf`,
           currentVersion: 1,
           sourceModule: 'LAB',
           isIntegrated: true,
         })),
-        ...radReports.map((r: any) => ({
-          id: `rad-${r.id}`,
-          documentCode: r.studyNumber || `RAD-${r.id.slice(0, 8)}`,
-          patientId: r.patientId,
-          patient: r.patient,
-          documentName: r.orderItem?.testName || `${r.modality || 'Radiology'} Report`,
-          categoryId: (catByCode.get('RADIOLOGY') as any)?.id || '',
-          category: catByCode.get('RADIOLOGY') || { code: 'RADIOLOGY', name: 'Radiology & Imaging Documents' },
-          documentType: `${r.modality || 'Imaging'} Report`,
-          documentDate: r.updatedAt,
-          createdAt: r.updatedAt,
-          uploadedByName: 'Radiology System',
-          status: 'ACTIVE',
-          mimeType: 'image/jpeg',
-          fileName: `${r.studyNumber || 'radiology'}.jpg`,
-          currentVersion: 1,
-          sourceModule: 'RADIOLOGY',
-          isIntegrated: true,
-        })),
+        ...radReports.map((r: any) => {
+          const firstImg = Array.isArray(r.images) && r.images.length > 0 ? r.images[0] : null;
+          return {
+            id: `rad-${r.id}`,
+            documentCode: r.studyNumber || `RAD-${r.id.slice(0, 8)}`,
+            patientId: r.patientId,
+            patient: r.patient,
+            documentName: r.orderItem?.testName || `${r.modality || 'Radiology'} Report`,
+            categoryId: (catByCode.get('RADIOLOGY') as any)?.id || '',
+            category: catByCode.get('RADIOLOGY') || { code: 'RADIOLOGY', name: 'Radiology & Imaging Documents' },
+            documentType: `${r.modality || 'Imaging'} Report`,
+            documentDate: r.updatedAt,
+            createdAt: r.updatedAt,
+            uploadedByName: 'Radiology System',
+            status: 'ACTIVE',
+            mimeType: firstImg?.mimeType || 'application/pdf',
+            fileName: firstImg?.fileName || `Radiology-${r.studyNumber || r.id}.pdf`,
+            currentVersion: 1,
+            sourceModule: 'RADIOLOGY',
+            isIntegrated: true,
+          };
+        }),
         ...dsReports.map((ds: any) => ({
           id: `ds-${ds.id}`,
           documentCode: ds.admission?.admissionNumber || `DS-${ds.id.slice(0, 8)}`,
@@ -337,11 +389,7 @@ router.get(
           }
         }
         if (fromDate && new Date(d.documentDate) < fromDate) return false;
-        if (toDate) {
-          const end = new Date(toDate);
-          end.setHours(23, 59, 59, 999);
-          if (new Date(d.documentDate) > end) return false;
-        }
+        if (toDate && new Date(d.documentDate) > toDate) return false;
         return true;
       });
 
@@ -544,39 +592,8 @@ router.patch(
       const tenantId = req.tenantId!;
       const rawId = req.params.id;
 
-      // Handle integrated Discharge Summary PDF
-      if (rawId.startsWith('ds-')) {
-        const dsId = rawId.slice(3);
-        const token = req.headers.authorization || '';
-        const cookie = req.headers.cookie || '';
-        const pdfRes = await fetch(`http://127.0.0.1:${process.env.PORT || 4000}/api/v1/discharge-summaries/${encodeURIComponent(dsId)}/pdf`, {
-          headers: {
-            ...(token ? { Authorization: token } : {}),
-            ...(cookie ? { Cookie: cookie } : {}),
-          },
-        });
-        if (!pdfRes.ok) throw AppError.notFound('Discharge summary PDF not found');
-        const buf = Buffer.from(await pdfRes.arrayBuffer());
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename="Discharge-Summary-${dsId}.pdf"`);
-        return res.send(buf);
-      }
-
-      // Handle integrated Radiology Study image
-      if (rawId.startsWith('rad-')) {
-        const studyId = rawId.slice(4);
-        const img = await req.prismaTenant.radiologyImage.findFirst({
-          where: { studyId, tenantId },
-          orderBy: { createdAt: 'asc' },
-        });
-        if (!img) throw AppError.notFound('No image attached to this radiology study');
-        const localFile = storageService.getFile(img.fileKey);
-        if (localFile) {
-          res.setHeader('Content-Type', img.mimeType || 'image/jpeg');
-          res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(img.fileName)}"`);
-          return res.send(localFile.buffer);
-        }
-        throw AppError.notFound('Radiology image file not found');
+      if (rawId.startsWith('ds-') || rawId.startsWith('rad-') || rawId.startsWith('lab-')) {
+        throw AppError.badRequest('System-generated clinical reports cannot be edited here');
       }
 
       const doc = await req.prismaTenant.medicalDocument.findFirst({
@@ -650,40 +667,159 @@ router.get(
     try {
       const tenantId = req.tenantId!;
       const rawId = req.params.id;
+      const mode = String(req.query.download || '') === '1' ? 'DOWNLOADED' : 'PREVIEWED';
+
+      // Handle integrated Lab Report PDF
+      if (rawId.startsWith('lab-')) {
+        const sampleId = rawId.slice(4);
+        const sample = await req.prismaTenant.labSample.findFirst({
+          where: { id: sampleId, tenantId },
+          include: {
+            specimenType: true,
+            results: {
+              include: {
+                parameter: { select: { name: true } },
+                verifiedBy: { select: { firstName: true, lastName: true } },
+              },
+              orderBy: { createdAt: 'asc' },
+            },
+            collectedBy: { select: { firstName: true, lastName: true } },
+            orderItem: {
+              include: {
+                order: {
+                  include: {
+                    patient: true,
+                    doctor: { include: { user: true } },
+                  },
+                },
+              },
+            },
+          },
+        });
+        if (!sample) throw AppError.notFound('Lab report not found');
+        const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+        const profile = await getHospitalProfile(req).catch(() => null);
+        const verifiedResult = (sample.results || []).find((r: any) => (r as any).verifiedBy);
+        const pdfBuffer = await pdfService.generateLabReportPdf(
+          { ...sample, verifiedBy: (verifiedResult as any)?.verifiedBy },
+          profile
+            ? { ...(hospital || {}), name: profile.name, timezone: profile.timezone || hospital?.timezone }
+            : hospital
+        );
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+          'Content-Disposition',
+          `${mode === 'DOWNLOADED' ? 'attachment' : 'inline'}; filename="LabReport-${sample.sampleId || sample.id}.pdf"`
+        );
+        return res.send(pdfBuffer);
+      }
 
       // Handle integrated Discharge Summary PDF
       if (rawId.startsWith('ds-')) {
         const dsId = rawId.slice(3);
-        const token = req.headers.authorization || '';
-        const cookie = req.headers.cookie || '';
-        const pdfRes = await fetch(`http://127.0.0.1:${process.env.PORT || 4000}/api/v1/discharge-summaries/${encodeURIComponent(dsId)}/pdf`, {
-          headers: {
-            ...(token ? { Authorization: token } : {}),
-            ...(cookie ? { Cookie: cookie } : {}),
+        const summary = await req.prismaTenant.dischargeSummary.findFirst({
+          where: {
+            id: dsId,
+            OR: [{ tenantId }, { admission: { tenantId } }],
+          },
+          include: {
+            admission: {
+              include: {
+                patient: true,
+                department: true,
+                attendingDoctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+                bedAllocations: { orderBy: { startTime: 'desc' }, take: 1, include: { bed: { include: { ward: true } } } },
+                encounter: {
+                  select: {
+                    bills: {
+                      where: { status: { not: 'CANCELLED' } },
+                      select: { billNumber: true, grossTotal: true, paidAmount: true, outstandingAmount: true, status: true },
+                    },
+                  },
+                },
+              },
+            },
+            medicationItems: true,
+            instructions: true,
+            followUp: true,
           },
         });
-        if (!pdfRes.ok) throw AppError.notFound('Discharge summary PDF not found');
-        const buf = Buffer.from(await pdfRes.arrayBuffer());
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `inline; filename="Discharge-Summary-${dsId}.pdf"`);
-        return res.send(buf);
+        if (!summary) throw AppError.notFound('Discharge summary not found');
+        const hospital = summary.hospitalId
+          ? await req.prismaTenant.hospital.findUnique({ where: { id: summary.hospitalId } })
+          : await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+        renderDischargeSummaryPdf(res, summary, hospital, mode !== 'DOWNLOADED');
+        return;
       }
 
-      // Handle integrated Radiology Study image
+      // Handle integrated Radiology Study image or fallback Radiology Report PDF
       if (rawId.startsWith('rad-')) {
         const studyId = rawId.slice(4);
         const img = await req.prismaTenant.radiologyImage.findFirst({
           where: { studyId, tenantId },
           orderBy: { createdAt: 'asc' },
         });
-        if (!img) throw AppError.notFound('No image attached to this radiology study');
-        const localFile = storageService.getFile(img.fileKey);
-        if (localFile) {
-          res.setHeader('Content-Type', img.mimeType || 'image/jpeg');
-          res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(img.fileName)}"`);
-          return res.send(localFile.buffer);
+        if (img) {
+          const localFile = storageService.getFile(img.fileKey);
+          if (localFile) {
+            res.setHeader('Content-Type', img.mimeType || 'image/jpeg');
+            res.setHeader(
+              'Content-Disposition',
+              `${mode === 'DOWNLOADED' ? 'attachment' : 'inline'}; filename="${encodeURIComponent(img.fileName)}"`
+            );
+            return res.send(localFile.buffer);
+          }
         }
-        throw AppError.notFound('Radiology image file not found');
+        const study = await req.prismaTenant.radiologyStudy.findFirst({
+          where: { id: studyId, tenantId },
+          include: {
+            patient: true,
+            orderItem: true,
+            report: { include: { verifiedBy: { select: { firstName: true, lastName: true } } } },
+          },
+        });
+        if (!study) throw AppError.notFound('Radiology study not found');
+        const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
+        const pdfDoc = new PDFDocument({ size: 'A4', margin: 40 });
+        const bufs: Buffer[] = [];
+        pdfDoc.on('data', (c) => bufs.push(c));
+        const pdfBuf: Buffer = await new Promise((resolve, reject) => {
+          pdfDoc.on('end', () => resolve(Buffer.concat(bufs)));
+          pdfDoc.on('error', reject);
+          pdfDoc.fontSize(15).font('Helvetica-Bold').text(hospital?.name || 'Enterprise HMS');
+          pdfDoc.fontSize(10).font('Helvetica').text('DEPARTMENT OF RADIOLOGY & IMAGING');
+          pdfDoc.moveDown(0.7);
+          pdfDoc.fontSize(12).font('Helvetica-Bold').text(`Radiology Report — ${study.studyNumber || study.id}`);
+          pdfDoc.moveDown(0.4);
+          pdfDoc.fontSize(9.5).font('Helvetica');
+          pdfDoc.text(`Patient: ${study.patient?.firstName || ''} ${study.patient?.lastName || ''} (MRN: ${study.patient?.mrn || '-'})`);
+          pdfDoc.text(`Modality: ${study.modality || '-'}  |  Study: ${study.orderItem?.testName || 'Imaging Study'}`);
+          pdfDoc.moveDown(0.6);
+          if (study.report?.findings) {
+            pdfDoc.font('Helvetica-Bold').text('Findings');
+            pdfDoc.font('Helvetica').text(study.report.findings);
+            pdfDoc.moveDown(0.4);
+          }
+          if (study.report?.impression) {
+            pdfDoc.font('Helvetica-Bold').text('Impression');
+            pdfDoc.font('Helvetica').text(study.report.impression);
+            pdfDoc.moveDown(0.4);
+          }
+          if (study.report?.recommendation) {
+            pdfDoc.font('Helvetica-Bold').text('Recommendation');
+            pdfDoc.font('Helvetica').text(study.report.recommendation);
+          }
+          if (!study.report?.findings && !study.report?.impression) {
+            pdfDoc.text('Radiology report verified. No narrative findings attached.');
+          }
+          pdfDoc.end();
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+          'Content-Disposition',
+          `${mode === 'DOWNLOADED' ? 'attachment' : 'inline'}; filename="Radiology-${study.studyNumber || study.id}.pdf"`
+        );
+        return res.send(pdfBuf);
       }
 
       const doc = await req.prismaTenant.medicalDocument.findFirst({
@@ -691,7 +827,6 @@ router.get(
       });
       if (!doc) throw AppError.notFound('Document not found');
 
-      const mode = String(req.query.download || '') === '1' ? 'DOWNLOADED' : 'PREVIEWED';
       await req.prismaTenant.documentAuditLog.create({
         data: {
           documentId: doc.id,
@@ -704,7 +839,7 @@ router.get(
 
       const localFile = storageService.getFile(doc.storagePath);
       if (localFile) {
-        res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+        res.setHeader('Content-Type', doc.mimeType || localFile.meta.mimeType || 'application/octet-stream');
         res.setHeader(
           'Content-Disposition',
           `${mode === 'DOWNLOADED' ? 'attachment' : 'inline'}; filename="${encodeURIComponent(doc.fileName)}"`
@@ -714,6 +849,20 @@ router.get(
 
       const { downloadUrl } = await storageService.generateDownloadUrl(doc.storagePath, tenantId);
       if (downloadUrl && (downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://'))) {
+        try {
+          const upstream = await fetch(downloadUrl);
+          if (upstream.ok) {
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.setHeader('Content-Type', doc.mimeType || upstream.headers.get('content-type') || 'application/octet-stream');
+            res.setHeader(
+              'Content-Disposition',
+              `${mode === 'DOWNLOADED' ? 'attachment' : 'inline'}; filename="${encodeURIComponent(doc.fileName)}"`
+            );
+            return res.send(buf);
+          }
+        } catch {
+          // fallback to redirect below
+        }
         return res.redirect(downloadUrl);
       }
 

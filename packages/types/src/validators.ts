@@ -444,3 +444,69 @@ export const freeTextSchema = (min = 0, max = 500, label = 'Text') =>
     .refine((v) => v.length <= max, {
       message: `${label} must be at most ${max} characters`,
     });
+
+const ALLERGY_CROSS_REACTIVITY: Record<string, string[]> = {
+  penicillin: ['amoxicillin', 'amox', 'ampicillin', 'augmentin', 'penicillin', 'piperacillin', 'tazobactam', 'cloxacillin', 'dicloxacillin', 'nafcillin', 'oxacillin'],
+  sulfa: ['sulfamethoxazole', 'cotrimoxazole', 'bactrim', 'septran', 'septra', 'sulfadiazine', 'sulfasalazine'],
+  nsaid: ['ibuprofen', 'aspirin', 'naproxen', 'diclofenac', 'ketorolac', 'aceclofenac', 'piroxicam'],
+  cephalosporin: ['cephalexin', 'cefixime', 'cefuroxime', 'ceftriaxone', 'cefotaxime', 'cefepime', 'cefdinir', 'cefazolin'],
+  fluoroquinolone: ['ciprofloxacin', 'levofloxacin', 'ofloxacin', 'moxifloxacin'],
+};
+
+export interface AllergyConflictMatch {
+  medicationName: string;
+  allergen: string;
+  severity: string;
+  reaction: string;
+  warning: string;
+}
+
+export function findAllergyConflicts(
+  medications: Array<string | { medicationName?: string | null; medicineName?: string | null; drugName?: string | null }>,
+  allergies: Array<string | { allergen?: string | null; severity?: string | null; reaction?: string | null; status?: string | null }>
+): AllergyConflictMatch[] {
+  const conflicts: AllergyConflictMatch[] = [];
+  const activeAllergies = (allergies || []).filter((a) => {
+    if (typeof a === 'string') return a.trim().length > 0;
+    return Boolean(a?.allergen?.trim()) && (!a.status || a.status === 'ACTIVE');
+  });
+
+  for (const med of medications || []) {
+    const medName = (
+      typeof med === 'string' ? med : med?.medicationName || med?.medicineName || med?.drugName || ''
+    ).trim();
+    if (!medName) continue;
+    const medLower = medName.toLowerCase();
+
+    for (const allergy of activeAllergies) {
+      const allergen = typeof allergy === 'string' ? allergy.trim() : (allergy.allergen || '').trim();
+      if (!allergen) continue;
+      const allergenLower = allergen.toLowerCase();
+      const severity = typeof allergy === 'string' ? 'MODERATE' : allergy.severity || 'MODERATE';
+      const reaction = typeof allergy === 'string' ? 'Hypersensitivity' : allergy.reaction || 'Hypersensitivity';
+
+      const directMatch = medLower.includes(allergenLower) || allergenLower.includes(medLower);
+      let crossMatch = false;
+      for (const [classKey, drugs] of Object.entries(ALLERGY_CROSS_REACTIVITY)) {
+        if (allergenLower.includes(classKey) || drugs.some((d) => allergenLower.includes(d))) {
+          if (drugs.some((d) => medLower.includes(d))) {
+            crossMatch = true;
+            break;
+          }
+        }
+      }
+
+      if (directMatch || crossMatch) {
+        conflicts.push({
+          medicationName: medName,
+          allergen,
+          severity,
+          reaction,
+          warning: `ALLERGY ALERT: Patient has documented ${severity} allergy to "${allergen}" which conflicts with "${medName}".`,
+        });
+      }
+    }
+  }
+
+  return conflicts;
+}

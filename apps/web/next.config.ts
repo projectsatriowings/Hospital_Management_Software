@@ -48,6 +48,8 @@ const buildDate = process.env.NEXT_PUBLIC_BUILD_DATE || process.env.BUILD_DATE |
 
 const nextConfig: NextConfig = {
   compress: true,
+  cleanDistDir: true,
+  generateBuildId: async () => buildCommit || String(Date.now()),
   ...(process.env.NEXT_PUBLIC_CDN_URL ? { assetPrefix: process.env.NEXT_PUBLIC_CDN_URL } : {}),
   experimental: {
     optimizePackageImports: ['lucide-react', '@tanstack/react-table', 'motion'],
@@ -55,6 +57,7 @@ const nextConfig: NextConfig = {
   transpilePackages: ['motion', 'motion-dom', 'framer-motion', '@enterprise-hms/ui'],
   env: {
     NEXT_PUBLIC_APP_VERSION: buildVersion,
+    NEXT_PUBLIC_BUILD_VERSION: buildCommit,
     NEXT_PUBLIC_BUILD_COMMIT: buildCommit,
     NEXT_PUBLIC_BUILD_DATE: buildDate,
   },

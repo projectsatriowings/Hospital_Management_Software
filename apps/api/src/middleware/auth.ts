@@ -14,7 +14,7 @@ import {
 } from '../utils/licenseQuota';
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
-const AUTH_CACHE_TTL_MS = 15_000;
+const AUTH_CACHE_TTL_MS = 60_000;
 const permissionCache = new Map<string, { roles: RoleWithPermissionsLike[]; expiresAt: number }>();
 const tenantAuthCache = new Map<
   string,
@@ -376,6 +376,8 @@ export function formatPermissionDeniedMessage(permissionCodes: string | string[]
   return `You do not have permission to ${phrase}. Please contact your Hospital Administrator.`;
 }
 
+const permFallbackCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+
 export function requirePermission(permissionCode: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -398,29 +400,35 @@ export function requirePermission(permissionCode: string) {
         return false;
       });
 
-    // Fall back to live DB role permissions in case the user's role was updated after token issuance
+    // Fall back to live DB role permissions (memoized 30s) in case the user's role was updated after token issuance
     if (!hasPermission && req.user.userId) {
       const [category, ...rest] = permissionCode.split('.');
       const action = rest.join('.');
       if (category && action) {
-        const dbMatch = await prisma.userRole
-          .findFirst({
-            where: {
-              userId: req.user.userId,
-              role: {
-                permissions: {
-                  some: {
-                    permission: { category, action },
+        const cacheKey = `${req.user.userId}:${category}:${action}`;
+        const cached = permFallbackCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          hasPermission = cached.allowed;
+        } else {
+          const dbMatch = await prisma.userRole
+            .findFirst({
+              where: {
+                userId: req.user.userId,
+                role: {
+                  permissions: {
+                    some: {
+                      permission: { category, action },
+                    },
                   },
                 },
               },
-            },
-            select: { userId: true },
-          })
-          .catch(() => null);
+              select: { userId: true },
+            })
+            .catch(() => null);
 
-        if (dbMatch) {
-          hasPermission = true;
+          hasPermission = Boolean(dbMatch);
+          if (permFallbackCache.size > 5000) permFallbackCache.clear();
+          permFallbackCache.set(cacheKey, { allowed: hasPermission, expiresAt: Date.now() + 30_000 });
         }
       }
     }

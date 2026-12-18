@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, RefreshCw, Search } from 'lucide-react';
+import { ClipboardList, RefreshCw, Search, ChevronDown } from 'lucide-react';
 import { Badge, Button, EmptyState, ErrorState, Input, Skeleton } from '@enterprise-hms/ui';
 import { settingsApi } from '@/lib/api';
 import { formatDateTimeIN } from '@/lib/dateFormat';
@@ -86,7 +86,7 @@ export default function HospitalAuditLogsPage() {
           />
         </div>
         <Input
-          placeholder="Action filter (e.g. LOGIN, CREATED)..."
+          placeholder="Action filter (e.g. LOGIN, CLAIM SETTLED)..."
           value={actionFilter}
           onChange={(e) => {
             setActionFilter(e.target.value);
@@ -94,18 +94,34 @@ export default function HospitalAuditLogsPage() {
           }}
           className="sm:w-56"
         />
-        <select
-          aria-label="Sort audit logs"
-          value={sortOrder}
-          onChange={(e) => {
-            setSortOrder(e.target.value as 'desc' | 'asc');
-            setPage(1);
-          }}
-          className="px-3 py-2 rounded-lg border border-border bg-surface text-xs text-text"
-        >
-          <option value="desc">Newest first</option>
-          <option value="asc">Oldest first</option>
-        </select>
+        {(search || actionFilter) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSearch('');
+              setActionFilter('');
+              setPage(1);
+            }}
+          >
+            Clear
+          </Button>
+        )}
+        <div className="relative inline-flex items-center">
+          <select
+            aria-label="Sort audit logs"
+            value={sortOrder}
+            onChange={(e) => {
+              setSortOrder(e.target.value as 'desc' | 'asc');
+              setPage(1);
+            }}
+            className="h-[38px] pl-3 pr-8 rounded-md border border-border bg-surface text-xs font-medium text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+          >
+            <option value="desc">Newest first</option>
+            <option value="asc">Oldest first</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+        </div>
       </div>
 
       {error ? (
@@ -130,7 +146,7 @@ export default function HospitalAuditLogsPage() {
                 <th className="px-4 py-3">Actor</th>
                 <th className="px-4 py-3">Action</th>
                 <th className="px-4 py-3">Entity</th>
-                <th className="px-4 py-3">Record ID</th>
+                <th className="px-4 py-3">Details / Record</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -141,11 +157,12 @@ export default function HospitalAuditLogsPage() {
                   </td>
                   <td className="px-4 py-3 font-medium text-text">{log.actorName}</td>
                   <td className="px-4 py-3">
-                    <Badge variant="neutral">{log.action}</Badge>
+                    <Badge variant="neutral">{String(log.action || '').replace(/_/g, ' ')}</Badge>
                   </td>
                   <td className="px-4 py-3 text-text">{log.entity}</td>
-                  <td className="px-4 py-3 font-mono text-text-muted">
-                    {String(log.entityId || '').slice(0, 14)}
+                  <td className="px-4 py-3 text-text-muted">
+                    {log.details && <div className="font-medium text-text">{log.details}</div>}
+                    <div className="font-mono text-[11px]">{String(log.entityId || '').slice(0, 14)}</div>
                   </td>
                 </tr>
               ))}

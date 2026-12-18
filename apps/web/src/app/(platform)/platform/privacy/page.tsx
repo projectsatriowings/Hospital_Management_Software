@@ -11,6 +11,7 @@ import {
   BellRing,
   CheckCircle2,
   RefreshCw,
+  ChevronDown,
 } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
@@ -373,7 +374,7 @@ export default function PlatformPrivacyPage() {
 
   if (loading) {
     return (
-      <div className="p-6 space-y-4">
+      <div className="space-y-4">
         <div className="h-8 w-72 bg-surface-subtle rounded animate-pulse" />
         <div className="h-48 bg-surface-subtle rounded animate-pulse" />
       </div>
@@ -381,11 +382,11 @@ export default function PlatformPrivacyPage() {
   }
 
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-6">
+    <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-text flex items-center gap-2">
-            <ShieldCheck className="w-6 h-6 text-brand" />
+            <ShieldCheck className="w-6 h-6 text-brand shrink-0" />
             Atriowings DPDP Privacy &amp; Breach Governance
           </h1>
           <p className="text-sm text-text-muted mt-1">
@@ -393,8 +394,8 @@ export default function PlatformPrivacyPage() {
             subprocessors &amp; evidence-backed DPAs.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadAll}>
-          <RefreshCw className="w-4 h-4 mr-1.5" />
+        <Button variant="outline" size="sm" onClick={loadAll} className="h-8 whitespace-nowrap self-start sm:self-auto">
+          <RefreshCw className="w-3.5 h-3.5 shrink-0" />
           Refresh
         </Button>
       </div>
@@ -607,16 +608,19 @@ export default function PlatformPrivacyPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-text-muted mb-1">Severity</label>
-                <select
-                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                  value={incForm.severity}
-                  onChange={(e) => setIncForm({ ...incForm, severity: e.target.value })}
-                >
-                  <option value="LOW">LOW</option>
-                  <option value="MEDIUM">MEDIUM</option>
-                  <option value="HIGH">HIGH</option>
-                  <option value="CRITICAL">CRITICAL</option>
-                </select>
+                <div className="relative flex items-center">
+                  <select
+                    className="w-full h-[38px] rounded-md border border-border bg-surface pl-3 pr-8 text-sm text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+                    value={incForm.severity}
+                    onChange={(e) => setIncForm({ ...incForm, severity: e.target.value })}
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+                </div>
               </div>
               <div className="md:col-span-2">
                 <label className="block text-xs font-medium text-text-muted mb-1">Nature &amp; Impact</label>
@@ -651,18 +655,21 @@ export default function PlatformPrivacyPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-semibold text-text">Incident Register &amp; Verified Delivery Log</h2>
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs text-text"
-                  value={incidentFilter}
-                  onChange={(e) => {
-                    setIncidentFilter(e.target.value as any);
-                    setSelectedIncidentIds([]);
-                  }}
-                >
-                  <option value="OPEN">Open Incidents</option>
-                  <option value="CLOSED">Remediated / Closed</option>
-                  <option value="ALL">All Incidents</option>
-                </select>
+                <div className="relative inline-flex items-center">
+                  <select
+                    className="h-8 rounded-md border border-border bg-surface pl-3 pr-8 text-xs font-medium text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+                    value={incidentFilter}
+                    onChange={(e) => {
+                      setIncidentFilter(e.target.value as any);
+                      setSelectedIncidentIds([]);
+                    }}
+                  >
+                    <option value="OPEN">Open Incidents</option>
+                    <option value="CLOSED">Remediated / Closed</option>
+                    <option value="ALL">All Incidents</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+                </div>
                 {selectedIncidentIds.length > 0 && (
                   <Button size="sm" variant="primary" onClick={() => handleBulkResolveIncidents('CLOSED')}>
                     Close Selected ({selectedIncidentIds.length})
@@ -787,19 +794,22 @@ export default function PlatformPrivacyPage() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-text-muted mb-1">Category</label>
-                <select
-                  className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
-                  value={spForm.category}
-                  onChange={(e) => setSpForm({ ...spForm, category: e.target.value })}
-                >
-                  <option value="CLOUD_HOSTING">CLOUD_HOSTING</option>
-                  <option value="DATABASE">DATABASE</option>
-                  <option value="SPEECH">SPEECH</option>
-                  <option value="OCR">OCR</option>
-                  <option value="MESSAGING">MESSAGING</option>
-                  <option value="PAYMENTS">PAYMENTS</option>
-                  <option value="VIDEO">VIDEO</option>
-                </select>
+                <div className="relative flex items-center">
+                  <select
+                    className="w-full h-[38px] rounded-md border border-border bg-surface pl-3 pr-8 text-sm text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+                    value={spForm.category}
+                    onChange={(e) => setSpForm({ ...spForm, category: e.target.value })}
+                  >
+                    <option value="CLOUD_HOSTING">CLOUD_HOSTING</option>
+                    <option value="DATABASE">DATABASE</option>
+                    <option value="SPEECH">SPEECH</option>
+                    <option value="OCR">OCR</option>
+                    <option value="MESSAGING">MESSAGING</option>
+                    <option value="PAYMENTS">PAYMENTS</option>
+                    <option value="VIDEO">VIDEO</option>
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-text-muted mb-1">Agreement Reference</label>
@@ -884,27 +894,31 @@ export default function PlatformPrivacyPage() {
                 Hospital Customer Data Processing Agreements ({filteredDpas.length})
               </h2>
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  placeholder="Search org or code..."
-                  value={dpaSearch}
-                  onChange={(e) => {
-                    setDpaSearch(e.target.value);
-                    setDpaPage(1);
-                  }}
-                  className="w-56"
-                />
-                <select
-                  className="rounded-md border border-border bg-surface px-2.5 py-2 text-xs text-text"
-                  value={dpaFilter}
-                  onChange={(e) => {
-                    setDpaFilter(e.target.value as any);
-                    setDpaPage(1);
-                  }}
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="PENDING">Pending / Draft</option>
-                  <option value="ACTIVE">Active / Executed</option>
-                </select>
+                <div className="w-full sm:w-56">
+                  <Input
+                    placeholder="Search org or code..."
+                    value={dpaSearch}
+                    onChange={(e) => {
+                      setDpaSearch(e.target.value);
+                      setDpaPage(1);
+                    }}
+                  />
+                </div>
+                <div className="relative inline-flex items-center">
+                  <select
+                    className="h-[38px] rounded-md border border-border bg-surface pl-3 pr-8 text-xs font-medium text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+                    value={dpaFilter}
+                    onChange={(e) => {
+                      setDpaFilter(e.target.value as any);
+                      setDpaPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="PENDING">Pending / Draft</option>
+                    <option value="ACTIVE">Active / Executed</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+                </div>
               </div>
             </div>
             {pageRows.map((row) => (

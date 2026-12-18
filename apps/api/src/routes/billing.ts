@@ -9,6 +9,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
 import { roundMoney, calculateLineTotal, computeBillTotals, toPaise, fromPaise } from '../utils/money';
+import { loadReconciledRevenueMetrics } from '../utils/revenueReconciliation';
 import {
   DISCOUNT_APPROVAL_THRESHOLD_PERCENT,
   applyBillDiscount,
@@ -18,6 +19,8 @@ import {
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache as invalidateTenantNs } from '../utils/tenantCache';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import {
   getPaymentGateway,
@@ -154,6 +157,19 @@ router.post('/payments/webhook', async (req, res) => {
 // Authentication and Module Enforcement
 router.use(authenticateToken);
 router.use(requireModule('billing'));
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.tenantId) {
+        invalidateAnalyticsCache(req.tenantId);
+        void invalidateTenantCache(req.tenantId, 'analytics');
+        void invalidateTenantCache(req.tenantId, 'dashboard');
+        void invalidateTenantNs(req.tenantId, 'dashboard:sidebar-badges');
+      }
+    });
+  }
+  next();
+});
 
 // Validation Schemas
 const CreateBillSchema = z.object({
@@ -457,6 +473,53 @@ router.get('/charges', requirePermission('billing.tariffs.read'), async (req, re
 // 2. INVOICES & BILLS
 // =========================================================================
 
+// GET /api/v1/billing/summary — canonical revenue summary shared with Reports & Dashboard
+router.get(
+  '/summary',
+  requireAnyPermission(['billing.bills.read', 'billing.payments.read', 'billing.cashier']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { from, to, branchId } = req.query as Record<string, string>;
+      const parseBound = (val?: string, endOfDay = false): Date | undefined => {
+        if (!val || val === 'undefined' || val === 'null') return undefined;
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          const ist = new Date(endOfDay ? `${trimmed}T23:59:59.999+05:30` : `${trimmed}T00:00:00.000+05:30`);
+          if (!Number.isNaN(ist.getTime())) return ist;
+        }
+        const d = new Date(trimmed);
+        if (Number.isNaN(d.getTime())) return undefined;
+        return d;
+      };
+      const resolvedBranchId = branchId && branchId !== 'all' ? branchId : req.branchId || undefined;
+      const fromBound = parseBound(from, false);
+      const toBound = parseBound(to, true);
+      const summary = await loadReconciledRevenueMetrics(req.prismaTenant, tenantId, {
+        from: fromBound,
+        to: toBound,
+        hospitalId: req.hospitalId || undefined,
+        branchId: resolvedBranchId,
+      });
+      res.json({
+        success: true,
+        data: {
+          ...summary,
+          scope: {
+            from: fromBound ? fromBound.toISOString() : null,
+            to: toBound ? toBound.toISOString() : null,
+            branchId: resolvedBranchId || null,
+            label: fromBound || toBound ? 'DATE_RANGE' : 'ALL_TIME',
+          },
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// GET /api/v1/billing/bills
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
@@ -471,7 +534,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     }
     if (real(billType)) where.billType = String(billType);
 
-    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 50);
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 200);
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -706,12 +769,23 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
       const discount = roundMoney(body.discountAmount || 0);
       const tax = roundMoney(body.taxAmount || 0);
       const lineTotal = calculateLineTotal(body.quantity, price, discount, tax);
+      const targetModule = body.sourceModule || 'OPD';
+      const targetServiceName = (body.serviceName || body.description || 'Clinical Service').trim();
+
+      if (body.sourceRefId) {
+        const dupByRef = bill.items.find(
+          (it: any) => it.sourceModule === targetModule && it.sourceRefId === body.sourceRefId
+        );
+        if (dupByRef) {
+          throw AppError.conflict('Charge item with this source reference already exists on this bill', 'DUPLICATE_BILL_ITEM');
+        }
+      }
 
       const newItem = await tx.billItem.create({
         data: {
           billId: bill.id,
           chargeMasterId,
-          serviceName: body.serviceName || body.description || 'Clinical Service',
+          serviceName: targetServiceName,
           quantity: body.quantity,
           unitPrice: price,
           discountAmount: discount,
@@ -840,6 +914,9 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
 
       return finalizedBill;
     });
+
+    invalidateAnalyticsCache(tenantId);
+    void invalidateTenantNs(tenantId, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
@@ -1678,19 +1755,24 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
 router.get('/payments', requirePermission('billing.payments.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const payments = await req.prismaTenant.payment.findMany({
-      where: { tenantId },
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
-        bill: { select: { id: true, billNumber: true, grossTotal: true } },
-        receivedBy: { select: { firstName: true, lastName: true } },
-        refunds: true,
-      },
-      orderBy: { paymentDate: 'desc' },
-      take: 50,
-    });
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
+    const [payments, total] = await Promise.all([
+      req.prismaTenant.payment.findMany({
+        where: { tenantId },
+        include: {
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+          bill: { select: { id: true, billNumber: true, grossTotal: true } },
+          receivedBy: { select: { firstName: true, lastName: true } },
+          refunds: true,
+        },
+        orderBy: { paymentDate: 'desc' },
+        take,
+        skip,
+      }),
+      req.prismaTenant.payment.count({ where: { tenantId } }),
+    ]);
 
-    res.json({ success: true, data: payments });
+    res.json({ success: true, data: payments, pagination: buildPaginationMeta(pageNum, take, total) });
   } catch (error) {
     next(error);
   }
@@ -1897,9 +1979,12 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
 
     const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfService.generateInvoicePdf({ ...withOutstanding(bill), hospitalName: profile.name });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(bill.billNumber || bill.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Invoice-${bill.billNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Invoice-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);
@@ -1925,9 +2010,12 @@ router.get('/payments/:id/receipt-pdf', requirePermission('billing.payments.read
 
     const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfService.generateReceiptPdf({ ...payment, hospitalName: profile.name });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(payment.receiptNumber || payment.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Receipt-${payment.receiptNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Receipt-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);
@@ -1983,9 +2071,16 @@ router.post('/bills/:id/items/:itemId/reverse', requirePermission('billing.bills
         },
       });
 
+      const existingItemDisc = roundMoney(
+        bill.items.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)
+      );
+      const billLevelDisc = Math.max(0, roundMoney((bill.totalDiscount || 0) - existingItemDisc));
       const allItems = [...bill.items, reversalItem];
       const subTotal = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + i.quantity * i.unitPrice, 0)));
-      const totalDiscount = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)));
+      const totalDiscount = Math.max(
+        0,
+        roundMoney(billLevelDisc + allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0))
+      );
       const totalTax = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0)));
       const grossTotal = Math.max(0, roundMoney(subTotal - totalDiscount + totalTax));
       const paidAmount = roundMoney(bill.paidAmount || 0);

@@ -21,9 +21,10 @@ import {
   UserX,
   Stethoscope,
   Clock,
+  ChevronDown,
 } from 'lucide-react';
 import { telemedicineApi, schedulingApi } from '@/lib/api';
-import { formatDateTimeIN } from '@/lib/dateFormat';
+import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 
 const STATUS_VARIANT: Record<string, string> = {
@@ -63,7 +64,7 @@ export default function TelemedicinePage() {
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
-        schedulingApi.getAppointments({ type: 'VIDEO' }),
+        schedulingApi.getAppointments({ type: 'VIDEO', limit: 30 }).catch(() => ({ data: [] })),
       ]);
       const sessionList = sRes.data || [];
       const existingAppointmentIds = new Set(sessionList.map((s: any) => s.appointmentId).filter(Boolean));
@@ -230,29 +231,32 @@ export default function TelemedicinePage() {
           New Video Consultation
         </h3>
         <div className="flex flex-col sm:flex-row gap-3">
-          <select
-            className="flex-1 px-3 py-2 rounded-lg border border-border bg-surface text-text text-sm"
-            value={selectedAppointment}
-            onChange={(e) => setSelectedAppointment(e.target.value)}
-          >
-            <option value="">
-              {appointments.length > 0
-                ? 'Select a scheduled video appointment…'
-                : 'No unlinked video appointments available'}
-            </option>
-            {appointments.map((a: any) => {
-              const pName = a.patientName || (a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : 'Patient');
-              const dName = a.doctorName || (a.doctor?.user ? `${a.doctor.user.firstName || ''} ${a.doctor.user.lastName || ''}`.trim() : 'Doctor');
-              return (
-                <option key={a.id} value={a.id}>
-                  {pName} — {dName} — {formatDateTime(a.startTime)}
-                </option>
-              );
-            })}
-          </select>
+          <div className="relative flex-1 flex items-center">
+            <select
+              className="w-full h-[38px] pl-3 pr-9 rounded-md border border-border bg-surface text-text text-sm cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+              value={selectedAppointment}
+              onChange={(e) => setSelectedAppointment(e.target.value)}
+            >
+              <option value="">
+                {appointments.length > 0
+                  ? 'Select a scheduled video appointment…'
+                  : 'No unlinked video appointments available'}
+              </option>
+              {appointments.map((a: any) => {
+                const pName = a.patientName || (a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : 'Patient');
+                const dName = a.doctorName || (a.doctor?.user ? `${a.doctor.user.firstName || ''} ${a.doctor.user.lastName || ''}`.trim() : 'Doctor');
+                return (
+                  <option key={a.id} value={a.id}>
+                    {pName} — {dName} — {formatDateTime(a.startTime)}
+                  </option>
+                );
+              })}
+            </select>
+            <ChevronDown className="w-4 h-4 text-text-muted pointer-events-none absolute right-3" aria-hidden="true" />
+          </div>
           {canCreate && (
-            <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment}>
-              <Video className="w-4 h-4 mr-2" />
+            <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment} className="whitespace-nowrap shrink-0">
+              <Video className="w-4 h-4 shrink-0" />
               Create Session
             </Button>
           )}
@@ -291,7 +295,7 @@ export default function TelemedicinePage() {
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-text">{s.patientName}</span>
                     <Badge variant={(STATUS_VARIANT[s.status] as any) || 'neutral'}>
-                      {s.status.replace('_', ' ')}
+                      {formatStatusLabel(s.status)}
                     </Badge>
                     {s.consentGiven ? (
                       <Badge variant="stable">Consent given</Badge>
@@ -426,7 +430,10 @@ export default function TelemedicinePage() {
                     size="sm"
                     variant="primary"
                     onClick={() => {
-                      if (!rescheduleDate || !rescheduleStart) return;
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !rescheduleStart) {
+                        setError('Enter a valid reschedule date (dd/mm/yyyy) and start time (IST).');
+                        return;
+                      }
                       const startIso = `${rescheduleDate}T${rescheduleStart}:00+05:30`;
                       const endMs = new Date(startIso).getTime() + 30 * 60 * 1000;
                       const endIso = new Date(endMs).toISOString();

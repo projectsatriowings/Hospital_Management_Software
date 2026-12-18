@@ -12,6 +12,7 @@ import {
   emailSchema,
   indianMobileSchema,
   pinCodeSchema,
+  formatBloodGroup,
 } from '@enterprise-hms/types';
 import { ensureDefaultRetentionPolicies, runRetentionSweep } from '../services/retentionService';
 import { entitlementService } from '../services/entitlementService';
@@ -587,7 +588,7 @@ async function buildComprehensivePatientExport(tenantId: string, patientId: stri
       lastName: patient.lastName,
       dateOfBirth: patient.dateOfBirth,
       gender: patient.gender,
-      bloodGroup: patient.bloodGroup,
+      bloodGroup: formatBloodGroup(patient.bloodGroup) || patient.bloodGroup,
       maritalStatus: patient.maritalStatus,
       mobile: patient.mobile,
       alternatePhone: patient.alternatePhone,

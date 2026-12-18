@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { dischargeSummaryApi } from '@/lib/api';
 import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { findAllergyConflicts } from '@enterprise-hms/types';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { usePermissions } from '@/lib/permissions';
 import { Badge, Button, DateInput, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
@@ -121,6 +122,8 @@ export default function DischargeSummaryPage() {
     dischargeCondition?: string;
   }>({});
   const [medications, setMedications] = useState<any[]>([]);
+  const [dischargeAllergyOverride, setDischargeAllergyOverride] = useState(false);
+  const [dischargeAllergyRationale, setDischargeAllergyRationale] = useState('');
 
   // Preview / Print modal
   const [previewRow, setPreviewRow] = useState<any | null>(null);
@@ -163,6 +166,14 @@ export default function DischargeSummaryPage() {
   const openEditor = async (admissionId: string) => {
     setError(null);
     setNotice(null);
+    const activeAllergies = (prefillData?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+    const dsConflicts = findAllergyConflicts(medications, activeAllergies);
+    if (dsConflicts.length > 0 && (!dischargeAllergyOverride || dischargeAllergyRationale.trim().length < 5)) {
+      setError(
+        `${dsConflicts[0].warning} Confirm allergy override and enter rationale (min 5 chars) before saving.`
+      );
+      return;
+    }
     setFormErrors({});
     try {
       const res: any = await dischargeSummaryApi.prefill(admissionId);
@@ -288,6 +299,14 @@ export default function DischargeSummaryPage() {
     }
     if (Object.keys(errs).length > 0) {
       setFormErrors(errs);
+      return;
+    }
+    const activeAllergies = (prefillData?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+    const dsConflicts = findAllergyConflicts(medications, activeAllergies);
+    if (dsConflicts.length > 0 && (!dischargeAllergyOverride || dischargeAllergyRationale.trim().length < 5)) {
+      setError(
+        `${dsConflicts[0].warning} Confirm allergy override and enter rationale (min 5 chars) before saving.`
+      );
       return;
     }
     setFormErrors({});
@@ -503,9 +522,15 @@ export default function DischargeSummaryPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void fetchList();
+            }}
             placeholder="Search by Patient Name, UHID/MRN, or IP Admission No..."
-            className="pl-9"
+            className="pl-9 pr-20"
           />
+          {loading && items.length > 0 && (
+            <span className="absolute right-3 top-2.5 text-[11px] text-text-muted">Searching...</span>
+          )}
         </div>
         <DateInput
           placeholder="From (dd/mm/yyyy)"
@@ -817,6 +842,42 @@ export default function DischargeSummaryPage() {
 
           {/* D. Discharge Medications */}
           <div className="space-y-2 border-t border-border pt-3">
+            {(prefillData?.allergies || []).length > 0 && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                <div>
+                  <strong>Active Patient Allergies:</strong>{' '}
+                  {(prefillData.allergies || [])
+                    .map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`)
+                    .join(', ')}
+                </div>
+                {(() => {
+                  const dsConflicts = findAllergyConflicts(medications, prefillData.allergies || []);
+                  if (dsConflicts.length === 0) return null;
+                  return (
+                    <>
+                      <p className="font-semibold">{dsConflicts[0].warning}</p>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dischargeAllergyOverride}
+                          onChange={(e) => setDischargeAllergyOverride(e.target.checked)}
+                        />
+                        <span>Override allergy alert for discharge medicines</span>
+                      </label>
+                      {dischargeAllergyOverride && (
+                        <input
+                          type="text"
+                          value={dischargeAllergyRationale}
+                          onChange={(e) => setDischargeAllergyRationale(e.target.value)}
+                          placeholder="Clinical override rationale (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-text uppercase">D. Discharge Medications</h4>
               {!form.isLocked && (

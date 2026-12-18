@@ -149,16 +149,36 @@ router.post('/join/:token/consent', authRateLimiter, async (req, res, next) => {
       return next(AppError.badRequest('This consultation is no longer active'));
     }
 
+    const consentAt = new Date();
+    const recordingConsent = Boolean(req.body?.recordingConsent);
     const updated = await prisma.telemedicineSession.update({
       where: { id: session.id },
       data: {
         consentGiven: true,
-        consentAt: new Date(),
+        consentAt,
         status: session.status === 'SCHEDULED' ? 'WAITING' : session.status,
       },
     });
 
-    res.json({ success: true, data: { status: updated.status, consentGiven: true } });
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: session.tenantId,
+          action: 'TELEMEDICINE_CONSENT_RECORDED',
+          entity: 'TelemedicineSession',
+          entityId: session.id,
+          after: {
+            consentGiven: true,
+            recordingConsent,
+            consentAt: consentAt.toISOString(),
+            appointmentId: session.appointmentId,
+            patientId: session.patientId,
+          },
+        },
+      })
+      .catch(() => {});
+
+    res.json({ success: true, data: { status: updated.status, consentGiven: true, recordingConsent } });
   } catch (err) {
     next(err);
   }
@@ -198,8 +218,6 @@ router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
 router.use(authenticateToken);
 router.use(requireModule('telemedicine'));
 // ---------------------------------------------------------------------------
-
-router.use(authenticateToken);
 
 // POST /api/v1/telemedicine - Create a teleconsult session for an appointment
 router.post('/', requirePermission('telemedicine.create'), async (req, res, next) => {

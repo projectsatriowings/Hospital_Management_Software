@@ -91,14 +91,14 @@ export function Dialog({
             animate="animate"
             exit="exit"
             className={cn(
-              'w-full bg-surface-raised rounded-lg shadow-xl border border-border',
+              'w-full bg-surface-raised rounded-lg shadow-xl border border-border flex flex-col max-h-[92dvh] sm:max-h-[88vh]',
               bodyOverflowVisible ? 'overflow-visible' : 'overflow-hidden',
               maxWidths[maxWidth],
               className
             )}
           >
             {/* Header */}
-            <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 sm:py-4 border-b border-border">
+            <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3 sm:py-4 border-b border-border">
               <div>
                 <h2 id="dialog-title" className="text-base font-semibold text-text">
                   {title}
@@ -122,7 +122,7 @@ export function Dialog({
             {/* Body */}
             <div
               className={cn(
-                'p-4 sm:p-5 max-h-[calc(92dvh-120px)] sm:max-h-[calc(85vh-130px)]',
+                'p-4 sm:p-5 flex-1 min-h-0',
                 bodyOverflowVisible ? 'overflow-visible' : 'overflow-y-auto'
               )}
             >
@@ -131,7 +131,7 @@ export function Dialog({
 
             {/* Footer */}
             {footer && (
-              <div className="flex flex-wrap items-center justify-end gap-2.5 px-4 sm:px-5 py-3 sm:py-3.5 bg-surface-subtle border-t border-border">
+              <div className="shrink-0 flex flex-wrap items-center justify-end gap-2.5 px-4 sm:px-5 py-3 sm:py-3.5 bg-surface-subtle border-t border-border">
                 {footer}
               </div>
             )}

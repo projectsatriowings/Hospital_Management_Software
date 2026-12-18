@@ -842,26 +842,20 @@ export default function OnboardingWizardPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div>
                 {pinAreas.length > 1 ? (
-                  <div>
-                    <label className="block text-xs font-medium text-text mb-1">City *</label>
-                    <select
-                      aria-label="City"
-                      value={pinAreas.includes(city) ? city : ''}
-                      onChange={(e) => {
-                        if (!e.target.value) return;
-                        lastGeoEditRef.current = 'city';
-                        setCity(e.target.value);
-                      }}
-                      className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
-                    >
-                      <option value="">Select place ({pinAreas.length} areas)...</option>
-                      {pinAreas.map((area) => (
-                        <option key={area} value={area}>
-                          {area}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <Select
+                    label="City *"
+                    aria-label="City"
+                    value={pinAreas.includes(city) ? city : ''}
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      lastGeoEditRef.current = 'city';
+                      setCity(e.target.value);
+                    }}
+                    options={[
+                      { value: '', label: `Select place (${pinAreas.length} areas)...` },
+                      ...pinAreas.map((area) => ({ value: area, label: area })),
+                    ]}
+                  />
                 ) : (
                   <Input
                     label="City *"

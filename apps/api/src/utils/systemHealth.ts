@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { prisma } from '@enterprise-hms/database';
+import { prisma, getDbSlowQueryStats } from '@enterprise-hms/database';
 import { getBuildInfo, checkRedisStatus, BuildInfo } from './buildInfo';
-import { getCacheBackendStatus } from '../services/cacheService';
+import { getCacheBackendStatus, ensureCacheRedisReady } from '../services/cacheService';
+import { workerQueue, QueueMetrics } from '../services/worker';
 
 const STARTED_AT = new Date().toISOString();
 const SLOW_WINDOW_MS = 15 * 60_000;
@@ -141,10 +142,15 @@ export interface SystemHealthSnapshot {
   };
   cache: ReturnType<typeof getCacheBackendStatus>;
   queue: {
-    status: 'OPERATIONAL' | 'DEGRADED' | 'NOT_CONFIGURED';
+    status: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED';
     backend: 'bullmq-redis' | 'inline-fallback';
+    isSimulator?: boolean;
+    counts?: QueueMetrics;
     failedScheduledReports24h: number;
     failedIntegrations24h: number;
+  };
+  http?: {
+    slowRequestsLast15m: number;
   };
   disk: DiskMetrics;
   storage: {
@@ -175,7 +181,10 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
     dbLatencyMs = Date.now() - dbStart;
   }
 
-  const redisRaw = await checkRedisStatus();
+  const [redisRaw] = await Promise.all([
+    checkRedisStatus(),
+    ensureCacheRedisReady().catch(() => false),
+  ]);
   const redisStatus: 'connected' | 'not_configured' | 'disconnected' =
     redisRaw === 'CONNECTED'
       ? 'connected'
@@ -200,7 +209,7 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
   }
 
   const last24h = new Date(Date.now() - 24 * 3600_000);
-  const [failedScheduledReports24h, failedIntegrations24h] = await Promise.all([
+  const [failedScheduledReports24h, failedIntegrations24h, queueMetrics] = await Promise.all([
     prisma.scheduledReportRun
       .count({
         where: {
@@ -219,16 +228,33 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
         },
       })
       .catch(() => 0),
+    workerQueue.getMetrics().catch(
+      (): QueueMetrics => ({
+        backend: process.env.REDIS_URL ? 'bullmq-redis' : 'inline-fallback',
+        isSimulator: workerQueue.isSimulator(),
+        waiting: 0,
+        active: 0,
+        completed: 0,
+        failed: 0,
+        delayed: 0,
+      })
+    ),
   ]);
 
-  const queueStatus: 'OPERATIONAL' | 'DEGRADED' | 'NOT_CONFIGURED' = !process.env.REDIS_URL
-    ? 'NOT_CONFIGURED'
-    : redisRaw === 'CONNECTED'
+  const queueStatus: 'OPERATIONAL' | 'INLINE_FALLBACK' | 'DEGRADED' | 'NOT_CONFIGURED' = !process.env.REDIS_URL
+    ? 'INLINE_FALLBACK'
+    : redisRaw === 'CONNECTED' && !queueMetrics.isSimulator
       ? 'OPERATIONAL'
       : 'DEGRADED';
 
   const disk = getDiskMetrics();
-  const slowQueriesLast15m = recentSlowEvents.length;
+  const pruneNow = Date.now();
+  while (recentSlowEvents.length > 0 && pruneNow - recentSlowEvents[0] > SLOW_WINDOW_MS) {
+    recentSlowEvents.shift();
+  }
+  const slowRequestsLast15m = recentSlowEvents.length;
+  const dbSlowStats = getDbSlowQueryStats();
+  const slowQueriesLast15m = dbSlowStats.count15m;
   const slowQueryAlert = slowQueriesLast15m >= SLOW_OP_ALERT_COUNT;
 
   return {
@@ -247,6 +273,9 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
       slowQueriesLast15m,
       slowQueryAlert,
     },
+    http: {
+      slowRequestsLast15m,
+    },
     redis: {
       configured: Boolean(process.env.REDIS_URL),
       status: redisStatus,
@@ -255,7 +284,9 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
     cache: getCacheBackendStatus(),
     queue: {
       status: queueStatus,
-      backend: process.env.REDIS_URL ? 'bullmq-redis' : 'inline-fallback',
+      backend: queueMetrics.backend,
+      isSimulator: queueMetrics.isSimulator,
+      counts: queueMetrics,
       failedScheduledReports24h,
       failedIntegrations24h,
     },

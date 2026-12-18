@@ -104,7 +104,7 @@ router.get('/donors', requirePermission('bloodbank.donors.read'), async (req, re
         { firstName: { contains: String(search), mode: 'insensitive' } },
         { lastName: { contains: String(search), mode: 'insensitive' } },
         { donorId: { contains: String(search), mode: 'insensitive' } },
-        { mobile: { contains: String(search) } },
+        { mobile: { contains: String(search), mode: 'insensitive' } },
       ];
     }
 

@@ -43,6 +43,17 @@ type AnalyticsTab =
   | 'builder'
   | 'schedules';
 
+import { formatDateIN } from '@/lib/dateFormat';
+
+function toIstDateStr(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 export default function AnalyticsDashboardPage() {
   const fmtInr = (val: unknown) =>
     Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -90,6 +101,7 @@ export default function AnalyticsDashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [filterWarning, setFilterWarning] = useState<string | null>(null);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -109,7 +121,24 @@ export default function AnalyticsDashboardPage() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    departmentsApi
+      .getDepartments({ ...(branchId ? { branchId } : {}) })
+      .then((r) => {
+        if (Array.isArray(r?.data)) {
+          setDepartments(r.data.map((d: any) => ({ id: d.id, name: d.name })));
+        }
+      })
+      .catch(() => {});
+  }, [branchId]);
+
   const loadData = useCallback(async () => {
+    if (fromDate && toDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) && /^\d{4}-\d{2}-\d{2}$/.test(toDate) && fromDate > toDate) {
+      setFilterWarning('Start date ("From Date") cannot be after end date ("To Date"). Please adjust the date range.');
+      setLoading(false);
+      return;
+    }
+    setFilterWarning(null);
     try {
       setLoading(true);
       setError(null);
@@ -121,16 +150,10 @@ export default function AnalyticsDashboardPage() {
       };
 
       const tasks: Promise<any>[] = [];
-      tasks.push(
-        departmentsApi
-          .getDepartments({ ...(branchId ? { branchId } : {}) })
-          .then((r) => {
-            if (Array.isArray(r?.data)) {
-              setDepartments(r.data.map((d: any) => ({ id: d.id, name: d.name })));
-            }
-          })
-          .catch(() => {})
-      );
+      const tabErrors: string[] = [];
+      const captureTabError = (label: string) => (err: any) => {
+        tabErrors.push(`${label}: ${err?.message || 'failed to load'}`);
+      };
 
       if (activeTab === 'executive') {
         tasks.push(
@@ -143,7 +166,7 @@ export default function AnalyticsDashboardPage() {
               ...(departmentId ? { departmentId } : {}),
             })
             .then((r) => setTrends(r.data || []))
-            .catch(() => {})
+            .catch(captureTabError('Trends'))
         );
       } else if (activeTab === 'financial') {
         tasks.push(
@@ -151,22 +174,22 @@ export default function AnalyticsDashboardPage() {
         );
       } else if (activeTab === 'clinical') {
         tasks.push(
-          analyticsApi.getPatients(filterParams).then((r) => setPatientData(r.data)).catch(() => {}),
-          analyticsApi.getOpd(filterParams).then((r) => setOpdData(r.data)).catch(() => {}),
-          analyticsApi.getIpd(filterParams).then((r) => setIpdData(r.data)).catch(() => {}),
-          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {})
+          analyticsApi.getPatients(filterParams).then((r) => setPatientData(r.data)).catch(captureTabError('Patients')),
+          analyticsApi.getOpd(filterParams).then((r) => setOpdData(r.data)).catch(captureTabError('OPD')),
+          analyticsApi.getIpd(filterParams).then((r) => setIpdData(r.data)).catch(captureTabError('IPD')),
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(captureTabError('Clinical Quality'))
         );
       } else if (activeTab === 'diagnostics') {
         tasks.push(
           analyticsApi.getDiagnosticsDetailed(filterParams).then((r) => setDiagnostics(r.data)),
-          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(() => {}),
-          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {})
+          analyticsApi.getClinicalQuality(filterParams).then((r) => setClinicalQuality(r.data)).catch(captureTabError('Clinical Quality')),
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(captureTabError('Specialized Depts'))
         );
       } else if (activeTab === 'operations') {
         tasks.push(
-          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(() => {}),
-          analyticsApi.getInventoryProcurement(filterParams).then((r) => setInvProc(r.data)).catch(() => {}),
-          analyticsApi.getHrAssets(filterParams).then((r) => setHrAssets(r.data)).catch(() => {})
+          analyticsApi.getSpecializedDepartments(filterParams).then((r) => setSpecialized(r.data)).catch(captureTabError('Specialized Depts')),
+          analyticsApi.getInventoryProcurement(filterParams).then((r) => setInvProc(r.data)).catch(captureTabError('Inventory')),
+          analyticsApi.getHrAssets(filterParams).then((r) => setHrAssets(r.data)).catch(captureTabError('HR & Assets'))
         );
       } else if (activeTab === 'forecasts') {
         tasks.push(
@@ -177,12 +200,12 @@ export default function AnalyticsDashboardPage() {
               ...(departmentId ? { departmentId } : {}),
             })
             .then((r) => setTrends(r.data || []))
-            .catch(() => {})
+            .catch(captureTabError('Trends'))
         );
       } else if (activeTab === 'builder') {
         tasks.push(
-          analyticsApi.getCustomReportRegistry().then((r) => setRegistry(r.data || {})).catch(() => {}),
-          analyticsApi.listCustomReports().then((r) => setSavedReports(r.data || [])).catch(() => {})
+          analyticsApi.getCustomReportRegistry().then((r) => setRegistry(r.data || {})).catch(captureTabError('Report Registry')),
+          analyticsApi.listCustomReports().then((r) => setSavedReports(r.data || [])).catch(captureTabError('Saved Reports'))
         );
       } else if (activeTab === 'schedules') {
         tasks.push(
@@ -191,6 +214,9 @@ export default function AnalyticsDashboardPage() {
       }
 
       await Promise.all(tasks);
+      if (tabErrors.length > 0) {
+        setError(tabErrors.join(' · '));
+      }
     } catch (err: any) {
       setError(err.message || 'Failed to load hospital analytics');
     } finally {
@@ -399,15 +425,22 @@ export default function AnalyticsDashboardPage() {
   const invOv = executive?.inventoryOverview || {};
   const wfOv = executive?.workforceOverview || {};
 
+  const scopeBadgeLabel = fromDate || toDate
+    ? `${fromDate ? formatDateIN(fromDate) : 'Start'} – ${toDate ? formatDateIN(toDate) : 'Today'}${branchId ? ' · Branch' : ' · All Branches'}`
+    : `All Time${branchId ? ' · Selected Branch' : ' · All Branches'}`;
+
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-primary" />
-            Hospital Analytics, Reporting & Intelligence
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+              <BarChart3 className="w-6 h-6 text-primary" />
+              Hospital Analytics, Reporting & Intelligence
+            </h1>
+            <Badge variant="info" size="sm">Scope: {scopeBadgeLabel}</Badge>
+          </div>
           <p className="text-sm text-muted-foreground mt-1">
             Verified hospital-wide operational, clinical, financial, diagnostic, inventory, and workforce intelligence.
           </p>
@@ -429,7 +462,49 @@ export default function AnalyticsDashboardPage() {
       </div>
 
       {/* Filters Bar */}
-      <div className="bg-card border border-border rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+      <div className="bg-card border border-border rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground mr-1">Quick Range:</span>
+            {[
+              { id: 'today', label: 'Today', days: 0 },
+              { id: '7d', label: 'Last 7 Days', days: 6 },
+              { id: '30d', label: 'Last 30 Days', days: 29 },
+              { id: 'all', label: 'All Time', days: -1 },
+            ].map((preset) => {
+              const todayStr = toIstDateStr(new Date());
+              const targetFrom =
+                preset.days < 0
+                  ? ''
+                  : toIstDateStr(new Date(Date.now() - preset.days * 86400_000));
+              const targetTo = preset.days < 0 ? '' : todayStr;
+              const isSelected = fromDate === targetFrom && toDate === targetTo;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setFromDate(targetFrom);
+                    setToDate(targetTo);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                    isSelected
+                      ? 'bg-brand text-brand-foreground border-brand'
+                      : 'bg-surface border-border text-text hover:bg-surface-subtle'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          {filterWarning && (
+            <span className="text-xs font-medium text-critical-text bg-critical-bg border border-critical-border px-2.5 py-1 rounded-md">
+              {filterWarning}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
         <div>
           <label className="text-xs font-medium text-muted-foreground block mb-1">From Date</label>
           <DateInput
@@ -488,12 +563,18 @@ export default function AnalyticsDashboardPage() {
             ]}
           />
         </div>
+        </div>
       </div>
 
-      {(branchId || departmentId) && (
+      {(fromDate || toDate || branchId || departmentId) && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-brand/30 bg-brand/5 text-xs text-text">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-brand">Active Filter:</span>
+            {(fromDate || toDate) && (
+              <Badge variant="outline">
+                Dates: {fromDate ? formatDateIN(fromDate) : '...'} – {toDate ? formatDateIN(toDate) : '...'}
+              </Badge>
+            )}
             {branchId && (
               <Badge variant="outline">
                 Branch: {branches.find((b) => b.id === branchId)?.name || branchId}
@@ -508,8 +589,11 @@ export default function AnalyticsDashboardPage() {
           <button
             type="button"
             onClick={() => {
+              setFromDate('');
+              setToDate('');
               setBranchId('');
               setDepartmentId('');
+              setFilterWarning(null);
             }}
             className="text-brand font-semibold hover:underline"
           >
@@ -556,6 +640,13 @@ export default function AnalyticsDashboardPage() {
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {!loading && activeTab === 'executive' && (
         <div className="space-y-6">
+          <div className="p-3 rounded-xl border border-border bg-surface-subtle text-[11px] text-text-muted flex flex-wrap gap-x-4 gap-y-1">
+            <span><strong className="text-text">Scope:</strong> {branchId ? (branches.find((b) => b.id === branchId)?.name || 'Selected Branch') : 'All Branches'} &bull; {departmentId ? (departments.find((d) => d.id === departmentId)?.name || 'Selected Dept') : 'All Departments'}</span>
+            <span><strong className="text-text">Patients:</strong> non-merged by registration date</span>
+            <span><strong className="text-text">Appointments:</strong> by appointment date (excl. cancelled)</span>
+            <span><strong className="text-text">Consultations:</strong> completed OPD/telemedicine encounters</span>
+            <span><strong className="text-text">Revenue:</strong> payments &amp; non-cancelled bills in period</span>
+          </div>
           {departmentId &&
             (hosp.totalRegisteredPatients ?? 0) === 0 &&
             (hosp.appointmentsCount ?? 0) === 0 &&
@@ -572,7 +663,7 @@ export default function AnalyticsDashboardPage() {
               </div>
             )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-card border border-border rounded-xl p-4">
+            <a href="/patients" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>Registered Patients</span>
                 <Users className="w-4 h-4 text-primary" />
@@ -581,8 +672,8 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 New in period: {hosp.newPatientRegistrations ?? 0} ({hosp.newRegistrationsDeltaPercent ?? 0}% vs prior)
               </div>
-            </div>
-            <div className="bg-card border border-border rounded-xl p-4">
+            </a>
+            <a href="/ipd" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>IPD Census & Bed Occupancy</span>
                 <Bed className="w-4 h-4 text-primary" />
@@ -593,10 +684,10 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 {hosp.occupiedBeds ?? 0} / {hosp.totalBeds ?? 0} beds occupied | ALOS {opOv.averageLengthOfStayDays ?? 0}d
               </div>
-            </div>
-            <div className="bg-card border border-border rounded-xl p-4">
+            </a>
+            <a href="/billing/invoices" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
-                <span>Billed vs Collected Revenue</span>
+                <span>Billed vs Collected ({fromDate || toDate ? 'Period' : 'All Time'})</span>
                 <IndianRupee className="w-4 h-4 text-primary" />
               </div>
               <div className="text-2xl font-bold text-foreground mt-2">
@@ -605,8 +696,8 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 Billed: ₹{Number(finOv.totalBilledRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | Net: ₹{Number(finOv.netCollections ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-            </div>
-            <div className="bg-card border border-border rounded-xl p-4">
+            </a>
+            <a href="/inventory" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>Inventory Valuation</span>
                 <Package className="w-4 h-4 text-primary" />
@@ -617,21 +708,21 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 Low Stock: {invOv.lowStockItems ?? 0} | Expiring: {invOv.expiringBatches ?? 0}
               </div>
-            </div>
+            </a>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-card border border-border rounded-xl p-5 space-y-3">
               <h2 className="text-base font-semibold text-foreground">Operational & Workforce Snapshot</h2>
               <div className="grid grid-cols-2 gap-3 text-sm">
-                <div className="p-3 bg-muted/40 rounded-lg">
+                <a href="/appointments" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
                   <div className="text-xs text-muted-foreground">Appointments</div>
                   <div className="font-semibold text-foreground">{hosp.appointmentsCount ?? 0}</div>
-                </div>
-                <div className="p-3 bg-muted/40 rounded-lg">
+                </a>
+                <a href="/opd" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
                   <div className="text-xs text-muted-foreground">Completed Consultations</div>
                   <div className="font-semibold text-foreground">{hosp.completedConsultations ?? 0}</div>
-                </div>
+                </a>
                 <div className="p-3 bg-muted/40 rounded-lg">
                   <div className="text-xs text-muted-foreground">Avg Queue Wait</div>
                   <div className="font-semibold text-foreground">
@@ -681,7 +772,7 @@ export default function AnalyticsDashboardPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
-              <div className="text-xs text-muted-foreground">Total Billed Revenue</div>
+              <div className="text-xs text-muted-foreground">Total Billed Revenue ({fromDate || toDate ? 'Period' : 'All Time'})</div>
               <div className="text-xl font-bold text-foreground mt-1">₹{Number(financial.summary.billedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">
@@ -728,6 +819,51 @@ export default function AnalyticsDashboardPage() {
               <div className="mt-4 pt-3 border-t border-border text-xs text-muted-foreground">
                 GL Posted Revenue: ₹{fmtInr(financial.generalLedger.postedRevenue)} | GL Posted Expense: ₹{fmtInr(financial.generalLedger.postedExpense)}
                 {financial.generalLedger.note && <div className="mt-1 text-destructive">{financial.generalLedger.note}</div>}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Revenue by Bill Type</h3>
+              <div className="space-y-2 text-xs">
+                {Object.entries(financial.byBillType || {}).map(([type, info]: [string, any]) => (
+                  <div key={type} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground">{type} ({info.count})</span>
+                    <span className="font-medium text-foreground">₹{fmtInr(info.billed)} (Paid ₹{fmtInr(info.collected)})</span>
+                  </div>
+                ))}
+                {Object.keys(financial.byBillType || {}).length === 0 && (
+                  <div className="text-muted-foreground">No bill breakdown in range.</div>
+                )}
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Department Revenue</h3>
+              <div className="space-y-2 text-xs">
+                {(financial.byDepartment || []).slice(0, 8).map((d: any) => (
+                  <div key={d.department} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground truncate pr-2">{d.department}</span>
+                    <span className="font-medium text-foreground shrink-0">₹{fmtInr(d.billed)}</span>
+                  </div>
+                ))}
+                {(!financial.byDepartment || financial.byDepartment.length === 0) && (
+                  <div className="text-muted-foreground">No department revenue in range.</div>
+                )}
+              </div>
+            </div>
+            <div className="bg-card border border-border rounded-xl p-5">
+              <h3 className="text-sm font-semibold text-foreground mb-3">Revenue by Service Module</h3>
+              <div className="space-y-2 text-xs">
+                {Object.entries(financial.byService || {}).map(([mod, amt]) => (
+                  <div key={mod} className="flex justify-between border-b border-border/50 pb-1">
+                    <span className="text-muted-foreground">{mod}</span>
+                    <span className="font-medium text-foreground">₹{fmtInr(amt)}</span>
+                  </div>
+                ))}
+                {Object.keys(financial.byService || {}).length === 0 && (
+                  <div className="text-muted-foreground">No service module breakdown in range.</div>
+                )}
               </div>
             </div>
           </div>

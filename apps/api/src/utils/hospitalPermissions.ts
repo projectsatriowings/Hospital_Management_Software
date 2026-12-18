@@ -75,7 +75,10 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'emergency.triage',
   'ot.theatres.read',
   'ot.requests.read',
+  'ot.requests.create',
   'ot.schedules.read',
+  'ot.schedules.create',
+  'ot.schedules.update',
   'laboratory.catalog.read',
   'laboratory.catalog.manage', // test catalog and prices are hospital master data
   // Wards, beds and theatres are hospital master data the admin sets up
@@ -104,6 +107,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'insurance.providers.read',
   'insurance.policies.read',
   'insurance.claims.read',
+  'insurance.claims.create',
   'insurance.claims.manage',
   'insurance.claims.settle',
   'finance.ledger.view',
@@ -196,7 +200,9 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'insurance.providers.read',
       'insurance.policies.read',
       'insurance.claims.read',
+      'insurance.claims.create',
       'insurance.claims.manage',
+      'insurance.claims.settle',
       'approvals.view',
       'approvals.decide',
     ],
@@ -288,13 +294,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   {
     key: 'radiographer',
     name: 'Radiographer',
-    description: 'Radiology imaging study performance, worklist management, reporting, and report sign-off.',
+    description: 'Radiology imaging study performance, worklist management, and draft reporting.',
     permissions: [
       'patients.read',
       'radiology.worklist.read',
       'radiology.perform',
       'radiology.report.create',
-      'radiology.report.verify',
       'radiology.orders.create',
       'dashboard.view',
     ],

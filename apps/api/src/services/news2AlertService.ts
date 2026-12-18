@@ -76,9 +76,48 @@ export async function triggerNews2EscalationAlert(input: News2EscalationInput) {
     })
     .catch(() => {});
 
+  // Enrich notification with patient name, MRN, bed, score, and IST time
+  const [patientRow, activeBedAlloc] = await Promise.all([
+    prismaTenant.patient
+      .findFirst({
+        where: { id: patientId },
+        select: { firstName: true, lastName: true, mrn: true },
+      })
+      .catch(() => null),
+    admissionId
+      ? prismaTenant.bedAllocation
+          .findFirst({
+            where: { admissionId, status: 'ACTIVE' },
+            select: { bed: { select: { bedNumber: true, ward: { select: { name: true } } } } },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const patientName = patientRow
+    ? `${patientRow.firstName || ''} ${patientRow.lastName || ''}`.trim()
+    : 'Patient';
+  const patientMrn = patientRow?.mrn || 'N/A';
+  const bedLabel = activeBedAlloc?.bed
+    ? `${activeBedAlloc.bed.ward?.name ? `${activeBedAlloc.bed.ward.name} / ` : ''}${activeBedAlloc.bed.bedNumber}`
+    : 'OPD';
+  const recordedTimeIst = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date());
+
+  const enrichedMessage = `${patientName} (MRN: ${patientMrn}) · Bed ${bedLabel} · ${description} · ${recordedTimeIst} IST`;
+
   // Notify clinical staff (Doctors & Nurses) via in-app notifications + clear badge cache
   const link = admissionId ? `/ipd/chart/${admissionId}` : `/opd/consultation/${encounterId}`;
   try {
+    // Dedupe: mark prior unread NEWS2 notifications for this patient/link as read before issuing the new one
+    await notificationService.supersedeByDeepLink(tenantId, link, 'NEWS2');
+
     const recipients = await prisma.user.findMany({
       where: {
         tenantId,
@@ -103,18 +142,25 @@ export async function triggerNews2EscalationAlert(input: News2EscalationInput) {
             recipientId,
             channel: 'IN_APP',
             priority: news2.risk === 'HIGH' ? 'CRITICAL' : 'HIGH',
-            title: news2.risk === 'HIGH' ? 'URGENT: NEWS2 HIGH Risk Alert' : 'NEWS2 Clinical Escalation Alert',
-            message: description,
+            title:
+              news2.risk === 'HIGH'
+                ? `URGENT: NEWS2 ${news2.score} HIGH — ${patientName} (${patientMrn})`
+                : `NEWS2 ${news2.score} Alert — ${patientName} (${patientMrn})`,
+            message: enrichedMessage,
             deepLink: link,
             metadata: {
               link,
               patientId,
+              patientName,
+              mrn: patientMrn,
+              bed: bedLabel,
               alertId: alert.id,
               admissionId: admissionId || null,
               encounterId: encounterId || null,
               news2Score: news2.score,
               news2Risk: news2.risk,
               redFlag: news2.redFlag,
+              recordedAtIst: `${recordedTimeIst} IST`,
             },
           })
         )

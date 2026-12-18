@@ -12,19 +12,30 @@ function getRedisClient(): Redis | null {
   if (!url) return null;
 
   try {
+    const useTls = url.startsWith('rediss://');
     redisClient = new Redis(url, {
       maxRetriesPerRequest: 1,
-      connectTimeout: 2000,
-      lazyConnect: true,
+      connectTimeout: 5000,
+      enableReadyCheck: true,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
+      lazyConnect: process.env.NODE_ENV === 'test',
+      retryStrategy: (times) => Math.min(times * 1000, 15000),
     });
     redisClient.on('error', () => {
       // Fallback to in-memory cache transparently on transient Redis errors
     });
-    redisClient.connect().catch(() => {});
+    if (process.env.NODE_ENV !== 'test') {
+      redisClient.connect().catch(() => {});
+    }
   } catch {
     redisClient = null;
   }
   return redisClient;
+}
+
+// Initiate Redis connection eagerly outside test mode so health probes see connected immediately
+if (process.env.NODE_ENV !== 'test' && process.env.REDIS_URL) {
+  getRedisClient();
 }
 
 /**
@@ -127,4 +138,40 @@ export function getCacheBackendStatus(): { backend: 'redis' | 'memory'; configur
     configured,
     connected,
   };
+}
+
+/** Wait briefly for the singleton Redis client to become ready during cold boot. */
+export async function ensureCacheRedisReady(timeoutMs = 2000): Promise<boolean> {
+  const redis = getRedisClient();
+  if (!redis) return false;
+  if (redis.status === 'ready') return true;
+  if (!['connecting', 'connect', 'wait', 'reconnecting'].includes(redis.status)) {
+    try {
+      await redis.connect();
+    } catch {
+      return (redis.status as string) === 'ready';
+    }
+  }
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(redis.status === 'ready');
+    }, timeoutMs);
+    const onReady = () => {
+      clearTimeout(timer);
+      cleanup();
+      resolve(true);
+    };
+    const onEnd = () => {
+      clearTimeout(timer);
+      cleanup();
+      resolve(false);
+    };
+    const cleanup = () => {
+      redis.off('ready', onReady);
+      redis.off('error', onEnd);
+    };
+    redis.once('ready', onReady);
+    redis.once('error', onEnd);
+  });
 }

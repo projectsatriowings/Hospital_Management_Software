@@ -3,9 +3,10 @@
 import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, emergencyApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function AdmissionsPage() {
   const { can } = useUserPermissions();
@@ -29,12 +30,12 @@ export default function AdmissionsPage() {
 
   // New Admission Modal
   const [showNewModal, setShowNewModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
+  const [sourceEncounterId, setSourceEncounterId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [submittingNew, setSubmittingNew] = useState(false);
   const [newError, setNewError] = useState('');
@@ -50,10 +51,10 @@ export default function AdmissionsPage() {
     try {
       setLoading(true);
       setListError('');
-      const params =
-        statusFilter === 'DISCHARGED' || statusFilter === 'CANCELLED'
-          ? { status: statusFilter }
-          : undefined;
+      const params = {
+        ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
+        limit: 200,
+      };
       const res = await ipdApi.getAdmissions(params);
       setAdmissions(res.data || []);
     } catch (err: any) {
@@ -67,6 +68,35 @@ export default function AdmissionsPage() {
   useEffect(() => {
     loadAdmissions();
   }, [statusFilter]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const srcEnc = params.get('sourceEncounterId');
+    const pid = params.get('patientId');
+    if (!srcEnc) return;
+    setSourceEncounterId(srcEnc);
+    if (pid) setSelectedPatientId(pid);
+    setAdmissionType('EMERGENCY');
+    setAdmissionSource('EMERGENCY');
+    void (async () => {
+      try {
+        const [boardRes, bedsRes] = await Promise.all([
+          emergencyApi.getBoard().catch(() => null),
+          ipdApi.getBeds({ status: 'AVAILABLE' }).catch(() => ({ data: [] })),
+        ]);
+        const match = (boardRes?.data?.patients || []).find((p: any) => p.encounterId === srcEnc);
+        if (match) {
+          if (match.patient?.id) setSelectedPatientId(match.patient.id);
+          setReason(`[ER ${match.priority}] ${match.chiefComplaint || 'Emergency admission'}`);
+        }
+        setNewModalBeds(bedsRes?.data || []);
+        setShowNewModal(true);
+      } catch {
+        setShowNewModal(true);
+      }
+    })();
+  }, []);
 
   const openAllocateModal = async (adm: any) => {
     setAllocatingAdm(adm);
@@ -108,14 +138,11 @@ export default function AdmissionsPage() {
     setNewError('');
     setNewAdmissionBedId('');
     try {
-      const [ptsRes, bedsRes] = await Promise.all([
-        patientsApi.getAll({ limit: 50 }),
-        ipdApi.getBeds({ status: 'AVAILABLE' }),
-      ]);
-      setPatients(ptsRes.data || []);
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setNewModalBeds([]);
+      setNewError(err?.message || 'Unable to load available beds.');
     }
   };
 
@@ -130,11 +157,13 @@ export default function AdmissionsPage() {
       setNewError('');
       const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
+        sourceEncounterId: sourceEncounterId || undefined,
         bedId: newAdmissionBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      setSourceEncounterId(null);
       const created = res.data;
       const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
       if (created?.id) {
@@ -173,7 +202,12 @@ export default function AdmissionsPage() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -246,7 +280,11 @@ export default function AdmissionsPage() {
             className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
           >
             <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Active (Admitted + Requested)</option>
+            <option value="REQUESTED">Requested (Bed Pending)</option>
             <option value="ADMITTED">Admitted</option>
+            <option value="TRANSFERRED">Transferred</option>
+            <option value="DISCHARGE_PLANNED">Discharge Planned</option>
             <option value="DISCHARGED">Discharged</option>
             <option value="CANCELLED">Cancelled</option>
           </Select>
@@ -469,20 +507,12 @@ export default function AdmissionsPage() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>
