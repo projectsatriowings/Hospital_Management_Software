@@ -8,6 +8,8 @@ import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { formatDateIN } from '../utils/hospitalTime';
 import { findAllergyConflicts } from '@enterprise-hms/types';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 
 const router = Router();
 
@@ -762,6 +764,11 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         idempotentReplay: false,
       };
     }, { timeout: 20000 });
+
+    if (!outcome.idempotentReplay) {
+      invalidateAnalyticsCache(tenantId);
+      void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
+    }
 
     res.status(outcome.idempotentReplay ? 200 : 201).json({
       success: true,

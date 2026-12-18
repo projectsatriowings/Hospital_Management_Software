@@ -768,7 +768,9 @@ export default function PatientsDirectoryPage() {
           />
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-border text-xs text-text-muted">
             <div>
-              Showing {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of {total} patients
+              {total === 0 || patients.length === 0
+                ? 'Showing 0 of 0 patients'
+                : `Showing ${(page - 1) * limit + 1}–${(page - 1) * limit + patients.length} of ${total} patients`}
               {loading && ' (Refreshing...)'}
             </div>
             <div className="flex items-center gap-2">

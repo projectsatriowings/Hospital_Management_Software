@@ -4,6 +4,7 @@ import { authenticateToken, requireModule, requirePermission, requireAnyPermissi
 import { AppError } from '../utils/errors';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { autoCloseStaleOtSchedules } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -377,6 +378,7 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
       }
     }
 
+    await autoCloseStaleOtSchedules(req.prismaTenant, req.tenantId).catch(() => {});
     const schedules = await req.prismaTenant.surgerySchedule.findMany({
       where,
       include: {

@@ -3578,3 +3578,128 @@ model ScheduledReportRun {
   @@index([tenantId, scheduledReportId])
   @@map("scheduled_report_runs")
 }
+
+
+// --- HYBRID NURSE ASSIGNMENT, PATIENT VITALS & HANDOVER WORKFLOW ---
+
+model VitalsConfigField {
+  id             String   @id @default(uuid())
+  tenantId       String
+  key            String
+  label          String
+  fieldType      String   // NUMBER, TEXT, DROPDOWN, BOOLEAN, DATE
+  unit           String?
+  minValue       Float?
+  maxValue       Float?
+  referenceRange String?
+  optionsJson    Json?    // Array of strings for DROPDOWN
+  isRequired     Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  departmentId   String?  // Null = applies to all departments
+  version        Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([tenantId, key])
+  @@index([tenantId, isActive, sortOrder])
+  @@map("vitals_config_fields")
+}
+
+model PatientVitalsAssessment {
+  id                    String    @id @default(uuid())
+  tenantId              String
+  patientId             String
+  appointmentId         String?   @unique
+  encounterId           String?
+  branchId              String
+  departmentId          String?
+  assignedDoctorId      String?
+  assignedNurseId       String?
+  status                String    @default("UNASSIGNED") // UNASSIGNED, NURSE_ASSIGNED, VITALS_PENDING, VITALS_IN_PROGRESS, HANDOVER_PENDING, VITALS_COMPLETED, DOCTOR_REVIEWED
+  entryMethod           String?   // PAPER, DIGITAL
+  isEmergency           Boolean   @default(false)
+  emergencyPriority     String?   // RED, ORANGE, YELLOW, GREEN, BLUE
+
+  // Default Vitals
+  bpSystolic            Int?
+  bpDiastolic           Int?
+  pulseRate             Int?
+  heartRate             Int?
+  temperature           Float?
+  temperatureUnit       String?   @default("C") // C, F
+  spo2                  Float?
+  respiratoryRate       Int?
+  heightCm              Float?
+  weightKg              Float?
+  chiefComplaints       String?   @db.Text
+  nurseNotes            String?   @db.Text
+
+  // Dynamic Custom Vitals & Snapshot
+  customVitalsJson      Json?
+  configVersionSnapshot Json?
+
+  // Separate Actor & Timestamp Tracking
+  collectedByNurseId    String?
+  collectedByName       String?
+  enteredById           String?
+  startedById           String?
+  lastUpdatedById       String?
+  submittedById         String?
+  reviewedByDoctorId    String?
+  assignedById          String?
+
+  collectionAt          DateTime?
+  entryAt               DateTime?
+  assignedAt            DateTime?
+  submittedAt           DateTime?
+  reviewedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  handovers             AssessmentHandover[]
+  auditLogs             AssessmentAuditLog[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, assignedNurseId, status])
+  @@index([tenantId, assignedDoctorId, status])
+  @@index([tenantId, patientId])
+  @@index([tenantId, branchId, departmentId])
+  @@map("patient_vitals_assessments")
+}
+
+model AssessmentHandover {
+  id           String    @id @default(uuid())
+  tenantId     String
+  assessmentId String
+  fromNurseId  String
+  toNurseId    String
+  reason       String    @db.Text
+  status       String    @default("PENDING") // PENDING, ACCEPTED, CANCELLED
+  initiatedAt  DateTime  @default(now())
+  acceptedAt   DateTime?
+
+  assessment   PatientVitalsAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assessmentId])
+  @@index([tenantId, toNurseId, status])
+  @@map("assessment_handovers")
+}
+
+model AssessmentAuditLog {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  assessmentId       String
+  action             String   // CREATED, AUTO_ASSIGNED, MANUAL_ASSIGNED, REASSIGNED, DRAFT_SAVED, SUBMITTED, HANDOVER_INITIATED, HANDOVER_ACCEPTED, DOCTOR_REVIEWED, EMERGENCY_CREATED
+  actorId            String
+  actorRole          String?
+  previousValuesJson Json?
+  newValuesJson      Json?
+  reason             String?  @db.Text
+  createdAt          DateTime @default(now())
+
+  assessment         PatientVitalsAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assessmentId, createdAt])
+  @@map("assessment_audit_logs")
+}

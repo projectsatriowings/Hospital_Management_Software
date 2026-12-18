@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { autoAssignNurseForAppointment } from './vitalsAssessments';
 import { z } from 'zod';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
@@ -867,6 +868,24 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
     const slotStart = new Date(validatedData.startTime);
     const slotEnd = new Date(validatedData.endTime);
 
+    const [breakTz, defaultOpd] = await Promise.all([
+      resolveHospitalTimeZone(req, branchId),
+      getDefaultOpdHours(req),
+    ]);
+    if (defaultOpd.breakStart && defaultOpd.breakEnd && defaultOpd.breakEnd > defaultOpd.breakStart) {
+      const apptDay = String(validatedData.appointmentDate || validatedData.startTime).slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(apptDay)) {
+        const breakStartMs = zonedWallTimeToUtc(apptDay, defaultOpd.breakStart, breakTz).getTime();
+        const breakEndMs = zonedWallTimeToUtc(apptDay, defaultOpd.breakEnd, breakTz).getTime();
+        if (Math.max(slotStart.getTime(), breakStartMs) < Math.min(slotEnd.getTime(), breakEndMs)) {
+          throw AppError.badRequest(
+            `Cannot book appointment during hospital lunch/break hours (${defaultOpd.breakStart}–${defaultOpd.breakEnd})`,
+            'APPOINTMENT_DURING_BREAK'
+          );
+        }
+      }
+    }
+
     // The same patient cannot hold two overlapping appointments with the same doctor
     const duplicate = await req.prismaTenant.appointment.findFirst({
       where: {
@@ -1483,6 +1502,23 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
 
       return { created, updatedAppointment };
     });
+
+    try {
+      await autoAssignNurseForAppointment(
+        req.prismaTenant,
+        req.user!.tenantId,
+        {
+          id: appointment.id,
+          patientId: appointment.patientId,
+          doctorId: appointment.doctorId,
+          branchId: appointment.branchId,
+          departmentId: appointment.departmentId,
+        },
+        req.user!.userId
+      );
+    } catch (autoAssignErr) {
+      console.error('[Check-In] Auto nurse assignment skipped:', autoAssignErr);
+    }
 
     invalidateAnalyticsCache(req.tenantId!);
     void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');

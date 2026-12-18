@@ -668,8 +668,42 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       req.prismaTenant.investigationOrderItem.count({ where: whereClause }),
     ]);
 
+    const orderItemIds = items.map((item: any) => item.id).filter(Boolean);
+    const criticalResults =
+      orderItemIds.length > 0
+        ? await req.prismaTenant.criticalResult.findMany({
+            where: { tenantId, orderItemId: { in: orderItemIds } },
+            select: {
+              id: true,
+              orderItemId: true,
+              status: true,
+              resultValue: true,
+              createdAt: true,
+              acknowledgments: {
+                select: {
+                  id: true,
+                  acknowledgedAt: true,
+                  method: true,
+                  notes: true,
+                  acknowledgedBy: { select: { firstName: true, lastName: true } },
+                },
+                orderBy: { acknowledgedAt: 'desc' },
+                take: 1,
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : [];
+    const criticalByOrderItem = new Map<string, any[]>();
+    for (const cr of criticalResults) {
+      const list = criticalByOrderItem.get(cr.orderItemId) || [];
+      list.push(cr);
+      criticalByOrderItem.set(cr.orderItemId, list);
+    }
+
     const mappedItems = items.map((item: any) => ({
       ...item,
+      criticalResults: criticalByOrderItem.get(item.id) || [],
       sample: item.labSample
         ? {
             ...item.labSample,
@@ -1396,7 +1430,7 @@ router.get(
 );
 
 // POST /api/v1/laboratory/critical-results/:id/acknowledge
-router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.results.enter'), async (req, res, next) => {
+router.post('/critical-results/:id/acknowledge', requireAnyPermission(['laboratory.results.enter', 'laboratory.validate']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -1544,6 +1578,23 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
             ]
           : []),
       ]);
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'LAB_SAMPLE_VALIDATED',
+          entity: 'LabSample',
+          entityId: sample.id,
+          before: { status: sample.status },
+          after: {
+            status: 'VERIFIED',
+            sampleId: sample.sampleId,
+            orderItemId: sample.orderItemId,
+            verifiedById: userId,
+          },
+        },
+      });
 
       return { sample: verifiedSample, alreadyVerified: false };
     });

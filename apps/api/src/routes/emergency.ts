@@ -7,6 +7,7 @@ import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { calculateNews2 } from '@enterprise-hms/types';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
+import { autoCloseStaleErVisits } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -464,6 +465,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       ...(branchId && branchId !== 'all' ? { branchId } : {}),
     };
 
+    await autoCloseStaleErVisits(req.prismaTenant, req.tenantId).catch(() => {});
     const [encounters, allBoardMeta] = await Promise.all([
       req.prismaTenant.encounter.findMany({
         where,

@@ -15,7 +15,7 @@ import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert } from '../services/news2AlertService';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
@@ -194,6 +194,7 @@ const AdministerMarSchema = z.object({
   routeVerificationChecked: z.boolean().optional(),
   timeVerificationChecked: z.boolean().optional(),
   allowFreshDose: z.boolean().optional(),
+  overrideAllergyRationale: z.string().optional(),
   actualTime: z.string().optional(),
   administeredAt: z.string().optional(),
   notes: z.string().optional(),
@@ -478,12 +479,22 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
     let maintenanceBeds = 0;
     let reservedBeds = 0;
     let blockedBeds = 0;
+    let icuTotalBeds = 0;
+    let icuOccupiedBeds = 0;
+    let icuAvailableBeds = 0;
 
     for (const w of wards) {
       for (const b of w.beds) {
         totalBeds++;
-        if (b.status === 'OCCUPIED') occupiedBeds++;
-        else if (b.status === 'AVAILABLE') availableBeds++;
+        const isIcuBed = w.wardType === 'ICU' || b.bedType === 'ICU' || b.bedType === 'VENTILATOR';
+        if (isIcuBed) icuTotalBeds++;
+        if (b.status === 'OCCUPIED') {
+          occupiedBeds++;
+          if (isIcuBed) icuOccupiedBeds++;
+        } else if (b.status === 'AVAILABLE') {
+          availableBeds++;
+          if (isIcuBed) icuAvailableBeds++;
+        }
         else if (b.status === 'CLEANING') cleaningBeds++;
         else if (b.status === 'MAINTENANCE') maintenanceBeds++;
         else if (b.status === 'RESERVED') reservedBeds++;
@@ -506,6 +517,9 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         maintenanceBeds,
         reservedBeds,
         blockedBeds,
+        icuTotalBeds,
+        icuOccupiedBeds,
+        icuAvailableBeds,
         occupancyRate: occupancyRatePercent,
         activeAdmissionsCount,
         requestedAdmissionsCount,
@@ -518,6 +532,9 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
           maintenanceBeds,
           reservedBeds,
           blockedBeds,
+          icuTotalBeds,
+          icuOccupiedBeds,
+          icuAvailableBeds,
           activeAdmissionsCount,
           requestedAdmissionsCount,
           occupancyRatePercent,
@@ -1677,6 +1694,24 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           }
         : null;
 
+    let marAllergyWarning: string | null = null;
+    if (body.status === 'GIVEN' && adminRecord.order?.admission?.patientId) {
+      const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
+        where: { patientId: adminRecord.order.admission.patientId, status: 'ACTIVE' },
+        select: { allergen: true, severity: true, reaction: true, status: true },
+      });
+      const conflicts = findAllergyConflicts([adminRecord.order.medicationName], activeAllergies);
+      if (conflicts.length > 0) {
+        marAllergyWarning = conflicts[0].warning;
+        if (!body.overrideAllergyRationale || body.overrideAllergyRationale.trim().length < 5) {
+          throw AppError.badRequest(
+            `${conflicts[0].warning} Provide clinical override rationale (min 5 chars) to administer.`,
+            'ALLERGY_CONFLICT_OVERRIDE_REQUIRED'
+          );
+        }
+      }
+    }
+
     const noteText =
       body.status === 'GIVEN'
         ? `[5-Rights Verified: Patient, Drug, Dose, Route, Time]${body.notes?.trim() ? ` ${body.notes.trim()}` : ''}`
@@ -1714,6 +1749,8 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           status: body.status,
           reason: body.reason || null,
           verifiedRights,
+          allergyConflictWarning: marAllergyWarning,
+          overrideAllergyRationale: body.overrideAllergyRationale?.trim() || null,
           verifiedAt: new Date().toISOString(),
         },
       },
@@ -2050,7 +2087,7 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
       }
 
       // Mark admission DISCHARGED
-      return tx.admission.update({
+      const updatedAdm = await tx.admission.update({
         where: { id: admission.id },
         data: {
           status: 'DISCHARGED',
@@ -2061,6 +2098,25 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
           dischargeSummary: true,
         },
       });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'IPD_PATIENT_DISCHARGED',
+          entity: 'Admission',
+          entityId: admission.id,
+          before: { status: admission.status },
+          after: {
+            status: 'DISCHARGED',
+            actualDischargeDate: now.toISOString(),
+            releasedBeds: allocatedBeds.map((a: any) => a.bed.bedNumber),
+            dischargeCondition: req.body?.dischargeCondition || null,
+          },
+        },
+      });
+
+      return updatedAdm;
     });
 
     res.json({

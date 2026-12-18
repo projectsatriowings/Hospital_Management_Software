@@ -99,10 +99,19 @@ export function DataTable<TData, TValue>({
     getPaginationRowModel: getPaginationRowModel(),
     initialState: {
       pagination: {
-        pageSize: 10,
+        pageSize: hidePagination ? Math.max(data.length, 1000) : 10,
       },
     },
   });
+
+  React.useEffect(() => {
+    if (hidePagination) {
+      const targetSize = Math.max(data.length, 1000);
+      if (table.getState().pagination.pageSize < targetSize) {
+        table.setPageSize(targetSize);
+      }
+    }
+  }, [hidePagination, data.length, table]);
 
   const exportToCsv = () => {
     const visibleColumns = table
