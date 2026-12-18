@@ -492,6 +492,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         });
         if (!product) throw AppError.notFound(`Product with ID ${item.productId} not found`);
 
+        let matchedRxStrength = '';
         if (rxRecord) {
           const matchedRxItem = (rxRecord.items || []).find((ri: any) =>
             doesMedicineMatchProduct(ri.medicationName, product.name, product.generic?.name)
@@ -502,6 +503,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
               'PRESCRIPTION_PRODUCT_MISMATCH'
             );
           }
+          matchedRxStrength = String(matchedRxItem.strength || '').trim();
           const prescribedQty = Number(matchedRxItem.quantity || 0);
           const alreadyDispensed = Math.max(
             priorDispensedByMedItemId.get(matchedRxItem.id) || 0,
@@ -592,9 +594,14 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
           const lineTotal = roundMoney(allocQty * unitPrice);
           totalAmount = roundMoney(totalAmount + lineTotal);
 
+          const displayProductName =
+            matchedRxStrength && !product.name.toLowerCase().includes(matchedRxStrength.toLowerCase())
+              ? `${product.name} (${matchedRxStrength})`
+              : product.name;
+
           dispensedItemDetails.push({
             productId: product.id,
-            productName: product.name,
+            productName: displayProductName,
             productCode: product.code || 'MED',
             batchId: targetBatch.id,
             batchNumber: targetBatch.batchNumber,

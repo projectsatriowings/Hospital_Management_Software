@@ -1807,6 +1807,18 @@ router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res
     const where: any = { ...baseWhere };
     if (status && status !== 'undefined') where.status = status;
 
+    const staleCalledCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await req.prismaTenant.queue
+      .updateMany({
+        where: {
+          ...baseWhere,
+          status: 'CALLED',
+          calledTime: { lt: staleCalledCutoff },
+        },
+        data: { status: 'NO_SHOW' },
+      })
+      .catch(() => {});
+
     const queueInclude = {
       patient: true,
       doctor: { include: { user: true } },

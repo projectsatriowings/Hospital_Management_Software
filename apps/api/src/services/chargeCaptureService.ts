@@ -90,7 +90,7 @@ export async function createBillWithUniqueNumber(client: any, input: PostChargeI
 
     try {
       let resolvedBillType = resolveBillType(input.sourceModule);
-      if (input.encounterId) {
+      if (resolvedBillType !== 'IPD' && input.encounterId) {
         const enc = await client.encounter
           .findFirst({ where: { id: input.encounterId }, select: { type: true } })
           .catch(() => null);
