@@ -342,6 +342,8 @@ export default function IpdDashboard() {
                               {currentBed.ward?.name || 'General Ward'} • {currentBed.bedType}
                             </span>
                           </div>
+                        ) : adm.status === 'DISCHARGED' ? (
+                          <span className="text-xs text-text-muted">Bed Released</span>
                         ) : (
                           <span className="text-xs text-warning-text bg-warning-bg border border-warning-border px-2 py-0.5 rounded font-medium">
                             Bed Pending

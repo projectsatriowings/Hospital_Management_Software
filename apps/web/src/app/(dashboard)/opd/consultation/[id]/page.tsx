@@ -560,7 +560,8 @@ export default function ConsultationWorkspacePage({
         (r.notes || encounter?.notes || []).find((n: any) => n.noteType === 'ASSESSMENT_PLAN')?.content ||
         soap.assessmentPlan ||
         '';
-      const v = r.vitals || encounter?.vitals?.[0] || null;
+      const rVitals = Array.isArray(r.vitals) ? r.vitals[0] : r.vitals;
+      const v = rVitals || encounter?.vitals?.[0] || vitals || null;
       const vitalParts = v
         ? [
             v.bpSystolic && v.bpDiastolic ? `BP ${v.bpSystolic}/${v.bpDiastolic} mmHg` : null,

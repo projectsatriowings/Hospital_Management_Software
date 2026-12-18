@@ -12,7 +12,7 @@ export async function autoCloseStaleErVisits(db: any, tenantId?: string) {
   const where: any = {
     ...(tenantId ? { tenantId } : {}),
     type: 'EMERGENCY',
-    status: { in: ['WAITING', 'IN_PROGRESS'] },
+    status: { in: ['OPEN', 'WAITING', 'IN_PROGRESS'] },
     startTime: { lt: cutoff },
     admission: { is: null },
   };

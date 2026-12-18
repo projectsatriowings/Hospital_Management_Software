@@ -428,13 +428,21 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
 
       const targetModality = itemList[0]?.modality || body.modality || 'X-RAY';
       const targetBodyPart = body.bodyPart || 'Diagnostic Field';
+      const targetTestName = itemList[0]?.testName;
       const duplicateStudy = await tx.radiologyStudy.findFirst({
         where: {
           tenantId,
           patientId: body.patientId,
           status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
-          modality: { equals: targetModality, mode: 'insensitive' },
-          bodyPart: { equals: targetBodyPart, mode: 'insensitive' },
+          OR: [
+            {
+              modality: { equals: targetModality, mode: 'insensitive' },
+              bodyPart: { equals: targetBodyPart, mode: 'insensitive' },
+            },
+            ...(targetTestName
+              ? [{ orderItem: { is: { testName: { equals: targetTestName, mode: 'insensitive' as const } } } }]
+              : []),
+          ],
           orderItem: {
             order: {
               tenantId,
