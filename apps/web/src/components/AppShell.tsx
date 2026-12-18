@@ -254,6 +254,62 @@ function userHasAnyPermission(
   );
 }
 
+interface ContentBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppContentErrorBoundary extends React.Component<
+  { pathname: string; children: ReactNode },
+  ContentBoundaryState
+> {
+  constructor(props: { pathname: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ContentBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+
+  componentDidUpdate(prevProps: { pathname: string }) {
+    if (prevProps.pathname !== this.props.pathname && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[50vh] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-surface border border-border rounded-xl p-6 text-center space-y-4 shadow-sm">
+            <AlertTriangle className="w-8 h-8 text-warning mx-auto" />
+            <h2 className="text-lg font-bold text-text">Screen Recovery</h2>
+            <p className="text-xs text-text-muted break-words">{this.state.message}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-hover cursor-pointer"
+              >
+                Retry Screen
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-lg border border-border bg-surface text-text text-xs font-semibold hover:bg-surface-subtle cursor-pointer"
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 // Helper to determine exact current route match only
 export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -1061,7 +1117,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (item.badgeKey === 'queue') {
       tooltip = `${count} patient${count === 1 ? '' : 's'} waiting today`;
     } else if (item.badgeKey === 'emergency') {
-      tooltip = `${count} active patient${count === 1 ? '' : 's'} in ER`;
+      tooltip = `${count} active open ER patient${count === 1 ? '' : 's'} (all dates, unadmitted)`;
     } else if (item.badgeKey === 'lab') {
       tooltip = `${count} pending lab test${count === 1 ? '' : 's'}`;
     }
@@ -2021,13 +2077,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
           <motion.div
             key={pathname}
-            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            initial={false}
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
             transition={{
               duration: prefersReducedMotion ? 0.01 : MOTION_DURATIONS.normal,
               ease: MOTION_EASINGS.decelerate,
             }}
           >
+            <AppContentErrorBoundary pathname={pathname}>
             {sessionReady && isPlatformTenant ? null : routeBlockReason ? (
               <div className="max-w-lg mx-auto mt-12 bg-surface border border-border rounded-xl p-6 text-center space-y-3 shadow-xs">
                 <ShieldCheck className="w-8 h-8 text-text-muted mx-auto" />
@@ -2063,6 +2120,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             ) : (
               children
             )}
+            </AppContentErrorBoundary>
           </motion.div>
         </main>
         <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">

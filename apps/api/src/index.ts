@@ -104,7 +104,10 @@ const healthHandler = async (req: express.Request, res: express.Response) => {
   } catch {
     database = 'disconnected';
   }
-  const redisRaw = await checkRedisStatus();
+  const [redisRaw, queueMetrics] = await Promise.all([
+    checkRedisStatus(),
+    workerQueue.getMetrics().catch(() => null),
+  ]);
   const redis =
     redisRaw === 'CONNECTED'
       ? 'connected'
@@ -123,6 +126,7 @@ const healthHandler = async (req: express.Request, res: express.Response) => {
     diskUsedPercent: disk.usedPercent,
   });
 
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.status(database === 'connected' ? 200 : 503).json({
     status,
     service: 'enterprise-hms-api',
@@ -132,7 +136,7 @@ const healthHandler = async (req: express.Request, res: express.Response) => {
     displayVersion: build.displayVersion,
     database,
     redis,
-    queue: workerQueue.isSimulator() ? 'in_memory_fallback' : 'bullmq_redis',
+    queue: queueMetrics && !queueMetrics.isSimulator && redis === 'connected' ? 'bullmq_redis' : 'in_memory_fallback',
     disk,
     memory,
     uptimeSeconds: memory.uptimeSeconds,

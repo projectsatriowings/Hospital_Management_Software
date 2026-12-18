@@ -619,7 +619,15 @@ function HospitalOverviewDashboard({
                 />
               )}
               {hasModule('emergency') && co?.erVisits !== null && (
-                <MiniMetric label="Emergency Visits" value={co.erVisits} sub="ER intake" />
+                <MiniMetric
+                  label="Emergency Visits"
+                  value={co.erVisits}
+                  sub={
+                    co.activeErCount !== null && co.activeErCount !== undefined
+                      ? `Period intake · ${co.activeErCount} open in ER now`
+                      : 'ER intake in period'
+                  }
+                />
               )}
               {hasModule('laboratory') && co?.pendingLabSamples !== null && (
                 <MiniMetric label="Pending Lab" value={co.pendingLabSamples} sub={`${co.criticalLabAlerts ?? 0} critical`} />
@@ -713,9 +721,9 @@ function HospitalOverviewDashboard({
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" isCurrency />
-                <MiniMetric label="Collections" value={fo.collections} prefix="₹" isCurrency />
-                <MiniMetric label="Outstanding" value={fo.outstanding} prefix="₹" isCurrency />
-                <MiniMetric label="Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
+                <MiniMetric label="Period Collections" value={fo.collections} prefix="₹" isCurrency />
+                <MiniMetric label="Period Outstanding" value={fo.outstanding} prefix="₹" isCurrency />
+                <MiniMetric label="Period Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
               </div>
             </div>
           )}
@@ -750,7 +758,15 @@ function HospitalOverviewDashboard({
                 </Link>
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <MiniMetric label="Active Employees" value={hro.activeEmployees} />
+                <MiniMetric
+                  label="HR Employee Profiles"
+                  value={hro.activeEmployees}
+                  sub={
+                    typeof hro.activeUsers === 'number'
+                      ? `${hro.activeUsers} user accounts`
+                      : 'Active HR profiles'
+                  }
+                />
                 <MiniMetric label="Present Today" value={hro.presentToday} />
                 <MiniMetric label="Pending Leaves" value={hro.pendingLeaves} />
                 <MiniMetric label="Active Assets" value={hro.activeAssets} />
@@ -815,7 +831,10 @@ function HospitalOverviewDashboard({
           <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
-              <Badge variant="stable" size="sm">{enabledModules?.length ?? 0} Enabled</Badge>
+              <Badge variant="stable" size="sm">
+                {enabledModules?.length ?? 0} Enabled
+                {catalogModules.length > 0 ? ` / ${catalogModules.length} Catalog` : ''}
+              </Badge>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {(enabledModules || []).map((mod) => {

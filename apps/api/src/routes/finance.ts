@@ -393,7 +393,7 @@ router.get(['/ap-ar-summary', '/aging-summary'], requirePermission('finance.ledg
     const pendingBills = await req.prismaTenant.bill.findMany({
       where: {
         tenantId,
-        status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
+        status: { not: 'CANCELLED' },
       },
       select: { grossTotal: true, paidAmount: true, outstandingAmount: true, billDate: true },
     });

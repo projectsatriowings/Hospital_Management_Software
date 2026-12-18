@@ -143,10 +143,18 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
       {data.sections.some((s) => s.id === 'appointments') && (
         <div className="bg-surface border border-border rounded-xl">
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-            <h2 className="text-sm font-semibold text-text flex items-center gap-1.5">
-              <Calendar className="w-4 h-4 text-info" />
-              {data.isDoctor ? 'My next patients' : 'Upcoming appointments'}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-text flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-info" />
+                {data.isDoctor ? 'My next patients' : 'Upcoming appointments (today–7d)'}
+              </h2>
+              <Badge variant="neutral" size="sm">
+                {(data as any).upcomingTotalCount ?? data.upcomingAppointments.length}
+                {(data as any).upcomingTotalCount > data.upcomingAppointments.length
+                  ? ` (showing ${data.upcomingAppointments.length})`
+                  : ''}
+              </Badge>
+            </div>
             <Link href="/appointments" className="text-xs text-primary hover:underline">
               View all
             </Link>

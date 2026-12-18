@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Boxes, RefreshCw, Save, CheckCircle2, Search, X } from 'lucide-react';
-import { Button, Badge, Select, Input, ErrorState } from '@enterprise-hms/ui';
+import { Button, Badge, Select, Input, ErrorState, ToastContainer, ToastMessage } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
 export default function PlatformModulesPage() {
@@ -17,6 +17,16 @@ export default function PlatformModulesPage() {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastSeqRef = useRef(0);
+  const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
+    toastSeqRef.current += 1;
+    const id = `mod-toast-${Date.now()}-${toastSeqRef.current}`;
+    setToasts((prev) => [...prev.filter((t) => t.title !== toast.title), { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+  }, []);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const selectedTenantIdRef = useRef('');
@@ -160,11 +170,19 @@ export default function PlatformModulesPage() {
       setError(null);
       setSavedMsg(null);
       const res = await platformAdminApi.updateCustomerModules(selectedTenantId, resolvedPreview.all);
-      setEnabledMods(res.data?.enabledModules || resolvedPreview.all);
-      setSavedMsg('Saved. Dependencies were resolved automatically. Staff see the change on their next page load.');
+      const updatedList: string[] = res.data?.enabledModules || resolvedPreview.all;
+      setEnabledMods(updatedList);
+      setCustomers((prev) =>
+        prev.map((c) => (c.tenantId === selectedTenantId ? { ...c, enabledModules: updatedList } : c))
+      );
+      const msg = `${selectedCustomer.organizationName}: ${updatedList.length} modules saved & active.`;
+      setSavedMsg(msg);
+      addToast({ title: 'Customer Modules Updated', description: msg, variant: 'success' });
       await loadAll({ preserveSavedMsg: true });
     } catch (err: any) {
-      setError(err.message || 'Failed to save module entitlements');
+      const msg = err.message || 'Failed to save module entitlements';
+      setError(msg);
+      addToast({ title: 'Save Failed', description: msg, variant: 'error' });
     } finally {
       setSaving(false);
     }
@@ -172,6 +190,7 @@ export default function PlatformModulesPage() {
 
   return (
     <div className="space-y-6">
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Module Management</h1>
@@ -224,7 +243,7 @@ export default function PlatformModulesPage() {
               )}
             </div>
             <Select
-              label="Select Customer Organization *"
+              label={`Select Customer Organization * (${customers.length} matching)`}
               value={selectedTenantId}
               onChange={(e) => handleSelectCustomer(e.target.value)}
               options={[
@@ -235,11 +254,11 @@ export default function PlatformModulesPage() {
                       ? '-- Loading organizations... --'
                       : customers.length === 0
                       ? '-- No matching organizations --'
-                      : `-- Select Customer Organization (${customers.length} loaded) --`,
+                      : `-- Select Customer Organization (${customers.length} found) --`,
                 },
                 ...customers.map((c) => ({
                   value: c.tenantId,
-                  label: `${c.organizationName} (${c.tenantCode})`,
+                  label: `${c.organizationName} (${c.tenantCode}) · ${(c.enabledModules || []).length} mods`,
                 })),
               ]}
             />
@@ -267,16 +286,29 @@ export default function PlatformModulesPage() {
           <div className="p-4 rounded-lg bg-surface-subtle border border-border text-xs text-text-muted">
             Select a customer organization above to view or edit its module entitlements. Save is disabled until an organization is explicitly selected.
           </div>
-        ) : (
-          <div className="p-3 rounded-lg bg-brand/5 border border-brand/20 text-xs text-text flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Editing modules for: <strong>{selectedCustomer.organizationName}</strong> ({selectedCustomer.tenantCode})
-            </span>
-            <Badge variant="stable" size="sm">
-              {selectedCustomer.enabledModules?.length ?? enabledMods.length} enabled
-            </Badge>
-          </div>
-        )}
+        ) : (() => {
+          const savedSet = new Set(selectedCustomer.enabledModules || ['foundation']);
+          const hasUnsavedChanges =
+            resolvedPreview.all.length !== savedSet.size ||
+            resolvedPreview.all.some((id) => !savedSet.has(id));
+          return (
+            <div className="p-3 rounded-lg bg-brand/5 border border-brand/20 text-xs text-text flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Editing modules for: <strong>{selectedCustomer.organizationName}</strong> ({selectedCustomer.tenantCode})
+              </span>
+              <div className="flex items-center gap-2">
+                {hasUnsavedChanges && (
+                  <Badge variant="warning" size="sm">
+                    Unsaved changes
+                  </Badge>
+                )}
+                <Badge variant={hasUnsavedChanges ? 'info' : 'stable'} size="sm">
+                  {resolvedPreview.all.length} of {modules.length || resolvedPreview.all.length} enabled
+                </Badge>
+              </div>
+            </div>
+          );
+        })()}
 
         {resolvedPreview.autoAdded.length > 0 && (
           <div className="p-3 rounded-lg bg-info-bg border border-info-border text-xs text-info-text">

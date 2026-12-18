@@ -175,8 +175,11 @@ class BullMQQueueAdapter implements IWorkerQueue {
       ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
       retryStrategy: (times) => Math.min(times * 1000, 15000),
     });
-    this.connection.on('error', () => {
-      // Prevent unhandled IORedis error events when Redis is unavailable; fallback handles queued jobs
+    this.connection.once('ready', () => {
+      console.log('[WorkerQueue] BullMQ Redis queue connection ready.');
+    });
+    this.connection.on('error', (err) => {
+      console.warn('[WorkerQueue] Redis connection warning:', err?.message || err);
     });
     this.queue = new Queue('enterprise-hms-jobs', { connection: this.connection });
     // In unified server.js mode (API_NO_LISTEN=true), apps/worker/src/index.ts runs the dedicated BullMQ Worker.

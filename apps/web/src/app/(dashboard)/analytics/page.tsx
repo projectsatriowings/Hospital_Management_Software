@@ -425,15 +425,22 @@ export default function AnalyticsDashboardPage() {
   const invOv = executive?.inventoryOverview || {};
   const wfOv = executive?.workforceOverview || {};
 
+  const scopeBadgeLabel = fromDate || toDate
+    ? `${fromDate ? formatDateIN(fromDate) : 'Start'} – ${toDate ? formatDateIN(toDate) : 'Today'}${branchId ? ' · Branch' : ' · All Branches'}`
+    : `All Time${branchId ? ' · Selected Branch' : ' · All Branches'}`;
+
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-primary" />
-            Hospital Analytics, Reporting & Intelligence
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+              <BarChart3 className="w-6 h-6 text-primary" />
+              Hospital Analytics, Reporting & Intelligence
+            </h1>
+            <Badge variant="info" size="sm">Scope: {scopeBadgeLabel}</Badge>
+          </div>
           <p className="text-sm text-muted-foreground mt-1">
             Verified hospital-wide operational, clinical, financial, diagnostic, inventory, and workforce intelligence.
           </p>
@@ -680,7 +687,7 @@ export default function AnalyticsDashboardPage() {
             </a>
             <a href="/billing/invoices" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
-                <span>Billed vs Collected Revenue</span>
+                <span>Billed vs Collected ({fromDate || toDate ? 'Period' : 'All Time'})</span>
                 <IndianRupee className="w-4 h-4 text-primary" />
               </div>
               <div className="text-2xl font-bold text-foreground mt-2">
@@ -765,7 +772,7 @@ export default function AnalyticsDashboardPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <div className="bg-card border border-border rounded-xl p-4">
-              <div className="text-xs text-muted-foreground">Total Billed Revenue</div>
+              <div className="text-xs text-muted-foreground">Total Billed Revenue ({fromDate || toDate ? 'Period' : 'All Time'})</div>
               <div className="text-xl font-bold text-foreground mt-1">₹{Number(financial.summary.billedRevenue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
             </div>
             <div className="bg-card border border-border rounded-xl p-4">

@@ -125,7 +125,16 @@ export default function PlatformOverviewPage() {
     { label: 'Total Branches', value: data?.totalBranches ?? 0, icon: GitBranch, tone: 'text-text' },
     { label: 'Registered Users', value: data?.totalRegisteredUsers ?? 0, icon: Users, tone: 'text-text' },
     { label: 'Active Users', value: data?.activeUsers ?? 0, icon: Users, tone: 'text-stable' },
-    { label: 'Catalog Modules', value: data?.totalCatalogModules ?? 0, icon: Boxes, tone: 'text-brand' },
+    {
+      label: 'Catalog Modules',
+      value: data?.totalCatalogModules ?? 0,
+      sub:
+        typeof data?.activeCatalogModules === 'number'
+          ? `${data.activeCatalogModules} active + ${data.companionCatalogModules ?? 0} companion`
+          : undefined,
+      icon: Boxes,
+      tone: 'text-brand',
+    },
     { label: 'Enabled Entitlements', value: data?.enabledModulesAcrossCustomers ?? 0, icon: Boxes, tone: 'text-brand' },
     { label: 'Licenses Expiring Soon', value: data?.licensesExpiringSoon ?? 0, icon: AlertTriangle, tone: 'text-warning' },
   ];
@@ -205,6 +214,9 @@ export default function PlatformOverviewPage() {
                 <Icon className={`w-4 h-4 ${k.tone}`} />
               </div>
               <div className="text-2xl font-bold text-text mt-2 tabular-nums">{k.value}</div>
+              {(k as any).sub && (
+                <div className="text-[11px] text-text-muted mt-0.5">{(k as any).sub}</div>
+              )}
             </div>
           );
         })}

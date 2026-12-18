@@ -18,6 +18,7 @@ import {
   assertRepeatAllowedOrReject,
   appendRepeatReasonNote,
 } from '../utils/orderDeduplication';
+import { decryptIntegrationSecrets } from '../utils/tenantIntegrations';
 import multer from 'multer';
 
 const imageUpload = multer({
@@ -83,8 +84,13 @@ function generateStudyNumber(): string {
   return `RAD-${dateStr}-${rand}`;
 }
 
-const PACS_CACHE_TTL_MS = 60_000;
+const PACS_CACHE_TTL_MS = 30_000;
 const pacsConfigCache = new Map<string, { data: { baseUrl: string | null; isReachable: boolean }; expiresAt: number }>();
+
+export function invalidatePacsConfigCache(tenantId?: string) {
+  if (tenantId) pacsConfigCache.delete(tenantId);
+  else pacsConfigCache.clear();
+}
 
 async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ baseUrl: string | null; isReachable: boolean }> {
   const cached = pacsConfigCache.get(tenantId);
@@ -92,10 +98,18 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
     return cached.data;
   }
   try {
-    const setting = await prismaTenant.systemSetting.findFirst({
-      where: { tenantId, key: 'PACS_VIEWER_URL' },
-    });
-    const baseUrl = setting?.value || process.env.PACS_VIEWER_URL || null;
+    const [encSetting, directSetting, hospSetting] = await Promise.all([
+      prismaTenant.systemSetting.findFirst({ where: { tenantId, key: 'integration_config:pacs' } }),
+      prismaTenant.systemSetting.findFirst({ where: { tenantId, key: 'PACS_VIEWER_URL' } }),
+      prismaTenant.hospitalSetting.findFirst({ where: { hospital: { tenantId }, key: 'PACS_VIEWER_URL' } }).catch(() => null),
+    ]);
+    const decryptedViewer = encSetting?.value ? decryptIntegrationSecrets(encSetting.value).viewerUrl : '';
+    const baseUrl =
+      (decryptedViewer && decryptedViewer.trim()) ||
+      directSetting?.value ||
+      hospSetting?.value ||
+      process.env.PACS_VIEWER_URL ||
+      null;
 
     let isReachable = false;
     let safeBaseUrl: string | null = null;

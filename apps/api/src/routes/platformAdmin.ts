@@ -2,7 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { getCacheBackendStatus } from '../services/cacheService';
+import { getCacheBackendStatus, invalidateTenantCache } from '../services/cacheService';
 import { getBuildInfo, checkRedisStatus } from '../utils/buildInfo';
 import { getSystemHealthSnapshot } from '../utils/systemHealth';
 import { workerQueue } from '../services/worker';
@@ -16,6 +16,7 @@ import {
 import {
   ModuleResolver,
   MODULE_CATALOG,
+  COMPANION_MODULES,
   EDITION_PRESETS,
   getCanonicalCatalog,
   generateEd25519KeyPair,
@@ -24,6 +25,7 @@ import {
   SignedLicense,
   LicensePayload,
 } from '@enterprise-hms/modules';
+import { entitlementService } from '../services/entitlementService';
 import {
   personNameSchema,
   orgNameSchema,
@@ -314,13 +316,15 @@ router.get('/overview', async (req, res, next) => {
       }
     }
 
+    const canonicalCatalog = getCanonicalCatalog();
+    const catalogById = new Map(canonicalCatalog.map((m) => [m.id, m]));
     let enabledModulesAcrossCustomers = 0;
     const moduleAdoption = (entitlementGroups as any[])
       .map((g) => {
         enabledModulesAcrossCustomers += g._count._all;
         return {
           moduleId: g.moduleId,
-          name: MODULE_CATALOG[g.moduleId]?.name || g.moduleId,
+          name: catalogById.get(g.moduleId)?.name || MODULE_CATALOG[g.moduleId]?.name || g.moduleId,
           enabledCount: g._count._all,
         };
       })
@@ -356,7 +360,9 @@ router.get('/overview', async (req, res, next) => {
         totalBranches: branchesCount,
         totalRegisteredUsers: totalUsers,
         activeUsers,
-        totalCatalogModules: Object.keys(MODULE_CATALOG).length + 1,
+        totalCatalogModules: canonicalCatalog.length,
+        activeCatalogModules: Object.keys(MODULE_CATALOG).length + 1,
+        companionCatalogModules: COMPANION_MODULES.length,
         enabledModulesAcrossCustomers,
         licensesExpiringSoon,
         moduleAdoption,
@@ -1477,7 +1483,9 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
     });
 
     clearEntitlementsCache(tenantId);
+    entitlementService.invalidateCache(tenantId);
     invalidateLicenseCache(tenantId);
+    void invalidateTenantCache(tenantId);
 
     await recordPlatformAudit(
       req.tenantId!,

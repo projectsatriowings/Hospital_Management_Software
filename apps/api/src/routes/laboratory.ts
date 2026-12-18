@@ -615,10 +615,8 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
           { order: { patient: { mobile: { contains: term, mode: 'insensitive' } } } },
         ],
       });
-      if (tokens.length > 1) {
-        whereClause.AND = tokens.map(tokenFilter);
-      } else if (tokens.length === 1) {
-        whereClause.OR = tokenFilter(tokens[0]).OR;
+      if (tokens.length > 0) {
+        whereClause.AND = [...(Array.isArray(whereClause.AND) ? whereClause.AND : []), ...tokens.map(tokenFilter)];
       }
     }
 

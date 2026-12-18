@@ -219,68 +219,54 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
     }
 
     const now = new Date();
-    const itemsWithBatches = await Promise.all(
-      rx.items.map(async (item: any) => {
-        const medName = String(item.medicationName || item.drugName || '').trim();
-        const baseMedName = medName
-          .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2)));
-        let product = null;
+    // Single upfront catalog+FEFO load avoids slow N+1 product queries on multi-line prescriptions
+    const catalogProducts = await req.prismaTenant.product.findMany({
+      where: { tenantId, isActive: true },
+      include: {
+        generic: { select: { name: true } },
+        batches: {
+          where: {
+            availableQty: { gt: 0 },
+            expiryDate: { gt: now },
+            status: 'ACTIVE',
+          },
+          orderBy: { expiryDate: 'asc' },
+        },
+      },
+      take: 1000,
+    });
 
-        for (const term of searchTerms) {
-          product = await req.prismaTenant.product.findFirst({
-            where: {
-              tenantId,
-              isActive: true,
-              OR: [
-                { name: { contains: term, mode: 'insensitive' } },
-                { code: { equals: term, mode: 'insensitive' } },
-                { generic: { name: { contains: term, mode: 'insensitive' } } },
-              ],
-            },
-            include: {
-              batches: {
-                where: {
-                  availableQty: { gt: 0 },
-                  expiryDate: { gt: now },
-                  status: 'ACTIVE',
-                },
-                orderBy: { expiryDate: 'asc' }, // FEFO
-              },
-            },
-          });
-          if (product) break;
-        }
-
-        // Reverse match: e.g. prescribed "Paracetamol 500mg", inventory item named "Paracetamol"
-        if (!product && baseMedName.length >= 3) {
-          const candidates = await req.prismaTenant.product.findMany({
-            where: { tenantId, isActive: true },
-            select: { id: true, name: true },
-            take: 250,
-          });
-          const lowerMed = medName.toLowerCase();
-          const matched = candidates.find(
+    const findMatchingProduct = (medName: string, baseMedName: string) => {
+      const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2))).map((t) =>
+        t.toLowerCase()
+      );
+      for (const term of searchTerms) {
+        const hit = catalogProducts.find((p: any) => {
+          const pName = String(p.name || '').toLowerCase();
+          const pCode = String(p.code || '').toLowerCase();
+          const gName = String(p.generic?.name || '').toLowerCase();
+          return pName.includes(term) || pCode === term || (gName && gName.includes(term));
+        });
+        if (hit) return hit;
+      }
+      if (baseMedName.length >= 3) {
+        const lowerMed = medName.toLowerCase();
+        return (
+          catalogProducts.find(
             (c: any) => c.name && c.name.trim().length >= 3 && lowerMed.includes(c.name.trim().toLowerCase())
-          );
-          if (matched) {
-            product = await req.prismaTenant.product.findFirst({
-              where: { id: matched.id, tenantId },
-              include: {
-                batches: {
-                  where: {
-                    availableQty: { gt: 0 },
-                    expiryDate: { gt: now },
-                    status: 'ACTIVE',
-                  },
-                  orderBy: { expiryDate: 'asc' },
-                },
-              },
-            });
-          }
-        }
+          ) || null
+        );
+      }
+      return null;
+    };
+
+    const itemsWithBatches = rx.items.map((item: any) => {
+      const medName = String(item.medicationName || item.drugName || '').trim();
+      const baseMedName = medName
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const product = findMatchingProduct(medName, baseMedName);
 
         const medLower = medName.toLowerCase();
         let dispensedQuantity = 0;
@@ -310,8 +296,7 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
           fefoBatches: product?.batches || [],
           recommendedBatch: product?.batches[0] || null,
         };
-      })
-    );
+      });
 
     res.json({
       success: true,

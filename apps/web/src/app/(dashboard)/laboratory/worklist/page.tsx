@@ -2,7 +2,7 @@
 
 import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { FlaskConical, CheckCircle2, Download, Printer, AlertCircle, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import { FlaskConical, CheckCircle2, Download, Printer, AlertCircle, ChevronLeft, ChevronRight, Search, X, Loader2 } from 'lucide-react';
 import { laboratoryApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
@@ -93,6 +93,9 @@ export default function LaboratoryWorklist() {
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
+  const lastStatsTabRef = useRef<string | null>(null);
+  const isSearchPending = search.trim() !== debouncedSearch;
+
   useEffect(() => {
     const trimmed = search.trim();
     if (trimmed === debouncedSearch) return;
@@ -179,7 +182,7 @@ export default function LaboratoryWorklist() {
   const modalOpenRef = useRef(false);
   modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem);
 
-  const loadWorklist = useCallback(async (silent = false) => {
+  const loadWorklist = useCallback(async (silent = false, forceStats = false) => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -191,21 +194,27 @@ export default function LaboratoryWorklist() {
       setRefreshing(true);
     }
 
-    // Fetch stats in parallel without blocking the worklist rows render
-    laboratoryApi
-      .getStats(controller.signal)
-      .then((statsRes) => {
-        if (seq !== loadSeqRef.current || !statsRes?.data) return;
-        setTabCounts({
-          ALL: statsRes.data.all ?? 0,
-          TO_COLLECT: statsRes.data.toCollect ?? 0,
-          IN_PROCESS: statsRes.data.inProcess ?? 0,
-          TO_VALIDATE: statsRes.data.toValidate ?? 0,
-          COMPLETED: statsRes.data.completed ?? 0,
-          CRITICAL: statsRes.data.critical ?? 0,
-        });
-      })
-      .catch(() => {});
+    // Avoid firing 8 stats COUNT queries on every interactive search keystroke or page change;
+    // refresh counts on initial load, tab change, explicit refresh/mutation, and periodic sync.
+    const shouldFetchStats =
+      forceStats || silent || lastStatsTabRef.current !== activeTab;
+    if (shouldFetchStats) {
+      lastStatsTabRef.current = activeTab;
+      laboratoryApi
+        .getStats(controller.signal)
+        .then((statsRes) => {
+          if (seq !== loadSeqRef.current || !statsRes?.data) return;
+          setTabCounts({
+            ALL: statsRes.data.all ?? 0,
+            TO_COLLECT: statsRes.data.toCollect ?? 0,
+            IN_PROCESS: statsRes.data.inProcess ?? 0,
+            TO_VALIDATE: statsRes.data.toValidate ?? 0,
+            COMPLETED: statsRes.data.completed ?? 0,
+            CRITICAL: statsRes.data.critical ?? 0,
+          });
+        })
+        .catch(() => {});
+    }
 
     try {
       const res = await laboratoryApi.getWorklist(
@@ -480,8 +489,8 @@ export default function LaboratoryWorklist() {
         </div>
         <AutoSyncBadge
           lastUpdated={lastUpdated}
-          refreshing={loading || refreshing}
-          onRefresh={() => void loadWorklist()}
+          refreshing={loading || refreshing || isSearchPending}
+          onRefresh={() => void loadWorklist(false, true)}
           intervalSeconds={10}
         />
       </div>
@@ -592,8 +601,16 @@ export default function LaboratoryWorklist() {
               <option value="STAT">STAT</option>
             </Select>
           </div>
-          <div className="text-sm text-text-muted">
-            Showing {meta.total > 0 ? (page - 1) * limit + 1 : 0} - {Math.min(page * limit, meta.total || 0)} of {meta.total || 0}
+          <div className="flex items-center gap-2 text-sm text-text-muted">
+            {(loading || isSearchPending) && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-brand">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {debouncedSearch || search.trim() ? 'Searching...' : 'Loading...'}
+              </span>
+            )}
+            <span>
+              Showing {meta.total > 0 ? (page - 1) * limit + 1 : 0} - {Math.min(page * limit, meta.total || 0)} of {meta.total || 0}
+            </span>
           </div>
         </div>
 
@@ -609,9 +626,14 @@ export default function LaboratoryWorklist() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {loading && items.length === 0 ? (
+              {loading || isSearchPending ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-8 text-center text-sm text-text-muted">Loading...</td>
+                  <td colSpan={5} className="px-5 py-8 text-center text-sm text-text-muted">
+                    <span className="inline-flex items-center justify-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-brand" />
+                      {search.trim() ? `Searching for "${search.trim()}"...` : 'Loading laboratory orders...'}
+                    </span>
+                  </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>

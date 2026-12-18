@@ -23,15 +23,31 @@ if [ -f .env ]; then
 fi
 
 if [ -z "${REDIS_URL:-}" ] && command -v redis-cli >/dev/null 2>&1; then
+  if ! redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+    echo "[deploy] redis-cli found but 127.0.0.1:6379 not responding; attempting to start redis-server service..."
+    (command -v systemctl >/dev/null 2>&1 && (systemctl start redis-server 2>/dev/null || sudo systemctl start redis-server 2>/dev/null)) ||
+      (command -v service >/dev/null 2>&1 && (service redis-server start 2>/dev/null || sudo service redis-server start 2>/dev/null)) ||
+      true
+    sleep 1
+  fi
   if redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
     echo "[deploy] Local Redis detected on 127.0.0.1:6379; configuring REDIS_URL in .env..."
+    touch .env
+    grep -v '^REDIS_URL=' .env > .env.tmp || true
+    mv .env.tmp .env
     printf '\nREDIS_URL="redis://127.0.0.1:6379"\n' >> .env
     export REDIS_URL="redis://127.0.0.1:6379"
   fi
 fi
 
+if [ -z "${REDIS_URL:-}" ] && [ "${ALLOW_INLINE_QUEUE_FALLBACK:-0}" != "1" ]; then
+  echo "[deploy] ERROR: REDIS_URL is not configured and local Redis (127.0.0.1:6379) is not reachable."
+  echo "[deploy] Install/start redis-server (e.g. apt-get install -y redis-server && systemctl enable --now redis-server) or set REDIS_URL in .env."
+  exit 1
+fi
+
 if [ -z "${REDIS_URL:-}" ]; then
-  echo "[deploy] WARNING: REDIS_URL is not set. Platform Health will report In-Memory Cache / Inline Queue Fallback until REDIS_URL is configured."
+  echo "[deploy] WARNING: REDIS_URL is not set (ALLOW_INLINE_QUEUE_FALLBACK=1). Platform Health will report In-Memory Cache / Inline Queue Fallback."
 fi
 
 # 1. Pre-deploy Database Backup (if pg_dump + DATABASE_URL are present)

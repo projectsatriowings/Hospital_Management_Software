@@ -13,6 +13,7 @@ import { csvImportService, ImportDomain } from '../services/csv-import';
 import { pdfEngine, PdfTemplateType } from '../services/pdf-engine';
 import { workerQueue, JobType } from '../services/worker';
 import { getUnacknowledgedCriticalAlertsCount } from './laboratory';
+import { invalidatePacsConfigCache } from './radiology';
 import { CACHE_TTL, getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
 import {
   isSupportedIntegrationId,
@@ -933,6 +934,9 @@ router.put('/integrations/:id', requireAnyPermission(['settings.update']), async
     const configPayload = z.record(z.string(), z.string()).parse(req.body?.config ?? req.body ?? {});
 
     await saveTenantIntegrationConfig(req.prismaTenant, tenantId, id, configPayload, hospitalId);
+    if (id === 'pacs') {
+      invalidatePacsConfigCache(tenantId);
+    }
 
     await prisma.auditLog
       .create({

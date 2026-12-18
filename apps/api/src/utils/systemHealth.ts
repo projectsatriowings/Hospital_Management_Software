@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { prisma, getDbSlowQueryStats } from '@enterprise-hms/database';
 import { getBuildInfo, checkRedisStatus, BuildInfo } from './buildInfo';
-import { getCacheBackendStatus } from '../services/cacheService';
+import { getCacheBackendStatus, ensureCacheRedisReady } from '../services/cacheService';
 import { workerQueue, QueueMetrics } from '../services/worker';
 
 const STARTED_AT = new Date().toISOString();
@@ -181,7 +181,10 @@ export async function getSystemHealthSnapshot(tenantId?: string): Promise<System
     dbLatencyMs = Date.now() - dbStart;
   }
 
-  const redisRaw = await checkRedisStatus();
+  const [redisRaw] = await Promise.all([
+    checkRedisStatus(),
+    ensureCacheRedisReady().catch(() => false),
+  ]);
   const redisStatus: 'connected' | 'not_configured' | 'disconnected' =
     redisRaw === 'CONNECTED'
       ? 'connected'

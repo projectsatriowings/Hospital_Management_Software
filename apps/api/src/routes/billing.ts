@@ -162,6 +162,9 @@ router.use((req, res, next) => {
     res.on('finish', () => {
       if (res.statusCode < 400 && req.tenantId) {
         invalidateAnalyticsCache(req.tenantId);
+        void invalidateTenantCache(req.tenantId, 'analytics');
+        void invalidateTenantCache(req.tenantId, 'dashboard');
+        void invalidateTenantNs(req.tenantId, 'dashboard:sidebar-badges');
       }
     });
   }
@@ -490,13 +493,26 @@ router.get(
         return d;
       };
       const resolvedBranchId = branchId && branchId !== 'all' ? branchId : req.branchId || undefined;
+      const fromBound = parseBound(from, false);
+      const toBound = parseBound(to, true);
       const summary = await loadReconciledRevenueMetrics(req.prismaTenant, tenantId, {
-        from: parseBound(from, false),
-        to: parseBound(to, true),
+        from: fromBound,
+        to: toBound,
         hospitalId: req.hospitalId || undefined,
         branchId: resolvedBranchId,
       });
-      res.json({ success: true, data: summary });
+      res.json({
+        success: true,
+        data: {
+          ...summary,
+          scope: {
+            from: fromBound ? fromBound.toISOString() : null,
+            to: toBound ? toBound.toISOString() : null,
+            branchId: resolvedBranchId || null,
+            label: fromBound || toBound ? 'DATE_RANGE' : 'ALL_TIME',
+          },
+        },
+      });
     } catch (error) {
       next(error);
     }

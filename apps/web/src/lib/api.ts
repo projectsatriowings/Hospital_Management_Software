@@ -1163,8 +1163,8 @@ export const pharmacyApi = {
     return request('/pharmacy/queue');
   },
 
-  getPrescription: async (id: string) => {
-    return request('/pharmacy/prescriptions/' + id);
+  getPrescription: async (id: string, opts?: { timeoutMs?: number; signal?: AbortSignal }) => {
+    return request('/pharmacy/prescriptions/' + id, opts);
   },
 
   dispense: async (data: any, idempotencyKey?: string) => {

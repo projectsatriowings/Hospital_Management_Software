@@ -30,7 +30,7 @@ import { usePermissions } from '@/lib/permissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 
-function openPrescriptionPrintWindow(rx: any, hospitalName: string) {
+function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
   const esc = (v: any) =>
     String(v ?? '')
       .replace(/&/g, '&amp;')
@@ -50,7 +50,7 @@ function openPrescriptionPrintWindow(rx: any, hospitalName: string) {
       </tr>`
     )
     .join('');
-  const html = `<!doctype html>
+  return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
@@ -90,14 +90,22 @@ function openPrescriptionPrintWindow(rx: any, hospitalName: string) {
   <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`;
-  const w = window.open('', '_blank', 'width=850,height=900');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-    return true;
-  }
-  return false;
+}
+
+function writePrintWindow(target: Window | null, html: string): boolean {
+  if (!target || target.closed) return false;
+  target.document.open();
+  target.document.write(html);
+  target.document.close();
+  return true;
+}
+
+function openPrescriptionPrintWindow(rx: any, hospitalName: string, targetWindow?: Window | null) {
+  const html = buildPrescriptionPrintHtml(rx, hospitalName);
+  const w = targetWindow && !targetWindow.closed
+    ? targetWindow
+    : window.open('', '_blank', 'width=850,height=900');
+  return writePrintWindow(w, html);
 }
 
 function medCore(raw: string): string {
@@ -501,10 +509,10 @@ export default function PrescriptionQueuePage() {
                         size="sm"
                         disabled={printingRxId === rx.id}
                         onClick={async () => {
-                          try {
-                            setPrintingRxId(rx.id);
-                            const detail = await pharmacyApi.getPrescription(rx.id);
-                            const ok = openPrescriptionPrintWindow(detail?.data || rx, hospitalName);
+                          if (printingRxId === rx.id) return;
+                          // Queue payload already includes items/patient/prescriber — print synchronously so popups are never blocked or stuck loading
+                          if (Array.isArray(rx.items) && (rx.items.length > 0 || rx.itemCount === 0)) {
+                            const ok = openPrescriptionPrintWindow(rx, hospitalName);
                             if (!ok) {
                               addToast({
                                 title: 'Popup Blocked',
@@ -512,7 +520,30 @@ export default function PrescriptionQueuePage() {
                                 variant: 'error',
                               });
                             }
+                            return;
+                          }
+                          const preOpened = window.open('', '_blank', 'width=850,height=900');
+                          if (!preOpened) {
+                            addToast({
+                              title: 'Popup Blocked',
+                              description: 'Please allow popups to print prescription.',
+                              variant: 'error',
+                            });
+                            return;
+                          }
+                          writePrintWindow(
+                            preOpened,
+                            '<!doctype html><html><body style="font-family:Arial,sans-serif;padding:32px;text-align:center"><h3>Preparing prescription print view…</h3><p>Please wait a moment.</p></body></html>'
+                          );
+                          try {
+                            setPrintingRxId(rx.id);
+                            const detail = await pharmacyApi.getPrescription(rx.id, { timeoutMs: 8000 });
+                            openPrescriptionPrintWindow(detail?.data || rx, hospitalName, preOpened);
                           } catch (err: any) {
+                            writePrintWindow(
+                              preOpened,
+                              `<!doctype html><html><body style="font-family:Arial,sans-serif;padding:32px;max-width:480px;margin:40px auto"><h3>Unable to load prescription</h3><p>${String(err?.message || 'Please close this window and click Print again.')}</p><button onclick="window.close()" style="padding:8px 16px;cursor:pointer">Close Window</button></body></html>`
+                            );
                             addToast({
                               title: 'Print Failed',
                               description: err?.message || 'Could not load prescription for printing',
@@ -524,7 +555,7 @@ export default function PrescriptionQueuePage() {
                         }}
                       >
                         <Printer className="w-3.5 h-3.5 mr-1" />
-                        {printingRxId === rx.id ? 'Loading...' : 'Print'}
+                        {printingRxId === rx.id ? 'Printing...' : 'Print'}
                       </Button>
                       {canDispense ? (
                         <Button

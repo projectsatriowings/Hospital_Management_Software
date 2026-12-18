@@ -519,6 +519,22 @@ export default function RadiologyWorklist() {
         </div>
       </div>
 
+      {!loading && !pacsConfigured && (
+        <div className="p-3.5 rounded-xl bg-surface-subtle border border-border text-xs text-text flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Badge variant="neutral" size="sm">PACS Viewer Disabled</Badge>
+            <span className="text-text-muted">
+              External DICOM PACS URL is not configured; local PACS-lite scan image uploads and reporting remain active.
+            </span>
+          </div>
+          {can('settings.update') && (
+            <Link href="/settings/integrations" className="font-semibold text-brand hover:underline shrink-0">
+              Configure in Integrations &rarr;
+            </Link>
+          )}
+        </div>
+      )}
+
       {orderBanner && (
         <div className="p-4 bg-stable-bg border border-stable-border text-stable-text text-sm rounded-lg flex items-center justify-between gap-2">
           <span>{orderBanner}</span>
@@ -660,9 +676,9 @@ export default function RadiologyWorklist() {
                       ) : study.attachmentUrl ? (
                          <Button variant="outline" size="sm" onClick={() => setViewingStudy(study)}>View Attached Image</Button>
                       ) : !pacsConfigured ? (
-                        <div className="flex flex-col gap-1">
-                          <span className="text-xs text-text-muted">PACS viewer not configured</span>
-                          <span className="text-[11px] text-text-muted">Ask your administrator to connect the PACS viewer.</span>
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-text-muted">External PACS: Disabled</span>
+                          <span className="text-[11px] text-text-muted">Use Images button for PACS-lite viewer.</span>
                         </div>
                       ) : (
                         <span className="text-xs text-text-muted">PACS unreachable</span>

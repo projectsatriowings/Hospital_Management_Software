@@ -252,7 +252,7 @@ router.get('/my-day', async (req, res, next) => {
           db.appointment.count({
             where: {
               ...mine,
-              startTime: { gte: dayEnd, lt: next7DaysEnd },
+              startTime: upcomingRange,
               status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
             },
           }),
@@ -381,10 +381,12 @@ router.get('/my-day', async (req, res, next) => {
 
     const sections: Array<{ id: string; title: string; href: string; items: Array<{ label: string; value: number; href?: string; tone?: string }> }> = [];
     let upcoming: any[] = [];
+    let upcomingTotalCount = 0;
 
     if (apptData) {
       const [total, waiting, done, cancelled, upcoming7d, next] = apptData;
       upcoming = next;
+      upcomingTotalCount = upcoming7d;
       sections.push({
         id: 'appointments',
         title: doctorId ? 'My appointments' : 'Appointments',
@@ -392,7 +394,7 @@ router.get('/my-day', async (req, res, next) => {
         items: [
           { label: 'Booked today', value: total },
           { label: 'Yet to be seen today', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
-          { label: 'Upcoming (next 7 days)', value: upcoming7d, tone: upcoming7d > 0 ? 'stable' : undefined },
+          { label: 'Upcoming (today–7d)', value: upcoming7d, tone: upcoming7d > 0 ? 'stable' : undefined },
           { label: 'Completed today', value: done, tone: 'stable' },
           { label: 'Cancelled / no-show', value: cancelled },
         ],
@@ -514,6 +516,7 @@ router.get('/my-day', async (req, res, next) => {
       isDoctor: Boolean(doctorId),
       roles,
       sections,
+      upcomingTotalCount,
       upcomingAppointments: upcoming.map((a: any) => ({
         id: a.id,
         startTime: a.startTime,
@@ -627,7 +630,15 @@ router.get(
 
       const now = new Date();
       const todayStart = getTimeZoneDayStart(now, timeZone);
-      const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+      const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
       const rangeStart = filter.from || todayStart;
       const rangeEnd = filter.to || now;
       const dateRange = { gte: rangeStart, lte: rangeEnd };
@@ -720,7 +731,7 @@ router.get(
         bedGroups,
         activeAdmissions,
         dischargesPeriod,
-        erVisits,
+        erVisitsResult,
         pendingLabSamples,
         criticalLabAlerts,
         pendingRadiologyStudies,
@@ -1005,19 +1016,32 @@ router.get(
           })
           : Promise.resolve(0),
         canSeeEr
-          ? prisma.encounter
-            .count({
-              where: {
-                tenantId,
-                type: 'EMERGENCY',
-                createdAt: dateRange,
-                ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
-                ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
-                ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
-              },
-            })
-            .catch(() => 0)
-          : Promise.resolve(0),
+          ? Promise.all([
+              prisma.encounter
+                .count({
+                  where: {
+                    tenantId,
+                    type: 'EMERGENCY',
+                    createdAt: dateRange,
+                    ...(scopedHospitalId ? { hospitalId: scopedHospitalId } : {}),
+                    ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                    ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+                  },
+                })
+                .catch(() => 0),
+              prisma.encounter
+                .count({
+                  where: {
+                    tenantId,
+                    type: 'EMERGENCY',
+                    status: { in: ['OPEN', 'IN_PROGRESS'] },
+                    admission: { is: null },
+                    ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                  },
+                })
+                .catch(() => 0),
+            ])
+          : Promise.resolve([0, 0] as [number, number]),
         canSeeLab
           ? prisma.labSample.count({
             where: { tenantId, status: { in: ['COLLECTED', 'RECEIVED', 'PROCESSING'] } },
@@ -1154,11 +1178,7 @@ router.get(
             hasMod('hr') && hasPerm('hr.employees.manage')
               ? safeQuery(
                 'hr.employees',
-                prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }).then(async (cnt: number) =>
-                  cnt > 0
-                    ? cnt
-                    : prisma.user.count({ where: { tenantId, isActive: true } })
-                ),
+                prisma.employee.count({ where: { ...empScope, status: 'ACTIVE' } }),
                 0
               )
               : Promise.resolve(0),
@@ -1219,6 +1239,9 @@ router.get(
           : Promise.resolve(0),
       ]);
 
+      const [erVisits, activeErCount] = Array.isArray(erVisitsResult)
+        ? erVisitsResult
+        : [Number(erVisitsResult || 0), 0];
       const totalBranches = branchRows.length;
       const hospitalBranches = branchRows.filter((b) => b.isActive).length;
       const totalDepartments = deptRows.length;
@@ -1293,6 +1316,8 @@ router.get(
         assetBreakdowns = brokenAssets;
         hrOverview = {
           activeEmployees,
+          activeStaff: activePersonnel,
+          activeUsers,
           presentToday,
           pendingLeaves,
           activeAssets,
@@ -1519,6 +1544,7 @@ router.get(
           availableBeds: canSeeIpd ? availableBeds : null,
           totalBeds: canSeeIpd ? totalBeds : null,
           erVisits: canSeeEr ? erVisits : null,
+          activeErCount: canSeeEr ? activeErCount : null,
           pendingLabSamples: canSeeLab ? pendingLabSamples : null,
           criticalLabAlerts: canSeeLab ? criticalLabAlerts : null,
           pendingRadiologyStudies: canSeeRad ? pendingRadiologyStudies : null,
@@ -1602,7 +1628,15 @@ function hasPermission(req: any, perm: string): boolean {
 router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const dateWhere = filter.from || filter.to ? { ...(filter.from ? { gte: filter.from } : {}), ...(filter.to ? { lte: filter.to } : {}) } : undefined;
 
     const totalBeds = await req.prismaTenant.bed.count({
@@ -1749,7 +1783,15 @@ router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) 
 router.get('/executive', requirePermission('analytics.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const includeWorkforceFinancials =
       hasPermission(req, 'hr.employees.manage') || hasPermission(req, 'finance.ledger.view');
     const data = await getExecutiveOverview(req.prismaTenant, tenantId, filter, { includeWorkforceFinancials });
@@ -2005,7 +2047,15 @@ router.get(
   requireAnyPermission(['analytics.view', 'finance.ledger.view']),
   async (req, res, next) => {
     try {
-      const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+      const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
       const granRaw = String(req.query.granularity || 'daily');
       const granularity = ['daily', 'weekly', 'monthly', 'quarterly', 'annual'].includes(granRaw)
         ? (granRaw as 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'annual')
@@ -2047,7 +2097,15 @@ async function cachedAnalyticsTab<T>(
 // GET /api/v1/analytics/patients
 router.get('/patients', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'patients', req.query as Record<string, unknown>, () =>
       getPatientAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2060,7 +2118,15 @@ router.get('/patients', requirePermission('analytics.view'), async (req, res, ne
 // GET /api/v1/analytics/opd
 router.get('/opd', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'opd', req.query as Record<string, unknown>, () =>
       getOpdAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2073,7 +2139,15 @@ router.get('/opd', requirePermission('analytics.view'), async (req, res, next) =
 // GET /api/v1/analytics/ipd
 router.get('/ipd', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'ipd', req.query as Record<string, unknown>, () =>
       getIpdAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2086,7 +2160,15 @@ router.get('/ipd', requirePermission('analytics.view'), async (req, res, next) =
 // GET /api/v1/analytics/clinical-quality
 router.get('/clinical-quality', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'clinical-quality', req.query as Record<string, unknown>, () =>
       getClinicalQualityAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2099,7 +2181,15 @@ router.get('/clinical-quality', requirePermission('analytics.view'), async (req,
 // GET /api/v1/analytics/diagnostics-detailed
 router.get('/diagnostics-detailed', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'diagnostics-detailed', req.query as Record<string, unknown>, () =>
       getDiagnosticsDetailedAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2112,7 +2202,15 @@ router.get('/diagnostics-detailed', requirePermission('analytics.view'), async (
 // GET /api/v1/analytics/specialized-departments
 router.get('/specialized-departments', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const includeDonorDetails = hasPermission(req, 'bloodbank.donors.read');
     const data = await cachedAnalyticsTab(
       req.tenantId!,
@@ -2129,7 +2227,15 @@ router.get('/specialized-departments', requirePermission('analytics.view'), asyn
 // GET /api/v1/analytics/inventory-procurement
 router.get('/inventory-procurement', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const data = await cachedAnalyticsTab(req.tenantId!, 'inventory-procurement', req.query as Record<string, unknown>, () =>
       getInventoryProcurementAnalytics(req.prismaTenant, req.tenantId!, filter)
     );
@@ -2142,7 +2248,15 @@ router.get('/inventory-procurement', requirePermission('analytics.view'), async 
 // GET /api/v1/analytics/hr-assets
 router.get('/hr-assets', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const includeSalaryDetails = hasPermission(req, 'hr.employees.manage') || hasPermission(req, 'finance.ledger.view');
     const data = await cachedAnalyticsTab(
       req.tenantId!,
@@ -2177,7 +2291,15 @@ router.get('/forecasts', requirePermission('analytics.view'), async (req, res, n
 // GET /api/v1/analytics/reports/billing-summary
 router.get('/reports/billing-summary', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const fin = await getFinancialAnalytics(req.prismaTenant, req.tenantId!, filter, 'daily');
     res.json({
       success: true,
@@ -2202,7 +2324,15 @@ router.get('/reports/billing-summary', requirePermission('analytics.view'), asyn
 // GET /api/v1/analytics/reports/inventory-summary
 router.get('/reports/inventory-summary', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const invProc = await getInventoryProcurementAnalytics(req.prismaTenant, req.tenantId!, filter);
     res.json({
       success: true,
@@ -2289,7 +2419,15 @@ router.get('/reports/pharmacy-summary', requirePermission('analytics.view'), asy
 // GET /api/v1/analytics/reports/diagnostics-summary
 router.get('/reports/diagnostics-summary', requirePermission('analytics.view'), async (req, res, next) => {
   try {
-    const filter = parseAnalyticsFilter(req.query as Record<string, unknown>);
+    const filter = parseAnalyticsFilter({
+      ...(req.query as Record<string, unknown>),
+      branchId:
+        req.query.branchId === undefined && req.branchId
+          ? req.branchId
+          : req.query.branchId === 'all'
+            ? undefined
+            : req.query.branchId,
+    });
     const [data, enabledModules] = await Promise.all([
       getDiagnosticsDetailedAnalytics(req.prismaTenant, req.tenantId!, filter),
       entitlementService.getTenantModules(req.tenantId!),
