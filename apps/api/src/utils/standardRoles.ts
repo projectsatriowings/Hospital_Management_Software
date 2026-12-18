@@ -244,6 +244,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'bloodbank.inventory.read',
     'housekeeping.tasks.create',
     'housekeeping.tasks.read',
+    'housekeeping.tasks.update',
     'ambulance.trips.create',
     'ambulance.trips.read',
     'ipd.beds.read',

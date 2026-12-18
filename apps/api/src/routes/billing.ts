@@ -2061,7 +2061,20 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
     }
 
     const profile = await getHospitalProfile(req);
-    const pdfBuffer = await pdfService.generateInvoicePdf({ ...withOutstanding(bill), hospitalName: profile.name });
+    const hospitalAddress = [
+      bill.hospital?.address,
+      bill.hospital?.city,
+      bill.hospital?.state,
+      bill.hospital?.pincode,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const pdfBuffer = await pdfService.generateInvoicePdf({
+      ...withOutstanding(bill),
+      hospitalName: bill.hospital?.name || profile.name,
+      hospitalAddress: hospitalAddress || undefined,
+      hospitalGstin: (bill.hospital as any)?.gstin || (profile as any)?.gstin || undefined,
+    });
     const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
     const safeNumber = String(bill.billNumber || bill.id).replace(/[^A-Za-z0-9._-]/g, '_');
 

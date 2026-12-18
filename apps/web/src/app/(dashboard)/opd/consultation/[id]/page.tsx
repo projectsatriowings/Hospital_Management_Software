@@ -580,7 +580,9 @@ export default function ConsultationWorkspacePage({
       const clinicDept = r.clinic?.department || encounter?.department?.name || 'Outpatient Department';
       const patientName = r.patient?.name || r.patientName || encounter?.patientBanner?.name || '';
       const patientMrn = r.patient?.mrn || r.mrn || encounter?.patientBanner?.mrn || '';
+      const patientAge = r.patient?.age ?? encounter?.patientBanner?.age;
       const patientDemographics = [
+        patientAge !== null && patientAge !== undefined ? `${patientAge} yrs` : null,
         r.patient?.gender || encounter?.patient?.gender,
         r.patient?.mobile || encounter?.patient?.mobile ? `Mob: ${r.patient?.mobile || encounter?.patient?.mobile}` : null,
         r.patient?.bloodGroup ? `BG: ${r.patient.bloodGroup}` : null,

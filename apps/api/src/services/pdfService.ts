@@ -3,6 +3,8 @@ import { formatDateTimeIN } from '../utils/hospitalTime';
 
 export interface InvoicePdfData {
   hospitalName?: string;
+  hospitalAddress?: string;
+  hospitalGstin?: string;
   billNumber: string;
   billDate?: Date;
   status?: string;
@@ -77,6 +79,8 @@ export class PdfService {
   async generateInvoicePdf(rawData: any): Promise<Buffer> {
     const data: InvoicePdfData = {
       hospitalName: rawData.hospitalName || rawData.hospital?.name || 'Hospital',
+      hospitalAddress: rawData.hospitalAddress || '',
+      hospitalGstin: rawData.hospitalGstin || '',
       billNumber: rawData.billNumber || 'INV-000000',
       billDate: rawData.billDate || rawData.createdAt || new Date(),
       status: rawData.status || 'FINALIZED',
@@ -112,6 +116,12 @@ export class PdfService {
 
       // 1. Header
       doc.fontSize(18).font('Helvetica-Bold').text(data.hospitalName || 'Hospital', { align: 'left' });
+      if (data.hospitalAddress) {
+        doc.fontSize(8.5).font('Helvetica').fillColor('#475569').text(data.hospitalAddress, { align: 'left' });
+      }
+      if (data.hospitalGstin) {
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#334155').text(`GSTIN: ${data.hospitalGstin}`, { align: 'left' });
+      }
       const docTitle = data.status === 'DRAFT' ? 'PROFORMA ESTIMATE (UNFINALIZED DRAFT)' : 'TAX INVOICE & BILL OF SUPPLY';
       doc.fontSize(9).font('Helvetica').fillColor('#64748b').text(docTitle, { align: 'left' });
       doc.moveDown(0.5);
@@ -221,7 +231,11 @@ export class PdfService {
       doc.font('Helvetica-Bold').fontSize(11).fillColor('#0f172a');
       doc.text('Gross Total:', summaryLeft, currentY);
       doc.text(`Rs. ${(data.grossTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
-      currentY += 18;
+      currentY += 15;
+
+      doc.font('Helvetica').fontSize(8).fillColor('#475569');
+      doc.text(`Amount in Words: INR ${(data.grossTotal || 0).toFixed(2)} Only`, 40, currentY, { width: 300 });
+      currentY += 4;
 
       doc.font('Helvetica').fontSize(9).fillColor('#047857');
       doc.text('Amount Paid:', summaryLeft, currentY);

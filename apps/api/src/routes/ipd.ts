@@ -1494,6 +1494,12 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
     const admission = await req.prismaTenant.admission.findFirst({ where: { id: req.params.id } });
     if (!admission) throw AppError.notFound('Admission not found');
     assertAdmissionActive(admission, 'prescribe inpatient medications');
+    if (admission.status === 'REQUESTED') {
+      throw AppError.badRequest(
+        'Allocate a bed and confirm inpatient admission (ADMITTED) before ordering MAR medications.',
+        'ADMIT_BEFORE_MAR'
+      );
+    }
 
     const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
       where: { patientId: admission.patientId, status: 'ACTIVE' },
