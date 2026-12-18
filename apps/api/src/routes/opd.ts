@@ -633,15 +633,40 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       encounterId: encounter.id,
     };
 
+    let latestVitalMeta: { onOxygen?: boolean; spo2Scale?: 'SCALE_1' | 'SCALE_2'; consciousness?: any } = {};
+    if (encounter.vitals && encounter.vitals[0]) {
+      const vitalAudit = await req.prismaTenant.auditLog.findFirst({
+        where: {
+          tenantId: req.tenantId!,
+          entity: 'VitalRecord',
+          entityId: encounter.vitals[0].id,
+          action: 'OPD_VITALS_RECORDED',
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { after: true },
+      });
+      const afterMeta = (vitalAudit?.after as any) || {};
+      latestVitalMeta = {
+        onOxygen: Boolean(afterMeta.onOxygen),
+        spo2Scale: afterMeta.spo2Scale === 'SCALE_2' ? 'SCALE_2' : 'SCALE_1',
+        consciousness: afterMeta.consciousness || 'ALERT',
+      };
+      (encounter.vitals[0] as any).onOxygen = latestVitalMeta.onOxygen;
+      (encounter.vitals[0] as any).spo2Scale = latestVitalMeta.spo2Scale;
+      (encounter.vitals[0] as any).consciousness = latestVitalMeta.consciousness;
+    }
+
     const latestVitalsNews2 =
       encounter.vitals && encounter.vitals[0]
         ? calculateNews2({
             respRate: encounter.vitals[0].respiratoryRate,
             spo2: encounter.vitals[0].spo2,
+            spo2Scale: latestVitalMeta.spo2Scale || 'SCALE_1',
+            onOxygen: Boolean(latestVitalMeta.onOxygen),
             bpSystolic: encounter.vitals[0].bpSystolic,
             pulse: encounter.vitals[0].pulse,
             temperature: encounter.vitals[0].temperature,
-            consciousness: 'ALERT',
+            consciousness: latestVitalMeta.consciousness || 'ALERT',
           })
         : null;
 
@@ -708,6 +733,24 @@ router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.cr
           consciousness: data.consciousness || 'ALERT',
         })
       : null;
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OPD_VITALS_RECORDED',
+        entity: 'VitalRecord',
+        entityId: vitals.id,
+        after: {
+          encounterId: encounter.id,
+          onOxygen: Boolean(data.onOxygen),
+          spo2Scale: data.spo2Scale || 'SCALE_1',
+          consciousness: data.consciousness || 'ALERT',
+          news2Score: news2?.score ?? null,
+          news2Risk: news2?.risk ?? null,
+        },
+      },
+    });
 
     if (news2 && (news2.score >= 5 || news2.redFlag)) {
       await triggerNews2EscalationAlert({

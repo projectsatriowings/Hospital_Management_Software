@@ -152,6 +152,7 @@ export default function ConsultationWorkspacePage({
     followUpDate: '',
     reason: '',
     instructions: '',
+    visitMode: 'IN_PERSON' as 'IN_PERSON' | 'VIDEO',
   });
 
   // Referral & Admission Advice & Print state
@@ -227,9 +228,9 @@ export default function ConsultationWorkspacePage({
           bpDiastolic: v.bpDiastolic,
           respiratoryRate: v.respiratoryRate,
           spo2: v.spo2,
-          spo2Scale: 'SCALE_1',
-          onOxygen: false,
-          consciousness: 'ALERT',
+          spo2Scale: v.spo2Scale === 'SCALE_2' ? 'SCALE_2' : 'SCALE_1',
+          onOxygen: Boolean(v.onOxygen),
+          consciousness: v.consciousness || 'ALERT',
           height: v.height,
           weight: v.weight,
         });
@@ -322,6 +323,20 @@ export default function ConsultationWorkspacePage({
   const handleSaveVitals = async () => {
     if (savingVitals || isClosed || !canRecordVitals) return;
     setFeedback(null);
+    if (
+      vitals.bpSystolic === undefined ||
+      vitals.bpDiastolic === undefined ||
+      vitals.pulse === undefined ||
+      vitals.temperature === undefined ||
+      vitals.spo2 === undefined ||
+      vitals.respiratoryRate === undefined
+    ) {
+      setFeedback({
+        type: 'error',
+        message: 'Enter all required vitals (BP Systolic, BP Diastolic, Pulse, Temperature, SpO2, Resp. Rate) before saving.',
+      });
+      return;
+    }
     if (vitals.temperature !== undefined && vitals.temperature > 45) {
       setFeedback({
         type: 'error',
@@ -458,13 +473,22 @@ export default function ConsultationWorkspacePage({
 
     try {
       setSavingFollowUp(true);
+      const instrText = followUpForm.instructions.trim();
+      const fullInstructions =
+        followUpForm.visitMode === 'VIDEO'
+          ? `[Video Consultation]${instrText ? ` ${instrText}` : ''}`
+          : instrText || undefined;
       await opdApi.createFollowUp(encounterId, {
         followUpDate: new Date(`${normalizedFollowUpDate}T09:00:00+05:30`).toISOString(),
         reason: followUpForm.reason.trim(),
-        instructions: followUpForm.instructions.trim() || undefined,
+        instructions: fullInstructions,
       });
-      setFollowUpForm({ followUpDate: '', reason: '', instructions: '' });
-      setFollowUpSuccess('Follow-up visit scheduled successfully.');
+      setFollowUpForm({ followUpDate: '', reason: '', instructions: '', visitMode: 'IN_PERSON' });
+      setFollowUpSuccess(
+        followUpForm.visitMode === 'VIDEO'
+          ? 'Video follow-up scheduled successfully.'
+          : 'Follow-up visit scheduled successfully.'
+      );
       if (encounter?.patientId) {
         const fuRes = await opdApi.getFollowUps({ patientId: encounter.patientId });
         setFollowUps(fuRes?.data || []);
@@ -1164,10 +1188,9 @@ export default function ConsultationWorkspacePage({
               />
               <div>
                 <Input
-                  label="Temperature (°C)"
+                  label="Temperature (°C) *"
                   type="number"
                   step="0.1"
-                  placeholder="37.0"
                   disabled={isClosed || !canRecordVitals}
                   value={vitals.temperature ?? ''}
                   onChange={(e) => {
@@ -1946,6 +1969,20 @@ export default function ConsultationWorkspacePage({
 
               {canCreateFollowUp ? (
                 <form onSubmit={handleCreateFollowUp} className="space-y-3">
+                  <Select
+                    label="Visit Mode"
+                    value={followUpForm.visitMode}
+                    onChange={(e) =>
+                      setFollowUpForm((prev) => ({
+                        ...prev,
+                        visitMode: e.target.value as 'IN_PERSON' | 'VIDEO',
+                      }))
+                    }
+                    options={[
+                      { value: 'IN_PERSON', label: 'In-Person Follow-Up' },
+                      { value: 'VIDEO', label: 'Video Consultation' },
+                    ]}
+                  />
                   <DateInput
                     label="Follow-up Date"
                     value={followUpForm.followUpDate}

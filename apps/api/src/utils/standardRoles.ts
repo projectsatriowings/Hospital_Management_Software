@@ -295,10 +295,6 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   'Lab Technician': [
     'laboratory.',
-    'radiology.worklist.read',
-    'radiology.perform',
-    'radiology.report.create',
-    'radiology.report.verify',
     'patients.read',
     'dashboard.view',
   ],

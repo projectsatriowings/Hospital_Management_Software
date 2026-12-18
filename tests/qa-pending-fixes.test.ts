@@ -130,4 +130,65 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const bedBoardPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/bed-board/page.tsx'), 'utf8');
     expect(bedBoardPage).toContain('Certifying...');
   });
+
+  it('9. Pharmacy dispense uses tx.product.findMany and invalidates analytics/sidebar-badges', () => {
+    const pharmRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmRoute).not.toContain('tx.inventoryProduct');
+    expect(pharmRoute).toContain('tx.product.findMany');
+    expect(pharmRoute).toContain("invalidateTenantCache(tenantId, 'dashboard:sidebar-badges')");
+  });
+
+  it('10. Lab worklist includes criticalResults, Ack Critical modal, prefilled values, and validation audit log', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('criticalByOrderItem');
+    expect(labRoute).toContain('LAB_SAMPLE_VALIDATED');
+
+    const labPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/laboratory/worklist/page.tsx'), 'utf8');
+    expect(labPage).toContain('Ack Critical');
+    expect(labPage).toContain('handleAckCritical');
+    expect(labPage).toContain('existingResults');
+  });
+
+  it('11. OPD NEWS2 O2/Scale/AVPU persists, Doctor vitals have no temp placeholder & block empty, Bell badge=label=listed', () => {
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('OPD_VITALS_RECORDED');
+    expect(opdRoute).toContain('onOxygen: Boolean(afterMeta.onOxygen)');
+
+    const consultPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
+    expect(consultPage).not.toContain('placeholder="37.0"');
+    expect(consultPage).toContain('Enter all required vitals');
+    expect(consultPage).toContain('Video Consultation');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('bellTotalCount');
+    expect(appShell).toContain('maskedMobile');
+  });
+
+  it('12. IPD MAR allergy check, discharge audit, Video expiry & stale auto-close, Analytics employee reconciliation, DataTable hidePagination, Lunch-break block, ICU available count, Lab role scope, Patient360 Bills', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('ALLERGY_CONFLICT_OVERRIDE_REQUIRED');
+    expect(ipdRoute).toContain('IPD_PATIENT_DISCHARGED');
+    expect(ipdRoute).toContain('icuAvailableBeds');
+
+    const telemedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/telemedicine.ts'), 'utf8');
+    expect(telemedRoute).toContain('autoCloseStaleTelemedicineSessions');
+    expect(telemedRoute).toContain('joinExpiresAt');
+    expect(telemedRoute).toContain('TELEMEDICINE_SESSION_COMPLETED');
+
+    const analyticsSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/analyticsService.ts'), 'utf8');
+    expect(analyticsSvc).toContain('reconciledStaffUsers');
+
+    const dataTable = fs.readFileSync(path.join(ROOT, 'packages/ui/src/DataTable.tsx'), 'utf8');
+    expect(dataTable).toContain('hidePagination ? Math.max(data.length, 1000) : 10');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain('APPOINTMENT_DURING_BREAK');
+
+    const stdRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
+    expect(stdRoles).not.toContain("'Lab Technician': [\n    'laboratory.',\n    'radiology.");
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain("id: 'billing'");
+    expect(p360).toContain('Bills &amp; Invoices');
+  });
 });

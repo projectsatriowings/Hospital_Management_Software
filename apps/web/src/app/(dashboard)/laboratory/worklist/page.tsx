@@ -176,11 +176,15 @@ export default function LaboratoryWorklist() {
   }>>([]);
   const [isSubmittingResult, setIsSubmittingResult] = useState(false);
   const [validatingId, setValidatingId] = useState<string | null>(null);
+  const [ackTargetItem, setAckTargetItem] = useState<any | null>(null);
+  const [ackMethod, setAckMethod] = useState<'PHONE' | 'IN_PERSON' | 'PORTAL'>('PHONE');
+  const [ackNotes, setAckNotes] = useState('Notified treating clinician and documented panic value');
+  const [isAcking, setIsAcking] = useState(false);
 
   const [priority, setPriority] = useState('');
   
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem);
+  modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem || ackTargetItem);
 
   const loadWorklist = useCallback(async (silent = false, forceStats = false) => {
     abortRef.current?.abort();
@@ -346,6 +350,7 @@ export default function LaboratoryWorklist() {
   const handleOpenResult = (item: any) => {
     setSelectedItem(item);
     const panels: any[] = item.service?.panels || [];
+    const existingResults: any[] = item.sample?.results || [];
     const gender = String(item.order?.patient?.gender || '').toUpperCase();
     if (panels.length > 0) {
       setPanelRows(
@@ -362,23 +367,29 @@ export default function LaboratoryWorklist() {
             matchedRange && minNormal != null && maxNormal != null
               ? `${minNormal} - ${maxNormal}`
               : '';
+          const existing = existingResults.find(
+            (r: any) =>
+              (param.id && r.parameterId === param.id) ||
+              String(r.parameterName || '').trim().toLowerCase() === String(param.name || '').trim().toLowerCase()
+          );
           return {
             parameterId: param.id,
             parameterName: param.name || item.testName,
-            value: '',
-            unit: param.unit || '',
-            referenceRange: refRange,
-            flag: 'NORMAL' as const,
+            value: existing?.value != null ? String(existing.value) : existing?.resultValue != null ? String(existing.resultValue) : '',
+            unit: existing?.unit || param.unit || '',
+            referenceRange: existing?.referenceRange || refRange,
+            flag: (existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL',
           };
         })
       );
     } else {
+      const existing = existingResults[0];
       setPanelRows([]);
-      setParamName(item.testName || 'Complete Blood Count');
-      setParamVal('');
-      setParamUnit('g/dL');
-      setParamRange('13.0 - 17.0');
-      setParamFlag('NORMAL');
+      setParamName(existing?.parameterName || item.testName || 'Complete Blood Count');
+      setParamVal(existing?.value != null ? String(existing.value) : existing?.resultValue != null ? String(existing.resultValue) : '');
+      setParamUnit(existing?.unit || 'g/dL');
+      setParamRange(existing?.referenceRange || '13.0 - 17.0');
+      setParamFlag((existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL');
     }
     setIsResultOpen(true);
   };
@@ -443,6 +454,60 @@ export default function LaboratoryWorklist() {
     }
   };
 
+  const handleAckCritical = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ackTargetItem || isAcking) return;
+    const pending = (ackTargetItem.criticalResults || []).filter((c: any) => c.status === 'PENDING');
+    if (pending.length === 0) return;
+
+    setIsAcking(true);
+    setFeedback(null);
+    try {
+      for (const cr of pending) {
+        await laboratoryApi.acknowledgeCritical(cr.id, {
+          method: ackMethod,
+          actionTaken: ackNotes.trim() || 'Notified treating clinician',
+          notes: ackNotes.trim() || 'Notified treating clinician',
+        });
+      }
+      const ackedOrderItemId = ackTargetItem.id;
+      setItems((prev) =>
+        prev.map((w) =>
+          w.id === ackedOrderItemId
+            ? {
+                ...w,
+                criticalResults: (w.criticalResults || []).map((c: any) => ({ ...c, status: 'ACKNOWLEDGED' })),
+              }
+            : w
+        )
+      );
+      if (selectedItem?.id === ackedOrderItemId) {
+        setSelectedItem((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                criticalResults: (prev.criticalResults || []).map((c: any) => ({ ...c, status: 'ACKNOWLEDGED' })),
+              }
+            : prev
+        );
+      }
+      setAckTargetItem(null);
+      setFeedback({
+        type: 'success',
+        text: `Critical panic result acknowledged for ${ackTargetItem.testName}. Ready for validation.`,
+      });
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
+      await loadWorklist(true, true);
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Failed to acknowledge critical alert' });
+    } finally {
+      setIsAcking(false);
+    }
+  };
+
   const handleValidate = async (sampleId: string) => {
     if (validatingId === sampleId) return;
     setValidatingId(sampleId);
@@ -450,7 +515,7 @@ export default function LaboratoryWorklist() {
     try {
       const res: any = await laboratoryApi.validateSample(sampleId);
       setItems((prev) =>
-        activeTab === 'TO_VALIDATE'
+        activeTab === 'TO_VALIDATE' || activeTab === 'CRITICAL'
           ? prev.filter((w) => w.sample?.id !== sampleId)
           : prev.map((w) =>
               w.sample?.id === sampleId
@@ -463,13 +528,13 @@ export default function LaboratoryWorklist() {
         text: res?.alreadyVerified
           ? 'Laboratory report was already validated.'
           : 'Laboratory report validated & authorized.',
-        nextTab: activeTab === 'TO_VALIDATE' ? 'COMPLETED' : undefined,
+        nextTab: activeTab === 'TO_VALIDATE' || activeTab === 'CRITICAL' ? 'COMPLETED' : undefined,
       });
       invalidateClientGetCache('/laboratory');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
-      await loadWorklist(true);
+      await loadWorklist(true, true);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Validation failed' });
     } finally {
@@ -701,25 +766,42 @@ export default function LaboratoryWorklist() {
                             {status === 'REJECTED' ? 'Re-collect Sample' : 'Collect Sample'}
                           </Button>
                         )}
-                        {sample && status !== 'VERIFIED' && status !== 'REJECTED' && (
-                          <>
-                            {can('laboratory.results.enter') && (
-                              <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
-                                Enter Result
-                              </Button>
-                            )}
-                            {sample.results?.length > 0 && can('laboratory.validate') && (
-                              <Button
-                                size="sm"
-                                isLoading={validatingId === sample.id}
-                                disabled={validatingId !== null}
-                                onClick={() => handleValidate(sample.id)}
-                              >
-                                {validatingId === sample.id ? 'Validating...' : 'Validate'}
-                              </Button>
-                            )}
-                          </>
-                        )}
+                        {sample && status !== 'VERIFIED' && status !== 'REJECTED' && (() => {
+                          const pendingCriticals = (item.criticalResults || []).filter((c: any) => c.status === 'PENDING');
+                          return (
+                            <>
+                              {pendingCriticals.length > 0 && (can('laboratory.results.enter') || can('laboratory.validate')) && (
+                                <Button
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() => {
+                                    setAckMethod('PHONE');
+                                    setAckNotes('Notified treating clinician and documented panic value');
+                                    setAckTargetItem(item);
+                                  }}
+                                >
+                                  Ack Critical
+                                </Button>
+                              )}
+                              {can('laboratory.results.enter') && (
+                                <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
+                                  Enter Result
+                                </Button>
+                              )}
+                              {sample.results?.length > 0 && can('laboratory.validate') && (
+                                <Button
+                                  size="sm"
+                                  isLoading={validatingId === sample.id}
+                                  disabled={validatingId !== null || pendingCriticals.length > 0}
+                                  title={pendingCriticals.length > 0 ? 'Acknowledge critical panic alert before validating' : undefined}
+                                  onClick={() => handleValidate(sample.id)}
+                                >
+                                  {validatingId === sample.id ? 'Validating...' : 'Validate'}
+                                </Button>
+                              )}
+                            </>
+                          );
+                        })()}
                         {sample && status === 'VERIFIED' && (
                           <button
                             type="button"
@@ -800,6 +882,25 @@ export default function LaboratoryWorklist() {
       {/* Enter Result Modal */}
       <Dialog isOpen={isResultOpen} onClose={() => setIsResultOpen(false)} title="Enter Test Parameter Result">
         <form onSubmit={handleEnterResult} className="space-y-4">
+          {selectedItem && (selectedItem.criticalResults || []).some((c: any) => c.status === 'PENDING') && (
+            <div className="p-3 rounded-lg border border-danger/30 bg-danger/10 flex items-center justify-between gap-3">
+              <div className="text-xs text-danger font-semibold">
+                Pending critical panic alert must be acknowledged before validation.
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                onClick={() => {
+                  setAckMethod('PHONE');
+                  setAckNotes('Notified treating clinician and documented panic value');
+                  setAckTargetItem(selectedItem);
+                }}
+              >
+                Ack Critical
+              </Button>
+            </div>
+          )}
           {panelRows.length > 0 ? (
             <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
               {panelRows.map((row, idx) => (
@@ -1062,6 +1163,60 @@ export default function LaboratoryWorklist() {
               </Button>
             </div>
           </div>
+        )}
+      </Dialog>
+
+      {/* Acknowledge Critical Panic Value Modal */}
+      <Dialog
+        isOpen={Boolean(ackTargetItem)}
+        onClose={() => setAckTargetItem(null)}
+        title="Acknowledge Critical Panic Result"
+      >
+        {ackTargetItem && (
+          <form onSubmit={handleAckCritical} className="space-y-4">
+            <div className="p-3 rounded-lg border border-danger/30 bg-danger/10 text-xs text-text space-y-1">
+              <div className="font-semibold text-danger">
+                {ackTargetItem.order?.patient?.firstName} {ackTargetItem.order?.patient?.lastName} ({ackTargetItem.order?.patient?.mrn})
+              </div>
+              <div>Test: <strong>{ackTargetItem.testName}</strong> · Sample: {ackTargetItem.sample?.sampleId}</div>
+              {(ackTargetItem.criticalResults || [])
+                .filter((c: any) => c.status === 'PENDING')
+                .map((c: any) => (
+                  <div key={c.id} className="text-danger font-medium">
+                    • {c.resultValue}
+                  </div>
+                ))}
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-text mb-1.5">Communication Method *</label>
+              <Select
+                value={ackMethod}
+                onChange={(e: any) => setAckMethod(e.target.value)}
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface"
+              >
+                <option value="PHONE">Phone Call to Treating Clinician</option>
+                <option value="IN_PERSON">In-Person Handover</option>
+                <option value="PORTAL">Electronic / Portal Alert</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-text mb-1.5">Clinical Action Taken *</label>
+              <Input
+                value={ackNotes}
+                onChange={(e) => setAckNotes(e.target.value)}
+                placeholder="e.g. Informed Dr. Sharma immediately; repeat sample advised"
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <Button type="button" variant="secondary" onClick={() => setAckTargetItem(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="destructive" disabled={isAcking}>
+                {isAcking ? 'Acknowledging...' : 'Confirm Acknowledgement'}
+              </Button>
+            </div>
+          </form>
         )}
       </Dialog>
     </div>

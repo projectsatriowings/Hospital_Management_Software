@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
@@ -240,6 +240,13 @@ export default function IpdChartPage() {
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
     if (marStatus === 'GIVEN') {
+      const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+      if (marConflicts.length > 0 && (!marAllergyOverride || marAllergyRationale.trim().length < 5)) {
+        const errorMsg = `${marConflicts[0].warning} Confirm clinical override and enter rationale (min 5 characters) before administering.`;
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Allergy Stop', errorMsg, 'error');
+        return;
+      }
       if (!marChecks.patientVerificationChecked ||
           !marChecks.medicationVerificationChecked ||
           !marChecks.doseVerificationChecked ||
@@ -263,8 +270,13 @@ export default function IpdChartPage() {
         status: marStatus,
         ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
         ...(administerOrder.isFreshDose ? { allowFreshDose: true } : {}),
+        ...(marStatus === 'GIVEN' && marAllergyOverride && marAllergyRationale.trim()
+          ? { overrideAllergyRationale: marAllergyRationale.trim() }
+          : {}),
         notes: marNotes,
       });
+      setMarAllergyOverride(false);
+      setMarAllergyRationale('');
       const successMsg =
         marStatus === 'GIVEN'
           ? `Dose administered and signed for ${administerOrder.medicationName}`
@@ -451,6 +463,16 @@ export default function IpdChartPage() {
   const [medAllergyOverride, setMedAllergyOverride] = useState(false);
   const [medAllergyRationale, setMedAllergyRationale] = useState('');
   const [medModalError, setMedModalError] = useState<string | null>(null);
+  const [marAllergyOverride, setMarAllergyOverride] = useState(false);
+  const [marAllergyRationale, setMarAllergyRationale] = useState('');
+  const [showAllergyModal, setShowAllergyModal] = useState(false);
+  const [savingAllergy, setSavingAllergy] = useState(false);
+  const [allergyForm, setAllergyForm] = useState({
+    allergen: '',
+    severity: 'HIGH',
+    reaction: '',
+    notes: '',
+  });
   const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
   const liveMedAllergyConflicts = medForm.medicationName.trim()
     ? findAllergyConflicts([medForm.medicationName], patientAllergies)
@@ -652,6 +674,33 @@ export default function IpdChartPage() {
               </p>
             </div>
           </div>
+        </div>
+        <div className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          patientAllergies.length > 0
+            ? 'bg-critical-bg border-critical-border text-critical-text'
+            : 'bg-surface border-border text-text-muted'
+        }`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">Allergies:</span>
+            {patientAllergies.length > 0 ? (
+              patientAllergies.map((a: any) => (
+                <span key={a.id || a.allergen} className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface/70 border border-critical-border font-medium">
+                  {a.allergen}{a.severity ? ` (${a.severity})` : ''}{a.reaction ? ` — ${a.reaction}` : ''}
+                </span>
+              ))
+            ) : (
+              <span>No recorded active allergies (NKDA)</span>
+            )}
+          </div>
+          {admission?.patientId && (
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(true)}
+              className="px-2.5 py-1 rounded border border-border bg-surface text-text font-semibold hover:bg-surface-subtle cursor-pointer"
+            >
+              + Record Allergy
+            </button>
+          )}
         </div>
       </div>
 
@@ -1517,6 +1566,37 @@ export default function IpdChartPage() {
               <p className="text-info-text">Patient: <strong>{patient.firstName} {patient.lastName}</strong> (MRN: {patient.mrn})</p>
             </div>
 
+            {(() => {
+              const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+              if (marConflicts.length === 0) return null;
+              return (
+                <div className="p-3 bg-critical-bg border border-critical-border rounded-lg text-xs text-critical-text space-y-2">
+                  <p className="font-semibold">{marConflicts[0].warning}</p>
+                  {marStatus === 'GIVEN' && (
+                    <>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={marAllergyOverride}
+                          onChange={(e) => setMarAllergyOverride(e.target.checked)}
+                        />
+                        <span>Override allergy stop for MAR administration (requires clinical rationale)</span>
+                      </label>
+                      {marAllergyOverride && (
+                        <input
+                          type="text"
+                          value={marAllergyRationale}
+                          onChange={(e) => setMarAllergyRationale(e.target.value)}
+                          placeholder="Clinical override rationale (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+
             <form onSubmit={handleAdministerMed} className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
@@ -1752,6 +1832,104 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Record Structured Allergy Modal */}
+      <Dialog
+        isOpen={showAllergyModal}
+        onClose={() => setShowAllergyModal(false)}
+        title="Record Structured Patient Allergy"
+        maxWidth="md"
+        zIndex={60}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!admission?.patientId || !allergyForm.allergen.trim() || savingAllergy) return;
+            try {
+              setSavingAllergy(true);
+              await patientsApi.addAllergy(admission.patientId, {
+                allergen: allergyForm.allergen.trim(),
+                severity: allergyForm.severity,
+                reaction: allergyForm.reaction.trim() || undefined,
+                notes: allergyForm.notes.trim() || undefined,
+              });
+              setShowAllergyModal(false);
+              setAllergyForm({ allergen: '', severity: 'HIGH', reaction: '', notes: '' });
+              showToast('Allergy Recorded', 'Structured allergy added to patient chart.', 'success');
+              invalidateClientGetCache('/ipd');
+              await loadAllData(true);
+            } catch (err: any) {
+              showToast('Error', err?.message || 'Failed to record allergy', 'error');
+            } finally {
+              setSavingAllergy(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Allergen *</label>
+            <input
+              type="text"
+              required
+              value={allergyForm.allergen}
+              onChange={(e) => setAllergyForm({ ...allergyForm, allergen: e.target.value })}
+              placeholder="e.g. Penicillin, Sulfa, NSAIDs"
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Severity *</label>
+              <Select
+                value={allergyForm.severity}
+                onChange={(e) => setAllergyForm({ ...allergyForm, severity: e.target.value })}
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+              >
+                <option value="MILD">Mild</option>
+                <option value="MODERATE">Moderate</option>
+                <option value="HIGH">High / Severe</option>
+                <option value="LIFE_THREATENING">Life-Threatening</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Reaction</label>
+              <input
+                type="text"
+                value={allergyForm.reaction}
+                onChange={(e) => setAllergyForm({ ...allergyForm, reaction: e.target.value })}
+                placeholder="e.g. Anaphylaxis, Rash"
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>
+            <input
+              type="text"
+              value={allergyForm.notes}
+              onChange={(e) => setAllergyForm({ ...allergyForm, notes: e.target.value })}
+              placeholder="Additional context..."
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(false)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingAllergy}
+              className="px-4 py-2 bg-brand text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {savingAllergy ? 'Saving...' : 'Save Allergy'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* New Nursing Assessment Modal */}
       {showAssessmentModal && (

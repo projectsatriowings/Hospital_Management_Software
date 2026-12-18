@@ -310,10 +310,13 @@ export default function TelemedicinePage() {
                     {s.durationSeconds
                       ? ` • Duration: ${Math.round(s.durationSeconds / 60)} min`
                       : ''}
+                    {s.joinExpiresAt
+                      ? ` • Link ${s.isExpired ? 'Expired' : 'Expires'}: ${formatDateTime(s.joinExpiresAt)}`
+                      : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => copyPatientLink(s)}>
+                  <Button variant="outline" size="sm" disabled={Boolean(s.isExpired)} onClick={() => copyPatientLink(s)}>
                     {copiedId === s.id ? (
                       <Check className="w-3.5 h-3.5 mr-1" />
                     ) : (
