@@ -732,7 +732,7 @@ export default function RadiologyWorklist() {
                           >
                             View Report
                           </Button>
-                          {can('radiology.report.verify') && (
+                          {can('radiology.report.verify') ? (
                             <Button
                               size="sm"
                               variant="primary"
@@ -742,6 +742,10 @@ export default function RadiologyWorklist() {
                             >
                               {verifyingId === study.id ? 'Verifying...' : 'Sign & Verify'}
                             </Button>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-warning-bg text-warning-text border border-warning-border">
+                              Awaiting Radiologist Sign-Off
+                            </span>
                           )}
                         </>
                       )}

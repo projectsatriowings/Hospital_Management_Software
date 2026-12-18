@@ -211,11 +211,11 @@ export class PdfService {
       if (data.totalTax) {
         const cgst = Number((data.totalTax / 2).toFixed(2));
         const sgst = Number((data.totalTax - cgst).toFixed(2));
-        doc.text('Taxes / GST (HSN 3004):', summaryLeft, currentY);
+        doc.text('Taxes / GST (HSN 3004 — Place of Supply: Intrastate):', summaryLeft, currentY);
         doc.text(`+Rs. ${data.totalTax.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
         currentY += 14;
         doc.fontSize(8).fillColor('#64748b');
-        doc.text(`CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)}`, summaryLeft, currentY);
+        doc.text(`CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)} | IGST: Rs. 0.00`, summaryLeft, currentY);
         currentY += 14;
         doc.fontSize(9).fillColor('#475569');
       } else {

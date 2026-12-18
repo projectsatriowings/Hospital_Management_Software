@@ -331,23 +331,49 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
 // GET /api/v1/ot/doctors (Active doctors for Surgeon / Anaesthetist dropdowns regardless of scheduling module)
 router.get('/doctors', requirePermission('ot.schedules.read'), async (req, res, next) => {
   try {
-    const docs = await req.prismaTenant.doctor.findMany({
-      where: { isActive: true },
-      include: {
-        user: { select: { id: true, firstName: true, lastName: true } },
-        department: { select: { id: true, name: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-    const normalized = docs.map((d: any) => ({
-      id: d.id,
-      userId: d.userId,
-      firstName: d.user?.firstName || '',
-      lastName: d.user?.lastName || '',
-      name: `${d.user?.firstName || ''} ${d.user?.lastName || ''}`.trim() || 'Doctor',
-      specialization: d.specialization || '',
-      departmentName: d.department?.name || '',
-    }));
+    const [docs, doctorUsers] = await Promise.all([
+      req.prismaTenant.doctor.findMany({
+        where: { isActive: true },
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true } },
+          department: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      req.prismaTenant.user
+        .findMany({
+          where: {
+            isActive: true,
+            userRoles: { some: { role: { name: { equals: 'Doctor', mode: 'insensitive' } } } },
+          },
+          select: { id: true, firstName: true, lastName: true },
+          orderBy: { firstName: 'asc' },
+        })
+        .catch(() => []),
+    ]);
+    const seenUserIds = new Set(docs.map((d: any) => d.userId).filter(Boolean));
+    const normalized = [
+      ...docs.map((d: any) => ({
+        id: d.id,
+        userId: d.userId,
+        firstName: d.user?.firstName || '',
+        lastName: d.user?.lastName || '',
+        name: `${d.user?.firstName || ''} ${d.user?.lastName || ''}`.trim() || 'Doctor',
+        specialization: d.specialization || '',
+        departmentName: d.department?.name || '',
+      })),
+      ...doctorUsers
+        .filter((u: any) => !seenUserIds.has(u.id))
+        .map((u: any) => ({
+          id: u.id,
+          userId: u.id,
+          firstName: u.firstName || '',
+          lastName: u.lastName || '',
+          name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Doctor',
+          specialization: '',
+          departmentName: '',
+        })),
+    ];
     res.json({ success: true, data: normalized });
   } catch (error) {
     next(error);

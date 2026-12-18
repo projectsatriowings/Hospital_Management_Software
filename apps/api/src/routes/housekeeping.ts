@@ -45,7 +45,32 @@ router.get('/tasks', requirePermission('housekeeping.tasks.read'), async (req, r
       ],
     });
 
-    res.json({ success: true, data: tasks });
+    const locationRefs = Array.from(
+      new Set(tasks.map((t: any) => t.locationRef).filter((ref: any) => typeof ref === 'string' && ref.length > 0))
+    );
+    const beds =
+      locationRefs.length > 0
+        ? await req.prismaTenant.bed
+            .findMany({
+              where: { id: { in: locationRefs } },
+              include: { ward: { select: { id: true, name: true } } },
+            })
+            .catch(() => [])
+        : [];
+    const bedMap = new Map<string, any>(beds.map((b: any) => [b.id, b]));
+    const enrichedTasks = tasks.map((t: any) => {
+      const bed = bedMap.get(t.locationRef);
+      return {
+        ...t,
+        bedNumber: bed?.bedNumber || null,
+        wardName: bed?.ward?.name || null,
+        locationLabel: bed
+          ? `${bed.bedNumber}${bed.ward?.name ? ` (${bed.ward.name})` : ''}`
+          : t.locationRef,
+      };
+    });
+
+    res.json({ success: true, data: enrichedTasks });
   } catch (error) {
     next(error);
   }

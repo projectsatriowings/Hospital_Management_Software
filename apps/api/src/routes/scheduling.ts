@@ -1080,7 +1080,7 @@ const handleReschedule = async (req: any, res: any, next: any) => {
             appointmentId: appt.id,
             queueNumber: tokenNumber,
             queueDate,
-            priority: 'REGULAR',
+            priority: (appt as any).priority || 'REGULAR',
             status: 'WAITING',
           },
         });
@@ -1359,7 +1359,7 @@ router.post('/appointments/:id/confirm', requirePermission('scheduling.appointme
             appointmentId: appointment.id,
             queueNumber: tokenNumber,
             queueDate,
-            priority: 'REGULAR',
+            priority: (appointment as any).priority || 'REGULAR',
             status: 'WAITING',
           },
         });
@@ -1524,7 +1524,7 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
           appointmentId: appointment.id,
           queueNumber: tokenNumber,
           queueDate: today,
-          priority: 'REGULAR',
+          priority: req.body?.priority || (appointment as any).priority || 'REGULAR',
           status: 'WAITING',
           checkInTime: new Date(),
         },

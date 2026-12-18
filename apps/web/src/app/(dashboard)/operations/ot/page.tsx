@@ -108,6 +108,50 @@ export default function OTDashboard() {
   const [scheduleModalError, setScheduleModalError] = useState<string | null>(null);
   const [schedulingSubmitting, setSchedulingSubmitting] = useState(false);
 
+  // Assign Team Modal
+  const [teamSchedule, setTeamSchedule] = useState<any | null>(null);
+  const [teamUserId, setTeamUserId] = useState('');
+  const [teamRole, setTeamRole] = useState<'SURGEON' | 'ASST_SURGEON' | 'ANESTHETIST' | 'SCRUB_NURSE' | 'CIRCULATING_NURSE'>('SURGEON');
+  const [teamSubmitting, setTeamSubmitting] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+
+  const openTeamModal = async (schedule: any) => {
+    setTeamSchedule(schedule);
+    setTeamUserId('');
+    setTeamRole('SURGEON');
+    setTeamError(null);
+    if (doctors.length === 0) {
+      try {
+        const docRes = await otApi.getDoctors().catch(() => schedulingApi.getDoctors()).catch(() => ({ data: [] }));
+        if (docRes?.data?.length) setDoctors(docRes.data);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleAssignTeamMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamSchedule || !teamUserId) {
+      setTeamError('Please select a clinician / staff member.');
+      return;
+    }
+    try {
+      setTeamSubmitting(true);
+      setTeamError(null);
+      await otApi.addTeamMember(teamSchedule.id, { userId: teamUserId, role: teamRole });
+      setNotice({ type: 'success', text: 'Surgical team member assigned.' });
+      setTeamUserId('');
+      invalidateClientGetCache('/ot');
+      await loadData(true);
+      setTeamSchedule(null);
+    } catch (err: any) {
+      setTeamError(err?.message || 'Failed to assign team member.');
+    } finally {
+      setTeamSubmitting(false);
+    }
+  };
+
   // New Request Modal
   const [showRequestModal, setShowRequestModal] = useState(false);
   const [selectedPatientId, setSelectedPatientId] = useState('');
@@ -693,21 +737,27 @@ export default function OTDashboard() {
                             const isFutureScheduled =
                               Number.isFinite(scheduledMs) && scheduledMs > Date.now() + 30 * 60 * 1000;
                             const hasTeam = Array.isArray(s.team) && s.team.length > 0;
-                            const disabled = isFutureScheduled || !hasTeam;
-                            return (
+                            return !hasTeam ? (
+                              <button
+                                type="button"
+                                onClick={() => void openTeamModal(s)}
+                                title="Assign surgical team member (Surgeon / Anaesthetist / Nurse)"
+                                className="px-2.5 py-1 bg-info text-white hover:opacity-90 rounded text-[11px] font-bold"
+                              >
+                                Assign Team
+                              </button>
+                            ) : (
                               <button
                                 onClick={() => handleStatusChange(s.id, 'IN_PROGRESS')}
-                                disabled={disabled}
+                                disabled={isFutureScheduled}
                                 title={
-                                  !hasTeam
-                                    ? 'Assign at least one surgical team member (Surgeon) before starting surgery'
-                                    : isFutureScheduled
-                                      ? 'Future scheduled surgery cannot be started until within 30 minutes of scheduled time'
-                                      : undefined
+                                  isFutureScheduled
+                                    ? 'Future scheduled surgery cannot be started until within 30 minutes of scheduled time'
+                                    : undefined
                                 }
                                 className="px-2.5 py-1 bg-warning hover:bg-warning text-brand-foreground rounded text-[11px] font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                               >
-                                {!hasTeam ? 'Assign Team' : isFutureScheduled ? 'Future Slot' : 'Start Surgery'}
+                                {isFutureScheduled ? 'Future Slot' : 'Start Surgery'}
                               </button>
                             );
                           })()}
@@ -1783,6 +1833,78 @@ export default function OTDashboard() {
                   className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground"
                 >
                   {anaesthesiaSubmitting ? 'Saving...' : 'Save Anaesthesia Record'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Surgical Team Modal */}
+      {teamSchedule && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl max-w-md w-full p-6 shadow-xl border border-border">
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-border">
+              <div>
+                <h2 className="text-base font-bold text-text">Assign Surgical Team</h2>
+                <p className="text-xs text-text-muted">
+                  {teamSchedule.request?.procedureName || teamSchedule.procedureName || 'Surgery'} — {teamSchedule.patient?.firstName} {teamSchedule.patient?.lastName}
+                </p>
+              </div>
+              <button type="button" onClick={() => setTeamSchedule(null)} className="text-text-muted hover:text-text">
+                ✕
+              </button>
+            </div>
+            {teamError && (
+              <div className="mb-3 p-2.5 bg-critical-bg border border-critical-border text-critical-text rounded text-xs">
+                {teamError}
+              </div>
+            )}
+            <form onSubmit={handleAssignTeamMember} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Role *</label>
+                <Select
+                  value={teamRole}
+                  onChange={(e) => setTeamRole(e.target.value as any)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                >
+                  <option value="SURGEON">Primary Surgeon</option>
+                  <option value="ASST_SURGEON">Assistant Surgeon</option>
+                  <option value="ANESTHETIST">Anaesthetist</option>
+                  <option value="SCRUB_NURSE">Scrub Nurse</option>
+                  <option value="CIRCULATING_NURSE">Circulating Nurse</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Clinician / Staff *</label>
+                <Select
+                  value={teamUserId}
+                  onChange={(e) => setTeamUserId(e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                  required
+                >
+                  <option value="">-- Select Clinician --</option>
+                  {doctors.map((d) => (
+                    <option key={d.userId || d.id} value={d.userId || d.id}>
+                      {d.name || `${d.firstName || ''} ${d.lastName || ''}`.trim()} {d.specialization ? `(${d.specialization})` : ''}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setTeamSchedule(null)}
+                  className="px-3 py-1.5 text-xs border border-border rounded-lg text-text"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={teamSubmitting || !teamUserId}
+                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-brand text-brand-foreground disabled:opacity-50"
+                >
+                  {teamSubmitting ? 'Assigning...' : 'Assign Team Member'}
                 </button>
               </div>
             </form>

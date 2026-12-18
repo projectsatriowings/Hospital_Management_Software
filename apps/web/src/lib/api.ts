@@ -207,15 +207,7 @@ async function request<T = any>(
     const json = await res.json().catch(() => ({}));
 
     if (res.ok && options.method && options.method.toUpperCase() !== 'GET') {
-      const domainRoot = '/' + (cleanEndpoint.split('/').filter(Boolean)[0] || '');
-      if (['/auth', '/settings', '/roles', '/users', '/tenants', '/licensing', '/hospitals', '/branches'].includes(domainRoot)) {
-        invalidateClientGetCache();
-      } else {
-        invalidateClientGetCache(domainRoot);
-        invalidateClientGetCache('/analytics');
-        invalidateClientGetCache('/billing');
-        invalidateClientGetCache('/patients');
-      }
+      invalidateClientGetCache();
     }
 
     if (!res.ok) {
@@ -1791,6 +1783,10 @@ export const ipdApi = {
     request('/ipd/admissions/' + admissionId + '/billing-clearance'),
   dischargePatient: async (admissionId: string) =>
     request('/ipd/admissions/' + admissionId + '/discharge', { method: 'POST' }),
+  cancelAdmission: async (admissionId: string, reason: string) =>
+    request('/ipd/admissions/' + admissionId + '/cancel', { method: 'POST', body: JSON.stringify({ reason }) }),
+  importOpdPrescriptions: async (admissionId: string) =>
+    request('/ipd/admissions/' + admissionId + '/import-opd-prescriptions', { method: 'POST' }),
   getCarePlans: async (admissionId: string) =>
     request('/ipd/admissions/' + admissionId + '/care-plans'),
   createCarePlan: async (

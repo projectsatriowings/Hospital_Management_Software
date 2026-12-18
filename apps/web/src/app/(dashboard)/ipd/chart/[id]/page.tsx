@@ -682,8 +682,12 @@ export default function IpdChartPage() {
             </div>
             <div>
               <p className="text-text-muted font-medium">Clearance</p>
-              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ?'text-stable' : 'text-warning'}`}>
-                {billingClearance?.cleared ? 'Cleared' : 'Pending'}
+              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ? 'text-stable' : 'text-warning'}`}>
+                {billingClearance?.cleared
+                  ? 'Cleared'
+                  : billingClearance?.outstandingAmount > 0
+                    ? `Pending (Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)})`
+                    : 'Pending'}
               </p>
             </div>
           </div>
@@ -787,13 +791,30 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            {canPrescribeMar && (
-              <button
-                onClick={() => setShowMedModal(true)}
-                className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-              >
-                + Prescribe Medication Order
-              </button>
+            {canPrescribeMar && admission.status !== 'REQUESTED' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await ipdApi.importOpdPrescriptions(id);
+                      setMsg({ type: 'success', text: res.message || 'Imported signed OPD prescriptions.' });
+                      await loadAllData();
+                    } catch (err: any) {
+                      setMsg({ type: 'error', text: err?.message || 'Failed to import OPD prescriptions' });
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold"
+                >
+                  Import Signed OPD Rx
+                </button>
+                <button
+                  onClick={() => setShowMedModal(true)}
+                  className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                >
+                  + Prescribe Medication Order
+                </button>
+              </div>
             )}
           </div>
 
@@ -1328,7 +1349,11 @@ export default function IpdChartPage() {
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Billing Clearance:</span>
                     <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
-                      {billingClearance?.cleared ? 'Clearance Granted' : 'Pending Settlement'}
+                      {billingClearance?.cleared
+                        ? 'Clearance Granted'
+                        : billingClearance?.outstandingAmount > 0
+                          ? `Pending Settlement — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => b.billNumber).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
+                          : 'Pending Settlement'}
                     </span>
                   </div>
 

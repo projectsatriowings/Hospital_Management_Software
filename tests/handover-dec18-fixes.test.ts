@@ -236,4 +236,58 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(paymentsUi).toContain('Advance Deposit (Liability)');
     expect(paymentsUi).toContain('Advance Allocation (Non-Cash)');
   });
+
+  it('17:20 handover fixes: Radiographer perform-only, CBC 5-parameter panel with MALE/FEMALE ranges, IPD nursing assessment tariff lookup & daily dedupe', () => {
+    const standardRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
+    const radiographerBlockMatch = standardRoles.match(/Radiographer:\s*\[([\s\S]*?)\]/);
+    expect(radiographerBlockMatch).not.toBeNull();
+    const radiographerBlock = radiographerBlockMatch![1];
+    expect(radiographerBlock).toContain("'radiology.perform'");
+    expect(radiographerBlock).not.toContain("'radiology.report.create'");
+    expect(radiographerBlock).not.toContain("'radiology.orders.create'");
+
+    const starterMasters = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/starterMasters.ts'), 'utf8');
+    expect(starterMasters).toContain("name: 'RBC Count'");
+    expect(starterMasters).toContain("name: 'Hematocrit (PCV)'");
+    expect(starterMasters).toContain("gender: 'MALE'");
+    expect(starterMasters).toContain("gender: 'FEMALE'");
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('nursingTariff');
+    expect(ipdRoute).toContain('ipd-nursing:${admission.id}:${nursingDayKey}');
+    expect(ipdRoute).toContain('/admissions/:id/import-opd-prescriptions');
+    expect(ipdRoute).toContain('/admissions/:id/cancel');
+    expect(ipdRoute).toContain('CRITICAL / HIGH RISK');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('createdNewAdmission');
+
+    const dischargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/dischargeFinalizeService.ts'), 'utf8');
+    expect(dischargeSvc).toContain('CRITICAL_RESULTS_PENDING');
+
+    const glSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/glPostingService.ts'), 'utf8');
+    expect(glSvc).toContain('Patient Accounts Receivable (AR)');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('PARTIAL_PANEL_REASON_REQUIRED');
+
+    const otUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
+    expect(otUi).toContain('openTeamModal');
+    expect(otUi).toContain('Assign Surgical Team');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).not.toContain("id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read']");
+
+    expect(ipdRoute).toContain('slot.getTime() < cutoffMs');
+    expect(labRoute).toContain("const includePanels = !['TO_COLLECT', 'COMPLETED'].includes(String(status || ''));");
+    const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
+    expect(pdfSvc).toContain('Place of Supply: Intrastate');
+    expect(pdfSvc).toContain('IGST: Rs. 0.00');
+    expect(labRoute).toContain('enteredIds.has(panel.parameterId)');
+    expect(ipdRoute).toContain("status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] }");
+    expect(glSvc).toContain('GST Output Payable');
+
+    const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
+    expect(hkRoute).toContain('locationLabel:');
+  });
 });

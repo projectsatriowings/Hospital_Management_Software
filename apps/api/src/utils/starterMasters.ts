@@ -401,6 +401,13 @@ export async function seedHospitalStarterMasters(
           maxRange: number;
           criticalLow?: number;
           criticalHigh?: number;
+          ranges?: Array<{
+            gender: 'MALE' | 'FEMALE' | 'ALL';
+            minRange: number;
+            maxRange: number;
+            criticalLow?: number;
+            criticalHigh?: number;
+          }>;
         }>;
       }> = [
         {
@@ -411,9 +418,55 @@ export async function seedHospitalStarterMasters(
           turnaroundTime: 60,
           resultType: 'PANEL',
           parameters: [
-            { code: `HB-${prefix}`, name: 'Hemoglobin', unit: 'g/dL', minRange: 12.0, maxRange: 17.5, criticalLow: 7.0, criticalHigh: 20.0 },
+            {
+              code: `HB-${prefix}`,
+              name: 'Hemoglobin',
+              unit: 'g/dL',
+              minRange: 12.0,
+              maxRange: 17.5,
+              criticalLow: 7.0,
+              criticalHigh: 20.0,
+              ranges: [
+                { gender: 'MALE', minRange: 13.5, maxRange: 17.5, criticalLow: 7.0, criticalHigh: 20.0 },
+                { gender: 'FEMALE', minRange: 12.0, maxRange: 15.5, criticalLow: 7.0, criticalHigh: 20.0 },
+              ],
+            },
             { code: `WBC-${prefix}`, name: 'WBC Count', unit: 'x10^3/uL', minRange: 4.0, maxRange: 11.0, criticalLow: 2.0, criticalHigh: 30.0 },
             { code: `PLT-${prefix}`, name: 'Platelet Count', unit: 'x10^3/uL', minRange: 150, maxRange: 450, criticalLow: 50, criticalHigh: 1000 },
+            {
+              code: `RBC-${prefix}`,
+              name: 'RBC Count',
+              unit: 'x10^6/uL',
+              minRange: 4.1,
+              maxRange: 5.9,
+              criticalLow: 2.5,
+              criticalHigh: 7.5,
+              ranges: [
+                { gender: 'MALE', minRange: 4.5, maxRange: 5.9, criticalLow: 2.5, criticalHigh: 7.5 },
+                { gender: 'FEMALE', minRange: 4.1, maxRange: 5.1, criticalLow: 2.5, criticalHigh: 7.5 },
+              ],
+            },
+            {
+              code: `HCT-${prefix}`,
+              name: 'Hematocrit (PCV)',
+              unit: '%',
+              minRange: 36,
+              maxRange: 52,
+              criticalLow: 20,
+              criticalHigh: 65,
+              ranges: [
+                { gender: 'MALE', minRange: 40, maxRange: 52, criticalLow: 20, criticalHigh: 65 },
+                { gender: 'FEMALE', minRange: 36, maxRange: 48, criticalLow: 20, criticalHigh: 65 },
+              ],
+            },
+            { code: `MCV-${prefix}`, name: 'MCV', unit: 'fL', minRange: 80, maxRange: 100 },
+            { code: `MCH-${prefix}`, name: 'MCH', unit: 'pg', minRange: 27, maxRange: 33 },
+            { code: `MCHC-${prefix}`, name: 'MCHC', unit: 'g/dL', minRange: 32, maxRange: 36 },
+            { code: `NEUT-${prefix}`, name: 'Neutrophils', unit: '%', minRange: 40, maxRange: 75 },
+            { code: `LYMPH-${prefix}`, name: 'Lymphocytes', unit: '%', minRange: 20, maxRange: 45 },
+            { code: `EOS-${prefix}`, name: 'Eosinophils', unit: '%', minRange: 1, maxRange: 6 },
+            { code: `MONO-${prefix}`, name: 'Monocytes', unit: '%', minRange: 2, maxRange: 10 },
+            { code: `BASO-${prefix}`, name: 'Basophils', unit: '%', minRange: 0, maxRange: 2 },
           ],
         },
         {
@@ -480,16 +533,30 @@ export async function seedHospitalStarterMasters(
               resultType: 'NUMERIC',
             },
           });
-          await tx.diagnosticParameterRange.create({
-            data: {
-              parameterId: param.id,
-              gender: 'ALL',
-              minRange: p.minRange,
-              maxRange: p.maxRange,
-              criticalLow: p.criticalLow ?? null,
-              criticalHigh: p.criticalHigh ?? null,
-            },
-          });
+          const paramRanges =
+            'ranges' in p && Array.isArray(p.ranges) && p.ranges.length > 0
+              ? p.ranges
+              : [
+                  {
+                    gender: 'ALL',
+                    minRange: p.minRange,
+                    maxRange: p.maxRange,
+                    criticalLow: p.criticalLow ?? null,
+                    criticalHigh: p.criticalHigh ?? null,
+                  },
+                ];
+          for (const r of paramRanges) {
+            await tx.diagnosticParameterRange.create({
+              data: {
+                parameterId: param.id,
+                gender: r.gender,
+                minRange: r.minRange,
+                maxRange: r.maxRange,
+                criticalLow: r.criticalLow ?? null,
+                criticalHigh: r.criticalHigh ?? null,
+              },
+            });
+          }
           await tx.diagnosticPanel.create({
             data: {
               serviceId: svc.id,
