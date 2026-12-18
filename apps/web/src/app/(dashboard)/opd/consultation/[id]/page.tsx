@@ -1790,9 +1790,16 @@ export default function ConsultationWorkspacePage({
                     savingPrescription ||
                     prescriptionItems.length === 0 ||
                     hasIncompleteRx ||
-                    ((Boolean(allergyConflictWarning) || Boolean(duplicateWarning)) &&
-                      (overrideAllergyAlerts || overrideDuplicateAlerts) &&
-                      overrideRationale.trim().length < 5)
+                    (Boolean(allergyConflictWarning) &&
+                      (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
+                    (Boolean(duplicateWarning) &&
+                      (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
+                  }
+                  title={
+                    (Boolean(allergyConflictWarning) && (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
+                    (Boolean(duplicateWarning) && (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
+                      ? 'Confirm clinical override checkbox and enter rationale (min 5 chars) to sign'
+                      : undefined
                   }
                 >
                   Sign &amp; Transmit E-Prescription

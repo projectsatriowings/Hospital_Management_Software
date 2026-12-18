@@ -246,8 +246,16 @@ export class PdfService {
       doc.text('Balance Due:', summaryLeft, currentY);
       doc.text(`Rs. ${(data.outstandingAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
-      // 5. Footer & Terms
-      doc.fontSize(8).fillColor('#94a3b8').text('This is an electronically generated tax invoice requiring no physical signature.', 40, 780, {
+      // 5. Authorized Signatory & Terms
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#334155').text('Authorized Signatory', 400, 745, {
+        align: 'right',
+        width: 155,
+      });
+      doc.font('Helvetica').fontSize(8).fillColor('#64748b').text(data.hospitalName || 'Hospital Billing Desk', 400, 757, {
+        align: 'right',
+        width: 155,
+      });
+      doc.fontSize(8).fillColor('#94a3b8').text('This is an electronically generated tax invoice.', 40, 780, {
         align: 'center',
         width: 515,
       });
