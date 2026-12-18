@@ -787,13 +787,30 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            {canPrescribeMar && (
-              <button
-                onClick={() => setShowMedModal(true)}
-                className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-              >
-                + Prescribe Medication Order
-              </button>
+            {canPrescribeMar && admission.status !== 'REQUESTED' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await ipdApi.importOpdPrescriptions(id);
+                      setMsg({ type: 'success', text: res.message || 'Imported signed OPD prescriptions.' });
+                      await loadAllData();
+                    } catch (err: any) {
+                      setMsg({ type: 'error', text: err?.message || 'Failed to import OPD prescriptions' });
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold"
+                >
+                  Import Signed OPD Rx
+                </button>
+                <button
+                  onClick={() => setShowMedModal(true)}
+                  className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                >
+                  + Prescribe Medication Order
+                </button>
+              </div>
             )}
           </div>
 

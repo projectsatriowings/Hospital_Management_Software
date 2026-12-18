@@ -310,8 +310,6 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'patients.read',
     'radiology.worklist.read',
     'radiology.perform',
-    'radiology.report.create',
-    'radiology.orders.create',
     'dashboard.view',
   ],
 };

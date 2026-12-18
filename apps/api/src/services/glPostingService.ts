@@ -49,12 +49,47 @@ export async function tryAutoPostJournal(
     return { posted: false, journalId: existing.id, reason: 'ALREADY_POSTED' };
   }
 
-  const accounts = await tx.chartOfAccount.findMany({
+  let accounts = await tx.chartOfAccount.findMany({
     where: { tenantId: input.tenantId, isActive: true },
     orderBy: { accountCode: 'asc' },
   });
   if (!accounts.length) {
-    return { posted: false, reason: 'COA_NOT_CONFIGURED' };
+    const defaultCoa = [
+      { accountCode: '1010', accountName: 'Cash on Hand & Bank Operations', accountType: 'ASSET' },
+      { accountCode: '1100', accountName: 'Patient Accounts Receivable (AR)', accountType: 'ASSET' },
+      { accountCode: '1200', accountName: 'Pharmacy & Medical Store Inventory', accountType: 'ASSET' },
+      { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
+      { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
+      { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
+      { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
+      { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
+      { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
+      { accountCode: '4030', accountName: 'Pharmacy Sales Revenue', accountType: 'REVENUE' },
+      { accountCode: '4040', accountName: 'Diagnostic Lab & Imaging Revenue', accountType: 'REVENUE' },
+      { accountCode: '5010', accountName: 'Pharmaceutical & Medical Consumables Expense', accountType: 'EXPENSE' },
+      { accountCode: '5020', accountName: 'Clinical & Nursing Staff Salaries', accountType: 'EXPENSE' },
+      { accountCode: '5030', accountName: 'Equipment Maintenance & Biomedical AMC', accountType: 'EXPENSE' },
+      { accountCode: '5040', accountName: 'Facility Housekeeping & Utilities Expense', accountType: 'EXPENSE' },
+    ];
+    await tx.chartOfAccount
+      .createMany({
+        data: defaultCoa.map((item) => ({
+          tenantId: input.tenantId,
+          accountCode: item.accountCode,
+          accountName: item.accountName,
+          accountType: item.accountType,
+          isActive: true,
+        })),
+        skipDuplicates: true,
+      })
+      .catch(() => {});
+    accounts = await tx.chartOfAccount.findMany({
+      where: { tenantId: input.tenantId, isActive: true },
+      orderBy: { accountCode: 'asc' },
+    });
+    if (!accounts.length) {
+      return { posted: false, reason: 'COA_NOT_CONFIGURED' };
+    }
   }
 
   const findByTypeAndHint = (type: string, hints: string[]) =>

@@ -1582,6 +1582,32 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
         );
       }
 
+      if (sample.orderItem?.serviceId) {
+        const expectedPanels = await tx.diagnosticPanel
+          .findMany({
+            where: { serviceId: sample.orderItem.serviceId },
+            include: { parameter: { select: { name: true, code: true } } },
+          })
+          .catch(() => []);
+        if (expectedPanels.length > 1) {
+          const enteredNames = new Set(
+            sample.results.map((r: any) => String(r.parameterName || '').trim().toLowerCase())
+          );
+          const missingParams = expectedPanels.filter(
+            (panel: any) =>
+              !enteredNames.has(String(panel.parameter?.name || '').trim().toLowerCase()) &&
+              !enteredNames.has(String(panel.parameter?.code || '').trim().toLowerCase())
+          );
+          const partialReason = String(req.body?.partialReason || '').trim();
+          if (missingParams.length > 0 && partialReason.length < 5) {
+            throw AppError.badRequest(
+              `Panel validation requires all parameters (${missingParams.map((m: any) => m.parameter?.name).filter(Boolean).join(', ')} missing) or an explicit partialReason (min 5 chars).`,
+              'PARTIAL_PANEL_REASON_REQUIRED'
+            );
+          }
+        }
+      }
+
       const pendingCriticalCount = await tx.criticalResult.count({
         where: { orderItemId: sample.orderItemId, status: 'PENDING' },
       });

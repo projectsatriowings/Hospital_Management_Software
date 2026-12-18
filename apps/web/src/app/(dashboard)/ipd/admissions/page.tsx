@@ -357,7 +357,7 @@ export default function AdmissionsPage() {
                             onClick={() => openAllocateModal(adm)}
                             className="text-xs font-semibold text-warning-text bg-warning-bg hover:bg-warning-bg border border-warning-border px-2.5 py-1 rounded-lg"
                           >
-                            Allocate Bed Now
+                            Assign Bed
                           </button>
                         ) : (
                           <span className="text-xs text-text-muted">Bed pending (Nurse/Doctor)</span>

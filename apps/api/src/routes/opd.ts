@@ -1792,18 +1792,71 @@ router.post('/encounters/:id/admission-advice', requirePermission('opd.consultat
       .filter(Boolean)
       .join(' | ');
 
-    const note = await req.prismaTenant.encounterNote.create({
-      data: {
-        encounterId: encounter.id,
-        authorId: req.user!.userId,
-        noteType: 'ADMISSION_ADVICE',
-        content: summary,
-      },
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const note = await tx.encounterNote.create({
+        data: {
+          encounterId: encounter.id,
+          authorId: req.user!.userId,
+          noteType: 'ADMISSION_ADVICE',
+          content: summary,
+        },
+      });
+
+      const activeAdmission = await tx.admission.findFirst({
+        where: {
+          tenantId: req.tenantId!,
+          patientId: encounter.patientId,
+          status: { in: ['REQUESTED', 'APPROVED', 'ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      let admission = activeAdmission;
+      let createdNewAdmission = false;
+      if (!activeAdmission) {
+        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const count = await tx.admission.count({ where: { tenantId: req.tenantId! } });
+        const admissionNumber = `ADM-${dateStr}-${String(count + 1).padStart(4, '0')}-${Math.floor(100 + Math.random() * 900)}`;
+        let doctorId = encounter.doctorId;
+        if (!doctorId) {
+          const doc = await tx.doctor.findFirst({ where: { userId: req.user!.userId }, select: { id: true } });
+          const fallbackDoc = doc || (await tx.doctor.findFirst({ where: { isActive: true }, select: { id: true } }));
+          doctorId = fallbackDoc?.id;
+        }
+        if (doctorId && encounter.hospitalId && encounter.branchId && encounter.departmentId) {
+          admission = await tx.admission.create({
+            data: {
+              tenantId: req.tenantId!,
+              hospitalId: encounter.hospitalId,
+              branchId: encounter.branchId,
+              patientId: encounter.patientId,
+              encounterId: encounter.id,
+              sourceEncounterId: encounter.id,
+              admissionNumber,
+              admissionType: data.priority === 'EMERGENCY' ? 'EMERGENCY' : 'PLANNED',
+              admissionSource: 'OPD',
+              reason: data.reason,
+              departmentId: encounter.departmentId,
+              admittingDocId: doctorId,
+              attendingDocId: doctorId,
+              status: 'REQUESTED',
+              expectedDischargeDate: data.estimatedDays
+                ? new Date(Date.now() + data.estimatedDays * 86_400_000)
+                : undefined,
+            },
+          });
+          createdNewAdmission = true;
+        }
+      }
+
+      return { note, admission, createdNewAdmission };
     });
 
     res.status(201).json({
       success: true,
-      data: note,
+      data: result.note,
+      admission: result.admission,
+      createdNewAdmission: result.createdNewAdmission,
     });
   } catch (error) {
     next(error);
