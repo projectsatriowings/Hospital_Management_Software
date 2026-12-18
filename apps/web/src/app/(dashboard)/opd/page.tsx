@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
@@ -285,6 +286,9 @@ export default function OpdOverviewPage() {
       </div>
       </>
       )}
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="DOCTOR" />
+      </div>
     </div>
   );
 }

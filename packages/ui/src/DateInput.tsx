@@ -66,10 +66,12 @@ function emitSyntheticChange(
   inputEl?: HTMLInputElement | null
 ) {
   if (!onChange) return;
-  const target = Object.assign(inputEl ? Object.create(inputEl) : {}, {
+  const target = {
     value: nextValue,
     name: name ?? inputEl?.name ?? '',
-  }) as HTMLInputElement;
+    id: inputEl?.id ?? '',
+    type: inputEl?.type ?? 'text',
+  } as unknown as HTMLInputElement;
   const event = {
     target,
     currentTarget: target,

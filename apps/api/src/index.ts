@@ -31,6 +31,7 @@ import settingRoutes from './routes/settings';
 import auditRoutes from './routes/audit';
 import patientRoutes from './routes/patients';
 import schedulingRoutes from './routes/scheduling';
+import vitalsAssessmentsRoutes from './routes/vitalsAssessments';
 import opdRoutes from './routes/opd';
 import enterpriseRoutes from './routes/enterprise';
 import licensingRoutes from './routes/licensing';
@@ -210,6 +211,7 @@ app.use('/api/v1/audit', auditRoutes);
 // Clinical & Module Routes
 app.use('/api/v1/patients', patientRoutes);
 app.use('/api/v1/scheduling', schedulingRoutes);
+app.use('/api/v1/vitals-assessments', vitalsAssessmentsRoutes);
 app.use('/api/v1/appointments', schedulingRoutes);
 app.use('/api/v1/queues', schedulingRoutes);
 app.use('/api/v1/opd', opdRoutes);

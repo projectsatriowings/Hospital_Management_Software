@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { autoAssignNurseForAppointment } from './vitalsAssessments';
 import { z } from 'zod';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
@@ -1402,6 +1403,23 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
 
       return { created, updatedAppointment };
     });
+
+    try {
+      await autoAssignNurseForAppointment(
+        req.prismaTenant,
+        req.user!.tenantId,
+        {
+          id: appointment.id,
+          patientId: appointment.patientId,
+          doctorId: appointment.doctorId,
+          branchId: appointment.branchId,
+          departmentId: appointment.departmentId,
+        },
+        req.user!.userId
+      );
+    } catch (autoAssignErr) {
+      console.error('[Check-In] Auto nurse assignment skipped:', autoAssignErr);
+    }
 
     res.status(200).json({
       success: true,

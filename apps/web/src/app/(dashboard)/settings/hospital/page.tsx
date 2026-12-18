@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
@@ -1081,6 +1082,9 @@ export default function HospitalSettingsPage() {
             )}
           </div>
         </div>
+      </div>
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="ADMIN" />
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -822,6 +823,9 @@ export default function QueueBoardPage() {
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
         />
       )}
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="NURSE" />
+      </div>
     </div>
   );
 }
