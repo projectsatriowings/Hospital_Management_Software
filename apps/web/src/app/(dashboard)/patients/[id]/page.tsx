@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import React, { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
@@ -2540,6 +2541,12 @@ export default function PatientDetailPage({
           </div>
         </div>
       </Dialog>
+
+      {patient?.id && (
+        <div className="mt-6">
+          <VitalsWorkflowPanel mode="DOCTOR" patientId={patient.id} />
+        </div>
+      )}
 
       {toasts.length > 0 && (
         <ToastContainer

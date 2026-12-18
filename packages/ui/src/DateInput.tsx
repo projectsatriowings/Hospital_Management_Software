@@ -102,7 +102,7 @@ function emitSyntheticChange(
     value: nextValue,
     name: name ?? inputEl?.name ?? '',
     id: inputEl?.id ?? '',
-    type: 'text',
+    type: inputEl?.type ?? 'text',
   } as unknown as HTMLInputElement;
   const event = {
     target,

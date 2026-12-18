@@ -413,6 +413,34 @@ router.post('/encounters', requireAnyPermission(['opd.consultation.create', 'opd
       },
     });
 
+    // Sync nurse/paper vitals assessment into Encounter's VitalRecord if present
+    if (validatedData.appointmentId) {
+      try {
+        const ass = await req.prismaTenant.patientVitalsAssessment.findFirst({
+          where: { appointmentId: validatedData.appointmentId },
+        });
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals into encounter:', syncErr);
+      }
+    }
+
     // If an appointment was linked and not triage-only, update its status to IN_CONSULTATION
     if (validatedData.appointmentId && !validatedData.triageOnly) {
       await req.prismaTenant.appointment.update({
@@ -513,6 +541,44 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
 
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null
@@ -837,6 +903,44 @@ router.post(
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
 
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
+
       const actor = req.user?.userId
         ? await req.prismaTenant.user.findUnique({
             where: { id: req.user.userId },
@@ -976,6 +1080,44 @@ router.post(
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
 
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
+
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null
       : encounter.clinicalHistory;
@@ -1062,6 +1204,44 @@ router.post(
         include: { patient: { include: { allergies: { where: { status: 'ACTIVE' } } } } },
       });
       if (!encounter) throw AppError.notFound('Encounter not found');
+
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
       if (encounter.status === 'COMPLETED' || encounter.status === 'CANCELLED') {
         throw AppError.badRequest(
           `Encounter is already ${encounter.status} and cannot be modified`,
@@ -1208,6 +1388,44 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
     });
 
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
 
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null
@@ -1628,6 +1846,44 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
+
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null
       : encounter.clinicalHistory;
@@ -1765,6 +2021,44 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
+
     const [resolvedClinicalHistoryRaw, followUps] = await Promise.all([
       Promise.resolve(
         Array.isArray(encounter.clinicalHistory)
@@ -1858,6 +2152,44 @@ router.get('/encounters/:id/summary', requirePermission('opd.consultation.read')
 
     if (!encounter) throw AppError.notFound('Encounter not found');
 
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
+
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null
       : encounter.clinicalHistory;
@@ -1921,6 +2253,44 @@ router.post('/encounters/:id/follow-ups', requirePermission('opd.consultation.cr
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
     if (encounter.status === 'CANCELLED') {
       throw AppError.badRequest('Cannot schedule follow-up for a cancelled encounter', 'ENCOUNTER_CLOSED');
     }
@@ -2109,6 +2479,44 @@ router.post('/encounters/:id/amendments', requirePermission('opd.consultation.up
       where: { id: req.params.id },
     });
     if (!encounter) throw AppError.notFound('Encounter not found');
+
+    if (encounter.vitals && encounter.vitals.length === 0) {
+      try {
+        const ass =
+          (encounter.appointmentId
+            ? await req.prismaTenant.patientVitalsAssessment.findFirst({
+                where: { appointmentId: encounter.appointmentId },
+              })
+            : null) ||
+          (await req.prismaTenant.patientVitalsAssessment.findFirst({
+            where: {
+              patientId: encounter.patientId,
+              status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] },
+            },
+            orderBy: { submittedAt: 'desc' },
+          }));
+        if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate || ass.heightCm || ass.weightKg)) {
+          const syncedVital = await req.prismaTenant.vitalRecord.create({
+            data: {
+              encounterId: encounter.id,
+              temperature: ass.temperature ?? undefined,
+              pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+              respiratoryRate: ass.respiratoryRate ?? undefined,
+              bpSystolic: ass.bpSystolic ?? undefined,
+              bpDiastolic: ass.bpDiastolic ?? undefined,
+              spo2: ass.spo2 ?? undefined,
+              height: ass.heightCm ?? undefined,
+              weight: ass.weightKg ?? undefined,
+              recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+              recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+            },
+          });
+          encounter.vitals = [syncedVital];
+        }
+      } catch (syncErr) {
+        console.error('[OPD] Failed to sync nurse vitals on encounter fetch:', syncErr);
+      }
+    }
 
     const rawHistory = Array.isArray(encounter.clinicalHistory)
       ? encounter.clinicalHistory[0] || null

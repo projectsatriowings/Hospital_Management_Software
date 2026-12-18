@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import Link from 'next/link';
@@ -1822,6 +1823,9 @@ export default function AppointmentsPage() {
       }
     >
       <AppointmentsContent />
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="RECEPTIONIST" />
+      </div>
     </Suspense>
   );
 }
