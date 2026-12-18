@@ -1330,19 +1330,38 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
               : 'CRITICAL'
             : computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
 
-        const result = await tx.labResult.create({
-          data: {
-            sampleId: sample.id,
-            parameterId: catalogParam ? catalogParam.id : undefined,
-            value: valStr,
-            unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
-            referenceRange: r.referenceRange || computedRangeText,
-            flag: flagValue,
-            status: 'SUBMITTED',
-            enteredById: userId,
-            notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
-          },
-        });
+        const existingResult = catalogParam
+          ? await tx.labResult.findFirst({
+              where: { sampleId: sample.id, parameterId: catalogParam.id },
+            })
+          : await tx.labResult.findFirst({
+              where: {
+                sampleId: sample.id,
+                parameterId: null,
+                notes: { startsWith: `${paramName}:` },
+              },
+            });
+
+        const resultData = {
+          sampleId: sample.id,
+          parameterId: catalogParam ? catalogParam.id : undefined,
+          value: valStr,
+          unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
+          referenceRange: r.referenceRange || computedRangeText,
+          flag: flagValue,
+          status: 'SUBMITTED',
+          enteredById: userId,
+          notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
+        };
+
+        const result = existingResult
+          ? await tx.labResult.update({
+              where: { id: existingResult.id },
+              data: resultData,
+            })
+          : await tx.labResult.create({
+              data: resultData,
+            });
 
         if (isPanic) {
           const alertText =

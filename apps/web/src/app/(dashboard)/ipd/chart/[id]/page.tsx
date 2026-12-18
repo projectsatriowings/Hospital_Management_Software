@@ -791,7 +791,7 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            {canPrescribeMar && admission.status !== 'REQUESTED' && (
+            {(canPrescribeMar || canAdministerMar) && admission.status !== 'REQUESTED' && (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -799,7 +799,8 @@ export default function IpdChartPage() {
                     try {
                       const res = await ipdApi.importOpdPrescriptions(id);
                       setMsg({ type: 'success', text: res.message || 'Imported signed OPD prescriptions.' });
-                      await loadAllData();
+                      invalidateClientGetCache('/ipd');
+                      await loadAllData(true);
                     } catch (err: any) {
                       setMsg({ type: 'error', text: err?.message || 'Failed to import OPD prescriptions' });
                     }
@@ -808,12 +809,14 @@ export default function IpdChartPage() {
                 >
                   Import Signed OPD Rx
                 </button>
+                {canPrescribeMar && (
                 <button
                   onClick={() => setShowMedModal(true)}
                   className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
                 >
                   + Prescribe Medication Order
                 </button>
+                )}
               </div>
             )}
           </div>

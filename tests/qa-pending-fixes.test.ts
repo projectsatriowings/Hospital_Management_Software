@@ -212,4 +212,36 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
     expect(appShell).toContain('Doctor Schedules & Leave');
   });
+
+  it('14. P0-1..P0-5 & P1/P2 fixes: OPD Rx->MAR uses medicationName+strength, housekeeping state machine, LabResult upsert, OPD prior investigations, billing GST/HSN/CGST/SGST/words, clinical minimum, nursing permission gating', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('importOpdPrescriptionsToMar');
+    expect(ipdRoute).toContain('item.medicationName || item.drugName');
+    expect(ipdRoute).toContain('MAR_OPD_RX_IMPORTED');
+
+    const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
+    expect(hkRoute).toContain('TERMINAL_REQUIRES_DISCHARGE');
+    expect(hkRoute).toContain('bedStatus: bed?.status || null');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('const existingResult = catalogParam');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('priorActiveInvestigations');
+    expect(opdRoute).toContain('CLINICAL_MINIMUM_REQUIRED');
+
+    const ccSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(ccSvc).toContain("if (resolvedBillType !== 'IPD' && input.encounterId)");
+
+    const invPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/invoices/page.tsx'), 'utf8');
+    expect(invPage).toContain('numberToWordsIN');
+    expect(invPage).toContain('CGST');
+    expect(invPage).toContain('HSN/SAC');
+
+    const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
+    expect(nursingPage).toContain('canRecordNursing');
+
+    const hkPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/housekeeping/page.tsx'), 'utf8');
+    expect(hkPage).toContain("t.taskType === 'TERMINAL' && t.bedStatus === 'CLEANING'");
+  });
 });

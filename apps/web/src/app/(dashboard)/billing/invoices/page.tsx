@@ -13,7 +13,26 @@ import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Dialog, Input, Select, TableSkeletonRows, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
-function openInvoicePrintWindow(bill: any, hospitalName: string) {
+function numberToWordsIN(amount: number): string {
+  const n = Math.round(Math.max(0, Number(amount) || 0));
+  if (n === 0) return 'Zero Rupees Only';
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigits = (x: number): string => (x < 20 ? ones[x] : `${tens[Math.floor(x / 10)]}${x % 10 ? ' ' + ones[x % 10] : ''}`).trim();
+  const threeDigits = (x: number): string => (x >= 100 ? `${ones[Math.floor(x / 100)]} Hundred${x % 100 ? ' ' + twoDigits(x % 100) : ''}` : twoDigits(x)).trim();
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const rest = n % 1000;
+  const parts: string[] = [];
+  if (crore) parts.push(`${threeDigits(crore)} Crore`);
+  if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (rest) parts.push(threeDigits(rest));
+  return `Rupees ${parts.join(' ')} Only`;
+}
+
+function openInvoicePrintWindow(bill: any, hospitalName: string, hospitalGstin?: string | null, existingWin?: Window | null) {
   const esc = (v: any) =>
     String(v ?? '')
       .replace(/&/g, '&amp;')
@@ -32,6 +51,10 @@ function openInvoicePrintWindow(bill: any, hospitalName: string) {
       </tr>`
     )
     .join('');
+  const totalTax = Number(bill.totalTax ?? bill.taxAmount ?? 0);
+  const cgst = Number((totalTax / 2).toFixed(2));
+  const sgst = Number((totalTax - cgst).toFixed(2));
+  const grossTotal = Number(bill.grossTotal ?? 0);
   const html = `<!doctype html>
 <html>
 <head>
@@ -56,6 +79,7 @@ function openInvoicePrintWindow(bill: any, hospitalName: string) {
     <div>
       <h1>${esc(hospitalName || 'Hospital')}</h1>
       <div>Tax Invoice &amp; Bill of Supply</div>
+      <div><strong>GSTIN:</strong> ${esc(hospitalGstin || 'Unregistered / Exempt Healthcare Services')}</div>
     </div>
     <div style="text-align:right">
       <div><strong>Invoice #:</strong> ${esc(bill.billNumber)}</div>
@@ -69,21 +93,36 @@ function openInvoicePrintWindow(bill: any, hospitalName: string) {
     <div><strong>Printed:</strong> ${esc(formatDateTimeIN(new Date()))}</div>
   </div>
   <table>
-    <thead><tr><th>#</th><th>Service / Charge</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">GST</th><th style="text-align:right">Total</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="6">No line items</td></tr>'}</tbody>
+    <thead><tr><th>#</th><th>Service / Charge</th><th>HSN/SAC</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">GST</th><th style="text-align:right">Total</th></tr></thead>
+    <tbody>${(bill?.items || [])
+      .map(
+        (it: any, idx: number) => `<tr>
+          <td>${idx + 1}</td>
+          <td>${esc(it.description || it.itemName || 'Charge')}</td>
+          <td>${esc(it.hsnSacCode || (it.chargeCategory === 'PHARMACY' ? '3004' : '999311'))}</td>
+          <td style="text-align:right">${esc(it.quantity ?? 1)}</td>
+          <td style="text-align:right">Rs. ${Number(it.unitPrice ?? 0).toFixed(2)}</td>
+          <td style="text-align:right">Rs. ${Number(it.taxAmount ?? 0).toFixed(2)}</td>
+          <td style="text-align:right">Rs. ${Number(it.totalAmount ?? it.netAmount ?? 0).toFixed(2)}</td>
+        </tr>`
+      )
+      .join('') || '<tr><td colspan="7">No line items</td></tr>'}</tbody>
   </table>
   <div class="tot">
     <div><span>Subtotal</span><span>Rs. ${Number(bill.subTotal ?? bill.grossTotal ?? 0).toFixed(2)}</span></div>
     <div><span>Discount</span><span>-Rs. ${Number(bill.totalDiscount ?? bill.discountAmount ?? 0).toFixed(2)}</span></div>
-    <div><span>Tax / GST</span><span>Rs. ${Number(bill.totalTax ?? bill.taxAmount ?? 0).toFixed(2)}</span></div>
-    <div class="grand"><span>Gross Total</span><span>Rs. ${Number(bill.grossTotal ?? 0).toFixed(2)}</span></div>
+    <div><span>CGST</span><span>Rs. ${cgst.toFixed(2)}</span></div>
+    <div><span>SGST</span><span>Rs. ${sgst.toFixed(2)}</span></div>
+    <div><span>Total Tax / GST</span><span>Rs. ${totalTax.toFixed(2)}</span></div>
+    <div class="grand"><span>Gross Total</span><span>Rs. ${grossTotal.toFixed(2)}</span></div>
     <div><span>Paid</span><span>Rs. ${Number(bill.paidAmount ?? 0).toFixed(2)}</span></div>
     <div><strong>Balance Due</strong><strong>Rs. ${Number(bill.outstandingAmount ?? 0).toFixed(2)}</strong></div>
   </div>
+  <div style="margin-top:14px;font-size:11px"><strong>Amount in Words:</strong> ${esc(numberToWordsIN(grossTotal))}</div>
   <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`;
-  const w = window.open('', '_blank', 'width=850,height=900');
+  const w = existingWin || window.open('', '_blank', 'width=850,height=900');
   if (w) {
     w.document.open();
     w.document.write(html);
@@ -95,7 +134,9 @@ function openInvoicePrintWindow(bill: any, hospitalName: string) {
 
 export default function InvoicesList() {
   const { can } = usePermissions();
-  const hospitalName = useHospitalProfile()?.name || 'Hospital';
+  const hospitalProfile = useHospitalProfile();
+  const hospitalName = hospitalProfile?.name || 'Hospital';
+  const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
   const integrationChannels = useIntegrationChannels();
   const canPay = can('billing.payments.create');
   const canEdit = can('billing.bills.edit');
@@ -668,13 +709,18 @@ export default function InvoicesList() {
                       disabled={printingId === b.id}
                       onClick={async () => {
                         if (printingId) return;
+                        const printWin = window.open('', '_blank', 'width=850,height=900');
+                        if (!printWin) {
+                          pushToast('error', 'Popup Blocked', 'Please allow popups to print the invoice.');
+                          return;
+                        }
                         setPrintingId(b.id);
                         try {
-                          const fullRes = await billingApi.getBill(b.id).catch(() => null);
-                          const ok = openInvoicePrintWindow(fullRes?.data || b, hospitalName);
-                          if (!ok) {
-                            pushToast('error', 'Popup Blocked', 'Please allow popups to print the invoice.');
-                          }
+                          const fullRes = await Promise.race([
+                            billingApi.getBill(b.id).catch(() => null),
+                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+                          ]);
+                          openInvoicePrintWindow(fullRes?.data || b, hospitalName, hospitalGstin, printWin);
                         } finally {
                           setPrintingId(null);
                         }

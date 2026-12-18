@@ -4,6 +4,7 @@ import { formatTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Select, Button, Dialog, Textarea, Input, Skeleton, ErrorState, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
@@ -11,6 +12,8 @@ import { calculateNews2 } from '@enterprise-hms/types';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
+  const { can } = usePermissions();
+  const canRecordNursing = can('ipd.nursing.create');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -502,6 +505,8 @@ export default function NursingStationPage() {
                         >
                           <FileText className="w-3.5 h-3.5" /> Open Chart
                         </Link>
+                        {canRecordNursing && (
+                        <>
                         <button
                           onClick={() => openHandover(adm)}
                           className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-text hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border transition-colors mt-2"
@@ -514,6 +519,8 @@ export default function NursingStationPage() {
                         >
                           <Activity className="w-3.5 h-3.5" /> Record Vitals (NEWS2)
                         </button>
+                        </>
+                        )}
                       </td>
                     </tr>
                   );
