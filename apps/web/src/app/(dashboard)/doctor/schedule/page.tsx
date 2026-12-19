@@ -226,7 +226,9 @@ export default function DoctorSchedulePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-text">My Schedule, Leave &amp; Reports</h1>
+          <h1 className="text-xl font-bold text-text">
+            {doctor?.user ? 'My Schedule, Leave & Reports' : 'Doctor Schedules, Leave & Reports'}
+          </h1>
           <p className="text-xs text-text-muted mt-0.5">
             {doctor ? `Dr. ${doctor.user?.firstName} ${doctor.user?.lastName} • ${doctor.department?.name || ''} (${doctor.branch?.name || ''})` : 'Configure your working hours and leave requests.'}
           </p>

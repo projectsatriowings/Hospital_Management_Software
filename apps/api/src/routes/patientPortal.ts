@@ -151,7 +151,10 @@ router.get('/public/hospital-info', async (req, res, next) => {
     if (!tenant.isActive || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
       throw AppError.notFound('Hospital not found or inactive');
     }
-    await assertPortalModuleNotDisabled(tenant.id);
+    if (process.env.NODE_ENV === 'test') {
+      entitlementService.invalidateCache(tenant.id);
+    }
+    const patientPortalEnabled = await entitlementService.isModuleEnabled(tenant.id, 'patient_portal');
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },
@@ -170,7 +173,7 @@ router.get('/public/hospital-info', async (req, res, next) => {
       data: {
         tenantCode: tenant.code,
         hospitalName: hospital.name || tenant.name,
-        patientPortalEnabled: true,
+        patientPortalEnabled,
         requiresBranch: branches.length > 1,
         branches,
       },

@@ -32,6 +32,7 @@ export default function AdmissionsPage() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
+  const [selectedPatientObj, setSelectedPatientObj] = useState<any>(null);
   const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
@@ -104,6 +105,7 @@ export default function AdmissionsPage() {
     setAllocError('');
     setFetchingBeds(true);
     try {
+      invalidateClientGetCache('/ipd/beds');
       const res = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setAvailableBeds(res.data || []);
     } catch (err: any) {
@@ -138,6 +140,7 @@ export default function AdmissionsPage() {
     setNewError('');
     setNewAdmissionBedId('');
     try {
+      invalidateClientGetCache('/ipd/beds');
       const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {
@@ -178,10 +181,12 @@ export default function AdmissionsPage() {
       }
       setShowNewModal(false);
       setSelectedPatientId('');
+      setSelectedPatientObj(null);
       setNewAdmissionBedId('');
       setReason('');
       invalidateClientGetCache('/ipd');
       invalidateClientGetCache('/analytics');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadAdmissions();
     } catch (err: any) {
       setNewError(err.message || 'Failed to create admission');
@@ -357,7 +362,7 @@ export default function AdmissionsPage() {
                             onClick={() => openAllocateModal(adm)}
                             className="text-xs font-semibold text-warning-text bg-warning-bg hover:bg-warning-bg border border-warning-border px-2.5 py-1 rounded-lg"
                           >
-                            Allocate Bed Now
+                            Assign Bed
                           </button>
                         ) : (
                           <span className="text-xs text-text-muted">Bed pending (Nurse/Doctor)</span>
@@ -376,6 +381,25 @@ export default function AdmissionsPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
+                        {['REQUESTED', 'APPROVED'].includes(adm.status) && can('ipd.admissions.edit') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const reason = window.prompt('Enter reason to cancel admission request (min 3 chars):');
+                              if (!reason || reason.trim().length < 3) return;
+                              try {
+                                await ipdApi.cancelAdmission(adm.id, reason.trim());
+                                invalidateClientGetCache('/ipd');
+                                await loadAdmissions();
+                              } catch (err: any) {
+                                alert(err?.message || 'Failed to cancel admission request');
+                              }
+                            }}
+                            className="inline-flex items-center text-xs font-medium text-critical hover:opacity-80 bg-critical-bg px-2.5 py-1.5 rounded-lg border border-critical-border"
+                          >
+                            Cancel Request
+                          </button>
+                        )}
                         {bed && adm.status === 'ADMITTED' && (can('ipd.admissions.edit') || can('ipd.beds.allocate')) && (
                           <button
                             type="button"
@@ -510,9 +534,26 @@ export default function AdmissionsPage() {
                 <PatientPicker
                   label="Select Patient"
                   value={selectedPatientId}
-                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
+                  onSelect={(patient) => {
+                    setSelectedPatientId(patient?.id || '');
+                    setSelectedPatientObj(patient || null);
+                  }}
                   required
                 />
+                {selectedPatientObj && (
+                  <div className={`mt-2 p-2.5 rounded-lg border text-xs ${
+                    (selectedPatientObj.allergies || []).length > 0
+                      ? 'bg-critical-bg border-critical-border text-critical-text'
+                      : 'bg-surface-subtle border-border text-text-muted'
+                  }`}>
+                    <strong>Allergies:</strong>{' '}
+                    {(selectedPatientObj.allergies || []).length > 0
+                      ? selectedPatientObj.allergies
+                          .map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`)
+                          .join(', ')
+                      : 'No known active allergies (NKDA)'}
+                  </div>
+                )}
               </div>
 
               <div>

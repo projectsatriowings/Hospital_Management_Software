@@ -4,6 +4,7 @@ import { authenticateToken, requireModule, requirePermission, requireAnyPermissi
 import { AppError } from '../utils/errors';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { autoCloseStaleOtSchedules } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -330,23 +331,49 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
 // GET /api/v1/ot/doctors (Active doctors for Surgeon / Anaesthetist dropdowns regardless of scheduling module)
 router.get('/doctors', requirePermission('ot.schedules.read'), async (req, res, next) => {
   try {
-    const docs = await req.prismaTenant.doctor.findMany({
-      where: { isActive: true },
-      include: {
-        user: { select: { id: true, firstName: true, lastName: true } },
-        department: { select: { id: true, name: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-    const normalized = docs.map((d: any) => ({
-      id: d.id,
-      userId: d.userId,
-      firstName: d.user?.firstName || '',
-      lastName: d.user?.lastName || '',
-      name: `${d.user?.firstName || ''} ${d.user?.lastName || ''}`.trim() || 'Doctor',
-      specialization: d.specialization || '',
-      departmentName: d.department?.name || '',
-    }));
+    const [docs, doctorUsers] = await Promise.all([
+      req.prismaTenant.doctor.findMany({
+        where: { isActive: true },
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true } },
+          department: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      req.prismaTenant.user
+        .findMany({
+          where: {
+            isActive: true,
+            userRoles: { some: { role: { name: { equals: 'Doctor', mode: 'insensitive' } } } },
+          },
+          select: { id: true, firstName: true, lastName: true },
+          orderBy: { firstName: 'asc' },
+        })
+        .catch(() => []),
+    ]);
+    const seenUserIds = new Set(docs.map((d: any) => d.userId).filter(Boolean));
+    const normalized = [
+      ...docs.map((d: any) => ({
+        id: d.id,
+        userId: d.userId,
+        firstName: d.user?.firstName || '',
+        lastName: d.user?.lastName || '',
+        name: `${d.user?.firstName || ''} ${d.user?.lastName || ''}`.trim() || 'Doctor',
+        specialization: d.specialization || '',
+        departmentName: d.department?.name || '',
+      })),
+      ...doctorUsers
+        .filter((u: any) => !seenUserIds.has(u.id))
+        .map((u: any) => ({
+          id: u.id,
+          userId: u.id,
+          firstName: u.firstName || '',
+          lastName: u.lastName || '',
+          name: `${u.firstName || ''} ${u.lastName || ''}`.trim() || 'Doctor',
+          specialization: '',
+          departmentName: '',
+        })),
+    ];
     res.json({ success: true, data: normalized });
   } catch (error) {
     next(error);
@@ -377,6 +404,7 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
       }
     }
 
+    await autoCloseStaleOtSchedules(req.prismaTenant, req.tenantId).catch(() => {});
     const schedules = await req.prismaTenant.surgerySchedule.findMany({
       where,
       include: {
@@ -446,6 +474,9 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
 
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
       throw AppError.badRequest('Invalid scheduled start or end date/time');
+    }
+    if (start.getTime() < Date.now() - 5 * 60_000) {
+      throw AppError.badRequest('Surgery cannot be scheduled in the past', 'PAST_SCHEDULE_NOT_ALLOWED');
     }
     if (end <= start) {
       throw AppError.badRequest('Scheduled end time must be after start time');
@@ -647,7 +678,7 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
 
     const current = await req.prismaTenant.surgerySchedule.findUnique({
       where: { id: req.params.id },
-      include: { ot: true, request: true },
+      include: { ot: true, request: true, team: true },
     });
     if (!current) {
       throw AppError.notFound('Surgery schedule not found');
@@ -667,6 +698,29 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       throw AppError.badRequest(
         `Invalid surgery status transition from ${current.status} to ${status}`,
         'INVALID_STATUS_TRANSITION'
+      );
+    }
+
+    if (status === 'IN_PROGRESS' && current.scheduledStart && req.body?.allowEarlyStart !== true) {
+      const scheduledMs = new Date(current.scheduledStart).getTime();
+      const leadWindowMs = 30 * 60 * 1000;
+      if (Number.isFinite(scheduledMs) && scheduledMs > Date.now() + leadWindowMs) {
+        const whenStr = new Date(current.scheduledStart).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+        throw AppError.badRequest(
+          `Cannot start a surgery scheduled in the future (${whenStr} IST). Surgeries can only be started within 30 minutes of their scheduled start time.`,
+          'FUTURE_SURGERY_NOT_DUE'
+        );
+      }
+    }
+
+    if (status === 'IN_PROGRESS' && req.body?.allowUnassignedTeam !== true && (!current.team || current.team.length === 0)) {
+      throw AppError.badRequest(
+        'Assign at least one surgical team member (Surgeon) before starting surgery',
+        'SURGICAL_TEAM_REQUIRED'
       );
     }
 
@@ -758,6 +812,18 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
         });
       }
 
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId || null,
+          action: status === 'CANCELLED' ? 'OT_SCHEDULE_CANCELLED' : 'OT_SCHEDULE_STATUS_UPDATED',
+          entity: 'SurgerySchedule',
+          entityId: current.id,
+          before: { status: current.status, otId: current.otId },
+          after: { status, reason: req.body?.reason || null },
+        },
+      });
+
       return tx.surgerySchedule.findUnique({
         where: { id: req.params.id },
         include: {
@@ -768,6 +834,98 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
     });
 
     res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/v1/ot/schedules/:id/reschedule
+router.patch('/schedules/:id/reschedule', requirePermission('ot.schedules.update'), async (req, res, next) => {
+  try {
+    const RescheduleOtSchema = z.object({
+      scheduledStart: z.string().min(1),
+      scheduledEnd: z.string().min(1),
+      otId: z.string().min(1).optional(),
+      reason: z.string().trim().min(3, 'Reschedule reason is required').optional(),
+    });
+    const body = RescheduleOtSchema.parse(req.body);
+    const start = parseIstToUtcDate(body.scheduledStart);
+    const end = parseIstToUtcDate(body.scheduledEnd);
+
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw AppError.badRequest('Invalid scheduled start or end date/time');
+    }
+    if (start.getTime() < Date.now() - 5 * 60_000) {
+      throw AppError.badRequest('Surgery cannot be rescheduled to a past date/time', 'PAST_SCHEDULE_NOT_ALLOWED');
+    }
+    if (end <= start) {
+      throw AppError.badRequest('Scheduled end time must be after start time');
+    }
+
+    const current = await req.prismaTenant.surgerySchedule.findUnique({
+      where: { id: req.params.id },
+      include: { ot: true, request: true, team: true },
+    });
+    if (!current) throw AppError.notFound('Surgery schedule not found');
+    if (current.status !== 'SCHEDULED') {
+      throw AppError.badRequest(`Only SCHEDULED surgeries can be rescheduled (current: ${current.status})`);
+    }
+
+    const targetOtId = body.otId || current.otId;
+    const otConflict = await req.prismaTenant.surgerySchedule.findFirst({
+      where: {
+        id: { not: current.id },
+        otId: targetOtId,
+        status: { in: ['SCHEDULED', 'PREPARING', 'IN_PROGRESS'] },
+        AND: [{ scheduledStart: { lt: end } }, { scheduledEnd: { gt: start } }],
+      },
+      include: { ot: true, request: true },
+    });
+    if (otConflict) {
+      throw AppError.conflict(
+        `OT Conflict Detected: ${otConflict.ot.name} is already booked (${formatIstTimeRange(otConflict.scheduledStart, otConflict.scheduledEnd)}).`
+      );
+    }
+
+    const surgeon = (current.team || []).find((m: any) => m.role === 'SURGEON');
+    if (surgeon?.userId) {
+      const surgeonConflict = await req.prismaTenant.surgerySchedule.findFirst({
+        where: {
+          id: { not: current.id },
+          status: { in: ['SCHEDULED', 'PREPARING', 'IN_PROGRESS'] },
+          team: { some: { userId: surgeon.userId, role: 'SURGEON' } },
+          AND: [{ scheduledStart: { lt: end } }, { scheduledEnd: { gt: start } }],
+        },
+        include: { ot: true, request: true },
+      });
+      if (surgeonConflict) {
+        throw AppError.conflict(
+          `Surgeon Conflict Detected in ${surgeonConflict.ot.name} (${formatIstTimeRange(surgeonConflict.scheduledStart, surgeonConflict.scheduledEnd)}).`
+        );
+      }
+    }
+
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const sched = await tx.surgerySchedule.update({
+        where: { id: current.id },
+        data: { otId: targetOtId, scheduledStart: start, scheduledEnd: end },
+        include: { ot: true, request: { include: { patient: true } } },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId || null,
+          action: 'OT_SCHEDULE_RESCHEDULED',
+          entity: 'SurgerySchedule',
+          entityId: current.id,
+          before: { otId: current.otId, scheduledStart: current.scheduledStart, scheduledEnd: current.scheduledEnd },
+          after: { otId: targetOtId, scheduledStart: start, scheduledEnd: end, reason: body.reason || null },
+        },
+      });
+      return sched;
+    });
+
+    res.json({ success: true, data: updated, message: 'Surgery rescheduled successfully' });
   } catch (error) {
     next(error);
   }
@@ -819,8 +977,15 @@ router.post('/schedules/:id/who-checklist', requirePermission('ot.schedules.upda
   try {
     const schedule = await req.prismaTenant.surgerySchedule.findFirst({
       where: { id: req.params.id },
+      include: { team: { select: { id: true } } },
     });
     if (!schedule) throw AppError.notFound('Surgery schedule not found');
+    if (!schedule.team || schedule.team.length === 0) {
+      throw AppError.badRequest(
+        'Assign at least one surgical team member before completing the WHO Safety Checklist.',
+        'OT_TEAM_REQUIRED_FOR_CHECKLIST'
+      );
+    }
 
     const checklist = WhoSafetyChecklistSchema.parse(req.body);
     const allPassed = Object.entries(checklist)

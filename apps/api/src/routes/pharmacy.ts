@@ -8,6 +8,8 @@ import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
 import { formatDateIN } from '../utils/hospitalTime';
 import { findAllergyConflicts } from '@enterprise-hms/types';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 
 const router = Router();
 
@@ -68,11 +70,24 @@ function normalizeMedCore(raw: string): string {
     .trim();
 }
 
+function extractStrengthToken(raw: string): string | null {
+  const m = String(raw || '').toLowerCase().match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|gm|ml|iu|%)\b/i);
+  if (!m) return null;
+  const unit = m[2].toLowerCase() === 'gm' ? 'g' : m[2].toLowerCase();
+  return `${parseFloat(m[1])}${unit}`;
+}
+
 export function doesMedicineMatchProduct(
   prescribedName: string,
   productName: string,
-  genericName?: string | null
+  genericName?: string | null,
+  productStrength?: string | null
 ): boolean {
+  const medStrength = extractStrengthToken(prescribedName);
+  const prodStrength = extractStrengthToken(productName) || extractStrengthToken(productStrength || '');
+  if (medStrength && prodStrength && medStrength !== prodStrength) {
+    return false;
+  }
   const medCore = normalizeMedCore(prescribedName);
   const prodCore = normalizeMedCore(productName);
   const genCore = normalizeMedCore(genericName || '');
@@ -236,7 +251,17 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
       take: 1000,
     });
 
-    const findMatchingProduct = (medName: string, baseMedName: string) => {
+    const findMatchingProduct = (medWithStrength: string, medName: string, baseMedName: string) => {
+      const strictHits = catalogProducts.filter((p: any) =>
+        doesMedicineMatchProduct(medWithStrength, p.name, p.generic?.name, p.strength)
+      );
+      if (strictHits.length > 0) {
+        return strictHits[0];
+      }
+      if (extractStrengthToken(medWithStrength)) {
+        // Prescribed strength was specified; never silently fall back to a different strength SKU
+        return null;
+      }
       const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2))).map((t) =>
         t.toLowerCase()
       );
@@ -249,24 +274,17 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
         });
         if (hit) return hit;
       }
-      if (baseMedName.length >= 3) {
-        const lowerMed = medName.toLowerCase();
-        return (
-          catalogProducts.find(
-            (c: any) => c.name && c.name.trim().length >= 3 && lowerMed.includes(c.name.trim().toLowerCase())
-          ) || null
-        );
-      }
       return null;
     };
 
     const itemsWithBatches = rx.items.map((item: any) => {
       const medName = String(item.medicationName || item.drugName || '').trim();
+      const medWithStrength = `${medName} ${item.strength || item.dosage || ''}`.trim();
       const baseMedName = medName
         .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
-      const product = findMatchingProduct(medName, baseMedName);
+      const product = findMatchingProduct(medWithStrength, medName, baseMedName);
 
         const medLower = medName.toLowerCase();
         let dispensedQuantity = 0;
@@ -288,6 +306,8 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
           ...item,
           drugName: medName,
           medicationName: medName,
+          strength: item.strength || item.dosage || null,
+          route: item.route || 'ORAL',
           productId: product?.id || null,
           productName: product?.name || null,
           dispensedQuantity,
@@ -362,7 +382,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             where: { patientId: body.patientId, status: 'ACTIVE' },
             select: { allergen: true, severity: true, reaction: true, status: true },
           }),
-          tx.inventoryProduct.findMany({
+          tx.product.findMany({
             where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
             select: { id: true, name: true, generic: { select: { name: true } } },
           }),
@@ -450,7 +470,12 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             const pName = di.product?.name || '';
             const gName = di.product?.generic?.name || null;
             const matchedItem = (rxRecord.items || []).find((ri: any) =>
-              doesMedicineMatchProduct(ri.medicationName, pName, gName)
+              doesMedicineMatchProduct(
+                `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+                pName,
+                gName,
+                di.product?.strength
+              )
             );
             if (matchedItem) {
               priorDispensedByMedItemId.set(
@@ -490,9 +515,15 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         });
         if (!product) throw AppError.notFound(`Product with ID ${item.productId} not found`);
 
+        let matchedRxStrength = '';
         if (rxRecord) {
           const matchedRxItem = (rxRecord.items || []).find((ri: any) =>
-            doesMedicineMatchProduct(ri.medicationName, product.name, product.generic?.name)
+            doesMedicineMatchProduct(
+              `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+              product.name,
+              product.generic?.name,
+              product.strength
+            )
           );
           if (!matchedRxItem) {
             throw AppError.badRequest(
@@ -500,6 +531,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
               'PRESCRIPTION_PRODUCT_MISMATCH'
             );
           }
+          matchedRxStrength = String(matchedRxItem.strength || '').trim();
           const prescribedQty = Number(matchedRxItem.quantity || 0);
           const alreadyDispensed = Math.max(
             priorDispensedByMedItemId.get(matchedRxItem.id) || 0,
@@ -515,77 +547,97 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
           priorDispensedByProductId.set(product.id, (priorDispensedByProductId.get(product.id) || 0) + item.quantity);
         }
 
-        let targetBatch: any = null;
+        const allocations: Array<{ batch: any; allocQty: number }> = [];
         if (item.batchId) {
-          targetBatch = await tx.inventoryBatch.findFirst({
+          const targetBatch = await tx.inventoryBatch.findFirst({
             where: { tenantId, id: item.batchId, locationId: body.locationId, productId: item.productId },
           });
+          if (!targetBatch) {
+            throw AppError.badRequest(
+              `Selected batch was not found for "${product.name}" in this pharmacy location`
+            );
+          }
+          if (targetBatch.status !== 'ACTIVE') {
+            throw AppError.badRequest(`Batch ${targetBatch.batchNumber} is ${targetBatch.status}`);
+          }
+          if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
+            throw AppError.badRequest(
+              `Batch ${targetBatch.batchNumber} expired on ${formatDateIN(targetBatch.expiryDate)}`
+            );
+          }
+          if (targetBatch.availableQty < item.quantity) {
+            throw AppError.badRequest(
+              `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
+            );
+          }
+          allocations.push({ batch: targetBatch, allocQty: item.quantity });
         } else {
-          targetBatch = await tx.inventoryBatch.findFirst({
+          // FEFO allocation across one or more unexpired ACTIVE batches in the selected location
+          const fefoBatches = await tx.inventoryBatch.findMany({
             where: {
               tenantId,
               productId: item.productId,
               locationId: body.locationId,
-              availableQty: { gte: item.quantity },
+              availableQty: { gt: 0 },
               expiryDate: { gt: now },
               status: 'ACTIVE',
             },
             orderBy: { expiryDate: 'asc' },
           });
+          const totalAvailable = fefoBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+          if (totalAvailable < item.quantity) {
+            throw AppError.badRequest(
+              `Insufficient unexpired stock for "${product.name}" in location. Available: ${totalAvailable}, Required: ${item.quantity}`
+            );
+          }
+          let remaining = item.quantity;
+          for (const candidateBatch of fefoBatches) {
+            if (remaining <= 0) break;
+            const allocQty = Math.min(remaining, candidateBatch.availableQty);
+            if (allocQty > 0) {
+              allocations.push({ batch: candidateBatch, allocQty });
+              remaining -= allocQty;
+            }
+          }
         }
 
-        if (!targetBatch) {
-          throw AppError.badRequest(
-            `Insufficient unexpired stock for "${product.name}" in location. Required: ${item.quantity}`
-          );
+        for (const { batch: targetBatch, allocQty } of allocations) {
+          // Atomic conditional decrement to prevent negative stock under concurrency
+          const decremented = await tx.inventoryBatch.updateMany({
+            where: {
+              id: targetBatch.id,
+              tenantId,
+              availableQty: { gte: allocQty },
+            },
+            data: { availableQty: { decrement: allocQty } },
+          });
+          if (decremented.count === 0) {
+            throw AppError.conflict(
+              `Concurrent stock depletion on batch ${targetBatch.batchNumber}; please retry`,
+              'CONCURRENT_STOCK_CONFLICT'
+            );
+          }
+
+          const unitPrice = roundMoney(item.unitPrice ?? targetBatch.sellingRate ?? 0);
+          const lineTotal = roundMoney(allocQty * unitPrice);
+          totalAmount = roundMoney(totalAmount + lineTotal);
+
+          const displayProductName =
+            matchedRxStrength && !product.name.toLowerCase().includes(matchedRxStrength.toLowerCase())
+              ? `${product.name} (${matchedRxStrength})`
+              : product.name;
+
+          dispensedItemDetails.push({
+            productId: product.id,
+            productName: displayProductName,
+            productCode: product.code || 'MED',
+            batchId: targetBatch.id,
+            batchNumber: targetBatch.batchNumber,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
         }
-
-        if (targetBatch.status !== 'ACTIVE') {
-          throw AppError.badRequest(`Batch ${targetBatch.batchNumber} is ${targetBatch.status}`);
-        }
-
-        if (new Date(targetBatch.expiryDate).getTime() <= now.getTime()) {
-          throw AppError.badRequest(
-            `Batch ${targetBatch.batchNumber} expired on ${formatDateIN(targetBatch.expiryDate)}`
-          );
-        }
-
-        if (targetBatch.availableQty < item.quantity) {
-          throw AppError.badRequest(
-            `Batch ${targetBatch.batchNumber} has only ${targetBatch.availableQty} units available; requested ${item.quantity}`
-          );
-        }
-
-        // Atomic conditional decrement to prevent negative stock under concurrency
-        const decremented = await tx.inventoryBatch.updateMany({
-          where: {
-            id: targetBatch.id,
-            tenantId,
-            availableQty: { gte: item.quantity },
-          },
-          data: { availableQty: { decrement: item.quantity } },
-        });
-        if (decremented.count === 0) {
-          throw AppError.conflict(
-            `Concurrent stock depletion on batch ${targetBatch.batchNumber}; please retry`,
-            'CONCURRENT_STOCK_CONFLICT'
-          );
-        }
-
-        const unitPrice = roundMoney(item.unitPrice ?? targetBatch.sellingRate ?? 0);
-        const lineTotal = roundMoney(item.quantity * unitPrice);
-        totalAmount = roundMoney(totalAmount + lineTotal);
-
-        dispensedItemDetails.push({
-          productId: product.id,
-          productName: product.name,
-          productCode: product.code || 'MED',
-          batchId: targetBatch.id,
-          batchNumber: targetBatch.batchNumber,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
       }
 
       const dispensing = await tx.pharmacyDispensing.create({
@@ -748,6 +800,11 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
       };
     }, { timeout: 20000 });
 
+    if (!outcome.idempotentReplay) {
+      invalidateAnalyticsCache(tenantId);
+      void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
+    }
+
     res.status(outcome.idempotentReplay ? 200 : 201).json({
       success: true,
       message: outcome.idempotentReplay
@@ -864,57 +921,88 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
       const itemsProcessed: any[] = [];
       const lineItemsForDb: any[] = [];
 
-      for (const item of body.items) {
-        const product = await tx.product.findFirst({
-          where: { tenantId, id: item.productId },
+      const posProducts = await tx.product.findMany({
+        where: { tenantId, id: { in: body.items.map((i) => i.productId) } },
+        include: { generic: { select: { name: true } } },
+      });
+      const prodById = new Map<string, any>(posProducts.map((p: any) => [p.id, p]));
+
+      if (patientId) {
+        const patientAllergies = await tx.patientAllergy.findMany({
+          where: { patientId, status: 'ACTIVE' },
+          select: { allergen: true, severity: true, reaction: true, status: true },
         });
+        const medNames = posProducts.flatMap((p: any) => [p.name, p.generic?.name].filter(Boolean));
+        const posAllergyConflicts = findAllergyConflicts(medNames, patientAllergies);
+        if (posAllergyConflicts.length > 0) {
+          const rationale = String((req.body as any)?.overrideAllergyRationale || '').trim();
+          if (rationale.length < 5) {
+            throw AppError.badRequest(
+              `${posAllergyConflicts[0].warning} Provide overrideAllergyRationale (min 5 characters) to dispense.`,
+              'DRUG_ALLERGY_CONFLICT'
+            );
+          }
+        }
+      }
+
+      for (const item of body.items) {
+        const product = prodById.get(item.productId);
         if (!product) throw AppError.notFound(`Product not found: ${item.productId}`);
 
-        const batch = await tx.inventoryBatch.findFirst({
+        const fefoBatches = await tx.inventoryBatch.findMany({
           where: {
             tenantId,
             productId: item.productId,
             locationId: body.locationId,
-            availableQty: { gte: item.quantity },
+            availableQty: { gt: 0 },
             expiryDate: { gt: now },
             status: 'ACTIVE',
           },
           orderBy: { expiryDate: 'asc' },
         });
 
-        if (!batch) {
-          throw AppError.badRequest(`Insufficient unexpired stock for "${product.name}"`);
+        const totalAvailable = fefoBatches.reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+        if (totalAvailable < item.quantity) {
+          throw AppError.badRequest(`Insufficient unexpired stock for "${product.name}". Available: ${totalAvailable}, Requested: ${item.quantity}`);
         }
 
-        const dec = await tx.inventoryBatch.updateMany({
-          where: { id: batch.id, tenantId, availableQty: { gte: item.quantity } },
-          data: { availableQty: { decrement: item.quantity } },
-        });
-        if (dec.count === 0) {
-          throw AppError.conflict(`Concurrent stock depletion for "${product.name}"`, 'CONCURRENT_STOCK_CONFLICT');
+        let remaining = item.quantity;
+        for (const batch of fefoBatches) {
+          if (remaining <= 0) break;
+          const allocQty = Math.min(remaining, batch.availableQty);
+          if (allocQty <= 0) continue;
+
+          const dec = await tx.inventoryBatch.updateMany({
+            where: { id: batch.id, tenantId, availableQty: { gte: allocQty } },
+            data: { availableQty: { decrement: allocQty } },
+          });
+          if (dec.count === 0) {
+            throw AppError.conflict(`Concurrent stock depletion for "${product.name}"`, 'CONCURRENT_STOCK_CONFLICT');
+          }
+
+          const unitPrice = roundMoney(item.unitPrice ?? batch.sellingRate);
+          const lineTotal = roundMoney(allocQty * unitPrice);
+          totalAmount = roundMoney(totalAmount + lineTotal);
+
+          lineItemsForDb.push({
+            productId: product.id,
+            batchId: batch.id,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
+
+          itemsProcessed.push({
+            productId: product.id,
+            productName: product.name,
+            batchId: batch.id,
+            batchNumber: batch.batchNumber,
+            quantity: allocQty,
+            unitPrice,
+            totalPrice: lineTotal,
+          });
+          remaining -= allocQty;
         }
-
-        const unitPrice = roundMoney(item.unitPrice ?? batch.sellingRate);
-        const lineTotal = roundMoney(item.quantity * unitPrice);
-        totalAmount = roundMoney(totalAmount + lineTotal);
-
-        lineItemsForDb.push({
-          productId: product.id,
-          batchId: batch.id,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
-
-        itemsProcessed.push({
-          productId: product.id,
-          productName: product.name,
-          batchId: batch.id,
-          batchNumber: batch.batchNumber,
-          quantity: item.quantity,
-          unitPrice,
-          totalPrice: lineTotal,
-        });
       }
 
       const dispensing = await tx.pharmacyDispensing.create({
@@ -1048,10 +1136,11 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         await tryAutoPostJournal(tx, {
           tenantId,
           userId,
-          eventType: 'PAYMENT_RECEIVED',
+          eventType: 'POS_CASH_SALE',
           sourceModule: 'PHARMACY',
           sourceRefId: paymentRecord.id,
           amount: grandTotal,
+          taxAmount: totalTaxAmount,
           description: `Pharmacy POS Sale (${receiptNumber})`,
         });
       }
@@ -1124,9 +1213,18 @@ router.get('/dispensings', requireAnyPermission(['pharmacy.dispense', 'pharmacy.
       take: 50,
     });
 
+    const enriched = dispensings.map((d: any) => {
+      const itemsSubTotal = (d.items || []).reduce((sum: number, it: any) => sum + Number(it.totalPrice || 0), 0);
+      const computedTax = Math.max(0, roundMoney(Number(d.totalAmount || 0) - itemsSubTotal));
+      return {
+        ...d,
+        taxAmount: computedTax,
+      };
+    });
+
     res.json({
       success: true,
-      data: dispensings,
+      data: enriched,
     });
   } catch (error) {
     next(error);
@@ -1167,9 +1265,18 @@ router.get('/controlled-register', requireAnyPermission(['pharmacy.dispense', 'p
       take: 100,
     });
 
+    const enriched = dispensings.map((d: any) => {
+      const itemsSubTotal = (d.items || []).reduce((sum: number, it: any) => sum + Number(it.totalPrice || 0), 0);
+      const computedTax = Math.max(0, roundMoney(Number(d.totalAmount || 0) - itemsSubTotal));
+      return {
+        ...d,
+        taxAmount: computedTax,
+      };
+    });
+
     res.json({
       success: true,
-      data: dispensings,
+      data: enriched,
     });
   } catch (error) {
     next(error);
@@ -1268,6 +1375,19 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       });
       if (dispClaim.count === 0) {
         throw AppError.conflict('Dispensing return was processed concurrently');
+      }
+
+      if (dispensing.prescriptionId) {
+        const remainingActiveDisp = await tx.pharmacyDispensing.count({
+          where: {
+            prescriptionId: dispensing.prescriptionId,
+            status: { in: ['COMPLETED', 'PARTIAL'] },
+          },
+        });
+        await tx.prescription.update({
+          where: { id: dispensing.prescriptionId },
+          data: { status: remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED' },
+        });
       }
 
       if (returnCreditAmount > 0) {

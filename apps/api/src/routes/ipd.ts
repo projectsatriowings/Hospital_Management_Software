@@ -14,8 +14,8 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { evaluateBillsClearance } from '../services/billingClearanceService';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
-import { triggerNews2EscalationAlert } from '../services/news2AlertService';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { DEFAULT_HOSPITAL_TIMEZONE, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
@@ -105,6 +105,13 @@ const NursingAssessmentSchema = z.object({
         )
         .optional(),
     })
+    .refine(
+      (v) =>
+        v.bpSystolic === undefined ||
+        v.bpDiastolic === undefined ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
 });
 
@@ -182,7 +189,13 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZo
   } else {
     hours = [9, 14, 21];
   }
-  return hours.map((hr) => zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone));
+  const cutoffMs = now.getTime() - 5 * 60_000;
+  return hours
+    .map((hr) => {
+      const slot = zonedWallTimeToUtc(todayStr, `${String(hr).padStart(2, '0')}:00`, timeZone);
+      return slot.getTime() < cutoffMs ? new Date(slot.getTime() + 86_400_000) : slot;
+    })
+    .sort((a, b) => a.getTime() - b.getTime());
 }
 
 const AdministerMarSchema = z.object({
@@ -194,6 +207,7 @@ const AdministerMarSchema = z.object({
   routeVerificationChecked: z.boolean().optional(),
   timeVerificationChecked: z.boolean().optional(),
   allowFreshDose: z.boolean().optional(),
+  overrideAllergyRationale: z.string().optional(),
   actualTime: z.string().optional(),
   administeredAt: z.string().optional(),
   notes: z.string().optional(),
@@ -347,7 +361,20 @@ router.patch(
         );
       }
       const updated = await req.prismaTenant.bed.update({ where: { id: bed.id }, data: { status } });
+      if (status === 'AVAILABLE') {
+        await req.prismaTenant.housekeepingTask
+          .updateMany({
+            where: {
+              tenantId: req.tenantId!,
+              locationRef: bed.id,
+              status: { in: ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS'] },
+            },
+            data: { status: 'COMPLETED', completedTime: new Date() },
+          })
+          .catch(() => {});
+      }
       invalidateAnalyticsCache(req.tenantId!);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       await req.prismaTenant.auditLog
         .create({
           data: {
@@ -478,12 +505,22 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
     let maintenanceBeds = 0;
     let reservedBeds = 0;
     let blockedBeds = 0;
+    let icuTotalBeds = 0;
+    let icuOccupiedBeds = 0;
+    let icuAvailableBeds = 0;
 
     for (const w of wards) {
       for (const b of w.beds) {
         totalBeds++;
-        if (b.status === 'OCCUPIED') occupiedBeds++;
-        else if (b.status === 'AVAILABLE') availableBeds++;
+        const isIcuBed = w.wardType === 'ICU' || b.bedType === 'ICU' || b.bedType === 'VENTILATOR';
+        if (isIcuBed) icuTotalBeds++;
+        if (b.status === 'OCCUPIED') {
+          occupiedBeds++;
+          if (isIcuBed) icuOccupiedBeds++;
+        } else if (b.status === 'AVAILABLE') {
+          availableBeds++;
+          if (isIcuBed) icuAvailableBeds++;
+        }
         else if (b.status === 'CLEANING') cleaningBeds++;
         else if (b.status === 'MAINTENANCE') maintenanceBeds++;
         else if (b.status === 'RESERVED') reservedBeds++;
@@ -506,6 +543,9 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         maintenanceBeds,
         reservedBeds,
         blockedBeds,
+        icuTotalBeds,
+        icuOccupiedBeds,
+        icuAvailableBeds,
         occupancyRate: occupancyRatePercent,
         activeAdmissionsCount,
         requestedAdmissionsCount,
@@ -518,6 +558,9 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
           maintenanceBeds,
           reservedBeds,
           blockedBeds,
+          icuTotalBeds,
+          icuOccupiedBeds,
+          icuAvailableBeds,
           activeAdmissionsCount,
           requestedAdmissionsCount,
           occupancyRatePercent,
@@ -734,6 +777,7 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
 
     if (body.bedId) {
       await syncAdmissionBedCharges(req.prismaTenant, admission.id, userId);
+      await importOpdPrescriptionsToMar(req.prismaTenant, { tenantId, admission, userId }).catch(() => {});
     }
 
     invalidateAnalyticsCache(tenantId);
@@ -776,6 +820,12 @@ export const ADMISSION_LIST_SELECT = {
       gender: true,
       mobile: true,
       bloodGroup: true,
+      alerts: {
+        where: { isActive: true },
+        select: { id: true, alertType: true, description: true, severity: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      },
     },
   },
   department: { select: { id: true, name: true } },
@@ -1020,6 +1070,11 @@ router.post('/admissions/:id/allocate-bed', requireAnyPermission(['ipd.admission
     });
 
     await syncAdmissionBedCharges(req.prismaTenant, admission.id, userId);
+    await importOpdPrescriptionsToMar(req.prismaTenant, {
+      tenantId: req.tenantId!,
+      admission: updatedAdmission,
+      userId,
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -1210,6 +1265,12 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           source: 'IPD_NURSING',
           admissionId: admission.id,
         });
+      } else if (news2) {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+        });
       }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
@@ -1225,6 +1286,14 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
     }
 
     const createPromise = (async () => {
+      const derivedCondition =
+        (news2?.risk === 'HIGH' || (news2 && (news2.score >= 7 || news2.redFlag))) &&
+        (!body.generalCondition || body.generalCondition === 'STABLE')
+          ? 'CRITICAL / HIGH RISK'
+          : (news2?.risk === 'MEDIUM' || (news2 && news2.score >= 5)) &&
+              (!body.generalCondition || body.generalCondition === 'STABLE')
+            ? 'GUARDED / MEDIUM RISK'
+            : body.generalCondition || 'Alert and oriented';
       const assessment = await req.prismaTenant.nursingAssessment.create({
         data: {
           admissionId: admission.id,
@@ -1232,7 +1301,7 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           vitalSigns: body.vitals ? (body.vitals as any) : undefined,
           news2Score: news2 ? news2.score : undefined,
           news2Risk: news2 ? news2.risk : undefined,
-          generalCondition: body.generalCondition || 'Alert and oriented',
+          generalCondition: derivedCondition,
           painScore: body.painScore ?? 0,
           mobility: body.mobility || 'Independent',
           fallRisk: body.fallRisk || 'LOW',
@@ -1253,6 +1322,12 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           source: 'IPD_NURSING',
           admissionId: admission.id,
         });
+      } else if (news2) {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId: req.tenantId!,
+          patientId: admission.patientId,
+        });
       }
       if (idempCacheKey) {
         recentNursingAssessmentCache.set(idempCacheKey, {
@@ -1260,6 +1335,24 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           expiresAt: Date.now() + 5 * 60_000,
         });
       }
+      const nursingTariff = await req.prismaTenant.tariff
+        .findFirst({
+          where: {
+            tenantId: admission.tenantId,
+            isActive: true,
+            chargeMaster: {
+              tenantId: admission.tenantId,
+              code: 'IPD-NURSING-OBS',
+              isActive: true,
+            },
+          },
+          orderBy: { effectiveFrom: 'desc' },
+          select: { unitPrice: true },
+        })
+        .catch(() => null);
+      const nursingUnitPrice =
+        nursingTariff?.unitPrice != null ? Number(nursingTariff.unitPrice) : 350;
+      const nursingDayKey = new Date().toISOString().slice(0, 10);
       await chargeCaptureService
         .postCharge({
           tenantId: admission.tenantId,
@@ -1270,9 +1363,9 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
           chargeCode: 'IPD-NURSING-OBS',
           description: 'Inpatient Nursing Assessment & Monitoring',
           quantity: 1,
-          unitPrice: 350,
+          unitPrice: nursingUnitPrice,
           sourceModule: 'IPD',
-          sourceReferenceId: `ipd-nursing:${assessment.id}`,
+          sourceReferenceId: `ipd-nursing:${admission.id}:${nursingDayKey}`,
           createdById: userId,
         })
         .catch(() => {});
@@ -1303,13 +1396,14 @@ router.get('/admissions/:id/nursing-assessments', requireAnyPermission(['ipd.nur
       orderBy: { createdAt: 'desc' },
     });
     const enriched = assessments.map((a: any) => {
-      if ((a.news2Score === null || a.news2Score === undefined) && a.vitalSigns && typeof a.vitalSigns === 'object') {
+      if (a.vitalSigns && typeof a.vitalSigns === 'object') {
         const computed = calculateNews2(a.vitalSigns as any);
         return {
           ...a,
-          news2Score: computed.score,
-          news2Risk: computed.risk,
+          news2Score: a.news2Score ?? computed.score,
+          news2Risk: a.news2Risk || computed.risk,
           news2Components: a.news2Components || computed.components,
+          escalationAlert: computed.escalationAlert,
         };
       }
       return a;
@@ -1451,6 +1545,39 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
     const admission = await req.prismaTenant.admission.findFirst({ where: { id: req.params.id } });
     if (!admission) throw AppError.notFound('Admission not found');
     assertAdmissionActive(admission, 'prescribe inpatient medications');
+    if (admission.status === 'REQUESTED') {
+      throw AppError.badRequest(
+        'Allocate a bed and confirm inpatient admission (ADMITTED) before ordering MAR medications.',
+        'ADMIT_BEFORE_MAR'
+      );
+    }
+
+    const activeMedOrders = await req.prismaTenant.medicationOrder.findMany({
+      where: { admissionId: admission.id, status: 'ACTIVE' },
+      select: { id: true, medicationName: true, dose: true, frequency: true },
+    });
+    const medCore = (raw: string) =>
+      String(raw || '')
+        .toLowerCase()
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    const incomingCore = medCore(body.medicationName);
+    const dupOrder = activeMedOrders.find((o: any) => {
+      const existingCore = medCore(o.medicationName);
+      return (
+        existingCore &&
+        incomingCore &&
+        (existingCore === incomingCore || existingCore.includes(incomingCore) || incomingCore.includes(existingCore))
+      );
+    });
+    const overrideDup = String((req.body as any)?.overrideDuplicateTherapyRationale || '').trim();
+    if (dupOrder && overrideDup.length < 5) {
+      throw AppError.badRequest(
+        `Duplicate therapy warning: "${dupOrder.medicationName} (${dupOrder.dose} ${dupOrder.frequency})" is already active on MAR. Provide overrideDuplicateTherapyRationale (min 5 chars) to proceed.`,
+        'DUPLICATE_THERAPY_WARNING'
+      );
+    }
 
     const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
       where: { patientId: admission.patientId, status: 'ACTIVE' },
@@ -1527,6 +1654,250 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
     void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(201).json({ success: true, data: fullOrder });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/ipd/admissions/:id/opd-prescriptions-preview
+router.get('/admissions/:id/opd-prescriptions-preview', requireAnyPermission(['ipd.medication.create', 'ipd.medication.read', 'ipd.admissions.edit']), async (req, res, next) => {
+  try {
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { id: req.params.id },
+      include: { medicationOrders: { where: { status: 'ACTIVE' } } },
+    });
+    if (!admission) throw AppError.notFound('Admission not found');
+
+    const encounterFilter = admission.sourceEncounterId
+      ? { OR: [{ encounterId: admission.sourceEncounterId }, { patientId: admission.patientId }] }
+      : { patientId: admission.patientId };
+
+    const signedPrescriptions = await req.prismaTenant.prescription.findMany({
+      where: {
+        ...encounterFilter,
+        status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] },
+        createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
+      },
+      include: {
+        items: true,
+        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    });
+
+    const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
+      where: { patientId: admission.patientId, status: 'ACTIVE' },
+    });
+
+    const normCore = (raw: string) =>
+      String(raw || '')
+        .toLowerCase()
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const previewItems: any[] = [];
+    for (const rx of signedPrescriptions) {
+      const prescriberName = rx.doctor?.user
+        ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`.trim()
+        : 'Prescribing Doctor';
+      for (const item of rx.items || []) {
+        const drugName = String(item.drugName || '').trim();
+        if (!drugName) continue;
+        const dose = String(item.dosage || 'As prescribed').trim();
+        const frequency = String(item.frequency || 'OD').toUpperCase();
+        const exactExists = (admission.medicationOrders || []).some(
+          (o: any) =>
+            String(o.medicationName || '').trim().toLowerCase() === drugName.toLowerCase() &&
+            String(o.dose || '').trim().toLowerCase() === dose.toLowerCase() &&
+            String(o.frequency || '').trim().toUpperCase() === frequency
+        );
+        const duplicateTherapy =
+          !exactExists &&
+          (admission.medicationOrders || []).find((o: any) => normCore(o.medicationName) === normCore(drugName));
+        const allergyConflict = activeAllergies.find((al: any) => {
+          const allergen = String(al.allergen || '').toLowerCase();
+          return allergen && (drugName.toLowerCase().includes(allergen) || allergen.includes(drugName.toLowerCase()));
+        });
+        previewItems.push({
+          prescriptionId: rx.id,
+          prescriptionNumber: rx.prescriptionNumber || rx.id,
+          prescriberName,
+          drugName,
+          dose,
+          route: item.route || 'ORAL',
+          frequency,
+          duration: item.duration || null,
+          instructions: item.instructions || null,
+          exactExists,
+          duplicateTherapyWith: duplicateTherapy
+            ? `${duplicateTherapy.medicationName} (${duplicateTherapy.dose} ${duplicateTherapy.frequency})`
+            : null,
+          allergyConflict: allergyConflict ? allergyConflict.allergen : null,
+          eligible: !exactExists && !allergyConflict,
+        });
+      }
+    }
+
+    res.json({ success: true, data: previewItems });
+  } catch (error) {
+    next(error);
+  }
+});
+
+async function importOpdPrescriptionsToMar(
+  db: any,
+  opts: { tenantId: string; admission: any; userId: string }
+): Promise<{ createdOrders: any[]; skippedAllergies: string[]; eligibilityReason: string }> {
+  const { tenantId, admission, userId } = opts;
+  const encounterFilter = admission.sourceEncounterId
+    ? { OR: [{ encounterId: admission.sourceEncounterId }, { patientId: admission.patientId }] }
+    : { patientId: admission.patientId };
+
+  const signedPrescriptions = await db.prescription.findMany({
+    where: {
+      ...encounterFilter,
+      status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] },
+      createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
+    },
+    include: { items: true },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+  });
+
+  const activeAllergies = await db.patientAllergy.findMany({
+    where: { patientId: admission.patientId, status: 'ACTIVE' },
+    select: { allergen: true, severity: true, reaction: true, status: true },
+  });
+
+  const existingActiveOrders =
+    Array.isArray(admission.medicationOrders)
+      ? admission.medicationOrders
+      : await db.medicationOrder.findMany({
+          where: { admissionId: admission.id, status: 'ACTIVE' },
+          select: { medicationName: true, dose: true, frequency: true },
+        });
+
+  const existingSignatures = new Set(
+    existingActiveOrders.map(
+      (o: any) =>
+        `${String(o.medicationName || '').trim().toLowerCase()}|${String(o.dose || '').trim().toLowerCase()}|${String(o.frequency || '').trim().toUpperCase()}`
+    )
+  );
+
+  const createdOrders: any[] = [];
+  const skippedAllergies: string[] = [];
+
+  for (const rx of signedPrescriptions) {
+    for (const item of rx.items || []) {
+      const baseName = String(item.medicationName || item.drugName || '').trim();
+      if (!baseName) continue;
+      const strength = String(item.strength || '').trim();
+      const fullMedName =
+        strength && !baseName.toLowerCase().includes(strength.toLowerCase())
+          ? `${baseName} ${strength}`
+          : baseName;
+      const dose = String(item.dosage || strength || 'As prescribed').trim();
+      const freq = String(item.frequency || 'OD').trim().toUpperCase();
+      const sig = `${fullMedName.toLowerCase()}|${dose.toLowerCase()}|${freq}`;
+      if (existingSignatures.has(sig)) continue;
+
+      const conflicts = findAllergyConflicts([fullMedName], activeAllergies);
+      if (conflicts.length > 0) {
+        skippedAllergies.push(`${fullMedName} (allergy: ${conflicts[0].allergen})`);
+        continue;
+      }
+
+      const scheduledTimes = resolveScheduledTimes(freq);
+      const created = await db.$transaction(async (tx: any) => {
+        const medOrder = await tx.medicationOrder.create({
+          data: {
+            admissionId: admission.id,
+            doctorId: rx.doctorId || admission.attendingDocId,
+            medicationName: fullMedName,
+            dose,
+            route: item.route || 'ORAL',
+            frequency: freq,
+            instructions: item.instructions || `Imported from OPD Rx (${rx.prescriptionNumber || rx.id})`,
+            status: 'ACTIVE',
+          },
+        });
+        for (const scheduledTime of scheduledTimes) {
+          await tx.medicationAdministration.create({
+            data: {
+              orderId: medOrder.id,
+              nurseId: userId,
+              scheduledTime,
+              status: 'SCHEDULED',
+            },
+          });
+        }
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'MAR_OPD_RX_IMPORTED',
+            entity: 'MedicationOrder',
+            entityId: medOrder.id,
+            after: {
+              admissionId: admission.id,
+              prescriptionId: rx.id,
+              medicationName: fullMedName,
+              dose,
+              frequency: freq,
+            },
+          },
+        });
+        return medOrder;
+      });
+      existingSignatures.add(sig);
+      createdOrders.push(created);
+    }
+  }
+
+  const eligibilityReason =
+    createdOrders.length > 0
+      ? `Imported ${createdOrders.length} signed/dispensed OPD medication(s) to IPD MAR.`
+      : signedPrescriptions.length === 0
+        ? 'No signed or dispensed OPD prescriptions found for this patient in the last 14 days.'
+        : skippedAllergies.length > 0
+          ? `Eligible OPD medications were skipped due to active allergy conflicts: ${skippedAllergies.join(', ')}.`
+          : 'All items from recent signed/dispensed OPD prescriptions are already active on IPD MAR.';
+
+  return { createdOrders, skippedAllergies, eligibilityReason };
+}
+
+// POST /api/v1/ipd/admissions/:id/import-opd-prescriptions
+router.post('/admissions/:id/import-opd-prescriptions', requireAnyPermission(['ipd.medication.create', 'ipd.admissions.edit', 'ipd.nursing.administer']), async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { id: req.params.id },
+      include: { medicationOrders: { where: { status: 'ACTIVE' } } },
+    });
+    if (!admission) throw AppError.notFound('Admission not found');
+    assertAdmissionActive(admission, 'import outpatient prescriptions to MAR');
+    if (admission.status === 'REQUESTED') {
+      throw AppError.badRequest(
+        'Allocate a bed and confirm inpatient admission (ADMITTED) before importing medications to MAR.',
+        'ADMIT_BEFORE_MAR'
+      );
+    }
+
+    const { createdOrders, skippedAllergies, eligibilityReason } = await importOpdPrescriptionsToMar(
+      req.prismaTenant,
+      { tenantId: req.tenantId!, admission, userId }
+    );
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
+
+    res.status(201).json({
+      success: true,
+      message: eligibilityReason,
+      data: { createdOrders, skippedAllergies, eligibilityReason },
+    });
   } catch (error) {
     next(error);
   }
@@ -1670,6 +2041,24 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           }
         : null;
 
+    let marAllergyWarning: string | null = null;
+    if (body.status === 'GIVEN' && adminRecord.order?.admission?.patientId) {
+      const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
+        where: { patientId: adminRecord.order.admission.patientId, status: 'ACTIVE' },
+        select: { allergen: true, severity: true, reaction: true, status: true },
+      });
+      const conflicts = findAllergyConflicts([adminRecord.order.medicationName], activeAllergies);
+      if (conflicts.length > 0) {
+        marAllergyWarning = conflicts[0].warning;
+        if (!body.overrideAllergyRationale || body.overrideAllergyRationale.trim().length < 5) {
+          throw AppError.badRequest(
+            `${conflicts[0].warning} Provide clinical override rationale (min 5 chars) to administer.`,
+            'ALLERGY_CONFLICT_OVERRIDE_REQUIRED'
+          );
+        }
+      }
+    }
+
     const noteText =
       body.status === 'GIVEN'
         ? `[5-Rights Verified: Patient, Drug, Dose, Route, Time]${body.notes?.trim() ? ` ${body.notes.trim()}` : ''}`
@@ -1707,6 +2096,8 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           status: body.status,
           reason: body.reason || null,
           verifiedRights,
+          allergyConflictWarning: marAllergyWarning,
+          overrideAllergyRationale: body.overrideAllergyRationale?.trim() || null,
           verifiedAt: new Date().toISOString(),
         },
       },
@@ -1734,6 +2125,23 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
             sourceModule: 'IPD',
             sourceReferenceId: `ipd-mar:${adminRecord.id}`,
             createdById: userId,
+          })
+          .catch(() => {});
+      }
+    }
+
+    if (updated?.orderId) {
+      const remainingTasks = await req.prismaTenant.medicationAdministration.count({
+        where: {
+          orderId: updated.orderId,
+          status: { in: ['SCHEDULED', 'PENDING'] },
+        },
+      });
+      if (remainingTasks === 0 && (updated.order?.frequency === 'STAT' || updated.order?.status === 'ACTIVE')) {
+        await req.prismaTenant.medicationOrder
+          .updateMany({
+            where: { id: updated.orderId, status: 'ACTIVE' },
+            data: { status: 'COMPLETED' },
           })
           .catch(() => {});
       }
@@ -2043,7 +2451,7 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
       }
 
       // Mark admission DISCHARGED
-      return tx.admission.update({
+      const updatedAdm = await tx.admission.update({
         where: { id: admission.id },
         data: {
           status: 'DISCHARGED',
@@ -2054,6 +2462,25 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
           dischargeSummary: true,
         },
       });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'IPD_PATIENT_DISCHARGED',
+          entity: 'Admission',
+          entityId: admission.id,
+          before: { status: admission.status },
+          after: {
+            status: 'DISCHARGED',
+            actualDischargeDate: now.toISOString(),
+            releasedBeds: allocatedBeds.map((a: any) => a.bed.bedNumber),
+            dischargeCondition: req.body?.dischargeCondition || null,
+          },
+        },
+      });
+
+      return updatedAdm;
     });
 
     res.json({
@@ -2064,6 +2491,59 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
         releasedBeds: allocatedBeds.map((a: any) => a.bed.bedNumber),
         housekeepingTriggered: true,
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/ipd/admissions/:id/cancel (Cancel REQUESTED / APPROVED admission with reason)
+router.post('/admissions/:id/cancel', requirePermission('ipd.admissions.edit'), async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      throw AppError.badRequest('Cancellation reason (minimum 3 characters) is required', 'CANCEL_REASON_REQUIRED');
+    }
+
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { id: req.params.id },
+      include: { bedAllocations: { where: { status: 'ACTIVE' } } },
+    });
+    if (!admission) throw AppError.notFound('Admission not found');
+    if (!['REQUESTED', 'APPROVED'].includes(admission.status)) {
+      throw AppError.badRequest(
+        `Only REQUESTED or APPROVED admissions can be cancelled (current status: ${admission.status}).`,
+        'INVALID_ADMISSION_CANCEL_STATE'
+      );
+    }
+    if (admission.bedAllocations?.length > 0) {
+      throw AppError.badRequest('Release active bed before cancelling admission');
+    }
+
+    const cancelled = await req.prismaTenant.$transaction(async (tx: any) => {
+      const updated = await tx.admission.update({
+        where: { id: admission.id },
+        data: { status: 'CANCELLED' },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId,
+          action: 'ADMISSION_CANCELLED',
+          entity: 'Admission',
+          entityId: admission.id,
+          before: { status: admission.status },
+          after: { status: 'CANCELLED', reason },
+        },
+      });
+      return updated;
+    });
+
+    res.json({
+      success: true,
+      message: 'Admission request cancelled.',
+      data: cancelled,
     });
   } catch (error) {
     next(error);

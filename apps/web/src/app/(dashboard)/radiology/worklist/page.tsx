@@ -628,7 +628,10 @@ export default function RadiologyWorklist() {
                         {patient ? `${patient.firstName} ${patient.lastName}` : 'Unknown Patient'}
                       </div>
                       <div className="text-xs text-text-muted">
-                        MRN: {patient?.mrn || 'N/A'} • Ref: Dr. {doctor?.user?.lastName || 'Staff'}
+                        MRN: {patient?.mrn || 'N/A'} • Ref:{' '}
+                        {doctor?.user
+                          ? `Dr. ${[doctor.user.firstName, doctor.user.lastName].filter(Boolean).join(' ').replace(/^Dr\.?\s*/i, '') || 'Staff'}`
+                          : 'Staff Clinician'}
                       </div>
                     </td>
                     <td className="px-6 py-4">
@@ -677,8 +680,8 @@ export default function RadiologyWorklist() {
                          <Button variant="outline" size="sm" onClick={() => setViewingStudy(study)}>View Attached Image</Button>
                       ) : !pacsConfigured ? (
                         <div className="flex flex-col gap-0.5">
-                          <span className="text-xs font-medium text-text-muted">External PACS: Disabled</span>
-                          <span className="text-[11px] text-text-muted">Use Images button for PACS-lite viewer.</span>
+                          <span className="text-xs font-medium text-text-muted">External DICOM: Not configured</span>
+                          <span className="text-[11px] text-text-muted">Excluded unless configured · use Images for internal viewer.</span>
                         </div>
                       ) : (
                         <span className="text-xs text-text-muted">PACS unreachable</span>
@@ -729,7 +732,7 @@ export default function RadiologyWorklist() {
                           >
                             View Report
                           </Button>
-                          {can('radiology.report.verify') && (
+                          {can('radiology.report.verify') ? (
                             <Button
                               size="sm"
                               variant="primary"
@@ -739,6 +742,13 @@ export default function RadiologyWorklist() {
                             >
                               {verifyingId === study.id ? 'Verifying...' : 'Sign & Verify'}
                             </Button>
+                          ) : (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-warning-bg text-warning-text border border-warning-border"
+                              title="Only a user with the Radiologist role (radiology.report.verify) can sign and verify this report. Radiographers cannot self-verify."
+                            >
+                              Awaiting Radiologist Sign-Off (Radiologist role required)
+                            </span>
                           )}
                         </>
                       )}

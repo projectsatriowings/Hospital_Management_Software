@@ -130,4 +130,166 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const bedBoardPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/bed-board/page.tsx'), 'utf8');
     expect(bedBoardPage).toContain('Certifying...');
   });
+
+  it('9. Pharmacy dispense uses tx.product.findMany and invalidates analytics/sidebar-badges', () => {
+    const pharmRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmRoute).not.toContain('tx.inventoryProduct');
+    expect(pharmRoute).toContain('tx.product.findMany');
+    expect(pharmRoute).toContain("invalidateTenantCache(tenantId, 'dashboard:sidebar-badges')");
+  });
+
+  it('10. Lab worklist includes criticalResults, Ack Critical modal, prefilled values, and validation audit log', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('criticalByOrderItem');
+    expect(labRoute).toContain('LAB_SAMPLE_VALIDATED');
+
+    const labPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/laboratory/worklist/page.tsx'), 'utf8');
+    expect(labPage).toContain('Ack Critical');
+    expect(labPage).toContain('handleAckCritical');
+    expect(labPage).toContain('existingResults');
+  });
+
+  it('11. OPD NEWS2 O2/Scale/AVPU persists, Doctor vitals have no temp placeholder & block empty, Bell badge=label=listed', () => {
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('OPD_VITALS_RECORDED');
+    expect(opdRoute).toContain('onOxygen: Boolean(afterMeta.onOxygen)');
+
+    const consultPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
+    expect(consultPage).not.toContain('placeholder="37.0"');
+    expect(consultPage).toContain('Enter all required vitals');
+    expect(consultPage).toContain('Video Consultation');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('bellTotalCount');
+    expect(appShell).toContain('maskedMobile');
+  });
+
+  it('12. IPD MAR allergy check, discharge audit, Video expiry & stale auto-close, Analytics employee reconciliation, DataTable hidePagination, Lunch-break block, ICU available count, Lab role scope, Patient360 Bills', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('ALLERGY_CONFLICT_OVERRIDE_REQUIRED');
+    expect(ipdRoute).toContain('IPD_PATIENT_DISCHARGED');
+    expect(ipdRoute).toContain('icuAvailableBeds');
+
+    const telemedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/telemedicine.ts'), 'utf8');
+    expect(telemedRoute).toContain('autoCloseStaleTelemedicineSessions');
+    expect(telemedRoute).toContain('joinExpiresAt');
+    expect(telemedRoute).toContain('TELEMEDICINE_SESSION_COMPLETED');
+
+    const analyticsSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/analyticsService.ts'), 'utf8');
+    expect(analyticsSvc).toContain('reconciledStaffUsers');
+
+    const dataTable = fs.readFileSync(path.join(ROOT, 'packages/ui/src/DataTable.tsx'), 'utf8');
+    expect(dataTable).toContain('hidePagination ? Math.max(data.length, 1000) : 10');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain('APPOINTMENT_DURING_BREAK');
+
+    const stdRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
+    expect(stdRoles).not.toContain("'Lab Technician': [\n    'laboratory.',\n    'radiology.");
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain("id: 'billing'");
+    expect(p360).toContain('Bills &amp; Invoices');
+  });
+
+  it('13. Lab worklist uses createdAt on acknowledgments, Nurse Condition matches NEWS2 band with human labels, Admission shows allergies, Schedule naming & phone masking', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain("orderBy: { createdAt: 'desc' }");
+    expect(labRoute).not.toContain("orderBy: { acknowledgedAt: 'desc' }");
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('derivedCondition');
+
+    const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
+    expect(nursingPage).toContain('NEWS2_LABELS');
+
+    const admPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/admissions/page.tsx'), 'utf8');
+    expect(admPage).toContain('selectedPatientObj');
+
+    const dateFmt = fs.readFileSync(path.join(ROOT, 'apps/web/src/lib/dateFormat.ts'), 'utf8');
+    expect(dateFmt).toContain('export function maskPhoneIN');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('Doctor Schedules & Leave');
+  });
+
+  it('14. P0-1..P0-5 & P1/P2 fixes: OPD Rx->MAR uses medicationName+strength, housekeeping state machine, LabResult upsert, OPD prior investigations, billing GST/HSN/CGST/SGST/words, clinical minimum, nursing permission gating', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('importOpdPrescriptionsToMar');
+    expect(ipdRoute).toContain('item.medicationName || item.drugName');
+    expect(ipdRoute).toContain('MAR_OPD_RX_IMPORTED');
+
+    const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
+    expect(hkRoute).toContain('TERMINAL_REQUIRES_DISCHARGE');
+    expect(hkRoute).toContain('bedStatus: bed?.status || null');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('const existingResult = catalogParam');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('priorActiveInvestigations');
+    expect(opdRoute).toContain('CLINICAL_MINIMUM_REQUIRED');
+
+    const ccSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(ccSvc).toContain("if (resolvedBillType !== 'IPD' && input.encounterId)");
+
+    const invPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/invoices/page.tsx'), 'utf8');
+    expect(invPage).toContain('numberToWordsIN');
+    expect(invPage).toContain('CGST');
+    expect(invPage).toContain('HSN/SAC');
+
+    const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
+    expect(nursingPage).toContain('canRecordNursing');
+
+    const hkPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/housekeeping/page.tsx'), 'utf8');
+    expect(hkPage).toContain("t.taskType === 'TERMINAL' && t.bedStatus === 'CLEANING'");
+  });
+
+  it('15. Analytics uses valid Doctor/LeaveRequest queries, ICU fires NEWS2 alarms without raw IDs, SOAP audited, video guards, lab badge reconciles', () => {
+    const analyticsSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/analyticsService.ts'), 'utf8');
+    expect(analyticsSvc).not.toContain('doctorLeave');
+    expect(analyticsSvc).toContain('branch: { hospital: { tenantId } }');
+
+    const icuRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/icu.ts'), 'utf8');
+    expect(icuRoute).toContain('NEWS2 ${news2Category} RISK');
+    expect(icuRoute).toContain('patientLabel');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('OPD_SOAP_RECORDED');
+
+    const telemedPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/telemedicine/page.tsx'), 'utf8');
+    expect(telemedPage).toContain("['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(s.status)");
+
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain("status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] }");
+  });
+
+  it('16. Fixes 1-8: bell count=items, PAYMENT_RECORDED audit, HR role designations, Patient360 vitals, default 13:00-14:00 lunch break, PatientPicker phone mask, bed certify housekeeping sync, MAR hard block', () => {
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain('return { count: visibleItems.length, totalCount: items.length, items: visibleItems }');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain("action: 'PAYMENT_RECORDED'");
+
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('derivedDesignation');
+    expect(hrRoute).toContain("action: 'HR_STAFF_SYNCED'");
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain('Latest Vitals Summary');
+    expect(p360).toContain('mobile: maskPhoneIN(patient.mobile)');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain("breakStart: '13:00'");
+    expect(schedRoute).toContain("breakEnd: '14:00'");
+
+    const picker = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/PatientPicker.tsx'), 'utf8');
+    expect(picker).toContain('maskPhoneIN(patient.mobile)');
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('locationRef: bed.id');
+
+    const ipdChart = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
+    expect(ipdChart).toContain('liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)');
+  });
 });

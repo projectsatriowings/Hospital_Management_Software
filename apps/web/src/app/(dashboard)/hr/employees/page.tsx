@@ -34,6 +34,11 @@ export default function HumanResourcesDashboard() {
 
   // Data states
   const [employees, setEmployees] = useState<any[]>([]);
+  const [staffMeta, setStaffMeta] = useState<{ activeStaffCount: number; unlinkedStaffCount: number }>({
+    activeStaffCount: 0,
+    unlinkedStaffCount: 0,
+  });
+  const [syncingStaff, setSyncingStaff] = useState(false);
   const [departments, setDepartments] = useState<any[]>([]);
   const [credentials, setCredentials] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
@@ -108,6 +113,10 @@ export default function HumanResourcesDashboard() {
       ]);
 
       setEmployees(empRes.data || []);
+      setStaffMeta({
+        activeStaffCount: Number(empRes?.meta?.activeStaffCount || 0),
+        unlinkedStaffCount: Number(empRes?.meta?.unlinkedStaffCount || 0),
+      });
       setCredentials(credRes.data || []);
       setAttendance(attRes.data || []);
       setLeaveRequests(leaveRes.data || []);
@@ -129,6 +138,23 @@ export default function HumanResourcesDashboard() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const handleSyncStaff = async () => {
+    if (syncingStaff) return;
+    try {
+      setSyncingStaff(true);
+      const res = await hrApi.syncEmployeesFromStaff();
+      await loadData();
+      setNotice({
+        type: 'success',
+        text: res?.message || 'Active hospital staff synced into HR Employee profiles.',
+      });
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to sync staff into HR' });
+    } finally {
+      setSyncingStaff(false);
+    }
+  };
 
   // Handle Add Employee
   const handleCreateEmployee = async (e: React.FormEvent) => {
@@ -497,8 +523,21 @@ export default function HumanResourcesDashboard() {
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand"
               />
             </div>
-            <div className="text-xs text-text-muted">
-              Showing {filteredEmployees.length} of {employees.length} employees
+            <div className="text-xs text-text-muted flex items-center gap-3">
+              <span>
+                Showing {filteredEmployees.length} of {employees.length} HR profiles
+                {staffMeta.activeStaffCount > 0 ? ` · ${staffMeta.activeStaffCount} active hospital staff` : ''}
+              </span>
+              {staffMeta.unlinkedStaffCount > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingStaff}
+                  onClick={handleSyncStaff}
+                  className="px-2.5 py-1 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg font-semibold text-xs disabled:opacity-50"
+                >
+                  {syncingStaff ? 'Syncing...' : `Sync Active Staff (${staffMeta.unlinkedStaffCount})`}
+                </button>
+              )}
             </div>
           </div>
 

@@ -2,7 +2,6 @@ import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
 
 export const UNPAID_BILL_STATUSES = new Set([
-  'DRAFT',
   'INVOICED',
   'FINALIZED',
   'PARTIALLY_PAID',

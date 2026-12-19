@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 
 const router = Router();
 
@@ -45,7 +46,33 @@ router.get('/tasks', requirePermission('housekeeping.tasks.read'), async (req, r
       ],
     });
 
-    res.json({ success: true, data: tasks });
+    const locationRefs = Array.from(
+      new Set(tasks.map((t: any) => t.locationRef).filter((ref: any) => typeof ref === 'string' && ref.length > 0))
+    );
+    const beds =
+      locationRefs.length > 0
+        ? await req.prismaTenant.bed
+            .findMany({
+              where: { id: { in: locationRefs } },
+              include: { ward: { select: { id: true, name: true } } },
+            })
+            .catch(() => [])
+        : [];
+    const bedMap = new Map<string, any>(beds.map((b: any) => [b.id, b]));
+    const enrichedTasks = tasks.map((t: any) => {
+      const bed = bedMap.get(t.locationRef);
+      return {
+        ...t,
+        bedNumber: bed?.bedNumber || null,
+        bedStatus: bed?.status || null,
+        wardName: bed?.ward?.name || null,
+        locationLabel: bed
+          ? `${bed.bedNumber}${bed.ward?.name ? ` (${bed.ward.name})` : ''}`
+          : t.locationRef,
+      };
+    });
+
+    res.json({ success: true, data: enrichedTasks });
   } catch (error) {
     next(error);
   }
@@ -64,6 +91,19 @@ router.post('/tasks', requirePermission('housekeeping.tasks.create'), async (req
     }
     if (!branchId) {
       throw AppError.badRequest('Branch is required');
+    }
+
+    if (data.taskType === 'TERMINAL' && data.locationRef) {
+      const targetBed = await req.prismaTenant.bed.findFirst({
+        where: { id: data.locationRef },
+        select: { id: true, status: true, bedNumber: true },
+      });
+      if (targetBed && targetBed.status === 'OCCUPIED') {
+        throw AppError.conflict(
+          `Bed ${targetBed.bedNumber} is still OCCUPIED. Finalize patient discharge before starting terminal cleaning.`,
+          'TERMINAL_REQUIRES_DISCHARGE'
+        );
+      }
     }
 
     const task = await req.prismaTenant.housekeepingTask.create({
@@ -164,6 +204,7 @@ router.patch('/tasks/:id/complete', requirePermission('housekeeping.tasks.update
         });
         bedUpdated = true;
         invalidateAnalyticsCache(req.tenantId!);
+        void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       }
     }
 
@@ -190,6 +231,18 @@ router.patch('/tasks/:id/verify', requirePermission('housekeeping.tasks.update')
         assignedTo: { select: { id: true, firstName: true, lastName: true } },
       },
     });
+
+    if (task.locationRef) {
+      const bed = await req.prismaTenant.bed.findUnique({ where: { id: task.locationRef } });
+      if (bed && bed.status === 'CLEANING') {
+        await req.prismaTenant.bed.update({
+          where: { id: bed.id },
+          data: { status: 'AVAILABLE' },
+        });
+        invalidateAnalyticsCache(req.tenantId!);
+        void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
+      }
+    }
 
     res.json({ success: true, data: task });
   } catch (error) {

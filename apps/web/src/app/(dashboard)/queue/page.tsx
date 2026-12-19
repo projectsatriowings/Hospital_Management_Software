@@ -217,8 +217,9 @@ export default function QueueBoardPage() {
       appointmentId: item.appointmentId || undefined,
       type: 'OPD',
     });
-    if (res.data?.id) {
-      router.push(`/opd/consultation/${res.data.id}`);
+    const encId = res?.data?.id || (res as any)?.data?.encounter?.id;
+    if (encId) {
+      router.push(`/opd/consultation/${encId}`);
       return;
     }
     await loadQueue();

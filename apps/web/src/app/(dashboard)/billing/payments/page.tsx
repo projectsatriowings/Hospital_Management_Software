@@ -217,7 +217,10 @@ export default function PaymentsList() {
                     {p.patient ? `${p.patient.firstName} ${p.patient.lastName}` : 'Walk-in'}
                   </td>
                   <td className="px-5 py-3.5 font-mono text-xs text-text">
-                    {p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit' : 'Direct Payment')}
+                    {p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit (Liability)' : 'Direct Payment')}
+                    {p.paymentType === 'ADVANCE_APPLICATION' && (
+                      <div className="text-[10px] font-sans text-text-muted">Advance Allocation (Non-Cash)</div>
+                    )}
                   </td>
                   <td className="px-5 py-3.5">
                     <span className="font-semibold text-text text-xs px-2 py-0.5 rounded bg-surface-subtle">
@@ -245,7 +248,7 @@ export default function PaymentsList() {
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
-                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && (
+                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && p.paymentType !== 'ADVANCE_APPLICATION' && (
                       <button
                         type="button"
                         onClick={() => handleOpenRefund(p)}

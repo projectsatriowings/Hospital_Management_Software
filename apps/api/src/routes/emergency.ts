@@ -5,6 +5,9 @@ import { authenticateToken, requireModule, requirePermission } from '../middlewa
 import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { calculateNews2 } from '@enterprise-hms/types';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
+import { autoCloseStaleErVisits } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -42,10 +45,17 @@ const TriageSchema = z.object({
       systolic: z.number().optional(),
       diastolic: z.number().optional(),
       heartRate: z.number().optional(),
-      temperature: z.number().optional(),
+      temperature: z.number().min(25).max(45).optional(),
       oxygenSaturation: z.number().optional(),
       respiratoryRate: z.number().optional(),
     })
+    .refine(
+      (v) =>
+        v.systolic === undefined ||
+        v.diastolic === undefined ||
+        v.systolic > v.diastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
   isMlc: z.boolean().default(false),
   policeStation: z.string().optional(),
@@ -370,6 +380,32 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
         pulseRate: created.pulse,
         oxygenSaturation: created.spo2,
       };
+
+      const triageNews2 = calculateNews2({
+        respRate: created.respiratoryRate ?? undefined,
+        spo2: created.spo2 ?? undefined,
+        bpSystolic: created.bpSystolic ?? undefined,
+        pulse: created.pulse ?? undefined,
+        temperature: created.temperature ?? undefined,
+      });
+      if (triageNews2.score >= 5 || triageNews2.redFlag) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
+          userId,
+          news2: triageNews2,
+          source: 'OPD_VITALS',
+          encounterId,
+        });
+      } else {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
+        });
+      }
+      (vitalsRecord as any).news2 = triageNews2;
     }
 
     // MLC Alert
@@ -442,6 +478,7 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       ...(branchId && branchId !== 'all' ? { branchId } : {}),
     };
 
+    await autoCloseStaleErVisits(req.prismaTenant, req.tenantId).catch(() => {});
     const [encounters, allBoardMeta] = await Promise.all([
       req.prismaTenant.encounter.findMany({
         where,

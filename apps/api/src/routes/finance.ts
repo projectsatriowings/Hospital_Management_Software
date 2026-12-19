@@ -23,6 +23,10 @@ const DEFAULT_COA = [
   { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
   { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
   { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
+  { accountCode: '2200', accountName: 'GST Output Payable (CGST/SGST/IGST)', accountType: 'LIABILITY' },
+  { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },
   { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
   { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
   { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
@@ -94,7 +98,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
       orderBy: { accountCode: 'asc' },
     });
 
-    if (accounts.length === 0) {
+    if (accounts.length === 0 || !accounts.some((a: any) => a.accountCode === '2210')) {
       await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },
@@ -102,6 +106,8 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
         orderBy: { accountCode: 'asc' },
       });
     }
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
 
     const lineSums = await req.prismaTenant.journalLine.groupBy({
       by: ['accountId'],
@@ -194,6 +200,8 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
 router.get('/journals', requirePermission('finance.ledger.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
     const journals = await req.prismaTenant.journal.findMany({
       where: { tenantId },
       include: {
@@ -393,7 +401,7 @@ router.get(['/ap-ar-summary', '/aging-summary'], requirePermission('finance.ledg
     const pendingBills = await req.prismaTenant.bill.findMany({
       where: {
         tenantId,
-        status: { not: 'CANCELLED' },
+        status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
       },
       select: { grossTotal: true, paidAmount: true, outstandingAmount: true, billDate: true },
     });
@@ -452,7 +460,7 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
       req.prismaTenant.bill.findMany({
         where: {
           tenantId,
-          status: { not: 'CANCELLED' },
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           ...(hasDate ? { billDate: dateFilter } : {}),
         },
         select: { grossTotal: true, paidAmount: true, outstandingAmount: true, status: true, billType: true },

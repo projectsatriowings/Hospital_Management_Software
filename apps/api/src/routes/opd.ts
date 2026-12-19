@@ -46,7 +46,7 @@ const StartEncounterSchema = z.object({
 
 const RecordVitalsSchema = z
   .object({
-    temperature: z.number().min(25).max(115).optional(), // C or F physiological ranges
+    temperature: z.number().min(25).max(45).optional(), // °C physiological range (rejects °F like 98.6)
     pulse: z.number().int().min(20).max(300).optional(), // bpm
     respiratoryRate: z.number().int().min(4).max(80).optional(), // breaths/min
     bpSystolic: z.number().int().min(40).max(300).optional(), // mmHg
@@ -118,6 +118,49 @@ const AddDiagnosisSchema = z.object({
   type: z.enum(['PRIMARY', 'SECONDARY', 'PROVISIONAL']).default('PRIMARY'),
   notes: z.string().optional(),
 });
+
+function calculatePrescriptionQuantity(
+  frequency?: string,
+  duration?: string,
+  durationDays?: number
+): number | null {
+  const f = String(frequency || '').trim().toUpperCase();
+  let perDay = 0;
+  if (/^\d+\s*-\s*\d+\s*-\s*\d+$/.test(f)) {
+    perDay = f.split('-').reduce((sum, part) => sum + (parseInt(part.trim(), 10) || 0), 0);
+  } else if (/\b(QID|FOUR TIMES|4 TIMES)\b/.test(f)) {
+    perDay = 4;
+  } else if (/\b(TID|TDS|THRICE|3 TIMES)\b/.test(f)) {
+    perDay = 3;
+  } else if (/\b(BD|BID|TWICE|2 TIMES)\b/.test(f)) {
+    perDay = 2;
+  } else if (/\b(OD|QD|ONCE|DAILY|HS|QHS|STAT)\b/.test(f)) {
+    perDay = 1;
+  } else {
+    const qhMatch = f.match(/^Q(\d+)H$/);
+    if (qhMatch) {
+      const h = parseInt(qhMatch[1], 10);
+      if (h > 0 && h <= 24) perDay = Math.max(1, Math.round(24 / h));
+    }
+  }
+
+  let days = durationDays && durationDays > 0 ? durationDays : 0;
+  if (!days && duration) {
+    const d = String(duration).trim().toLowerCase();
+    const numMatch = d.match(/(\d+)/);
+    const n = numMatch ? parseInt(numMatch[1], 10) : 0;
+    if (n > 0) {
+      if (/\bweek|wk/.test(d)) days = n * 7;
+      else if (/\bmonth|mo/.test(d)) days = n * 30;
+      else days = n;
+    }
+  }
+
+  if (perDay > 0 && days > 0) {
+    return Math.min(1000, Math.max(1, perDay * days));
+  }
+  return null;
+}
 
 const PrescriptionItemSchema = z
   .object({
@@ -633,22 +676,91 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
       encounterId: encounter.id,
     };
 
+    let latestVitalMeta: { onOxygen?: boolean; spo2Scale?: 'SCALE_1' | 'SCALE_2'; consciousness?: any } = {};
+    if (encounter.vitals && encounter.vitals[0]) {
+      const vitalAudit = await req.prismaTenant.auditLog.findFirst({
+        where: {
+          tenantId: req.tenantId!,
+          entity: 'VitalRecord',
+          entityId: encounter.vitals[0].id,
+          action: 'OPD_VITALS_RECORDED',
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { after: true },
+      });
+      const afterMeta = (vitalAudit?.after as any) || {};
+      latestVitalMeta = {
+        onOxygen: Boolean(afterMeta.onOxygen),
+        spo2Scale: afterMeta.spo2Scale === 'SCALE_2' ? 'SCALE_2' : 'SCALE_1',
+        consciousness: afterMeta.consciousness || 'ALERT',
+      };
+      (encounter.vitals[0] as any).onOxygen = latestVitalMeta.onOxygen;
+      (encounter.vitals[0] as any).spo2Scale = latestVitalMeta.spo2Scale;
+      (encounter.vitals[0] as any).consciousness = latestVitalMeta.consciousness;
+    }
+
     const latestVitalsNews2 =
       encounter.vitals && encounter.vitals[0]
         ? calculateNews2({
             respRate: encounter.vitals[0].respiratoryRate,
             spo2: encounter.vitals[0].spo2,
+            spo2Scale: latestVitalMeta.spo2Scale || 'SCALE_1',
+            onOxygen: Boolean(latestVitalMeta.onOxygen),
             bpSystolic: encounter.vitals[0].bpSystolic,
             pulse: encounter.vitals[0].pulse,
             temperature: encounter.vitals[0].temperature,
-            consciousness: 'ALERT',
+            consciousness: latestVitalMeta.consciousness || 'ALERT',
           })
         : null;
+
+    const priorActiveInvestigations = await req.prismaTenant.investigationOrder
+      .findMany({
+        where: {
+          patientId: encounter.patientId,
+          encounterId: { not: encounter.id },
+          createdAt: { gte: new Date(Date.now() - 7 * 86_400_000) },
+          items: { some: { status: { not: 'CANCELLED' } } },
+        },
+        include: {
+          items: {
+            include: {
+              labSample: {
+                include: {
+                  results: {
+                    include: {
+                      parameter: { select: { id: true, name: true, code: true, unit: true } },
+                    },
+                  },
+                },
+              },
+              radiologyStudy: {
+                include: {
+                  report: {
+                    include: {
+                      verifiedBy: { select: { firstName: true, lastName: true } },
+                      reportedBy: { select: { firstName: true, lastName: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      })
+      .catch(() => []);
+
+    const mergedInvestigations = [
+      ...(encounter.investigations || []),
+      ...priorActiveInvestigations.map((ord: any) => ({ ...ord, fromPriorEncounter: true })),
+    ];
 
     res.json({
       success: true,
       data: {
         ...encounter,
+        investigations: mergedInvestigations,
         clinicalHistory: resolvedClinicalHistory,
         patientBanner,
         voiceConsent,
@@ -708,6 +820,24 @@ router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.cr
           consciousness: data.consciousness || 'ALERT',
         })
       : null;
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OPD_VITALS_RECORDED',
+        entity: 'VitalRecord',
+        entityId: vitals.id,
+        after: {
+          encounterId: encounter.id,
+          onOxygen: Boolean(data.onOxygen),
+          spo2Scale: data.spo2Scale || 'SCALE_1',
+          consciousness: data.consciousness || 'ALERT',
+          news2Score: news2?.score ?? null,
+          news2Risk: news2?.risk ?? null,
+        },
+      },
+    });
 
     if (news2 && (news2.score >= 5 || news2.redFlag)) {
       await triggerNews2EscalationAlert({
@@ -794,6 +924,22 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
 
       return { clinicalHistory: savedHistory, examination: savedExam, planNote: savedPlanNote };
     });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OPD_SOAP_RECORDED',
+        entity: 'Encounter',
+        entityId: req.params.id,
+        after: {
+          hasChiefComplaint: Boolean(data.chiefComplaint),
+          hasHistoryOfPresent: Boolean(data.historyOfPresent),
+          hasExaminationFindings: Boolean(data.examinationFindings),
+          hasAssessmentPlan: Boolean(data.assessmentPlan),
+        },
+      },
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -1536,7 +1682,10 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
             route: item.route || null,
             frequency: item.frequency,
             duration: item.duration,
-            quantity: item.quantity ?? null,
+            quantity:
+              item.quantity ??
+              calculatePrescriptionQuantity(item.frequency, item.duration, item.durationDays) ??
+              null,
             instructions: item.instructions || null,
             timing: item.timing || null,
           })),
@@ -1619,17 +1768,18 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
 
       const duplicateItem = await tx.investigationOrderItem.findFirst({
         where: {
-          status: { in: ['ORDERED', 'SAMPLE_COLLECTED', 'SCHEDULED', 'IN_PROGRESS'] },
+          status: { in: ['ORDERED', 'SAMPLE_COLLECTED', 'SCHEDULED', 'IN_PROGRESS', 'VERIFIED', 'COMPLETED'] },
           OR: validatedData.items.map((t) => ({
             testName: { equals: t.testName, mode: 'insensitive' },
           })),
           order: {
             tenantId,
-            encounterId: encounter.id,
-            status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            patientId: encounter.patientId,
+            status: { notIn: ['CANCELLED'] },
+            createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
           },
         },
-        select: { orderId: true, testName: true },
+        select: { orderId: true, testName: true, status: true },
       });
       assertRepeatAllowedOrReject(
         validatedData.allowRepeat,
@@ -1702,18 +1852,71 @@ router.post('/encounters/:id/admission-advice', requirePermission('opd.consultat
       .filter(Boolean)
       .join(' | ');
 
-    const note = await req.prismaTenant.encounterNote.create({
-      data: {
-        encounterId: encounter.id,
-        authorId: req.user!.userId,
-        noteType: 'ADMISSION_ADVICE',
-        content: summary,
-      },
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      const note = await tx.encounterNote.create({
+        data: {
+          encounterId: encounter.id,
+          authorId: req.user!.userId,
+          noteType: 'ADMISSION_ADVICE',
+          content: summary,
+        },
+      });
+
+      const activeAdmission = await tx.admission.findFirst({
+        where: {
+          tenantId: req.tenantId!,
+          patientId: encounter.patientId,
+          status: { in: ['REQUESTED', 'APPROVED', 'ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      let admission = activeAdmission;
+      let createdNewAdmission = false;
+      if (!activeAdmission) {
+        const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+        const count = await tx.admission.count({ where: { tenantId: req.tenantId! } });
+        const admissionNumber = `ADM-${dateStr}-${String(count + 1).padStart(4, '0')}-${Math.floor(100 + Math.random() * 900)}`;
+        let doctorId = encounter.doctorId;
+        if (!doctorId) {
+          const doc = await tx.doctor.findFirst({ where: { userId: req.user!.userId }, select: { id: true } });
+          const fallbackDoc = doc || (await tx.doctor.findFirst({ where: { isActive: true }, select: { id: true } }));
+          doctorId = fallbackDoc?.id;
+        }
+        if (doctorId && encounter.hospitalId && encounter.branchId && encounter.departmentId) {
+          admission = await tx.admission.create({
+            data: {
+              tenantId: req.tenantId!,
+              hospitalId: encounter.hospitalId,
+              branchId: encounter.branchId,
+              patientId: encounter.patientId,
+              encounterId: encounter.id,
+              sourceEncounterId: encounter.id,
+              admissionNumber,
+              admissionType: data.priority === 'EMERGENCY' ? 'EMERGENCY' : 'PLANNED',
+              admissionSource: 'OPD',
+              reason: data.reason,
+              departmentId: encounter.departmentId,
+              admittingDocId: doctorId,
+              attendingDocId: doctorId,
+              status: 'REQUESTED',
+              expectedDischargeDate: data.estimatedDays
+                ? new Date(Date.now() + data.estimatedDays * 86_400_000)
+                : undefined,
+            },
+          });
+          createdNewAdmission = true;
+        }
+      }
+
+      return { note, admission, createdNewAdmission };
     });
 
     res.status(201).json({
       success: true,
-      data: note,
+      data: result.note,
+      admission: result.admission,
+      createdNewAdmission: result.createdNewAdmission,
     });
   } catch (error) {
     next(error);
@@ -1798,6 +2001,12 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         patient: true,
         doctor: { include: { user: true } },
         appointment: true,
+        vitals: { take: 1, select: { id: true } },
+        diagnoses: { take: 1, select: { id: true } },
+        prescriptions: { take: 1, select: { id: true } },
+        investigations: { take: 1, select: { id: true } },
+        notes: { take: 1, select: { id: true } },
+        clinicalHistory: true,
       },
     });
 
@@ -1853,6 +2062,21 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be closed again`,
         'ENCOUNTER_ALREADY_CLOSED'
+      );
+    }
+
+    const hasClinicalMinimum =
+      (encounter.vitals && encounter.vitals.length > 0) ||
+      Boolean(resolvedClinicalHistory) ||
+      (encounter.diagnoses && encounter.diagnoses.length > 0) ||
+      (encounter.prescriptions && encounter.prescriptions.length > 0) ||
+      (encounter.investigations && encounter.investigations.length > 0) ||
+      (encounter.notes && encounter.notes.length > 0);
+    const overrideReason = String(req.body?.overrideReason || '').trim();
+    if (!hasClinicalMinimum && overrideReason.length < 5) {
+      throw AppError.badRequest(
+        'Record at least one clinical entry (Vitals, SOAP Note, Diagnosis, or Prescription) before completing the consultation, or provide an override reason (min 5 chars).',
+        'CLINICAL_MINIMUM_REQUIRED'
       );
     }
 

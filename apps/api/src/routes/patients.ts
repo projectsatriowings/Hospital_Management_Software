@@ -53,8 +53,8 @@ const PatientBaseFieldsSchema = z.object({
     z
       .number({ invalid_type_error: 'Age must be a whole number' })
       .int('Age must be a whole number')
-      .min(0, 'Age must be between 0 and 150')
-      .max(150, 'Age must be between 0 and 150')
+      .min(0, 'Age must be between 0 and 120')
+      .max(120, 'Age must be 120 or under (confirm DOB if > 120)')
       .optional()
   ),
   gender: z.string().trim().min(1, 'Gender is required'),
@@ -96,6 +96,9 @@ const PatientBaseFieldsSchema = z.object({
     .transform((v) => (v ? v.replace(/\s+/g, '') : ''))
     .refine((v) => !v || AADHAAR_REGEX.test(v), {
       message: 'Aadhaar must be exactly 12 digits',
+    })
+    .refine((v) => !v || !/^(\d)\1{11}$/.test(v), {
+      message: 'Aadhaar cannot be 12 repeated identical digits',
     }),
   insuranceProvider: z
     .string()
@@ -365,13 +368,22 @@ router.get('/duplicates', requirePermission('patients.read'), async (req, res, n
 router.get('/', requirePermission('patients.read'), async (req, res, next) => {
   try {
     const { page, limit, skip } = parsePagination(req.query, 20, 100);
-    const q = (req.query.q as string)?.trim();
+    const rawQ = (req.query.q as string)?.trim() || '';
+    const q = rawQ.replace(/[%_\\]/g, '').trim();
     const gender = req.query.gender as string;
     const status = req.query.status as string;
 
+    if (rawQ && !q) {
+      return res.json({
+        success: true,
+        data: [],
+        meta: { total: 0, page, limit, totalPages: 0 },
+      });
+    }
+
     const where: any = {
       mergedIntoPatientId: null,
-      ...(!q && req.query.includeWalkIns !== 'true'
+      ...(req.query.includeWalkIns !== 'true'
         ? { OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }] }
         : {}),
     };

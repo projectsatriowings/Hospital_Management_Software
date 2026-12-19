@@ -118,4 +118,23 @@ describe('Official NEWS2 Clinical Scoring', () => {
     expect(singleThree.redFlagParameters).toEqual(['consciousness']);
     expect(singleThree.escalationAlert).toMatch(/RED FLAG/i);
   });
+
+  it('ignores empty/whitespace string metrics instead of coercing to 0 (+3 red flag)', () => {
+    const emptyStrings = calculateNews2({
+      respRate: '' as any,
+      spo2: '  ' as any,
+      bpSystolic: '' as any,
+      pulse: '' as any,
+      temperature: '' as any,
+      consciousness: 'ALERT',
+    });
+    expect(emptyStrings.components.bpSystolic).toBeUndefined();
+    expect(emptyStrings.components.respRate).toBeUndefined();
+    expect(emptyStrings.components.spo2).toBeUndefined();
+    expect(emptyStrings.components.pulse).toBeUndefined();
+    expect(emptyStrings.components.temperature).toBeUndefined();
+    expect(emptyStrings.score).toBe(0);
+    expect(emptyStrings.risk).toBe('LOW');
+    expect(emptyStrings.redFlag).toBe(false);
+  });
 });

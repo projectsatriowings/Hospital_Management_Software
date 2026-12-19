@@ -10,6 +10,7 @@ import { icuApi, ipdApi } from '@/lib/api';
 export default function IcuPage() {
   const [flowsheets, setFlowsheets] = useState<any[]>([]);
   const [admissions, setAdmissions] = useState<any[]>([]);
+  const [icuBedStats, setIcuBedStats] = useState<{ available: number; occupied: number; total: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
@@ -43,9 +44,10 @@ export default function IcuPage() {
     try {
       setLoading(true);
       setError(null);
-      const [flowRes, admRes] = await Promise.allSettled([
+      const [flowRes, admRes, bedRes] = await Promise.allSettled([
         icuApi.getFlowsheets(),
         ipdApi.getAdmissions({ status: 'ACTIVE' }),
+        ipdApi.getBedBoard(),
       ]);
       const errors: string[] = [];
       if (flowRes.status === 'fulfilled') {
@@ -57,6 +59,14 @@ export default function IcuPage() {
         setAdmissions(Array.isArray(admRes.value?.data) ? admRes.value.data : []);
       } else {
         errors.push((admRes.reason as any)?.message || 'Failed to load active admissions');
+      }
+      if (bedRes.status === 'fulfilled' && bedRes.value?.data) {
+        const bb = bedRes.value.data;
+        setIcuBedStats({
+          available: Number(bb.icuAvailableBeds ?? 0),
+          occupied: Number(bb.icuOccupiedBeds ?? 0),
+          total: Number(bb.icuTotalBeds ?? 0),
+        });
       }
       if (errors.length > 0) {
         setError(errors.join(' · '));
@@ -255,7 +265,17 @@ export default function IcuPage() {
         </div>
       </Dialog>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-surface border border-border rounded-xl p-4">
+          <div className="text-xs text-text-muted">ICU Beds Available</div>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-1.5" />
+          ) : (
+            <div className="text-2xl font-bold font-mono text-stable mt-1">
+              {icuBedStats ? `${icuBedStats.available} / ${icuBedStats.total}` : '—'}
+            </div>
+          )}
+        </div>
         <div className="bg-surface border border-border rounded-xl p-4">
           <div className="text-xs text-text-muted">Active IPD / ICU Admissions</div>
           {loading ? (
@@ -319,7 +339,7 @@ export default function IcuPage() {
                     <td className="px-4 py-3 font-mono text-[11px] text-text">
                       {formatDateTimeIN(f.recordTime || f.createdAt)}
                     </td>
-                    <td className="px-4 py-3 text-[11px]">{patientByEncounter.get(f.encounterId) || `${f.encounterId?.slice(0, 8)}…`}</td>
+                    <td className="px-4 py-3 text-[11px]">{patientByEncounter.get(f.encounterId) || f.patientLabel || 'Admitted Patient'}</td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -331,7 +351,7 @@ export default function IcuPage() {
                         }
                         size="sm"
                       >
-                        {f.preliminaryAcuityIndicator || 'LOW'}
+                        {String(f.preliminaryAcuityIndicator || 'LOW').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-text">

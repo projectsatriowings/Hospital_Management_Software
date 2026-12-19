@@ -95,7 +95,10 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
 
     const { prisma } = await import('@enterprise-hms/database');
     const sample = await prisma.labSample.findFirst({
-      where: { sampleId: req.params.sampleId, tenantId: resolvedTenantId },
+      where: {
+        OR: [{ sampleId: req.params.sampleId }, { id: req.params.sampleId }],
+        tenantId: resolvedTenantId,
+      },
       include: {
         patient: { select: { firstName: true, mrn: true, gender: true } },
         orderItem: { include: { order: { select: { encounter: { select: { branchId: true } } } } } },
@@ -510,7 +513,7 @@ router.get(
   async (req, res, next) => {
     try {
       const tenantId = req.tenantId!;
-      const base = { category: 'LABORATORY', order: { tenantId } };
+      const base = { category: 'LABORATORY', status: { not: 'CANCELLED' }, order: { tenantId } };
       const [
         allCount,
         toCollectCount,
@@ -527,7 +530,10 @@ router.get(
           where: {
             ...base,
             status: 'SAMPLE_COLLECTED',
-            labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } },
+            OR: [
+              { labSample: { is: null } },
+              { labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } } },
+            ],
           },
         }),
         req.prismaTenant.investigationOrderItem.count({
@@ -537,14 +543,26 @@ router.get(
             labSample: { is: { status: { in: ['TESTED', 'CRITICAL'] } } },
           },
         }),
-        req.prismaTenant.investigationOrderItem.count({ where: { ...base, status: 'VERIFIED' } }),
         req.prismaTenant.investigationOrderItem.count({
-          where: { ...base, labSample: { is: { status: 'CRITICAL' } } },
+          where: {
+            ...base,
+            OR: [{ status: 'VERIFIED' }, { labSample: { is: { status: 'VERIFIED' } } }],
+          },
+        }),
+        req.prismaTenant.investigationOrderItem.count({
+          where: {
+            ...base,
+            OR: [
+              { labSample: { is: { status: 'CRITICAL' } } },
+              { criticalResults: { some: { status: 'PENDING' } } },
+            ],
+          },
         }),
         req.prismaTenant.criticalResult.count({ where: { tenantId, status: 'PENDING' } }),
         req.prismaTenant.labSample.count({ where: { tenantId } }),
       ]);
 
+      const pendingTotal = toCollectCount + inProcessCount + toValidateCount;
       res.json({
         success: true,
         data: {
@@ -552,9 +570,10 @@ router.get(
           toCollect: toCollectCount,
           inProcess: inProcessCount,
           toValidate: toValidateCount,
+          pending: pendingTotal,
           completed: completedCount,
           critical: criticalSampleCount,
-          criticalAlertsPending: Math.max(criticalAlertsPending, criticalSampleCount),
+          criticalAlertsPending,
           totalSamples,
         },
       });
@@ -576,6 +595,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
 
     const whereClause: any = {
       category: 'LABORATORY',
+      status: { not: 'CANCELLED' },
       order: { tenantId },
     };
 
@@ -584,14 +604,20 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
         whereClause.status = 'ORDERED';
       } else if (status === 'IN_PROCESS') {
         whereClause.status = 'SAMPLE_COLLECTED';
-        whereClause.labSample = { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } };
+        whereClause.OR = [
+          { labSample: { is: null } },
+          { labSample: { is: { status: { notIn: ['TESTED', 'CRITICAL', 'VERIFIED'] } } } },
+        ];
       } else if (status === 'TO_VALIDATE') {
         whereClause.status = { not: 'VERIFIED' };
         whereClause.labSample = { is: { status: { in: ['TESTED', 'CRITICAL'] } } };
       } else if (status === 'COMPLETED') {
-        whereClause.status = 'VERIFIED';
+        whereClause.OR = [{ status: 'VERIFIED' }, { labSample: { is: { status: 'VERIFIED' } } }];
       } else if (status === 'CRITICAL') {
-        whereClause.labSample = { is: { status: 'CRITICAL' } };
+        whereClause.OR = [
+          { labSample: { is: { status: 'CRITICAL' } } },
+          { criticalResults: { some: { status: 'PENDING' } } },
+        ];
       } else {
         whereClause.status = String(status);
       }
@@ -620,7 +646,7 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       }
     }
 
-    const includePanels = !status || !['TO_COLLECT', 'COMPLETED'].includes(String(status));
+    const includePanels = !['TO_COLLECT', 'COMPLETED'].includes(String(status || ''));
     const [items, total] = await Promise.all([
       req.prismaTenant.investigationOrderItem.findMany({
         where: whereClause,
@@ -668,8 +694,44 @@ router.get('/worklist', requirePermission('laboratory.worklist.read'), async (re
       req.prismaTenant.investigationOrderItem.count({ where: whereClause }),
     ]);
 
+    const orderItemIds = items.map((item: any) => item.id).filter(Boolean);
+    const criticalResults =
+      orderItemIds.length > 0
+        ? await req.prismaTenant.criticalResult
+            .findMany({
+              where: { tenantId, orderItemId: { in: orderItemIds } },
+              select: {
+                id: true,
+                orderItemId: true,
+                status: true,
+                resultValue: true,
+                createdAt: true,
+                acknowledgments: {
+                  select: {
+                    id: true,
+                    createdAt: true,
+                    method: true,
+                    notes: true,
+                    acknowledgedBy: { select: { firstName: true, lastName: true } },
+                  },
+                  orderBy: { createdAt: 'desc' },
+                  take: 1,
+                },
+              },
+              orderBy: { createdAt: 'desc' },
+            })
+            .catch(() => [])
+        : [];
+    const criticalByOrderItem = new Map<string, any[]>();
+    for (const cr of criticalResults) {
+      const list = criticalByOrderItem.get(cr.orderItemId) || [];
+      list.push(cr);
+      criticalByOrderItem.set(cr.orderItemId, list);
+    }
+
     const mappedItems = items.map((item: any) => ({
       ...item,
+      criticalResults: criticalByOrderItem.get(item.id) || [],
       sample: item.labSample
         ? {
             ...item.labSample,
@@ -827,8 +889,9 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
           OR: testList.map((t) => ({ testName: { equals: t.testName, mode: 'insensitive' } })),
           order: {
             tenantId,
-            encounterId: encounterId!,
+            patientId: body.patientId,
             status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
           },
         },
         select: { orderId: true, testName: true },
@@ -1159,6 +1222,14 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
       let hasCritical = false;
       const createdResults: any[] = [];
 
+      // Replace prior unverified results for this sample so re-saving/re-submitting never duplicates rows
+      await tx.labResult.deleteMany({
+        where: { sampleId: sample.id, status: { not: 'VERIFIED' } },
+      });
+      await tx.criticalResult.deleteMany({
+        where: { tenantId, orderItemId: sample.orderItemId, status: 'PENDING' },
+      });
+
       for (const r of body.results) {
         const paramName = r.parameter || r.parameterName || 'Analyte';
         const valStr = r.numericValue !== undefined ? String(r.numericValue) : String(r.value ?? '');
@@ -1200,9 +1271,26 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
             catalogParam.ranges.find((x: any) => String(x.gender || '').toUpperCase() === patientGender) ||
             catalogParam.ranges.find((x: any) => !x.gender || ['ALL', 'ANY'].includes(String(x.gender).toUpperCase())) ||
             catalogParam.ranges[0];
-          const numeric = parseFloat(valStr);
+          const rawNumeric = parseFloat(valStr);
+          const isThousandsUnit = (u?: string | null) =>
+            Boolean(u && /10\^3|x10\^3|10\^9|k\/u?l|thousand/i.test(u));
+          const isPerUlUnit = (u?: string | null) =>
+            Boolean(u && (/^\/u?l$/i.test(u.trim()) || /cells\/u?l/i.test(u)));
           const minNormal = range?.normalMin ?? range?.minRange;
           const maxNormal = range?.normalMax ?? range?.maxRange;
+          let numeric = rawNumeric;
+          // Canonical unit/scale normalization (e.g. Platelet 250000 /uL === 250 x10^3/uL; WBC 7500 /uL === 7.5 x10^3/uL)
+          if (!Number.isNaN(rawNumeric) && range) {
+            const catIsK = isThousandsUnit(catalogParam.unit);
+            const inIsPerUl = isPerUlUnit(r.unit);
+            const scaleMismatchHigh =
+              catIsK && maxNormal != null && maxNormal <= 1000 && rawNumeric >= 1000;
+            if ((catIsK && inIsPerUl) || scaleMismatchHigh) {
+              numeric = rawNumeric / 1000;
+            } else if (isPerUlUnit(catalogParam.unit) && isThousandsUnit(r.unit)) {
+              numeric = rawNumeric * 1000;
+            }
+          }
           if (range && !Number.isNaN(numeric)) {
             if (minNormal != null && maxNormal != null) {
               computedRangeText = `${minNormal} - ${maxNormal}`;
@@ -1253,19 +1341,38 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
               : 'CRITICAL'
             : computedFlag || (isPanic ? 'CRITICAL' : r.flag || 'NORMAL');
 
-        const result = await tx.labResult.create({
-          data: {
-            sampleId: sample.id,
-            parameterId: catalogParam ? catalogParam.id : undefined,
-            value: valStr,
-            unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
-            referenceRange: r.referenceRange || computedRangeText,
-            flag: flagValue,
-            status: 'SUBMITTED',
-            enteredById: userId,
-            notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
-          },
-        });
+        const existingResult = catalogParam
+          ? await tx.labResult.findFirst({
+              where: { sampleId: sample.id, parameterId: catalogParam.id },
+            })
+          : await tx.labResult.findFirst({
+              where: {
+                sampleId: sample.id,
+                parameterId: null,
+                notes: { startsWith: `${paramName}:` },
+              },
+            });
+
+        const resultData = {
+          sampleId: sample.id,
+          parameterId: catalogParam ? catalogParam.id : undefined,
+          value: valStr,
+          unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
+          referenceRange: r.referenceRange || computedRangeText,
+          flag: flagValue,
+          status: 'SUBMITTED',
+          enteredById: userId,
+          notes: `${paramName}: ${r.criticalMessage || r.notes || ''}`,
+        };
+
+        const result = existingResult
+          ? await tx.labResult.update({
+              where: { id: existingResult.id },
+              data: resultData,
+            })
+          : await tx.labResult.create({
+              data: resultData,
+            });
 
         if (isPanic) {
           const alertText =
@@ -1395,7 +1502,7 @@ router.get(
 );
 
 // POST /api/v1/laboratory/critical-results/:id/acknowledge
-router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.results.enter'), async (req, res, next) => {
+router.post('/critical-results/:id/acknowledge', requireAnyPermission(['laboratory.results.enter', 'laboratory.validate']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -1438,7 +1545,7 @@ router.post('/critical-results/:id/acknowledge', requirePermission('laboratory.r
           after: {
             status: 'ACKNOWLEDGED',
             acknowledgedById: userId,
-            acknowledgedAt: ack.acknowledgedAt?.toISOString?.() || new Date().toISOString(),
+            acknowledgedAt: (ack.createdAt || ack.acknowledgedAt)?.toISOString?.() || new Date().toISOString(),
             method: body.method,
             notes: ackNotes,
           },
@@ -1480,7 +1587,10 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
     const txResult = await req.prismaTenant.$transaction(async (tx: any) => {
       const sample = await tx.labSample.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { orderItem: { include: { order: { include: { items: true } } } }, results: true },
+        include: {
+          orderItem: { include: { order: { include: { items: true } } } },
+          results: { include: { parameter: { select: { id: true, name: true, code: true } } } },
+        },
       });
 
       if (!sample) {
@@ -1503,6 +1613,41 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
           'Cannot validate sample before laboratory results are entered',
           'NO_RESULTS_TO_VALIDATE'
         );
+      }
+
+      if (sample.orderItem?.serviceId) {
+        const expectedPanels = await tx.diagnosticPanel
+          .findMany({
+            where: { serviceId: sample.orderItem.serviceId },
+            include: { parameter: { select: { name: true, code: true } } },
+          })
+          .catch(() => []);
+        if (expectedPanels.length > 1) {
+          const enteredIds = new Set(
+            sample.results.map((r: any) => r.parameterId).filter(Boolean)
+          );
+          const enteredNames = new Set(
+            sample.results.flatMap((r: any) => {
+              const noteName = typeof r.notes === 'string' && r.notes.includes(':') ? r.notes.split(':')[0] : '';
+              return [r.parameterName, r.parameter?.name, r.parameter?.code, noteName]
+                .map((v) => String(v || '').trim().toLowerCase())
+                .filter(Boolean);
+            })
+          );
+          const missingParams = expectedPanels.filter(
+            (panel: any) =>
+              !enteredIds.has(panel.parameterId) &&
+              !enteredNames.has(String(panel.parameter?.name || '').trim().toLowerCase()) &&
+              !enteredNames.has(String(panel.parameter?.code || '').trim().toLowerCase())
+          );
+          const partialReason = String(req.body?.partialReason || '').trim();
+          if (missingParams.length > 0 && partialReason.length < 5) {
+            throw AppError.badRequest(
+              `Panel validation requires all parameters (${missingParams.map((m: any) => m.parameter?.name).filter(Boolean).join(', ')} missing) or an explicit partialReason (min 5 chars).`,
+              'PARTIAL_PANEL_REASON_REQUIRED'
+            );
+          }
+        }
       }
 
       const pendingCriticalCount = await tx.criticalResult.count({
@@ -1543,6 +1688,23 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
             ]
           : []),
       ]);
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'LAB_SAMPLE_VALIDATED',
+          entity: 'LabSample',
+          entityId: sample.id,
+          before: { status: sample.status },
+          after: {
+            status: 'VERIFIED',
+            sampleId: sample.sampleId,
+            orderItemId: sample.orderItemId,
+            verifiedById: userId,
+          },
+        },
+      });
 
       return { sample: verifiedSample, alreadyVerified: false };
     });

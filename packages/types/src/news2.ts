@@ -23,6 +23,14 @@ export interface News2Result {
   components: Record<string, number>;
 }
 
+function parseMetric(val: unknown): number | null {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * Official Royal College of Physicians NEWS2 scoring function.
  * Shared across frontend live previews and backend persistence (backend always recomputes).
@@ -32,13 +40,13 @@ export function calculateNews2(v: News2VitalsInput): News2Result {
   const spo2Scale: News2Spo2Scale = v.spo2Scale === 'SCALE_2' ? 'SCALE_2' : 'SCALE_1';
   const onOxygen = Boolean(v.onOxygen);
 
-  if (v.respRate !== undefined && v.respRate !== null && !Number.isNaN(Number(v.respRate))) {
-    const rr = Number(v.respRate);
+  const rr = parseMetric(v.respRate);
+  if (rr !== null) {
     components.respRate = rr <= 8 ? 3 : rr <= 11 ? 1 : rr <= 20 ? 0 : rr <= 24 ? 2 : 3;
   }
 
-  if (v.spo2 !== undefined && v.spo2 !== null && !Number.isNaN(Number(v.spo2))) {
-    const s = Number(v.spo2);
+  const s = parseMetric(v.spo2);
+  if (s !== null) {
     if (spo2Scale === 'SCALE_2') {
       if (s <= 83) components.spo2 = 3;
       else if (s <= 85) components.spo2 = 2;
@@ -53,35 +61,31 @@ export function calculateNews2(v: News2VitalsInput): News2Result {
     }
   }
 
+  const bp = parseMetric(v.bpSystolic);
+  const p = parseMetric(v.pulse);
+  const t = parseMetric(v.temperature);
+  const hasConsciousness =
+    v.consciousness !== undefined && v.consciousness !== null && String(v.consciousness).trim() !== '';
+
   if (onOxygen) {
     components.oxygen = 2;
-  } else if (
-    v.respRate !== undefined ||
-    v.spo2 !== undefined ||
-    v.bpSystolic !== undefined ||
-    v.pulse !== undefined ||
-    v.temperature !== undefined ||
-    v.consciousness !== undefined
-  ) {
+  } else if (rr !== null || s !== null || bp !== null || p !== null || t !== null || hasConsciousness) {
     components.oxygen = 0;
   }
 
-  if (v.bpSystolic !== undefined && v.bpSystolic !== null && !Number.isNaN(Number(v.bpSystolic))) {
-    const bp = Number(v.bpSystolic);
+  if (bp !== null) {
     components.bpSystolic = bp <= 90 ? 3 : bp <= 100 ? 2 : bp <= 110 ? 1 : bp <= 219 ? 0 : 3;
   }
 
-  if (v.pulse !== undefined && v.pulse !== null && !Number.isNaN(Number(v.pulse))) {
-    const p = Number(v.pulse);
+  if (p !== null) {
     components.pulse = p <= 40 ? 3 : p <= 50 ? 1 : p <= 90 ? 0 : p <= 110 ? 1 : p <= 130 ? 2 : 3;
   }
 
-  if (v.temperature !== undefined && v.temperature !== null && !Number.isNaN(Number(v.temperature))) {
-    const t = Number(v.temperature);
+  if (t !== null) {
     components.temperature = t <= 35.0 ? 3 : t <= 36.0 ? 1 : t <= 38.0 ? 0 : t <= 39.0 ? 1 : 2;
   }
 
-  if (v.consciousness !== undefined && v.consciousness !== null && String(v.consciousness).trim() !== '') {
+  if (hasConsciousness) {
     const c = String(v.consciousness).trim().toUpperCase();
     components.consciousness = c === 'ALERT' || c === 'A' ? 0 : 3;
   }

@@ -239,8 +239,16 @@ export default function HousekeepingDashboard() {
                 filtered.map((t) => (
                   <tr key={t.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-4">
-                      <strong className="text-text block font-mono">{t.locationRef}</strong>
-                      <span className="text-text-muted text-[11px]">{t.locationType}</span>
+                      {t.bedNumber ? (
+                        <a href="/ipd/bed-board" className="font-bold text-brand hover:underline block">
+                          {t.locationLabel}
+                        </a>
+                      ) : (
+                        <strong className="text-text block">
+                          {t.locationLabel || (/^[0-9a-f-]{36}$/i.test(String(t.locationRef || '')) ? 'Ward / Bed Unit' : t.locationRef)}
+                        </strong>
+                      )}
+                      <span className="text-text-muted text-[11px]">{String(t.locationType || '').replace(/_/g, ' ')}</span>
                     </td>
                     <td className="px-5 py-4">
                       <span className={`font-semibold ${ t.taskType ==='TERMINAL' ? 'text-warning-text' : t.taskType === 'SPILL' ? 'text-critical-text' : 'text-text'
@@ -279,7 +287,7 @@ export default function HousekeepingDashboard() {
                             : 'bg-warning-bg text-warning-text'
                         }`}
                       >
-                        {t.status}
+                        {String(t.status || '').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
                       </span>
                     </td>
                     <td className="px-5 py-4 text-right space-x-1.5">
@@ -296,7 +304,9 @@ export default function HousekeepingDashboard() {
                           onClick={() => handleCompleteTask(t.id)}
                           className="px-2.5 py-1 bg-stable hover:bg-stable text-brand-foreground rounded text-[11px] font-bold"
                         >
-                          Complete & Release Bed
+                          {t.taskType === 'TERMINAL' && t.bedStatus === 'CLEANING'
+                            ? 'Complete & Release Bed'
+                            : 'Complete Task'}
                         </button>
                       )}
                       {t.status === 'COMPLETED' && (

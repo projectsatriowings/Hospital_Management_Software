@@ -22,6 +22,16 @@ if [ -f .env ]; then
   set +a
 fi
 
+if [ -z "${REDIS_URL:-}" ] && ! command -v redis-cli >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+    echo "[deploy] redis-cli not found; installing redis-server via apt-get..."
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redis-server || true
+    (command -v systemctl >/dev/null 2>&1 && systemctl enable --now redis-server 2>/dev/null) ||
+      (command -v service >/dev/null 2>&1 && service redis-server start 2>/dev/null) ||
+      true
+  fi
+fi
+
 if [ -z "${REDIS_URL:-}" ] && command -v redis-cli >/dev/null 2>&1; then
   if ! redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
     echo "[deploy] redis-cli found but 127.0.0.1:6379 not responding; attempting to start redis-server service..."

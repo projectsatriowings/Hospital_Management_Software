@@ -615,7 +615,7 @@ function HospitalOverviewDashboard({
                 <MiniMetric
                   label="Inpatient Census"
                   value={co.activeAdmissions}
-                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} beds (${co.bedOccupancy ?? 0}%)`}
+                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} occ · ${co.availableBeds ?? 0} free${(co.cleaningBeds ?? 0) > 0 ? ` · ${co.cleaningBeds} clean` : ''} (${co.bedOccupancy ?? 0}%)`}
                 />
               )}
               {hasModule('emergency') && co?.erVisits !== null && (
@@ -666,7 +666,7 @@ function HospitalOverviewDashboard({
                 Pending Admin Actions
               </h2>
               <Badge variant={pendingActions.length > 0 ? 'warning' : 'stable'} size="sm">
-                {pendingActions.length}
+                {pendingActions.reduce((sum: number, act: any) => sum + Number(act?.count || 0), 0)}
               </Badge>
             </div>
             <div className="flex-1 space-y-2.5">

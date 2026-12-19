@@ -30,6 +30,27 @@ const VitalsPayloadSchema = z.object({
   customVitalsJson: z.record(z.any()).nullable().optional(),
 });
 
+function withBpGuard<T extends z.ZodRawShape>(schema: z.ZodObject<T>) {
+  return schema
+    .refine(
+      (v: any) =>
+        v.bpSystolic === undefined ||
+        v.bpSystolic === null ||
+        v.bpDiastolic === undefined ||
+        v.bpDiastolic === null ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
+    .refine(
+      (v: any) =>
+        v.temperature === undefined ||
+        v.temperature === null ||
+        v.temperatureUnit === 'F' ||
+        (v.temperature >= 25 && v.temperature <= 45),
+      { message: 'Temperature in °C must be between 25 and 45 (switch unit to °F for Fahrenheit)' }
+    );
+}
+
 async function getActiveConfigSnapshot(prismaTenant: any, tenantId: string, departmentId?: string | null) {
   const fields = await prismaTenant.vitalsConfigField.findMany({
     where: {
@@ -426,7 +447,19 @@ router.get(
         const userMap = new Map<string, any>(users.map((u: any) => [u.id, u]));
         const deptMap = new Map<string, any>(departments.map((d: any) => [d.id, d]));
 
-        let enriched = assessments.map((a: any) => {
+        let enriched = assessments
+          .filter((a: any) => {
+            const appointment = a.appointmentId ? apptMap.get(a.appointmentId) || null : null;
+            const queue = a.appointmentId ? queueMap.get(a.appointmentId) || null : null;
+            if (appointment && ['NO_SHOW', 'CANCELLED'].includes(String(appointment.status || '').toUpperCase())) {
+              return false;
+            }
+            if (queue && ['NO_SHOW', 'SKIPPED', 'CANCELLED'].includes(String(queue.status || '').toUpperCase())) {
+              return false;
+            }
+            return true;
+          })
+          .map((a: any) => {
           const patient = patientMap.get(a.patientId) || null;
           const appointment = a.appointmentId ? apptMap.get(a.appointmentId) || null : null;
           const queue = a.appointmentId ? queueMap.get(a.appointmentId) || null : null;
@@ -608,15 +641,17 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          assessmentId: z.string().optional(),
-          appointmentId: z.string().optional(),
-          patientId: z.string().optional(),
-          collectedByNurseId: z.string().optional(),
-          collectedByName: z.string().min(1, 'Actual nurse name who collected vitals is required'),
-          collectionAt: z.string().optional(),
-          submit: z.boolean().optional().default(true),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            assessmentId: z.string().optional(),
+            appointmentId: z.string().optional(),
+            patientId: z.string().optional(),
+            collectedByNurseId: z.string().optional(),
+            collectedByName: z.string().min(1, 'Actual nurse name who collected vitals is required'),
+            collectionAt: z.string().optional(),
+            submit: z.boolean().optional().default(true),
+          })
+        ).parse(req.body);
 
         let assessment: any = null;
         if (body.assessmentId) {
@@ -726,10 +761,12 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          assessmentId: z.string().min(1),
-          submit: z.boolean().optional().default(false),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            assessmentId: z.string().min(1),
+            submit: z.boolean().optional().default(false),
+          })
+        ).parse(req.body);
 
         const assessment = await req.prismaTenant.patientVitalsAssessment.findFirst({
           where: { id: body.assessmentId, tenantId },
@@ -1003,18 +1040,20 @@ router.get(
       try {
         const tenantId = req.user!.tenantId;
         const actorId = req.user!.userId;
-        const body = VitalsPayloadSchema.extend({
-          patientId: z.string().optional(),
-          tempPatientName: z.string().optional(),
-          branchId: z.string().min(1),
-          departmentId: z.string().optional(),
-          assignedDoctorId: z.string().optional(),
-          emergencyPriority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).default('RED'),
-          entryMethod: z.enum(['PAPER', 'DIGITAL']).default('DIGITAL'),
-          collectedByName: z.string().optional(),
-          collectionAt: z.string().optional(),
-          submit: z.boolean().optional().default(true),
-        }).parse(req.body);
+        const body = withBpGuard(
+          VitalsPayloadSchema.extend({
+            patientId: z.string().optional(),
+            tempPatientName: z.string().optional(),
+            branchId: z.string().min(1),
+            departmentId: z.string().optional(),
+            assignedDoctorId: z.string().optional(),
+            emergencyPriority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).default('RED'),
+            entryMethod: z.enum(['PAPER', 'DIGITAL']).default('DIGITAL'),
+            collectedByName: z.string().optional(),
+            collectionAt: z.string().optional(),
+            submit: z.boolean().optional().default(true),
+          })
+        ).parse(req.body);
 
         let patientId = body.patientId;
         if (!patientId) {

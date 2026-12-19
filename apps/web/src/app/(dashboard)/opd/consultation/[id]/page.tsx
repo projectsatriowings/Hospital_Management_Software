@@ -1,6 +1,6 @@
 'use client';
 
-import { formatDateIN, formatDateTimeIN, parseDateInputIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN, parseDateInputIN, maskPhoneIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -152,6 +152,7 @@ export default function ConsultationWorkspacePage({
     followUpDate: '',
     reason: '',
     instructions: '',
+    visitMode: 'IN_PERSON' as 'IN_PERSON' | 'VIDEO',
   });
 
   // Referral & Admission Advice & Print state
@@ -227,9 +228,9 @@ export default function ConsultationWorkspacePage({
           bpDiastolic: v.bpDiastolic,
           respiratoryRate: v.respiratoryRate,
           spo2: v.spo2,
-          spo2Scale: 'SCALE_1',
-          onOxygen: false,
-          consciousness: 'ALERT',
+          spo2Scale: v.spo2Scale === 'SCALE_2' ? 'SCALE_2' : 'SCALE_1',
+          onOxygen: Boolean(v.onOxygen),
+          consciousness: v.consciousness || 'ALERT',
           height: v.height,
           weight: v.weight,
         });
@@ -322,6 +323,20 @@ export default function ConsultationWorkspacePage({
   const handleSaveVitals = async () => {
     if (savingVitals || isClosed || !canRecordVitals) return;
     setFeedback(null);
+    if (
+      vitals.bpSystolic === undefined ||
+      vitals.bpDiastolic === undefined ||
+      vitals.pulse === undefined ||
+      vitals.temperature === undefined ||
+      vitals.spo2 === undefined ||
+      vitals.respiratoryRate === undefined
+    ) {
+      setFeedback({
+        type: 'error',
+        message: 'Enter all required vitals (BP Systolic, BP Diastolic, Pulse, Temperature, SpO2, Resp. Rate) before saving.',
+      });
+      return;
+    }
     if (vitals.temperature !== undefined && vitals.temperature > 45) {
       setFeedback({
         type: 'error',
@@ -458,13 +473,22 @@ export default function ConsultationWorkspacePage({
 
     try {
       setSavingFollowUp(true);
+      const instrText = followUpForm.instructions.trim();
+      const fullInstructions =
+        followUpForm.visitMode === 'VIDEO'
+          ? `[Video Consultation]${instrText ? ` ${instrText}` : ''}`
+          : instrText || undefined;
       await opdApi.createFollowUp(encounterId, {
         followUpDate: new Date(`${normalizedFollowUpDate}T09:00:00+05:30`).toISOString(),
         reason: followUpForm.reason.trim(),
-        instructions: followUpForm.instructions.trim() || undefined,
+        instructions: fullInstructions,
       });
-      setFollowUpForm({ followUpDate: '', reason: '', instructions: '' });
-      setFollowUpSuccess('Follow-up visit scheduled successfully.');
+      setFollowUpForm({ followUpDate: '', reason: '', instructions: '', visitMode: 'IN_PERSON' });
+      setFollowUpSuccess(
+        followUpForm.visitMode === 'VIDEO'
+          ? 'Video follow-up scheduled successfully.'
+          : 'Follow-up visit scheduled successfully.'
+      );
       if (encounter?.patientId) {
         const fuRes = await opdApi.getFollowUps({ patientId: encounter.patientId });
         setFollowUps(fuRes?.data || []);
@@ -527,7 +551,7 @@ export default function ConsultationWorkspacePage({
         .map((d: any) => `<li>${esc(d.description)} ${d.icdCode || d.diagnosisCode ? `(${esc(d.icdCode || d.diagnosisCode)})` : ''}</li>`)
         .join('');
       const invRows = (r.investigations || encounter?.investigations?.flatMap((i: any) => i.items || []) || [])
-        .map((inv: any) => `<li>${esc(inv.testName)}${inv.category ? ` [${esc(inv.category)}]` : ''}</li>`)
+        .map((inv: any) => `<li>${esc(inv.testName || inv.name || inv.service?.name || 'Investigation')}${inv.category ? ` [${esc(inv.category)}]` : ''}</li>`)
         .join('');
       const ch = r.clinicalHistory || savedClinicalHistory || soap;
       const latestExamFinding =
@@ -536,7 +560,8 @@ export default function ConsultationWorkspacePage({
         (r.notes || encounter?.notes || []).find((n: any) => n.noteType === 'ASSESSMENT_PLAN')?.content ||
         soap.assessmentPlan ||
         '';
-      const v = r.vitals || encounter?.vitals?.[0] || null;
+      const rVitals = Array.isArray(r.vitals) ? r.vitals[0] : r.vitals;
+      const v = rVitals || encounter?.vitals?.[0] || vitals || null;
       const vitalParts = v
         ? [
             v.bpSystolic && v.bpDiastolic ? `BP ${v.bpSystolic}/${v.bpDiastolic} mmHg` : null,
@@ -555,7 +580,9 @@ export default function ConsultationWorkspacePage({
       const clinicDept = r.clinic?.department || encounter?.department?.name || 'Outpatient Department';
       const patientName = r.patient?.name || r.patientName || encounter?.patientBanner?.name || '';
       const patientMrn = r.patient?.mrn || r.mrn || encounter?.patientBanner?.mrn || '';
+      const patientAge = r.patient?.age ?? encounter?.patientBanner?.age;
       const patientDemographics = [
+        patientAge !== null && patientAge !== undefined ? `${patientAge} yrs` : null,
         r.patient?.gender || encounter?.patient?.gender,
         r.patient?.mobile || encounter?.patient?.mobile ? `Mob: ${r.patient?.mobile || encounter?.patient?.mobile}` : null,
         r.patient?.bloodGroup ? `BG: ${r.patient.bloodGroup}` : null,
@@ -971,7 +998,7 @@ export default function ConsultationWorkspacePage({
         name: resolvedPatientName,
         gender: pb.gender,
         ageYears: pb.age,
-        mobile: pb.mobile || encounter.patient?.mobile || undefined,
+        mobile: maskPhoneIN(pb.mobile || encounter.patient?.mobile, '') || undefined,
         bloodGroup:
           formatBloodGroup(
             pb.bloodGroup && pb.bloodGroup !== 'Unknown'
@@ -1164,10 +1191,9 @@ export default function ConsultationWorkspacePage({
               />
               <div>
                 <Input
-                  label="Temperature (°C)"
+                  label="Temperature (°C) *"
                   type="number"
                   step="0.1"
-                  placeholder="37.0"
                   disabled={isClosed || !canRecordVitals}
                   value={vitals.temperature ?? ''}
                   onChange={(e) => {
@@ -1764,9 +1790,16 @@ export default function ConsultationWorkspacePage({
                     savingPrescription ||
                     prescriptionItems.length === 0 ||
                     hasIncompleteRx ||
-                    ((Boolean(allergyConflictWarning) || Boolean(duplicateWarning)) &&
-                      (overrideAllergyAlerts || overrideDuplicateAlerts) &&
-                      overrideRationale.trim().length < 5)
+                    (Boolean(allergyConflictWarning) &&
+                      (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
+                    (Boolean(duplicateWarning) &&
+                      (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
+                  }
+                  title={
+                    (Boolean(allergyConflictWarning) && (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
+                    (Boolean(duplicateWarning) && (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
+                      ? 'Confirm clinical override checkbox and enter rationale (min 5 chars) to sign'
+                      : undefined
                   }
                 >
                   Sign &amp; Transmit E-Prescription
@@ -1946,6 +1979,20 @@ export default function ConsultationWorkspacePage({
 
               {canCreateFollowUp ? (
                 <form onSubmit={handleCreateFollowUp} className="space-y-3">
+                  <Select
+                    label="Visit Mode"
+                    value={followUpForm.visitMode}
+                    onChange={(e) =>
+                      setFollowUpForm((prev) => ({
+                        ...prev,
+                        visitMode: e.target.value as 'IN_PERSON' | 'VIDEO',
+                      }))
+                    }
+                    options={[
+                      { value: 'IN_PERSON', label: 'In-Person Follow-Up' },
+                      { value: 'VIDEO', label: 'Video Consultation' },
+                    ]}
+                  />
                   <DateInput
                     label="Follow-up Date"
                     value={followUpForm.followUpDate}

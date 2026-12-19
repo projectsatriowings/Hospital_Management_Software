@@ -7,6 +7,8 @@ export interface FinalizeDischargeInput {
   admissionId: string;
   fallbackBranchId?: string;
   dischargeDateOverride?: Date | string | null;
+  overridePolicyReason?: string;
+  overrideAuthorized?: boolean;
 }
 
 export interface FinalizeDischargeResult {
@@ -23,7 +25,16 @@ export interface FinalizeDischargeResult {
 export async function finalizeAdmissionDischarge(
   input: FinalizeDischargeInput
 ): Promise<FinalizeDischargeResult> {
-  const { prismaTenant, tenantId, userId, admissionId, fallbackBranchId, dischargeDateOverride } = input;
+  const {
+    prismaTenant,
+    tenantId,
+    userId,
+    admissionId,
+    fallbackBranchId,
+    dischargeDateOverride,
+    overridePolicyReason,
+    overrideAuthorized,
+  } = input;
 
   const admission = await prismaTenant.admission.findFirst({
     where: { id: admissionId, tenantId },
@@ -74,10 +85,14 @@ export async function finalizeAdmissionDischarge(
     );
   }
 
+  const hasValidOverride = Boolean(
+    overrideAuthorized && overridePolicyReason && overridePolicyReason.trim().length >= 5
+  );
+
   const unpaidBills = (admission.encounter?.bills || []).filter(
     (b: any) => Number(b.outstandingAmount || 0) > 0.01
   );
-  if (unpaidBills.length > 0) {
+  if (unpaidBills.length > 0 && !hasValidOverride) {
     const outstandingAmount = unpaidBills.reduce(
       (sum: number, b: any) => sum + Number(b.outstandingAmount || 0),
       0
@@ -85,6 +100,28 @@ export async function finalizeAdmissionDischarge(
     throw AppError.badRequest(
       `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${outstandingAmount.toFixed(2)} across ${unpaidBills.length} invoice(s) (${unpaidBills.map((b: any) => b.billNumber).join(', ')}).`,
       'BILLING_CLEARANCE_REQUIRED'
+    );
+  }
+
+  const pendingCriticals = admission.encounterId
+    ? await prismaTenant.criticalResult
+        .findMany({
+          where: {
+            tenantId,
+            status: 'PENDING',
+            orderItem: { order: { encounterId: admission.encounterId } },
+          },
+          select: { id: true, parameterName: true, value: true },
+        })
+        .catch(() => [])
+    : [];
+  if (pendingCriticals.length > 0 && !hasValidOverride) {
+    const labels = pendingCriticals
+      .map((c: any) => `${c.parameterName || 'Lab Result'} (${c.value ?? 'Critical'})`)
+      .join(', ');
+    throw AppError.badRequest(
+      `Inpatient discharge blocked: ${pendingCriticals.length} unacknowledged critical lab result(s) (${labels}). Acknowledge before discharge or record an authorized override.`,
+      'CRITICAL_RESULTS_PENDING'
     );
   }
 

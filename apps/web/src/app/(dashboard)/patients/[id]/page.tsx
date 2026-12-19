@@ -45,8 +45,8 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { patientsApi, opdApi, schedulingApi, ipdApi, authApi } from '@/lib/api';
-import { formatDateIN } from '@/lib/dateFormat';
+import { patientsApi, opdApi, schedulingApi, ipdApi, authApi, billingApi } from '@/lib/api';
+import { formatDateIN, formatStatusLabel, maskPhoneIN } from '@/lib/dateFormat';
 import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
@@ -138,6 +138,7 @@ export default function PatientDetailPage({
     canReadReports: boolean;
     canReadClinicalHistory: boolean;
     canReadAppointments: boolean;
+    canReadBilling: boolean;
     userId?: string;
   }>({
     loaded: false,
@@ -151,7 +152,11 @@ export default function PatientDetailPage({
     canReadReports: false,
     canReadClinicalHistory: false,
     canReadAppointments: false,
+    canReadBilling: false,
   });
+  const [patientBills, setPatientBills] = useState<any[]>([]);
+  const [billsLoading, setBillsLoading] = useState(false);
+  const [billsLoaded, setBillsLoaded] = useState(false);
 
   useEffect(() => {
     Promise.all([authApi.getMe().catch(() => null), authApi.getCapabilities().catch(() => null)]).then(
@@ -181,12 +186,35 @@ export default function PatientDetailPage({
           canReadReports,
           canReadClinicalHistory: canReadOpd || canReadIpd || canReadReports || has('*'),
           canReadAppointments: modules.includes('scheduling') && has('scheduling.appointments.read'),
+          canReadBilling: modules.includes('billing') && has('billing.invoices.read'),
           userId: me?.data?.id,
         });
       }
     );
   }, []);
   const ipdEnabled = access.canReadIpd;
+
+  useEffect(() => {
+    if (activeTab !== 'billing' || !access.canReadBilling || billsLoaded || !patientId) return;
+    let cancelled = false;
+    setBillsLoading(true);
+    billingApi
+      .getBills({ patientId, limit: 50 })
+      .then((res: any) => {
+        if (cancelled) return;
+        setPatientBills(Array.isArray(res?.data) ? res.data : []);
+        setBillsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setBillsLoaded(true);
+      })
+      .finally(() => {
+        if (!cancelled) setBillsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, access.canReadBilling, billsLoaded, patientId]);
 
   useEffect(() => {
     schedulingApi.getDoctors().then((res) => {
@@ -801,7 +829,7 @@ export default function PatientDetailPage({
     gender: patient.gender,
     ageYears: age,
     bloodGroup: formatBloodGroup(patient.bloodGroup) || undefined,
-    mobile: patient.mobile,
+    mobile: maskPhoneIN(patient.mobile),
     allergyStatus: patient.allergyStatus,
     allergies: (patient.allergies || [])
       .filter((a: any) => a.status === 'ACTIVE')
@@ -952,6 +980,7 @@ export default function PatientDetailPage({
             ...(access.canReadOpd ? [{ id: 'treatment', label: 'Treatment & Follow-ups' }] : []),
             ...(access.canReadClinicalHistory ? [{ id: 'timeline', label: 'Clinical Timeline', count: timeline.length }] : []),
             ...(access.canReadAppointments ? [{ id: 'appointments', label: 'Appointments', count: patient.appointments?.length }] : []),
+            ...(access.canReadBilling ? [{ id: 'billing', label: 'Bills & Invoices', count: billsLoaded ? patientBills.length : undefined }] : []),
             { id: 'safety', label: 'Allergies & Clinical Alerts', count: activeAllergies.length + activeAlerts.length },
             { id: 'documents', label: 'Documents & Consent', count: (patient.documents?.length || 0) + (patient.consents?.length || 0) },
           ]}
@@ -961,6 +990,58 @@ export default function PatientDetailPage({
 
         {(activeTab === 'history' || activeTab === 'reports' || activeTab === 'treatment') && (
           <PatientEmrPanel emr={emr} view={activeTab as 'history' | 'reports' | 'treatment'} loading={emrLoading} error={emrError} />
+        )}
+
+        {activeTab === 'billing' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="font-semibold text-sm text-text">Patient Bills &amp; Invoices</h4>
+              <Link href={`/billing/invoices?patientId=${patientId}`}>
+                <Button variant="outline" size="sm">Open in Billing</Button>
+              </Link>
+            </div>
+            {billsLoading ? (
+              <div className="space-y-2">
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            ) : patientBills.length === 0 ? (
+              <EmptyState title="No invoices found" description="No billing invoices have been generated for this patient yet." />
+            ) : (
+              <div className="overflow-x-auto border border-border rounded-lg">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-subtle text-text-muted uppercase">
+                    <tr>
+                      <th className="px-4 py-2.5">Invoice #</th>
+                      <th className="px-4 py-2.5">Date</th>
+                      <th className="px-4 py-2.5 text-right">Total</th>
+                      <th className="px-4 py-2.5 text-right">Paid</th>
+                      <th className="px-4 py-2.5 text-right">Balance Due</th>
+                      <th className="px-4 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {patientBills.map((b: any) => (
+                      <tr key={b.id} className="hover:bg-surface-subtle/50">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-text">
+                          {b.invoiceNumber || b.billNumber || 'Invoice'}
+                        </td>
+                        <td className="px-4 py-2.5 text-text-muted">{formatDateIN(b.billDate || b.createdAt)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">₹{Number(b.netAmount ?? b.grossTotal ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-stable-text">₹{Number(b.paidAmount ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-critical-text">₹{Number(b.balanceDue ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5">
+                          <Badge variant={b.status === 'PAID' ? 'stable' : b.status === 'PARTIALLY_PAID' ? 'warning' : 'info'} size="sm">
+                            {formatStatusLabel(b.status)}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Tab 0: Demographics & Identifiers */}
@@ -1045,7 +1126,7 @@ export default function PatientDetailPage({
                     <dt className="text-text-muted">Primary Mobile</dt>
                     <dd className="font-semibold text-text mt-0.5">
                       {patient.mobile && patient.mobile !== '0000000000' ? (
-                        patient.mobile
+                        maskPhoneIN(patient.mobile)
                       ) : (
                         <span className="text-warning-text font-normal">Not provided (Unknown)</span>
                       )}
@@ -1092,6 +1173,37 @@ export default function PatientDetailPage({
                 )}
               </div>
             </div>
+            {(() => {
+              const latestVitalEvent = timeline.find((e: any) => e.details?.vitals);
+              const latestV =
+                latestVitalEvent?.details?.vitals ||
+                patient.encounters?.find((e: any) => e.vitals?.length > 0)?.vitals?.[0] ||
+                null;
+              return (
+                <div className="md:col-span-2 p-4 rounded-xl border border-border bg-surface-subtle space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-sm text-text">Latest Vitals Summary</h4>
+                    {latestVitalEvent?.date && (
+                      <span className="text-xs text-text-muted tabular-nums">
+                        {formatDateIN(latestVitalEvent.date)}
+                      </span>
+                    )}
+                  </div>
+                  {latestV ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
+                      <div><span className="text-text-muted block">BP</span><strong>{latestV.bpSystolic ?? '—'}/{latestV.bpDiastolic ?? '—'} mmHg</strong></div>
+                      <div><span className="text-text-muted block">Pulse</span><strong>{latestV.pulse ?? latestV.heartRate ?? '—'} bpm</strong></div>
+                      <div><span className="text-text-muted block">Temp</span><strong>{latestV.temperature ?? '—'} °C</strong></div>
+                      <div><span className="text-text-muted block">SpO2</span><strong>{latestV.spo2 ?? '—'}%</strong></div>
+                      <div><span className="text-text-muted block">Resp. Rate</span><strong>{latestV.respiratoryRate ?? latestV.respRate ?? '—'} /min</strong></div>
+                      <div><span className="text-text-muted block">NEWS2</span><strong>{latestV.news2Score != null ? `${latestV.news2Score} (${formatStatusLabel(latestV.news2Risk || 'LOW')})` : '—'}</strong></div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-text-muted">No vitals recorded yet for this patient.</p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1287,7 +1399,9 @@ export default function PatientDetailPage({
                     <div className="absolute -left-[31px] top-1 w-3.5 h-3.5 rounded-full bg-brand border-2 border-border shadow-sm" />
                     <div className="bg-surface-subtle p-3.5 rounded-lg border border-border">
                       <div className="flex items-center justify-between text-xs text-text-muted mb-1">
-                        <span className="font-semibold text-text">{event.title}</span>
+                        <span className="font-semibold text-text">
+                          {String(event.title || '').replace(/_/g, ' ')}
+                        </span>
                         <span className="tabular-nums">{formatDateIN(event.date)}</span>
                       </div>
                       {event.details?.diagnoses?.length > 0 && (
@@ -1957,7 +2071,7 @@ export default function PatientDetailPage({
                         <span className="text-text">{cand.firstName} {cand.lastName}</span>
                         <span className="ml-2 font-mono text-info-text">{cand.mrn}</span>
                       </div>
-                      <span className="text-text-muted">{cand.mobile}</span>
+                      <span className="text-text-muted">{maskPhoneIN(cand.mobile)}</span>
                     </button>
                   ))}
                 </div>
@@ -1973,7 +2087,7 @@ export default function PatientDetailPage({
                 <p className="font-bold text-text">{patient.firstName} {patient.lastName}</p>
                 <p className="font-mono text-text-muted">{patient.mrn}</p>
                 <p className="text-text-muted">
-                  {patient.gender} &bull; {patient.mobile}
+                  {patient.gender} &bull; {maskPhoneIN(patient.mobile)}
                 </p>
                 <p className="text-text-muted">
                   DOB: {formatDateIN(patient.dateOfBirth, '-')}
@@ -1988,7 +2102,7 @@ export default function PatientDetailPage({
                     <p className="font-bold text-text">{mergeTargetPatient.firstName} {mergeTargetPatient.lastName}</p>
                     <p className="font-mono text-info-text">{mergeTargetPatient.mrn}</p>
                     <p className="text-text-muted">
-                      {mergeTargetPatient.gender} &bull; {mergeTargetPatient.mobile}
+                      {mergeTargetPatient.gender} &bull; {maskPhoneIN(mergeTargetPatient.mobile)}
                     </p>
                     <p className="text-text-muted">
                       DOB: {formatDateIN(mergeTargetPatient.dateOfBirth, '-')}

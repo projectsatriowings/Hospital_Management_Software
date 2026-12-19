@@ -244,6 +244,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'bloodbank.inventory.read',
     'housekeeping.tasks.create',
     'housekeeping.tasks.read',
+    'housekeeping.tasks.update',
     'ambulance.trips.create',
     'ambulance.trips.read',
     'ipd.beds.read',
@@ -295,10 +296,6 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   'Lab Technician': [
     'laboratory.',
-    'radiology.worklist.read',
-    'radiology.perform',
-    'radiology.report.create',
-    'radiology.report.verify',
     'patients.read',
     'dashboard.view',
   ],
@@ -313,8 +310,6 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'patients.read',
     'radiology.worklist.read',
     'radiology.perform',
-    'radiology.report.create',
-    'radiology.orders.create',
     'dashboard.view',
   ],
 };

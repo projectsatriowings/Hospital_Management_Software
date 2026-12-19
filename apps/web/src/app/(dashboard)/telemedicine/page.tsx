@@ -310,10 +310,18 @@ export default function TelemedicinePage() {
                     {s.durationSeconds
                       ? ` • Duration: ${Math.round(s.durationSeconds / 60)} min`
                       : ''}
+                    {s.joinExpiresAt
+                      ? ` • Link ${s.isExpired ? 'Expired' : 'Expires'}: ${formatDateTime(s.joinExpiresAt)}`
+                      : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => copyPatientLink(s)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(s.isExpired) || ['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(s.status)}
+                    onClick={() => copyPatientLink(s)}
+                  >
                     {copiedId === s.id ? (
                       <Check className="w-3.5 h-3.5 mr-1" />
                     ) : (
@@ -359,7 +367,7 @@ export default function TelemedicinePage() {
                     </>
                   )}
 
-                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING' || s.status === 'NO_SHOW') && (
+                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING') && !s.isExpired && (
                     <>
                       <Button
                         variant="outline"

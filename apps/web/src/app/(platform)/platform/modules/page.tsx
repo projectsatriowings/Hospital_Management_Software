@@ -288,6 +288,10 @@ export default function PlatformModulesPage() {
           </div>
         ) : (() => {
           const savedSet = new Set(selectedCustomer.enabledModules || ['foundation']);
+          const activeCatalogCount = modules.filter(
+            (m) => m.status !== 'DEFERRED' && m.status !== 'COMING_SOON'
+          ).length || resolvedPreview.all.length;
+          const deferredCatalogCount = Math.max(0, modules.length - activeCatalogCount);
           const hasUnsavedChanges =
             resolvedPreview.all.length !== savedSet.size ||
             resolvedPreview.all.some((id) => !savedSet.has(id));
@@ -303,7 +307,7 @@ export default function PlatformModulesPage() {
                   </Badge>
                 )}
                 <Badge variant={hasUnsavedChanges ? 'info' : 'stable'} size="sm">
-                  {resolvedPreview.all.length} of {modules.length || resolvedPreview.all.length} enabled
+                  {resolvedPreview.all.length} of {activeCatalogCount} in-scope ({modules.length} total incl. {deferredCatalogCount} deferred)
                 </Badge>
               </div>
             </div>

@@ -101,7 +101,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
       'utf8'
     );
     expect(radWorklistUi).toContain('PACS Viewer Disabled');
-    expect(radWorklistUi).toContain('External PACS: Disabled');
+    expect(radWorklistUi).toContain('External DICOM: Not configured');
 
     const catalog = getCanonicalCatalog();
     const portal = catalog.find((m) => m.id === 'patient_portal');
@@ -110,5 +110,229 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(portal?.status).toBe('ENABLED');
     expect(comms?.status).toBe('DEFERRED');
     expect(ai?.status).toBe('DEFERRED');
+  });
+
+  it('13:37 P0-Pharmacy Dispense: uses tx.product (no tx.inventoryProduct crash) and multi-batch FEFO allocation', () => {
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('tx.product.findMany');
+    expect(pharmacyRoute).not.toContain('tx.inventoryProduct');
+    expect(pharmacyRoute).toContain('FEFO allocation across one or more unexpired ACTIVE batches');
+
+    const rxPage = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'),
+      'utf8'
+    );
+    expect(rxPage).toContain('batchId: selectedBatch ? selectedBatch.id : undefined');
+    expect(rxPage).toContain('Rotate idempotency key after a failed submit');
+  });
+
+  it('13:37 P0-Guardrails & Reconcile: OT future-date start guard, queue->encounter complete, NEWS2 dashboard/emergency escalation, bed & HR clarity', () => {
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('FUTURE_SURGERY_NOT_DUE');
+
+    const otUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
+    expect(otUi).toContain('isFutureScheduled');
+    expect(otUi).toContain('Future Slot');
+
+    const schedulingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedulingRoute).toContain('tx.encounter.updateMany');
+
+    const emergencyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/emergency.ts'), 'utf8');
+    expect(emergencyRoute).toContain('triggerNews2EscalationAlert');
+
+    const analyticsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/analytics.ts'), 'utf8');
+    expect(analyticsRoute).toContain('activeNews2Alerts');
+    expect(analyticsRoute).toContain('cleaningBeds');
+    expect(analyticsRoute).toContain('Beds (Occ / Clean / Total)');
+
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain('export async function invalidateSidebarBadgesCache');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('patientId: body.patientId');
+
+    const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
+    expect(radRoute).toContain('patientId: body.patientId');
+
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('/employees/sync-from-staff');
+
+    const portalRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/patientPortal.ts'), 'utf8');
+    expect(portalRoute).toContain('patientPortalEnabled');
+
+    const deploySh = fs.readFileSync(path.join(ROOT, 'deploy/deploy.sh'), 'utf8');
+    expect(deploySh).toContain('apt-get install -y -qq redis-server');
+  });
+
+  it('14:44 P0-Guardrails: lab critical/pending reconcile, OT/appointment past reject & audit, BP inverted guard, Rx qty calc, invoice immutability & encounter match', () => {
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('pending: pendingTotal');
+    expect(labRoute).toContain('criticalAlertsPending');
+
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('PAST_SCHEDULE_NOT_ALLOWED');
+    expect(otRoute).toContain('OT_SCHEDULE_CANCELLED');
+    expect(otRoute).toContain('OT_SCHEDULE_RESCHEDULED');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain('PAST_APPOINTMENT_NOT_ALLOWED');
+    expect(schedRoute).toContain('APPOINTMENT_RESCHEDULED');
+    expect(schedRoute).toContain('APPOINTMENT_CANCELLED');
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('Systolic blood pressure must be greater than diastolic blood pressure');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('INVOICE_IMMUTABLE');
+
+    const chargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(chargeSvc).not.toContain("status: { in: ['DRAFT', 'PARTIALLY_PAID'] }");
+    expect(chargeSvc).toContain('if (!bill && !input.encounterId)');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('calculatePrescriptionQuantity');
+
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain("remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED'");
+  });
+
+  it('15:01 R1/R2/R8/R10: radiology image+peer sign-off, draft payment lock, duplicate bill item guard, finance excludes drafts', () => {
+    const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
+    expect(radRoute).toContain('IMAGES_OR_ATTESTATION_REQUIRED');
+    expect(radRoute).toContain('SELF_VERIFICATION_FORBIDDEN');
+    expect(radRoute).toContain('RADIOLOGIST_SIGN_OFF_REQUIRED');
+    expect(radRoute).toContain('RADIOLOGY_REPORT_VERIFIED');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('FINALIZE_BEFORE_PAYMENT');
+    expect(billingRoute).toContain('DUPLICATE_BILL_ITEM');
+
+    const financeRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/finance.ts'), 'utf8');
+    expect(financeRoute).toContain("status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] }");
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).toContain('left-full ml-2 bottom-2 w-56');
+  });
+
+  it('15:04 R4/R5/R7/R9/R2-type: POS FEFO + allergy check, advance idempotency & non-cash allocation summary, GST summary PDF, encounter billType', () => {
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('posAllergyConflicts');
+    expect(pharmacyRoute).toContain('fefoBatches');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('ADVANCE_IDEMPOTENCY');
+    expect(billingRoute).toContain('advanceAllocations');
+    expect(billingRoute).toContain('netCashCollected');
+
+    const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
+    expect(pdfSvc).toContain('PROFORMA ESTIMATE (UNFINALIZED DRAFT)');
+    expect(pdfSvc).toContain('CGST: Rs.');
+    expect(pdfSvc).toContain('Clinical Services (SAC 999311): GST Exempt');
+
+    const chargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/chargeCaptureService.ts'), 'utf8');
+    expect(chargeSvc).toContain('let resolvedBillType = resolveBillType(input.sourceModule)');
+
+    const paymentsUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/payments/page.tsx'), 'utf8');
+    expect(paymentsUi).toContain('Advance Deposit (Liability)');
+    expect(paymentsUi).toContain('Advance Allocation (Non-Cash)');
+  });
+
+  it('17:20 handover fixes: Radiographer perform-only, CBC 5-parameter panel with MALE/FEMALE ranges, IPD nursing assessment tariff lookup & daily dedupe', () => {
+    const standardRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
+    const radiographerBlockMatch = standardRoles.match(/Radiographer:\s*\[([\s\S]*?)\]/);
+    expect(radiographerBlockMatch).not.toBeNull();
+    const radiographerBlock = radiographerBlockMatch![1];
+    expect(radiographerBlock).toContain("'radiology.perform'");
+    expect(radiographerBlock).not.toContain("'radiology.report.create'");
+    expect(radiographerBlock).not.toContain("'radiology.orders.create'");
+
+    const starterMasters = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/starterMasters.ts'), 'utf8');
+    expect(starterMasters).toContain("name: 'RBC Count'");
+    expect(starterMasters).toContain("name: 'Hematocrit (PCV)'");
+    expect(starterMasters).toContain("gender: 'MALE'");
+    expect(starterMasters).toContain("gender: 'FEMALE'");
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('nursingTariff');
+    expect(ipdRoute).toContain('ipd-nursing:${admission.id}:${nursingDayKey}');
+    expect(ipdRoute).toContain('/admissions/:id/import-opd-prescriptions');
+    expect(ipdRoute).toContain('/admissions/:id/cancel');
+    expect(ipdRoute).toContain('CRITICAL / HIGH RISK');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('createdNewAdmission');
+
+    const dischargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/dischargeFinalizeService.ts'), 'utf8');
+    expect(dischargeSvc).toContain('CRITICAL_RESULTS_PENDING');
+
+    const glSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/glPostingService.ts'), 'utf8');
+    expect(glSvc).toContain('Patient Accounts Receivable (AR)');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('PARTIAL_PANEL_REASON_REQUIRED');
+
+    const otUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
+    expect(otUi).toContain('openTeamModal');
+    expect(otUi).toContain('Assign Surgical Team');
+
+    const appShell = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/AppShell.tsx'), 'utf8');
+    expect(appShell).not.toContain("id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read']");
+
+    expect(ipdRoute).toContain('slot.getTime() < cutoffMs');
+    expect(labRoute).toContain("const includePanels = !['TO_COLLECT', 'COMPLETED'].includes(String(status || ''));");
+    const pdfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pdfService.ts'), 'utf8');
+    expect(pdfSvc).toContain('Place of Supply: Intrastate');
+    expect(pdfSvc).toContain('IGST: Rs. 0.00');
+    expect(labRoute).toContain('enteredIds.has(panel.parameterId)');
+    expect(ipdRoute).toContain("status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] }");
+    expect(glSvc).toContain('GST Output Payable');
+
+    const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
+    expect(hkRoute).toContain('locationLabel:');
+
+    expect(ipdRoute).toContain('/admissions/:id/opd-prescriptions-preview');
+    expect(ipdRoute).toContain('DUPLICATE_THERAPY_WARNING');
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('extractStrengthToken');
+    expect(labRoute).toContain('labResult.deleteMany');
+    expect(pdfSvc).toContain('numberToIndianWords');
+    expect(pdfSvc).toContain('i.description || i.chargeMaster?.name');
+
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('OT_TEAM_REQUIRED_FOR_CHECKLIST');
+
+    const vitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/vitalsAssessments.ts'), 'utf8');
+    expect(vitalsRoute).toContain("['NO_SHOW', 'CANCELLED']");
+
+    const invUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/invoices/page.tsx'), 'utf8');
+    expect(invUi).toContain('Paise Only');
+    expect(invUi).toContain('Bill of Supply / Proforma (GSTIN Not Configured)');
+
+    expect(glSvc).toContain('GST Output Payable (CGST/SGST/IGST)');
+    expect(glSvc).toContain('reconcileBillingJournals');
+    expect(glSvc).toContain('GST_RECLASS');
+    expect(opdRoute).toContain("'VERIFIED', 'COMPLETED'");
+    expect(opdRoute).toContain('(encounter.investigations && encounter.investigations.length > 0)');
+    expect(pharmacyRoute).toContain('extractStrengthToken(medWithStrength)');
+
+    const rxUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'), 'utf8');
+    expect(rxUi).toContain('Object.values(dispenseFormItems).reduce');
+
+    expect(glSvc).toContain("case 'POS_CASH_SALE':");
+    expect(glSvc).toContain('Number(b.totalTax || 0)');
+    expect(pharmacyRoute).toContain("eventType: 'POS_CASH_SALE'");
+
+    const clearanceSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/billingClearanceService.ts'), 'utf8');
+    expect(clearanceSvc).not.toContain("'DRAFT'");
+
+    const ipdChartUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
+    expect(ipdChartUi).toContain('marChecks.timeVerificationChecked');
+
+    expect(glSvc).toContain('CGST Output Payable');
+    expect(glSvc).toContain('SGST Output Payable');
+    expect(glSvc).toContain('reconcileLocks');
+
+    const billingPageUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/page.tsx'), 'utf8');
+    expect(billingPageUi).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(b.status)");
   });
 });

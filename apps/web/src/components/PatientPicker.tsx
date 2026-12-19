@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Search, UserCheck, Plus, Check, Loader2, X } from 'lucide-react';
 import { Button, DateInput, Dialog, Input, Select } from '@enterprise-hms/ui';
 import { patientsApi } from '@/lib/api';
+import { maskPhoneIN } from '@/lib/dateFormat';
 import {
   validatePersonName,
   validateIndianMobile,
@@ -261,7 +262,7 @@ export function PatientPicker({
                 {current.mobile && (
                   <>
                     <span>•</span>
-                    <span>{current.mobile}</span>
+                    <span>{maskPhoneIN(current.mobile)}</span>
                   </>
                 )}
               </div>
@@ -337,7 +338,7 @@ export function PatientPicker({
                           {patient.mobile && (
                             <>
                               <span>•</span>
-                              <span>{patient.mobile}</span>
+                              <span>{maskPhoneIN(patient.mobile)}</span>
                             </>
                           )}
                         </div>

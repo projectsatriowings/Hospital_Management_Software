@@ -581,9 +581,9 @@ router.get(
 // 6. SIDEBAR LIVE BADGES (REAL API DATA)
 // ==========================================
 
-export function invalidateSidebarBadgesCache(tenantId?: string) {
+export async function invalidateSidebarBadgesCache(tenantId?: string): Promise<void> {
   if (tenantId) {
-    void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
+    await invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
   }
 }
 
@@ -617,7 +617,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
           .count({
             where: {
               category: 'LABORATORY',
-              status: 'ORDERED',
+              status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] },
               order: {
                 tenantId,
                 ...(branchId ? { encounter: { branchId } } : {}),
@@ -709,7 +709,8 @@ router.get('/sidebar-badges', async (req, res, next) => {
                 };
               }),
             ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            return { count: items.length, items: items.slice(0, 10) };
+            const visibleItems = items.slice(0, 15);
+            return { count: visibleItems.length, totalCount: items.length, items: visibleItems };
           })
           .catch(() => ({ count: 0, items: [] }));
 

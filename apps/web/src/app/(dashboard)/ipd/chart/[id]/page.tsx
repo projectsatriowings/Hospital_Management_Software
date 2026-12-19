@@ -3,8 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi, invalidateClientGetCache } from '@/lib/api';
-import { formatDateIN, formatTimeIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
@@ -116,6 +116,8 @@ export default function IpdChartPage() {
 
   // New Medication Order Form
   const [showMedModal, setShowMedModal] = useState(false);
+  const [opdRxPreview, setOpdRxPreview] = useState<any[] | null>(null);
+  const [importingOpdRx, setImportingOpdRx] = useState(false);
   const [medForm, setMedForm] = useState({
     medicationName: '',
     dose: '500 mg',
@@ -240,6 +242,13 @@ export default function IpdChartPage() {
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
     if (marStatus === 'GIVEN') {
+      const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+      if (marConflicts.length > 0 && (!marAllergyOverride || marAllergyRationale.trim().length < 5)) {
+        const errorMsg = `${marConflicts[0].warning} Confirm clinical override and enter rationale (min 5 characters) before administering.`;
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Allergy Stop', errorMsg, 'error');
+        return;
+      }
       if (!marChecks.patientVerificationChecked ||
           !marChecks.medicationVerificationChecked ||
           !marChecks.doseVerificationChecked ||
@@ -263,8 +272,13 @@ export default function IpdChartPage() {
         status: marStatus,
         ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
         ...(administerOrder.isFreshDose ? { allowFreshDose: true } : {}),
+        ...(marStatus === 'GIVEN' && marAllergyOverride && marAllergyRationale.trim()
+          ? { overrideAllergyRationale: marAllergyRationale.trim() }
+          : {}),
         notes: marNotes,
       });
+      setMarAllergyOverride(false);
+      setMarAllergyRationale('');
       const successMsg =
         marStatus === 'GIVEN'
           ? `Dose administered and signed for ${administerOrder.medicationName}`
@@ -310,6 +324,10 @@ export default function IpdChartPage() {
       setAssessmentError('All structured vitals (RR, SpO2, Pulse, BP Systolic, BP Diastolic, and Temperature) are required before saving.');
       return;
     }
+    if (Number(assessmentForm.bpSystolic) <= Number(assessmentForm.bpDiastolic)) {
+      setAssessmentError('Systolic BP must be greater than Diastolic BP.');
+      return;
+    }
     try {
       const vitalsPayload: Record<string, any> = {};
       if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);
@@ -324,7 +342,7 @@ export default function IpdChartPage() {
         vitalsPayload.onOxygen = assessmentForm.onOxygen;
       }
 
-      await ipdApi.createNursingAssessment(id, {
+      const res: any = await ipdApi.createNursingAssessment(id, {
         generalCondition: assessmentForm.generalCondition,
         painScore: Number(assessmentForm.painScore),
         mobility: assessmentForm.mobility,
@@ -335,9 +353,18 @@ export default function IpdChartPage() {
         notes: assessmentForm.notes,
         ...(Object.keys(vitalsPayload).length > 0 ? { vitals: vitalsPayload } : {}),
       });
-      setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+      const savedNews2 = res?.data?.news2;
+      if (savedNews2 && (savedNews2.score >= 5 || savedNews2.redFlag)) {
+        const alertMsg = `NEWS2 ${savedNews2.score} (${savedNews2.risk}${savedNews2.redFlag ? ' • RED FLAG' : ''}) — Clinical escalation alert triggered.`;
+        setMsg({ type: 'error', text: alertMsg });
+        showToast('NEWS2 Escalation Alert', savedNews2.escalationAlert || alertMsg, 'error');
+      } else {
+        setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+        showToast('Saved', 'Nursing assessment recorded', 'success');
+      }
       setShowAssessmentModal(false);
       invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/platform/sidebar-badges');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadAllData(true);
     } catch (err: any) {
@@ -451,6 +478,16 @@ export default function IpdChartPage() {
   const [medAllergyOverride, setMedAllergyOverride] = useState(false);
   const [medAllergyRationale, setMedAllergyRationale] = useState('');
   const [medModalError, setMedModalError] = useState<string | null>(null);
+  const [marAllergyOverride, setMarAllergyOverride] = useState(false);
+  const [marAllergyRationale, setMarAllergyRationale] = useState('');
+  const [showAllergyModal, setShowAllergyModal] = useState(false);
+  const [savingAllergy, setSavingAllergy] = useState(false);
+  const [allergyForm, setAllergyForm] = useState({
+    allergen: '',
+    severity: 'HIGH',
+    reaction: '',
+    notes: '',
+  });
   const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
   const liveMedAllergyConflicts = medForm.medicationName.trim()
     ? findAllergyConflicts([medForm.medicationName], patientAllergies)
@@ -623,7 +660,7 @@ export default function IpdChartPage() {
                 </span>
               </div>
               <p className="text-xs text-text-muted mt-1">
-                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{patient.mobile || 'N/A'}</strong>
+                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{maskPhoneIN(patient.mobile, 'N/A')}</strong>
               </p>
             </div>
           </div>
@@ -647,11 +684,42 @@ export default function IpdChartPage() {
             </div>
             <div>
               <p className="text-text-muted font-medium">Clearance</p>
-              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ?'text-stable' : 'text-warning'}`}>
-                {billingClearance?.cleared ? 'Cleared' : 'Pending'}
+              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ? 'text-stable' : 'text-warning'}`}>
+                {billingClearance?.cleared
+                  ? 'Cleared'
+                  : billingClearance?.outstandingAmount > 0
+                    ? `Pending (Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)})`
+                    : 'Pending'}
               </p>
             </div>
           </div>
+        </div>
+        <div className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          patientAllergies.length > 0
+            ? 'bg-critical-bg border-critical-border text-critical-text'
+            : 'bg-surface border-border text-text-muted'
+        }`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">Allergies:</span>
+            {patientAllergies.length > 0 ? (
+              patientAllergies.map((a: any) => (
+                <span key={a.id || a.allergen} className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface/70 border border-critical-border font-medium">
+                  {a.allergen}{a.severity ? ` (${a.severity})` : ''}{a.reaction ? ` — ${a.reaction}` : ''}
+                </span>
+              ))
+            ) : (
+              <span>No recorded active allergies (NKDA)</span>
+            )}
+          </div>
+          {admission?.patientId && (
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(true)}
+              className="px-2.5 py-1 rounded border border-border bg-surface text-text font-semibold hover:bg-surface-subtle cursor-pointer"
+            >
+              + Record Allergy
+            </button>
+          )}
         </div>
       </div>
 
@@ -725,13 +793,44 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            {canPrescribeMar && (
-              <button
-                onClick={() => setShowMedModal(true)}
-                className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-              >
-                + Prescribe Medication Order
-              </button>
+            {(canPrescribeMar || canAdministerMar) && admission.status !== 'REQUESTED' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      setImportingOpdRx(true);
+                      const prev = await ipdApi.previewOpdPrescriptions(id);
+                      const items = Array.isArray(prev?.data) ? prev.data : [];
+                      if (items.length === 0) {
+                        const msgText = 'No signed or dispensed OPD prescriptions found for this patient in the last 14 days.';
+                        setMsg({ type: 'error', text: msgText });
+                        showToast('Nothing to Import', msgText, 'warning');
+                        return;
+                      }
+                      setOpdRxPreview(items);
+                    } catch (err: any) {
+                      const errText = err?.message || 'Failed to preview OPD prescriptions';
+                      setMsg({ type: 'error', text: errText });
+                      showToast('Import Failed', errText, 'error');
+                    } finally {
+                      setImportingOpdRx(false);
+                    }
+                  }}
+                  disabled={importingOpdRx}
+                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold disabled:opacity-50"
+                >
+                  {importingOpdRx ? 'Checking OPD Rx...' : 'Import Signed OPD Rx'}
+                </button>
+                {canPrescribeMar && (
+                <button
+                  onClick={() => setShowMedModal(true)}
+                  className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                >
+                  + Prescribe Medication Order
+                </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -960,28 +1059,50 @@ export default function IpdChartPage() {
                     </div>
                   </div>
 
+                  {(() => {
+                    const effectiveRisk = a.news2Risk || (a.news2Score >= 7 ? 'HIGH' : a.news2Score >= 5 ? 'MEDIUM' : 'LOW');
+                    const displayCondition =
+                      effectiveRisk === 'HIGH' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                        ? 'Critical (High NEWS2)'
+                        : effectiveRisk === 'MEDIUM' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                          ? 'Guarded (Medium NEWS2)'
+                          : a.generalCondition || 'Stable';
+                    return (
                   <div className="grid grid-cols-2 gap-2 text-xs text-text-muted">
-                    <div><span className="text-text-muted">Condition:</span> {a.generalCondition || 'Stable'}</div>
+                    <div><span className="text-text-muted">Condition:</span> {displayCondition}</div>
                     <div><span className="text-text-muted">Mobility:</span> {a.mobility || 'Independent'}</div>
                     <div><span className="text-text-muted">Fall Risk:</span> {a.fallRisk || 'Low'}</div>
                     <div><span className="text-text-muted">Mental:</span> {a.mentalStatus || 'Alert'}</div>
                   </div>
-                  {a.news2Components && typeof a.news2Components === 'object' && (
+                    );
+                  })()}
+                  {a.news2Components && typeof a.news2Components === 'object' && (() => {
+                    const NEWS2_LABELS: Record<string, string> = {
+                      respRate: 'Resp. Rate',
+                      spo2: 'SpO2',
+                      onOxygen: 'Supplemental O2',
+                      bpSystolic: 'Systolic BP',
+                      pulse: 'Heart Rate',
+                      temperature: 'Temperature',
+                      consciousness: 'Consciousness',
+                    };
+                    return (
                     <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
                       {Object.entries(a.news2Components).map(([k, v]: [string, any]) => (
                         <span
                           key={k}
-                          className={`px-1.5 py-0.5 rounded border font-mono ${
+                          className={`px-1.5 py-0.5 rounded border font-medium ${
                             Number(v) === 3
                               ? 'bg-critical-bg border-critical-border text-critical-text font-bold'
                               : 'bg-surface-subtle border-border text-text-muted'
                           }`}
                         >
-                          {k}: {v}
+                          {NEWS2_LABELS[k] || k}: {v}
                         </span>
                       ))}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {a.notes && (
                     <p className="text-xs text-text-muted pt-2 border-t border-border italic">
@@ -1244,7 +1365,11 @@ export default function IpdChartPage() {
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Billing Clearance:</span>
                     <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
-                      {billingClearance?.cleared ? 'Clearance Granted' : 'Pending Settlement'}
+                      {billingClearance?.cleared
+                        ? 'Clearance Granted'
+                        : billingClearance?.outstandingAmount > 0
+                          ? `Pending Settlement — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => b.billNumber).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
+                          : 'Pending Settlement'}
                     </span>
                   </div>
 
@@ -1517,6 +1642,37 @@ export default function IpdChartPage() {
               <p className="text-info-text">Patient: <strong>{patient.firstName} {patient.lastName}</strong> (MRN: {patient.mrn})</p>
             </div>
 
+            {(() => {
+              const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+              if (marConflicts.length === 0) return null;
+              return (
+                <div className="p-3 bg-critical-bg border border-critical-border rounded-lg text-xs text-critical-text space-y-2">
+                  <p className="font-semibold">{marConflicts[0].warning}</p>
+                  {marStatus === 'GIVEN' && (
+                    <>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={marAllergyOverride}
+                          onChange={(e) => setMarAllergyOverride(e.target.checked)}
+                        />
+                        <span>Override allergy stop for MAR administration (requires clinical rationale)</span>
+                      </label>
+                      {marAllergyOverride && (
+                        <input
+                          type="text"
+                          value={marAllergyRationale}
+                          onChange={(e) => setMarAllergyRationale(e.target.value)}
+                          placeholder="Clinical override rationale (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+
             <form onSubmit={handleAdministerMed} className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
@@ -1619,7 +1775,17 @@ export default function IpdChartPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={marSubmitting}
+                  disabled={
+                    marSubmitting ||
+                    (marStatus === 'GIVEN' &&
+                      !(
+                        marChecks.patientVerificationChecked &&
+                        marChecks.medicationVerificationChecked &&
+                        marChecks.doseVerificationChecked &&
+                        marChecks.routeVerificationChecked &&
+                        marChecks.timeVerificationChecked
+                      ))
+                  }
                   className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
                 >
                   {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}
@@ -1742,7 +1908,10 @@ export default function IpdChartPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingMed}
+                  disabled={
+                    isSubmittingMed ||
+                    (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5))
+                  }
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
                   {isSubmittingMed ? 'Saving...' : 'Save Medication Order'}
@@ -1752,6 +1921,104 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Record Structured Allergy Modal */}
+      <Dialog
+        isOpen={showAllergyModal}
+        onClose={() => setShowAllergyModal(false)}
+        title="Record Structured Patient Allergy"
+        maxWidth="md"
+        zIndex={60}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!admission?.patientId || !allergyForm.allergen.trim() || savingAllergy) return;
+            try {
+              setSavingAllergy(true);
+              await patientsApi.addAllergy(admission.patientId, {
+                allergen: allergyForm.allergen.trim(),
+                severity: allergyForm.severity,
+                reaction: allergyForm.reaction.trim() || undefined,
+                notes: allergyForm.notes.trim() || undefined,
+              });
+              setShowAllergyModal(false);
+              setAllergyForm({ allergen: '', severity: 'HIGH', reaction: '', notes: '' });
+              showToast('Allergy Recorded', 'Structured allergy added to patient chart.', 'success');
+              invalidateClientGetCache('/ipd');
+              await loadAllData(true);
+            } catch (err: any) {
+              showToast('Error', err?.message || 'Failed to record allergy', 'error');
+            } finally {
+              setSavingAllergy(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Allergen *</label>
+            <input
+              type="text"
+              required
+              value={allergyForm.allergen}
+              onChange={(e) => setAllergyForm({ ...allergyForm, allergen: e.target.value })}
+              placeholder="e.g. Penicillin, Sulfa, NSAIDs"
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Severity *</label>
+              <Select
+                value={allergyForm.severity}
+                onChange={(e) => setAllergyForm({ ...allergyForm, severity: e.target.value })}
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+              >
+                <option value="MILD">Mild</option>
+                <option value="MODERATE">Moderate</option>
+                <option value="HIGH">High / Severe</option>
+                <option value="LIFE_THREATENING">Life-Threatening</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Reaction</label>
+              <input
+                type="text"
+                value={allergyForm.reaction}
+                onChange={(e) => setAllergyForm({ ...allergyForm, reaction: e.target.value })}
+                placeholder="e.g. Anaphylaxis, Rash"
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>
+            <input
+              type="text"
+              value={allergyForm.notes}
+              onChange={(e) => setAllergyForm({ ...allergyForm, notes: e.target.value })}
+              placeholder="Additional context..."
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(false)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingAllergy}
+              className="px-4 py-2 bg-brand text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {savingAllergy ? 'Saving...' : 'Save Allergy'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* New Nursing Assessment Modal */}
       {showAssessmentModal && (
@@ -1832,7 +2099,7 @@ export default function IpdChartPage() {
                   </div>
                   <div>
                     <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic *</label>
-                    <input type="number" required min="40" max="260" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                    <input type="number" required min="40" max="300" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
                   </div>
                   <div>
                     <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic *</label>
@@ -2103,6 +2370,97 @@ export default function IpdChartPage() {
               className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
             >
               {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* OPD Prescription Import Preview Modal */}
+      <Dialog
+        isOpen={Boolean(opdRxPreview)}
+        onClose={() => setOpdRxPreview(null)}
+        title="Import Signed OPD Prescriptions to IPD MAR"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-text-muted">
+            Review signed/dispensed outpatient medications before adding them to the Inpatient MAR. Duplicates and allergy conflicts are flagged automatically.
+          </p>
+          <div className="max-h-72 overflow-y-auto divide-y divide-border border border-border rounded-lg">
+            {(opdRxPreview || []).map((item: any, idx: number) => (
+              <div key={idx} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-text">
+                    {item.drugName} — {item.dose} ({item.frequency}, {item.route})
+                  </div>
+                  <div className="text-text-muted mt-0.5">
+                    Rx #{item.prescriptionNumber} • {item.prescriberName}
+                    {item.duration ? ` • ${item.duration}` : ''}
+                  </div>
+                  {item.allergyConflict && (
+                    <div className="text-critical-text font-semibold mt-1">
+                      Blocked: Active allergy to {item.allergyConflict}
+                    </div>
+                  )}
+                  {item.duplicateTherapyWith && (
+                    <div className="text-warning-text font-semibold mt-1">
+                      Duplicate therapy warning: {item.duplicateTherapyWith} already active on MAR
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold ${
+                    item.allergyConflict
+                      ? 'bg-critical-bg text-critical-text'
+                      : item.exactExists
+                        ? 'bg-surface-subtle text-text-muted'
+                        : item.duplicateTherapyWith
+                          ? 'bg-warning-bg text-warning-text'
+                          : 'bg-stable-bg text-stable-text'
+                  }`}
+                >
+                  {item.allergyConflict
+                    ? 'Allergy Block'
+                    : item.exactExists
+                      ? 'Already on MAR'
+                      : item.duplicateTherapyWith
+                        ? 'Duplicate Therapy'
+                        : 'Ready to Import'}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setOpdRxPreview(null)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={importingOpdRx || !(opdRxPreview || []).some((i: any) => i.eligible)}
+              onClick={async () => {
+                try {
+                  setImportingOpdRx(true);
+                  const res = await ipdApi.importOpdPrescriptions(id);
+                  setOpdRxPreview(null);
+                  const msgText = res.message || 'Imported signed OPD prescriptions to MAR.';
+                  setMsg({ type: 'success', text: msgText });
+                  showToast('OPD Rx Import', msgText, 'success');
+                  invalidateClientGetCache('/ipd');
+                  await loadAllData(true);
+                } catch (err: any) {
+                  const errText = err?.message || 'Failed to import OPD prescriptions';
+                  setMsg({ type: 'error', text: errText });
+                  showToast('Import Failed', errText, 'error');
+                } finally {
+                  setImportingOpdRx(false);
+                }
+              }}
+              className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {importingOpdRx ? 'Importing...' : 'Confirm Import to MAR'}
             </button>
           </div>
         </div>

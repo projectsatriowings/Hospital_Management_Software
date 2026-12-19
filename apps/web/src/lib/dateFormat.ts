@@ -79,3 +79,10 @@ export function parseDateInputIN(value: string | null | undefined): string | nul
   }
   return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
+
+export function maskPhoneIN(raw: string | null | undefined, fallback = '—'): string {
+  const s = String(raw || '').trim();
+  if (!s || s === '0000000000') return fallback;
+  if (s.length <= 4) return s;
+  return `${'*'.repeat(Math.max(4, s.length - 4))}${s.slice(-4)}`;
+}
