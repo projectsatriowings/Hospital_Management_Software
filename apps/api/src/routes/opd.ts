@@ -2308,16 +2308,17 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
         .findMany({
           where: {
             OR: [
-              { encounterId: encounter.id },
+              { orderItem: { order: { encounterId: encounter.id } } },
               {
                 patientId: encounter.patientId,
-                orderedAt: {
+                createdAt: {
                   gte: new Date(new Date(encounter.startTime).setHours(0, 0, 0, 0)),
                   lte: new Date(new Date(encounter.startTime).setHours(23, 59, 59, 999)),
                 },
               },
             ],
           },
+          include: { orderItem: { select: { testName: true } } },
         })
         .catch(() => []),
     ]);
@@ -2329,10 +2330,13 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     const mergedInvestigations = [
       ...baseInvestigations,
       ...(radStudies || [])
-        .filter((rs: any) => !existingNames.has(String(rs.procedureName || '').toLowerCase()))
+        .filter((rs: any) => {
+          const label = rs.orderItem?.testName || (rs.bodyPart ? `${rs.modality} ${rs.bodyPart}` : rs.modality) || 'Radiology Study';
+          return !existingNames.has(String(label).toLowerCase());
+        })
         .map((rs: any) => ({
           id: rs.id,
-          testName: rs.procedureName || rs.studyType || 'Radiology Study',
+          testName: rs.orderItem?.testName || (rs.bodyPart ? `${rs.modality} ${rs.bodyPart}` : rs.modality) || 'Radiology Study',
           category: 'RADIOLOGY',
           status: rs.status,
         })),
