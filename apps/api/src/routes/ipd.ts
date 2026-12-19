@@ -1530,6 +1530,33 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
       );
     }
 
+    const activeMedOrders = await req.prismaTenant.medicationOrder.findMany({
+      where: { admissionId: admission.id, status: 'ACTIVE' },
+      select: { id: true, medicationName: true, dose: true, frequency: true },
+    });
+    const medCore = (raw: string) =>
+      String(raw || '')
+        .toLowerCase()
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+    const incomingCore = medCore(body.medicationName);
+    const dupOrder = activeMedOrders.find((o: any) => {
+      const existingCore = medCore(o.medicationName);
+      return (
+        existingCore &&
+        incomingCore &&
+        (existingCore === incomingCore || existingCore.includes(incomingCore) || incomingCore.includes(existingCore))
+      );
+    });
+    const overrideDup = String((req.body as any)?.overrideDuplicateTherapyRationale || '').trim();
+    if (dupOrder && overrideDup.length < 5) {
+      throw AppError.badRequest(
+        `Duplicate therapy warning: "${dupOrder.medicationName} (${dupOrder.dose} ${dupOrder.frequency})" is already active on MAR. Provide overrideDuplicateTherapyRationale (min 5 chars) to proceed.`,
+        'DUPLICATE_THERAPY_WARNING'
+      );
+    }
+
     const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
       where: { patientId: admission.patientId, status: 'ACTIVE' },
     });
@@ -1605,6 +1632,93 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
     void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(201).json({ success: true, data: fullOrder });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/ipd/admissions/:id/opd-prescriptions-preview
+router.get('/admissions/:id/opd-prescriptions-preview', requireAnyPermission(['ipd.medication.create', 'ipd.medication.read', 'ipd.admissions.edit']), async (req, res, next) => {
+  try {
+    const admission = await req.prismaTenant.admission.findFirst({
+      where: { id: req.params.id },
+      include: { medicationOrders: { where: { status: 'ACTIVE' } } },
+    });
+    if (!admission) throw AppError.notFound('Admission not found');
+
+    const encounterFilter = admission.sourceEncounterId
+      ? { OR: [{ encounterId: admission.sourceEncounterId }, { patientId: admission.patientId }] }
+      : { patientId: admission.patientId };
+
+    const signedPrescriptions = await req.prismaTenant.prescription.findMany({
+      where: {
+        ...encounterFilter,
+        status: { in: ['SIGNED', 'DISPENSED', 'PARTIALLY_DISPENSED'] },
+        createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
+      },
+      include: {
+        items: true,
+        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    });
+
+    const activeAllergies = await req.prismaTenant.patientAllergy.findMany({
+      where: { patientId: admission.patientId, status: 'ACTIVE' },
+    });
+
+    const normCore = (raw: string) =>
+      String(raw || '')
+        .toLowerCase()
+        .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const previewItems: any[] = [];
+    for (const rx of signedPrescriptions) {
+      const prescriberName = rx.doctor?.user
+        ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}`.trim()
+        : 'Prescribing Doctor';
+      for (const item of rx.items || []) {
+        const drugName = String(item.drugName || '').trim();
+        if (!drugName) continue;
+        const dose = String(item.dosage || 'As prescribed').trim();
+        const frequency = String(item.frequency || 'OD').toUpperCase();
+        const exactExists = (admission.medicationOrders || []).some(
+          (o: any) =>
+            String(o.medicationName || '').trim().toLowerCase() === drugName.toLowerCase() &&
+            String(o.dose || '').trim().toLowerCase() === dose.toLowerCase() &&
+            String(o.frequency || '').trim().toUpperCase() === frequency
+        );
+        const duplicateTherapy =
+          !exactExists &&
+          (admission.medicationOrders || []).find((o: any) => normCore(o.medicationName) === normCore(drugName));
+        const allergyConflict = activeAllergies.find((al: any) => {
+          const allergen = String(al.allergen || '').toLowerCase();
+          return allergen && (drugName.toLowerCase().includes(allergen) || allergen.includes(drugName.toLowerCase()));
+        });
+        previewItems.push({
+          prescriptionId: rx.id,
+          prescriptionNumber: rx.prescriptionNumber || rx.id,
+          prescriberName,
+          drugName,
+          dose,
+          route: item.route || 'ORAL',
+          frequency,
+          duration: item.duration || null,
+          instructions: item.instructions || null,
+          exactExists,
+          duplicateTherapyWith: duplicateTherapy
+            ? `${duplicateTherapy.medicationName} (${duplicateTherapy.dose} ${duplicateTherapy.frequency})`
+            : null,
+          allergyConflict: allergyConflict ? allergyConflict.allergen : null,
+          eligible: !exactExists && !allergyConflict,
+        });
+      }
+    }
+
+    res.json({ success: true, data: previewItems });
   } catch (error) {
     next(error);
   }

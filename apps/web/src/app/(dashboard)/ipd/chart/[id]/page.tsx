@@ -116,6 +116,8 @@ export default function IpdChartPage() {
 
   // New Medication Order Form
   const [showMedModal, setShowMedModal] = useState(false);
+  const [opdRxPreview, setOpdRxPreview] = useState<any[] | null>(null);
+  const [importingOpdRx, setImportingOpdRx] = useState(false);
   const [medForm, setMedForm] = useState({
     medicationName: '',
     dose: '500 mg',
@@ -797,16 +799,28 @@ export default function IpdChartPage() {
                   type="button"
                   onClick={async () => {
                     try {
-                      const res = await ipdApi.importOpdPrescriptions(id);
-                      setMsg({ type: 'success', text: res.message || 'Imported signed OPD prescriptions.' });
-                      await loadAllData();
+                      setImportingOpdRx(true);
+                      const prev = await ipdApi.previewOpdPrescriptions(id);
+                      const items = Array.isArray(prev?.data) ? prev.data : [];
+                      if (items.length === 0) {
+                        const msgText = 'No signed or dispensed OPD prescriptions found for this patient in the last 14 days.';
+                        setMsg({ type: 'error', text: msgText });
+                        showToast('Nothing to Import', msgText, 'warning');
+                        return;
+                      }
+                      setOpdRxPreview(items);
                     } catch (err: any) {
-                      setMsg({ type: 'error', text: err?.message || 'Failed to import OPD prescriptions' });
+                      const errText = err?.message || 'Failed to preview OPD prescriptions';
+                      setMsg({ type: 'error', text: errText });
+                      showToast('Import Failed', errText, 'error');
+                    } finally {
+                      setImportingOpdRx(false);
                     }
                   }}
-                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold"
+                  disabled={importingOpdRx}
+                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
-                  Import Signed OPD Rx
+                  {importingOpdRx ? 'Checking OPD Rx...' : 'Import Signed OPD Rx'}
                 </button>
                 <button
                   onClick={() => setShowMedModal(true)}
@@ -2319,6 +2333,96 @@ export default function IpdChartPage() {
               className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
             >
               {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* OPD Prescription Import Preview Modal */}
+      <Dialog
+        isOpen={Boolean(opdRxPreview)}
+        onClose={() => setOpdRxPreview(null)}
+        title="Import Signed OPD Prescriptions to IPD MAR"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-text-muted">
+            Review signed/dispensed outpatient medications before adding them to the Inpatient MAR. Duplicates and allergy conflicts are flagged automatically.
+          </p>
+          <div className="max-h-72 overflow-y-auto divide-y divide-border border border-border rounded-lg">
+            {(opdRxPreview || []).map((item: any, idx: number) => (
+              <div key={idx} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-text">
+                    {item.drugName} — {item.dose} ({item.frequency}, {item.route})
+                  </div>
+                  <div className="text-text-muted mt-0.5">
+                    Rx #{item.prescriptionNumber} • {item.prescriberName}
+                    {item.duration ? ` • ${item.duration}` : ''}
+                  </div>
+                  {item.allergyConflict && (
+                    <div className="text-critical-text font-semibold mt-1">
+                      Blocked: Active allergy to {item.allergyConflict}
+                    </div>
+                  )}
+                  {item.duplicateTherapyWith && (
+                    <div className="text-warning-text font-semibold mt-1">
+                      Duplicate therapy warning: {item.duplicateTherapyWith} already active on MAR
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold ${
+                    item.allergyConflict
+                      ? 'bg-critical-bg text-critical-text'
+                      : item.exactExists
+                        ? 'bg-surface-subtle text-text-muted'
+                        : item.duplicateTherapyWith
+                          ? 'bg-warning-bg text-warning-text'
+                          : 'bg-stable-bg text-stable-text'
+                  }`}
+                >
+                  {item.allergyConflict
+                    ? 'Allergy Block'
+                    : item.exactExists
+                      ? 'Already on MAR'
+                      : item.duplicateTherapyWith
+                        ? 'Duplicate Therapy'
+                        : 'Ready to Import'}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setOpdRxPreview(null)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={importingOpdRx || !(opdRxPreview || []).some((i: any) => i.eligible)}
+              onClick={async () => {
+                try {
+                  setImportingOpdRx(true);
+                  const res = await ipdApi.importOpdPrescriptions(id);
+                  setOpdRxPreview(null);
+                  const msgText = res.message || 'Imported signed OPD prescriptions to MAR.';
+                  setMsg({ type: 'success', text: msgText });
+                  showToast('OPD Rx Import', msgText, 'success');
+                  await loadAllData();
+                } catch (err: any) {
+                  const errText = err?.message || 'Failed to import OPD prescriptions';
+                  setMsg({ type: 'error', text: errText });
+                  showToast('Import Failed', errText, 'error');
+                } finally {
+                  setImportingOpdRx(false);
+                }
+              }}
+              className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {importingOpdRx ? 'Importing...' : 'Confirm Import to MAR'}
             </button>
           </div>
         </div>

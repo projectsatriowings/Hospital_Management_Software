@@ -117,7 +117,11 @@ export default function PatientEmrPanel({ emr, view, loading, error }: { emr: an
                     <div className="overflow-x-auto mt-2">
                       <table className="w-full text-xs">
                         <tbody>
-                          {r.results.map((x: any, i: number) => (
+                          {Array.from(
+                            new Map<string, any>(
+                              (r.results || []).map((x: any) => [String(x.name || '').trim().toLowerCase(), x])
+                            ).values()
+                          ).map((x: any, i: number) => (
                             <tr key={i} className="border-t border-border/60">
                               <td className="py-1 pr-3">{x.name}</td>
                               <td className={`py-1 pr-3 font-semibold ${x.flag && x.flag !== 'NORMAL' ? 'text-critical-text' : 'text-text'}`}>

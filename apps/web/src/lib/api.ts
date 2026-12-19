@@ -1785,8 +1785,13 @@ export const ipdApi = {
     request('/ipd/admissions/' + admissionId + '/discharge', { method: 'POST' }),
   cancelAdmission: async (admissionId: string, reason: string) =>
     request('/ipd/admissions/' + admissionId + '/cancel', { method: 'POST', body: JSON.stringify({ reason }) }),
-  importOpdPrescriptions: async (admissionId: string) =>
-    request('/ipd/admissions/' + admissionId + '/import-opd-prescriptions', { method: 'POST' }),
+  importOpdPrescriptions: async (admissionId: string, data?: { allowDuplicateTherapy?: boolean }) =>
+    request('/ipd/admissions/' + admissionId + '/import-opd-prescriptions', {
+      method: 'POST',
+      body: JSON.stringify(data || {}),
+    }),
+  previewOpdPrescriptions: async (admissionId: string) =>
+    request('/ipd/admissions/' + admissionId + '/opd-prescriptions-preview'),
   getCarePlans: async (admissionId: string) =>
     request('/ipd/admissions/' + admissionId + '/care-plans'),
   createCarePlan: async (

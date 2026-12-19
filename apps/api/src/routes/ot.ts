@@ -977,8 +977,15 @@ router.post('/schedules/:id/who-checklist', requirePermission('ot.schedules.upda
   try {
     const schedule = await req.prismaTenant.surgerySchedule.findFirst({
       where: { id: req.params.id },
+      include: { team: { select: { id: true } } },
     });
     if (!schedule) throw AppError.notFound('Surgery schedule not found');
+    if (!schedule.team || schedule.team.length === 0) {
+      throw AppError.badRequest(
+        'Assign at least one surgical team member before completing the WHO Safety Checklist.',
+        'OT_TEAM_REQUIRED_FOR_CHECKLIST'
+      );
+    }
 
     const checklist = WhoSafetyChecklistSchema.parse(req.body);
     const allPassed = Object.entries(checklist)

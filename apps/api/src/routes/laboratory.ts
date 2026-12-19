@@ -95,7 +95,10 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
 
     const { prisma } = await import('@enterprise-hms/database');
     const sample = await prisma.labSample.findFirst({
-      where: { sampleId: req.params.sampleId, tenantId: resolvedTenantId },
+      where: {
+        OR: [{ sampleId: req.params.sampleId }, { id: req.params.sampleId }],
+        tenantId: resolvedTenantId,
+      },
       include: {
         patient: { select: { firstName: true, mrn: true, gender: true } },
         orderItem: { include: { order: { select: { encounter: { select: { branchId: true } } } } } },
@@ -1218,6 +1221,14 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
 
       let hasCritical = false;
       const createdResults: any[] = [];
+
+      // Replace prior unverified results for this sample so re-saving/re-submitting never duplicates rows
+      await tx.labResult.deleteMany({
+        where: { sampleId: sample.id, status: { not: 'VERIFIED' } },
+      });
+      await tx.criticalResult.deleteMany({
+        where: { tenantId, orderItemId: sample.orderItemId, status: 'PENDING' },
+      });
 
       for (const r of body.results) {
         const paramName = r.parameter || r.parameterName || 'Analyte';

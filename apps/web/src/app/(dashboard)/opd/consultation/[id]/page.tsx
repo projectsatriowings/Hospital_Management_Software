@@ -551,7 +551,7 @@ export default function ConsultationWorkspacePage({
         .map((d: any) => `<li>${esc(d.description)} ${d.icdCode || d.diagnosisCode ? `(${esc(d.icdCode || d.diagnosisCode)})` : ''}</li>`)
         .join('');
       const invRows = (r.investigations || encounter?.investigations?.flatMap((i: any) => i.items || []) || [])
-        .map((inv: any) => `<li>${esc(inv.testName)}${inv.category ? ` [${esc(inv.category)}]` : ''}</li>`)
+        .map((inv: any) => `<li>${esc(inv.testName || inv.name || inv.service?.name || 'Investigation')}${inv.category ? ` [${esc(inv.category)}]` : ''}</li>`)
         .join('');
       const ch = r.clinicalHistory || savedClinicalHistory || soap;
       const latestExamFinding =

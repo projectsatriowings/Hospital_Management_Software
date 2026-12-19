@@ -447,7 +447,19 @@ router.get(
         const userMap = new Map<string, any>(users.map((u: any) => [u.id, u]));
         const deptMap = new Map<string, any>(departments.map((d: any) => [d.id, d]));
 
-        let enriched = assessments.map((a: any) => {
+        let enriched = assessments
+          .filter((a: any) => {
+            const appointment = a.appointmentId ? apptMap.get(a.appointmentId) || null : null;
+            const queue = a.appointmentId ? queueMap.get(a.appointmentId) || null : null;
+            if (appointment && ['NO_SHOW', 'CANCELLED'].includes(String(appointment.status || '').toUpperCase())) {
+              return false;
+            }
+            if (queue && ['NO_SHOW', 'SKIPPED', 'CANCELLED'].includes(String(queue.status || '').toUpperCase())) {
+              return false;
+            }
+            return true;
+          })
+          .map((a: any) => {
           const patient = patientMap.get(a.patientId) || null;
           const appointment = a.appointmentId ? apptMap.get(a.appointmentId) || null : null;
           const queue = a.appointmentId ? queueMap.get(a.appointmentId) || null : null;

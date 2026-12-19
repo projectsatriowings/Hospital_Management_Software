@@ -72,6 +72,33 @@ export interface LabReportPdfData {
   criticalNotice?: string;
 }
 
+function numberToIndianWords(amount: number): string {
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigit = (n: number) => (n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ''}`);
+  const intToWords = (n: number): string => {
+    if (n === 0) return 'Zero';
+    let out = '';
+    const crore = Math.floor(n / 10000000);
+    const lakh = Math.floor((n % 10000000) / 100000);
+    const thousand = Math.floor((n % 100000) / 1000);
+    const hundred = Math.floor((n % 1000) / 100);
+    const rest = n % 100;
+    if (crore) out += `${intToWords(crore)} Crore `;
+    if (lakh) out += `${twoDigit(lakh)} Lakh `;
+    if (thousand) out += `${twoDigit(thousand)} Thousand `;
+    if (hundred) out += `${ones[hundred]} Hundred `;
+    if (rest) out += `${twoDigit(rest)}`;
+    return out.trim();
+  };
+  const safe = Math.max(0, Number(amount) || 0);
+  const rupees = Math.floor(safe);
+  const paise = Math.round((safe - rupees) * 100);
+  return paise > 0
+    ? `Rupees ${intToWords(rupees)} and ${twoDigit(paise)} Paise Only`
+    : `Rupees ${intToWords(rupees)} Only`;
+}
+
 export class PdfService {
   /**
    * Generates a clinical/financial tax invoice PDF
@@ -91,13 +118,21 @@ export class PdfService {
         gender: rawData.patient?.gender || 'N/A',
         phone: rawData.patient?.mobile || rawData.patient?.phone || '',
       },
-      items: (rawData.items || []).map((i: any) => ({
-        serviceName: i.serviceName || 'Clinical Service',
-        quantity: Number(i.quantity) || 1,
-        unitPrice: Number(i.unitPrice) || 0,
-        lineTotal: Number(i.lineTotal) || (Number(i.quantity) || 1) * (Number(i.unitPrice) || 0),
-        sourceModule: i.sourceModule || 'OPD',
-      })),
+      items: (rawData.items || []).map((i: any) => {
+        const qty = Number(i.quantity) || 1;
+        const unitPrice = Number(i.unitPrice) || 0;
+        const lineTotal =
+          Number(i.lineTotal ?? i.netAmount ?? i.totalPrice) || Number((qty * unitPrice).toFixed(2));
+        const mod = String(i.sourceModule || rawData.billType || 'OPD').toUpperCase();
+        const hsnSac = i.hsnCode || i.sacCode || (mod === 'PHARMACY' ? 'HSN 3004' : 'SAC 999311');
+        return {
+          serviceName: `${i.serviceName || i.description || i.chargeMaster?.name || 'Clinical Service'} (${hsnSac})`,
+          quantity: qty,
+          unitPrice,
+          lineTotal,
+          sourceModule: mod,
+        };
+      }),
       subTotal: Number(rawData.subTotal) || 0,
       totalTax: Number(rawData.totalTax) || 0,
       discountAmount: Number(rawData.totalDiscount || rawData.discountAmount) || 0,
@@ -234,7 +269,7 @@ export class PdfService {
       currentY += 15;
 
       doc.font('Helvetica').fontSize(8).fillColor('#475569');
-      doc.text(`Amount in Words: INR ${(data.grossTotal || 0).toFixed(2)} Only`, 40, currentY, { width: 300 });
+      doc.text(`Amount in Words: ${numberToIndianWords(data.grossTotal || 0)}`, 40, currentY, { width: 320 });
       currentY += 4;
 
       doc.font('Helvetica').fontSize(9).fillColor('#047857');

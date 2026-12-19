@@ -289,5 +289,19 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
     expect(hkRoute).toContain('locationLabel:');
+
+    expect(ipdRoute).toContain('/admissions/:id/opd-prescriptions-preview');
+    expect(ipdRoute).toContain('DUPLICATE_THERAPY_WARNING');
+    const pharmacyRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/pharmacy.ts'), 'utf8');
+    expect(pharmacyRoute).toContain('extractStrengthToken');
+    expect(labRoute).toContain('labResult.deleteMany');
+    expect(pdfSvc).toContain('numberToIndianWords');
+    expect(pdfSvc).toContain('i.description || i.chargeMaster?.name');
+
+    const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');
+    expect(otRoute).toContain('OT_TEAM_REQUIRED_FOR_CHECKLIST');
+
+    const vitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/vitalsAssessments.ts'), 'utf8');
+    expect(vitalsRoute).toContain("['NO_SHOW', 'CANCELLED']");
   });
 });

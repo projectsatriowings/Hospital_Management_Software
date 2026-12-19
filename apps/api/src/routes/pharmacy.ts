@@ -70,11 +70,24 @@ function normalizeMedCore(raw: string): string {
     .trim();
 }
 
+function extractStrengthToken(raw: string): string | null {
+  const m = String(raw || '').toLowerCase().match(/\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|gm|ml|iu|%)\b/i);
+  if (!m) return null;
+  const unit = m[2].toLowerCase() === 'gm' ? 'g' : m[2].toLowerCase();
+  return `${parseFloat(m[1])}${unit}`;
+}
+
 export function doesMedicineMatchProduct(
   prescribedName: string,
   productName: string,
-  genericName?: string | null
+  genericName?: string | null,
+  productStrength?: string | null
 ): boolean {
+  const medStrength = extractStrengthToken(prescribedName);
+  const prodStrength = extractStrengthToken(productName) || extractStrengthToken(productStrength || '');
+  if (medStrength && prodStrength && medStrength !== prodStrength) {
+    return false;
+  }
   const medCore = normalizeMedCore(prescribedName);
   const prodCore = normalizeMedCore(productName);
   const genCore = normalizeMedCore(genericName || '');
