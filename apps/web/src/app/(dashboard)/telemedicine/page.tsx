@@ -316,7 +316,12 @@ export default function TelemedicinePage() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" disabled={Boolean(s.isExpired)} onClick={() => copyPatientLink(s)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(s.isExpired) || ['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(s.status)}
+                    onClick={() => copyPatientLink(s)}
+                  >
                     {copiedId === s.id ? (
                       <Check className="w-3.5 h-3.5 mr-1" />
                     ) : (
@@ -362,7 +367,7 @@ export default function TelemedicinePage() {
                     </>
                   )}
 
-                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING' || s.status === 'NO_SHOW') && (
+                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING') && !s.isExpired && (
                     <>
                       <Button
                         variant="outline"

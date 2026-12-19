@@ -418,6 +418,7 @@ export default function DischargeSummaryPage() {
       pushToast('success', 'Discharge finalized', msg);
       setEditorOpen(false);
       setPreviewRow(null);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void fetchList();
     } catch (err: any) {
       const msg = err?.message || 'Failed to finalize patient discharge';
@@ -1004,7 +1005,7 @@ export default function DischargeSummaryPage() {
                 <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
                 <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
                 <div><strong>Admitted:</strong> {formatDateTimeIN(previewRow.admissionDate)}</div>
-                <div><strong>Discharged:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</div>
+                <div><strong>{previewRow.admissionStatus === 'DISCHARGED' ? 'Discharged' : 'Planned Discharge'}:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</div>
                 <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
               </div>
               {previewRow.summary.chiefComplaints && (

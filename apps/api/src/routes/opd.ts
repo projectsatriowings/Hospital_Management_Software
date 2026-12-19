@@ -713,10 +713,54 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
           })
         : null;
 
+    const priorActiveInvestigations = await req.prismaTenant.investigationOrder
+      .findMany({
+        where: {
+          patientId: encounter.patientId,
+          encounterId: { not: encounter.id },
+          createdAt: { gte: new Date(Date.now() - 7 * 86_400_000) },
+          items: { some: { status: { not: 'CANCELLED' } } },
+        },
+        include: {
+          items: {
+            include: {
+              labSample: {
+                include: {
+                  results: {
+                    include: {
+                      parameter: { select: { id: true, name: true, code: true, unit: true } },
+                    },
+                  },
+                },
+              },
+              radiologyStudy: {
+                include: {
+                  report: {
+                    include: {
+                      verifiedBy: { select: { firstName: true, lastName: true } },
+                      reportedBy: { select: { firstName: true, lastName: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      })
+      .catch(() => []);
+
+    const mergedInvestigations = [
+      ...(encounter.investigations || []),
+      ...priorActiveInvestigations.map((ord: any) => ({ ...ord, fromPriorEncounter: true })),
+    ];
+
     res.json({
       success: true,
       data: {
         ...encounter,
+        investigations: mergedInvestigations,
         clinicalHistory: resolvedClinicalHistory,
         patientBanner,
         voiceConsent,
@@ -880,6 +924,22 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
 
       return { clinicalHistory: savedHistory, examination: savedExam, planNote: savedPlanNote };
     });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OPD_SOAP_RECORDED',
+        entity: 'Encounter',
+        entityId: req.params.id,
+        after: {
+          hasChiefComplaint: Boolean(data.chiefComplaint),
+          hasHistoryOfPresent: Boolean(data.historyOfPresent),
+          hasExaminationFindings: Boolean(data.examinationFindings),
+          hasAssessmentPlan: Boolean(data.assessmentPlan),
+        },
+      },
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -1996,6 +2056,19 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       throw AppError.badRequest(
         `Encounter is already ${encounter.status} and cannot be closed again`,
         'ENCOUNTER_ALREADY_CLOSED'
+      );
+    }
+
+    const hasClinicalMinimum =
+      (encounter.vitals && encounter.vitals.length > 0) ||
+      Boolean(resolvedClinicalHistory) ||
+      (encounter.diagnoses && encounter.diagnoses.length > 0) ||
+      (encounter.prescriptions && encounter.prescriptions.length > 0);
+    const overrideReason = String(req.body?.overrideReason || '').trim();
+    if (!hasClinicalMinimum && overrideReason.length < 5) {
+      throw AppError.badRequest(
+        'Record at least one clinical entry (Vitals, SOAP Note, Diagnosis, or Prescription) before completing the consultation, or provide an override reason (min 5 chars).',
+        'CLINICAL_MINIMUM_REQUIRED'
       );
     }
 

@@ -743,8 +743,11 @@ export default function RadiologyWorklist() {
                               {verifyingId === study.id ? 'Verifying...' : 'Sign & Verify'}
                             </Button>
                           ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-warning-bg text-warning-text border border-warning-border">
-                              Awaiting Radiologist Sign-Off
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-warning-bg text-warning-text border border-warning-border"
+                              title="Only a user with the Radiologist role (radiology.report.verify) can sign and verify this report. Radiographers cannot self-verify."
+                            >
+                              Awaiting Radiologist Sign-Off (Radiologist role required)
                             </span>
                           )}
                         </>

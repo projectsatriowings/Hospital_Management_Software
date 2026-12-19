@@ -256,7 +256,7 @@ export default function OpdOverviewPage() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant={item.status === 'CALLED' ? 'info' : 'warning'} size="sm">
-                    {item.status}
+                    {String(item.status || '').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
                   </Badge>
                   {canConsult && (
                     <Button

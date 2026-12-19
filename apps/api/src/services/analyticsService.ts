@@ -320,9 +320,24 @@ export async function getExecutiveOverview(
     ]).then(([empCount, staffUsersCount]) =>
       filter.departmentId ? empCount : Math.max(empCount, staffUsersCount)
     ),
-    prismaTenant.attendance.count({
-      where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
-    }),
+    Promise.all([
+      prismaTenant.attendance.count({
+        where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
+      }),
+      prismaTenant.doctor.count({
+        where: { isActive: true, branch: { hospital: { tenantId } } },
+      }),
+      prismaTenant.leaveRequest.count({
+        where: {
+          employee: { tenantId },
+          status: 'APPROVED',
+          startDate: { lte: todayStart },
+          endDate: { gte: todayStart },
+        },
+      }),
+    ]).then(([attCount, docCount, approvedLeaveToday]) =>
+      Math.max(attCount, Math.max(0, docCount - approvedLeaveToday))
+    ),
     prismaTenant.leaveRequest.count({
       where: { employee: { tenantId }, status: 'APPROVED', ...(dateWhere ? { startDate: dateWhere } : {}) },
     }),

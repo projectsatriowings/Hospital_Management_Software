@@ -34,7 +34,7 @@ import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
 import { PinLocalitySelector } from '@/components/PinCodeLookup';
 import { usePermissions } from '@/lib/permissions';
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, maskPhoneIN } from '@/lib/dateFormat';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -537,9 +537,7 @@ export default function PatientsDirectoryPage() {
         cell: ({ row }) => (
           <div className="text-sm">
             <div className="text-text font-medium">
-              {row.original.mobile && row.original.mobile !== '0000000000'
-                ? row.original.mobile
-                : 'Not provided'}
+              {maskPhoneIN(row.original.mobile, 'Not provided')}
             </div>
             {row.original.email && (
               <div className="text-xs text-text-muted">{row.original.email}</div>
@@ -910,7 +908,7 @@ export default function PatientsDirectoryPage() {
                     {duplicates.map((d: any) => (
                       <div key={d.id} className="font-mono flex items-center justify-between gap-2">
                         <span>
-                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {d.mobile}
+                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {maskPhoneIN(d.mobile)}
                         </span>
                         <Link
                           href={`/patients/${d.id}`}

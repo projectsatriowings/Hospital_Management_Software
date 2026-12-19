@@ -268,10 +268,15 @@ export default function LaboratoryWorklist() {
     const onFocus = () => {
       if (!modalOpenRef.current) void loadWorklist(true);
     };
+    const onRefreshLab = () => {
+      void loadWorklist(true, true);
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('hms:refresh-lab', onRefreshLab);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('hms:refresh-lab', onRefreshLab);
     };
   }, [loadWorklist]);
 
@@ -498,6 +503,7 @@ export default function LaboratoryWorklist() {
         text: `Critical panic result acknowledged for ${ackTargetItem.testName}. Ready for validation.`,
       });
       invalidateClientGetCache('/laboratory');
+      invalidateClientGetCache('/platform/sidebar-badges');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
@@ -532,6 +538,7 @@ export default function LaboratoryWorklist() {
         nextTab: activeTab === 'TO_VALIDATE' || activeTab === 'CRITICAL' ? 'COMPLETED' : undefined,
       });
       invalidateClientGetCache('/laboratory');
+      invalidateClientGetCache('/platform/sidebar-badges');
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('hms:refresh-badges'));
       }
