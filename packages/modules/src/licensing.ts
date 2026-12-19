@@ -4,9 +4,11 @@ export interface LicenseLimits {
   maxUsers?: number;
   maxBeds?: number;
   maxHospitals?: number;
+  maxBranches?: number;
   users?: number;
   beds?: number;
   hospitals?: number;
+  branches?: number;
 }
 
 export interface LicensePayload {

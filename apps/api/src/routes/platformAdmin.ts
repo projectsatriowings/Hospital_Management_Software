@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
+import { enforceLicenseQuota } from '../utils/licenseQuota';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
@@ -726,9 +727,17 @@ const OnboardCustomerSchema = z
     maxUsers: z.coerce.number().int().min(1).max(100000).default(100),
     maxBeds: z.coerce.number().int().min(0).max(50000).default(200),
     maxHospitals: z.coerce.number().int().min(1).max(100).default(1),
+    maxBranches: z.coerce.number().int().min(1).max(1000).optional(),
     activateImmediately: z.boolean().default(true),
   })
   .superRefine((val, ctx) => {
+    if (val.maxBranches !== undefined && val.branches.length > val.maxBranches) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxBranches'],
+        message: `Max branches (${val.maxBranches}) cannot be less than the ${val.branches.length} branch(es) configured in Step 2 (including the main branch)`,
+      });
+    }
     const start = val.licenseStartDate ? new Date(val.licenseStartDate) : new Date();
     const exp = new Date(val.licenseExpiryDate);
     if (Number.isNaN(exp.getTime())) {
@@ -799,6 +808,7 @@ router.post('/customers/onboard', async (req, res, next) => {
         maxUsers: input.maxUsers,
         maxBeds: input.maxBeds,
         maxHospitals: input.maxHospitals,
+        maxBranches: input.maxBranches ?? Math.max(1, input.branches.length),
       },
       issuedAt,
       expiresAt,
@@ -1298,6 +1308,7 @@ const UpdateLicenseSchema = z.object({
   maxUsers: z.coerce.number().int().min(1).max(100000).default(100),
   maxBeds: z.coerce.number().int().min(0).max(50000).default(200),
   maxHospitals: z.coerce.number().int().min(1).max(100).default(1),
+  maxBranches: z.coerce.number().int().min(1).max(1000).optional(),
   revoke: z.boolean().optional().default(false),
   revokeReason: z.string().optional(),
 });
@@ -1343,18 +1354,22 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     let payload: LicensePayload;
     let storedValue: string;
 
-    if (input.revoke) {
-      const existingLicSetting = await prisma.systemSetting.findFirst({
-        where: { tenantId, key: 'license_signed_json' },
-      });
-      let existingParsed: (SignedLicense & { revoked?: boolean; revokedReason?: string }) | null = null;
-      if (existingLicSetting?.value) {
-        try {
-          existingParsed = JSON.parse(existingLicSetting.value);
-        } catch {
-          existingParsed = null;
-        }
+    const existingLicSetting = await prisma.systemSetting.findFirst({
+      where: { tenantId, key: 'license_signed_json' },
+    });
+    let existingParsed: (SignedLicense & { revoked?: boolean; revokedReason?: string }) | null = null;
+    if (existingLicSetting?.value) {
+      try {
+        existingParsed = JSON.parse(existingLicSetting.value);
+      } catch {
+        existingParsed = null;
       }
+    }
+    const existingMaxBranches =
+      existingParsed?.payload?.limits?.maxBranches ?? existingParsed?.payload?.limits?.branches;
+    const resolvedMaxBranches = input.maxBranches ?? existingMaxBranches;
+
+    if (input.revoke) {
       const revokeReason = sanitizeText(input.revokeReason || 'Revoked by Platform Admin');
       if (existingParsed?.payload && existingParsed.signature) {
         payload = existingParsed.payload;
@@ -1372,6 +1387,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
             maxUsers: input.maxUsers,
             maxBeds: input.maxBeds,
             maxHospitals: input.maxHospitals,
+            ...(resolvedMaxBranches !== undefined ? { maxBranches: resolvedMaxBranches } : {}),
           },
           issuedAt: new Date().toISOString(),
           expiresAt: expDate.toISOString(),
@@ -1389,6 +1405,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
           maxUsers: input.maxUsers,
           maxBeds: input.maxBeds,
           maxHospitals: input.maxHospitals,
+          ...(resolvedMaxBranches !== undefined ? { maxBranches: resolvedMaxBranches } : {}),
         },
         issuedAt: new Date().toISOString(),
         expiresAt: expDate.toISOString(),
@@ -1541,6 +1558,13 @@ router.post('/customers/:tenantId/branches', async (req, res, next) => {
       throw AppError.conflict(`Branch code "${input.code}" already exists for this organization`);
     }
 
+    if (input.isActive !== false) {
+      const activeBranchCount = await prisma.branch.count({
+        where: { hospitalId: hospital.id, isActive: true },
+      });
+      await enforceLicenseQuota(tenantId, 'branches', activeBranchCount);
+    }
+
     const branchAddress =
       input.address && input.city && !input.address.toUpperCase().includes(input.city.toUpperCase())
         ? `${input.address}, ${input.city}`
@@ -1611,6 +1635,13 @@ router.put('/customers/:tenantId/branches/:branchId', async (req, res, next) => 
     });
     if (!existing) {
       throw AppError.notFound('Branch not found for this customer');
+    }
+
+    if (input.isActive === true && !existing.isActive) {
+      const activeBranchCount = await prisma.branch.count({
+        where: { hospitalId: existing.hospitalId, isActive: true },
+      });
+      await enforceLicenseQuota(tenantId, 'branches', activeBranchCount);
     }
 
     if (input.code && input.code !== existing.code) {

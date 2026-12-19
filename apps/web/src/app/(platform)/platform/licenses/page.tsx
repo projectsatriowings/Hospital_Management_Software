@@ -34,6 +34,7 @@ export default function PlatformLicensesPage() {
   const [maxUsers, setMaxUsers] = useState('100');
   const [maxBeds, setMaxBeds] = useState('200');
   const [maxHospitals, setMaxHospitals] = useState('1');
+  const [maxBranches, setMaxBranches] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -95,6 +96,8 @@ export default function PlatformLicensesPage() {
     setMaxUsers(String(lic.limits?.maxUsers ?? lic.limits?.users ?? 100));
     setMaxBeds(String(lic.limits?.maxBeds ?? lic.limits?.beds ?? 200));
     setMaxHospitals(String(lic.limits?.maxHospitals ?? lic.limits?.hospitals ?? 1));
+    const existingBranches = lic.limits?.maxBranches ?? lic.limits?.branches;
+    setMaxBranches(existingBranches !== undefined && existingBranches !== null ? String(existingBranches) : '');
   };
 
   const handleRenew = async (e: React.FormEvent) => {
@@ -109,6 +112,7 @@ export default function PlatformLicensesPage() {
     const parsedUsers = maxUsers.trim() !== '' ? Number(maxUsers) : 100;
     const parsedBeds = maxBeds.trim() !== '' ? Number(maxBeds) : 200;
     const parsedHospitals = maxHospitals.trim() !== '' ? Number(maxHospitals) : 1;
+    const parsedBranches = maxBranches.trim() !== '' ? Number(maxBranches) : undefined;
 
     if (Number.isNaN(parsedGrace) || parsedGrace < 0 || parsedGrace > 90) {
       setModalError('Grace days must be between 0 and 90.');
@@ -126,6 +130,10 @@ export default function PlatformLicensesPage() {
       setModalError('Max hospitals must be between 1 and 100.');
       return;
     }
+    if (parsedBranches !== undefined && (Number.isNaN(parsedBranches) || parsedBranches < 1 || parsedBranches > 1000)) {
+      setModalError('Max branches must be between 1 and 1,000.');
+      return;
+    }
 
     try {
       setSaving(true);
@@ -136,6 +144,7 @@ export default function PlatformLicensesPage() {
         maxUsers: parsedUsers,
         maxBeds: parsedBeds,
         maxHospitals: parsedHospitals,
+        ...(parsedBranches !== undefined ? { maxBranches: parsedBranches } : {}),
       });
       setActiveLic(null);
       await loadLicenses();
@@ -326,6 +335,7 @@ export default function PlatformLicensesPage() {
                   const maxU = l.limits?.maxUsers ?? l.limits?.users;
                   const maxB = l.limits?.maxBeds ?? l.limits?.beds;
                   const maxH = l.limits?.maxHospitals ?? l.limits?.hospitals;
+                  const maxBr = l.limits?.maxBranches ?? l.limits?.branches;
                   const actionLabel =
                     l.status === 'MISSING'
                       ? 'Issue License'
@@ -388,7 +398,7 @@ export default function PlatformLicensesPage() {
                       </td>
                       <td className="px-4 py-3 text-text-muted">
                         {l.limits
-                          ? `${maxU ?? '-'} users / ${maxB ?? '-'} beds / ${maxH ?? 1} hosp`
+                          ? `${maxU ?? '-'} users / ${maxB ?? '-'} beds / ${maxH ?? 1} hosp / ${maxBr ?? '∞'} br`
                           : '—'}
                       </td>
                       <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
@@ -527,6 +537,15 @@ export default function PlatformLicensesPage() {
                   required
                   value={maxHospitals}
                   onChange={(e) => setMaxHospitals(e.target.value)}
+                />
+                <Input
+                  label="Max Branches (incl. main)"
+                  type="number"
+                  min={1}
+                  max={1000}
+                  placeholder="Unlimited"
+                  value={maxBranches}
+                  onChange={(e) => setMaxBranches(e.target.value)}
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">

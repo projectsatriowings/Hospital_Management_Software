@@ -4,13 +4,17 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { enforceLicenseQuota } from '../utils/licenseQuota';
 
 const router = Router();
 router.use(authenticateToken);
 
 const CreateBranchSchema = z.object({
   name: z.string().min(2).max(120),
-  code: z.string().min(2).max(30).optional(),
+  code: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().trim().min(2).max(30).optional()
+  ),
   address: z.string().max(500).optional(),
   contact: z.string().max(100).optional(),
   hospitalId: z.string().uuid().optional(),
@@ -167,6 +171,11 @@ router.post('/', requirePermission('settings.update'), async (req, res, next) =>
       return next(AppError.notFound('Hospital not found for this organization'));
     }
 
+    const activeBranchCount = await prisma.branch.count({
+      where: { hospitalId: hospital.id, isActive: true },
+    });
+    await enforceLicenseQuota(req.tenantId!, 'branches', activeBranchCount);
+
     const rawCode = body.code?.trim();
     const prefix = body.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'BR';
     const codeUpper = rawCode ? rawCode.toUpperCase() : `BR-${prefix}-${crypto.randomInt(100, 1000)}`;
@@ -235,6 +244,13 @@ router.put('/:id', requirePermission('settings.update'), async (req, res, next) 
     });
     if (!existing) {
       return next(AppError.notFound('Branch not found'));
+    }
+
+    if (body.isActive === true && !existing.isActive) {
+      const activeBranchCount = await prisma.branch.count({
+        where: { hospitalId: existing.hospitalId, isActive: true },
+      });
+      await enforceLicenseQuota(req.tenantId!, 'branches', activeBranchCount);
     }
 
     const updated = await prisma.branch.update({

@@ -45,6 +45,7 @@ export default function PlatformHospitalsPage() {
     maxUsers: '100',
     maxBeds: '200',
     maxHospitals: '1',
+    maxBranches: '',
   });
   const [actionBusy, setActionBusy] = useState(false);
   const [lifecycleModal, setLifecycleModal] = useState<{
@@ -164,6 +165,7 @@ export default function PlatformHospitalsPage() {
         maxUsers: licenseForm.maxUsers.trim() !== '' ? Number(licenseForm.maxUsers) : 100,
         maxBeds: licenseForm.maxBeds.trim() !== '' ? Number(licenseForm.maxBeds) : 0,
         maxHospitals: licenseForm.maxHospitals.trim() !== '' ? Number(licenseForm.maxHospitals) : 1,
+        ...(licenseForm.maxBranches.trim() !== '' ? { maxBranches: Number(licenseForm.maxBranches) } : {}),
       });
       setLicenseModal(null);
       await loadCustomers();
@@ -482,6 +484,11 @@ export default function PlatformHospitalsPage() {
                     maxUsers: String(detailCustomer.license?.limits?.maxUsers ?? 100),
                     maxBeds: String(detailCustomer.license?.limits?.maxBeds ?? 200),
                     maxHospitals: String(detailCustomer.license?.limits?.maxHospitals ?? 1),
+                    maxBranches:
+                      detailCustomer.license?.limits?.maxBranches !== undefined &&
+                      detailCustomer.license?.limits?.maxBranches !== null
+                        ? String(detailCustomer.license.limits.maxBranches)
+                        : '',
                   });
                 }}
               >
@@ -558,7 +565,18 @@ export default function PlatformHospitalsPage() {
               </div>
               <div className="p-3 rounded-lg bg-surface-subtle border border-border">
                 <div className="text-text-muted">Branches</div>
-                <div className="text-lg font-bold">{detailCustomer.usage?.branchCount ?? 0}</div>
+                <div className="text-lg font-bold">
+                  {detailCustomer.usage?.branchCount ?? 0}
+                  {(detailCustomer.license?.limits?.maxBranches ??
+                    detailCustomer.license?.limits?.branches) !== undefined && (
+                    <span className="text-xs font-normal text-text-muted">
+                      {' '}/{' '}
+                      {detailCustomer.license.limits.maxBranches ??
+                        detailCustomer.license.limits.branches}{' '}
+                      max
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="p-3 rounded-lg bg-surface-subtle border border-border">
                 <div className="text-text-muted">Beds</div>
@@ -908,6 +926,15 @@ export default function PlatformHospitalsPage() {
                   onChange={(e) => setLicenseForm({ ...licenseForm, maxHospitals: e.target.value })}
                 />
               </div>
+              <Input
+                label="Max Branches (incl. main)"
+                type="number"
+                min={1}
+                max={1000}
+                placeholder="Unlimited if left blank"
+                value={licenseForm.maxBranches}
+                onChange={(e) => setLicenseForm({ ...licenseForm, maxBranches: e.target.value })}
+              />
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="outline" onClick={() => setLicenseModal(null)}>Cancel</Button>
                 <Button type="submit" variant="primary" isLoading={actionBusy}>Issue / Renew License</Button>

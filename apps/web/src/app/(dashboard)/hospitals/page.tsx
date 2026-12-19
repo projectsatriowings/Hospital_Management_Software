@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Building2, Search, Plus, MapPin, Settings, GitBranch, Layers, X } from 'lucide-react';
 import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
-import { authApi, hospitalsApi, branchesApi, departmentsApi } from '@/lib/api';
+import { authApi, hospitalsApi, branchesApi, departmentsApi, licensingApi } from '@/lib/api';
 
 export default function HospitalsPage() {
   const [hospitals, setHospitals] = useState<any[]>([]);
@@ -15,6 +15,7 @@ export default function HospitalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [isPlatformTenant, setIsPlatformTenant] = useState(false);
+  const [maxBranches, setMaxBranches] = useState<number | null>(null);
 
   const [showAddBranch, setShowAddBranch] = useState(false);
   const [branchForm, setBranchForm] = useState({ name: '', code: '', address: '', contact: '' });
@@ -30,12 +31,15 @@ export default function HospitalsPage() {
     try {
       setLoading(true);
       setError(null);
-      const [meRes, hospRes, branchRes] = await Promise.all([
+      const [meRes, hospRes, branchRes, licRes] = await Promise.all([
         authApi.getMe().catch(() => null),
         hospitalsApi.getHospitals(),
         branchesApi.getBranches().catch(() => ({ data: [] })),
+        licensingApi.getStatus().catch(() => null),
       ]);
       setIsPlatformTenant(meRes?.data?.isPlatformTenant === true);
+      const rawMaxBr = licRes?.data?.limits?.maxBranches ?? licRes?.data?.limits?.branches;
+      setMaxBranches(typeof rawMaxBr === 'number' && rawMaxBr >= 1 ? rawMaxBr : null);
       setHospitals(hospRes?.data || []);
       const bList = Array.isArray(branchRes?.data) ? branchRes.data : [];
       setBranches(bList);
@@ -57,14 +61,37 @@ export default function HospitalsPage() {
     loadData();
   }, [loadData]);
 
+  const generateBranchCode = (name: string): string => {
+    const words = name
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    let prefix = words[0] || 'BR';
+    if (prefix.length < 3 && words.length > 1) {
+      prefix = (words[0] + words[1]).slice(0, 16);
+    }
+    prefix = prefix.slice(0, 16);
+    if (prefix.length < 2) prefix = prefix.padEnd(2, 'X');
+
+    const taken = new Set(branches.map((b) => String(b.code || '').trim().toUpperCase()));
+    for (let i = 1; i <= 99; i++) {
+      const candidate = `${prefix}-${String(i).padStart(2, '0')}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${prefix}-${Date.now().toString().slice(-3)}`;
+  };
+
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     setBranchError(null);
     setSavingBranch(true);
     try {
+      const code = branchForm.code.trim() || generateBranchCode(branchForm.name);
       await branchesApi.createBranch({
         name: branchForm.name,
-        code: branchForm.code,
+        code,
         address: branchForm.address || undefined,
         contact: branchForm.contact || undefined,
       });
@@ -108,6 +135,9 @@ export default function HospitalsPage() {
     }
   };
 
+  const activeBranchCount = branches.filter((b) => b.isActive !== false).length;
+  const branchLimitReached = !isPlatformTenant && maxBranches !== null && activeBranchCount >= maxBranches;
+
   const filteredHospitals = hospitals.filter(
     (h) =>
       h.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -144,6 +174,12 @@ export default function HospitalsPage() {
               <Button
                 variant="outline"
                 size="sm"
+                disabled={branchLimitReached}
+                title={
+                  branchLimitReached
+                    ? `Licensed branch limit reached (${activeBranchCount}/${maxBranches}, including the main branch)`
+                    : undefined
+                }
                 leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
                 onClick={() => {
                   setBranchError(null);
@@ -253,12 +289,21 @@ export default function HospitalsPage() {
           <div className="p-4 border-b border-border bg-surface-subtle/50 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-brand" />
-              <h2 className="text-sm font-bold text-text">Campus Branches ({branches.length})</h2>
+              <h2 className="text-sm font-bold text-text">
+                Campus Branches ({activeBranchCount}
+                {!isPlatformTenant && maxBranches !== null ? ` / ${maxBranches}` : ''})
+              </h2>
             </div>
             {!isPlatformTenant && (
               <Button
                 variant="outline"
                 size="sm"
+                disabled={branchLimitReached}
+                title={
+                  branchLimitReached
+                    ? `Licensed branch limit reached (${activeBranchCount}/${maxBranches}, including the main branch)`
+                    : undefined
+                }
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
                 onClick={() => {
                   setBranchError(null);
@@ -269,6 +314,11 @@ export default function HospitalsPage() {
               </Button>
             )}
           </div>
+          {branchLimitReached && (
+            <div className="px-4 py-2 border-b border-warning-border bg-warning-bg text-[11px] text-warning-text">
+              Branch limit reached ({activeBranchCount}/{maxBranches}, including the main branch). Upgrade your license to add more branches.
+            </div>
+          )}
           <div className="divide-y divide-border">
             {branches.length === 0 ? (
               <div className="p-6 text-center text-xs text-text-muted">No branches configured.</div>
