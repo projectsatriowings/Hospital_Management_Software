@@ -89,10 +89,7 @@ async function computeMetrics(db: any, tenantId: string) {
     db.labResult.count({
       where: {
         sample: { tenantId },
-        OR: [
-          { value: { in: ['7500', '250000', '7500.0', '250000.0'] } },
-          { isCritical: true, value: { in: ['7500', '250000'] } },
-        ],
+        value: { in: ['7500', '250000', '7500.0', '250000.0'] },
       },
     }),
     db.admission.findMany({
@@ -224,7 +221,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
       const nextVal = n >= 150000 ? String(Number((n / 1000).toFixed(1))) : String(Number((n / 1000).toFixed(2)));
       await tx.labResult.update({
         where: { id: lr.id },
-        data: { value: nextVal, flag: 'NORMAL', isCritical: false },
+        data: { value: nextVal, flag: 'NORMAL' },
       });
     }
   }
