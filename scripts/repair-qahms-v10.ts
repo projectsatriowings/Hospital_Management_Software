@@ -113,7 +113,7 @@ async function computeMetrics(db: any, tenantId: string) {
       },
     }),
     db.criticalResult.count({
-      where: { tenantId, isAcknowledged: false },
+      where: { tenantId, status: { not: 'ACKNOWLEDGED' } },
     }),
     db.billItem.count({
       where: {
@@ -213,24 +213,20 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
 
   // 3. Auto-acknowledge historical false-critical CriticalResult rows (normal Platelet 150-450 / WBC 4-11 x10^3/uL)
   const unacked = await tx.criticalResult.findMany({
-    where: { tenantId, isAcknowledged: false },
+    where: { tenantId, status: { not: 'ACKNOWLEDGED' } },
+    include: { orderItem: { select: { testName: true } } },
   });
   for (const cr of unacked) {
-    const param = String(cr.parameterName || '').toLowerCase();
+    const param = String(cr.orderItem?.testName || cr.resultValue || '').toLowerCase();
     const num = Number(String(cr.resultValue || '').replace(/[^0-9.]/g, ''));
     const isFalsePlatelet = param.includes('platelet') && Number.isFinite(num) && num >= 150000 && num <= 450000;
     const isFalseWbc = param.includes('wbc') && Number.isFinite(num) && num >= 4000 && num <= 11000;
     if (isFalsePlatelet || isFalseWbc) {
       actions.falseCriticalAcked++;
-      if (!dryRun && actorUserId) {
+      if (!dryRun) {
         await tx.criticalResult.update({
           where: { id: cr.id },
-          data: {
-            isAcknowledged: true,
-            acknowledgedById: actorUserId,
-            acknowledgedAt: now,
-            actionTaken: 'Auto-resolved historical unit-scaling false critical (REPAIR_QAHMS_V10)',
-          },
+          data: { status: 'ACKNOWLEDGED' },
         });
       }
     }
