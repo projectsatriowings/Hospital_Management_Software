@@ -120,7 +120,7 @@ async function computeMetrics(db: any, tenantId: string) {
       where: {
         order: { admission: { tenantId } },
         status: 'GIVEN',
-        administeredTime: { gt: now },
+        actualTime: { gt: now },
       },
     }),
     db.payment.count({
@@ -304,7 +304,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
     where: {
       order: { admission: { tenantId } },
       status: 'GIVEN',
-      administeredTime: { gt: now },
+      actualTime: { gt: now },
     },
   });
   for (const adm of futureAdmins) {
@@ -312,7 +312,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
     if (!dryRun) {
       await tx.medicationAdministration.update({
         where: { id: adm.id },
-        data: { administeredTime: now },
+        data: { actualTime: now },
       });
     }
   }
