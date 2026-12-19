@@ -23,6 +23,7 @@ const DEFAULT_COA = [
   { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
   { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
   { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
+  { accountCode: '2200', accountName: 'GST Output Payable (CGST/SGST/IGST)', accountType: 'LIABILITY' },
   { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
   { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
   { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
@@ -94,7 +95,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
       orderBy: { accountCode: 'asc' },
     });
 
-    if (accounts.length === 0) {
+    if (accounts.length === 0 || !accounts.some((a: any) => a.accountCode === '2200')) {
       await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },
@@ -194,6 +195,34 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
 router.get('/journals', requirePermission('finance.ledger.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    const recentFinalizedBills = await req.prismaTenant.bill
+      .findMany({
+        where: {
+          tenantId,
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
+          grossTotal: { gt: 0 },
+          createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
+        },
+        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
+        take: 50,
+      })
+      .catch(() => []);
+    if (recentFinalizedBills.length > 0) {
+      const { tryAutoPostJournal } = await import('../services/glPostingService');
+      for (const b of recentFinalizedBills) {
+        await tryAutoPostJournal(req.prismaTenant, {
+          tenantId,
+          userId: req.user?.userId,
+          eventType: 'BILL_FINALIZED',
+          sourceModule: 'BILLING',
+          sourceRefId: b.id,
+          amount: Number(b.grossTotal || 0),
+          taxAmount: Number(b.taxAmount || 0),
+          description: `Finalized Invoice ${b.billNumber}`,
+          entryDate: b.createdAt,
+        }).catch(() => {});
+      }
+    }
     const journals = await req.prismaTenant.journal.findMany({
       where: { tenantId },
       include: {

@@ -381,6 +381,25 @@ export default function AdmissionsPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
+                        {['REQUESTED', 'APPROVED'].includes(adm.status) && can('ipd.admissions.edit') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const reason = window.prompt('Enter reason to cancel admission request (min 3 chars):');
+                              if (!reason || reason.trim().length < 3) return;
+                              try {
+                                await ipdApi.cancelAdmission(adm.id, reason.trim());
+                                invalidateClientGetCache('/ipd');
+                                await loadAdmissions();
+                              } catch (err: any) {
+                                alert(err?.message || 'Failed to cancel admission request');
+                              }
+                            }}
+                            className="inline-flex items-center text-xs font-medium text-critical hover:opacity-80 bg-critical-bg px-2.5 py-1.5 rounded-lg border border-critical-border"
+                          >
+                            Cancel Request
+                          </button>
+                        )}
                         {bed && adm.status === 'ADMITTED' && (can('ipd.admissions.edit') || can('ipd.beds.allocate')) && (
                           <button
                             type="button"

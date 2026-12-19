@@ -41,15 +41,22 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
     ? disp.customerName || 'Walk-in Customer'
     : `${disp.patient?.firstName || ''} ${disp.patient?.lastName || ''}`.trim() || 'Patient';
   const rows = (disp.items || [])
-    .map(
-      (it: any, idx: number) => `<tr>
+    .map((it: any, idx: number) => {
+      const baseName = it.productName || it.product?.name || 'Medication';
+      const strength = it.strength || it.product?.strength || '';
+      const label =
+        strength && !baseName.toLowerCase().includes(String(strength).toLowerCase())
+          ? `${baseName} ${strength}`
+          : baseName;
+      const route = it.route ? ` (${it.route})` : '';
+      return `<tr>
         <td>${idx + 1}</td>
-        <td><strong>${esc(it.productName || it.product?.name || 'Medication')}</strong></td>
+        <td><strong>${esc(label)}${esc(route)}</strong></td>
         <td>${esc(it.batchNumber || it.batch?.batchNumber || 'FEFO')}</td>
         <td style="text-align:right">${esc(it.quantity)}</td>
         <td style="text-align:right">Rs. ${Number(it.totalPrice ?? (Number(it.unitPrice || 0) * Number(it.quantity || 1))).toFixed(2)}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join('');
   const html = `<!doctype html>
 <html>

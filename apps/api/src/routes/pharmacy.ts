@@ -303,6 +303,8 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
           ...item,
           drugName: medName,
           medicationName: medName,
+          strength: item.strength || item.dosage || null,
+          route: item.route || 'ORAL',
           productId: product?.id || null,
           productName: product?.name || null,
           dispensedQuantity,
@@ -465,7 +467,12 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             const pName = di.product?.name || '';
             const gName = di.product?.generic?.name || null;
             const matchedItem = (rxRecord.items || []).find((ri: any) =>
-              doesMedicineMatchProduct(ri.medicationName, pName, gName)
+              doesMedicineMatchProduct(
+                `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+                pName,
+                gName,
+                di.product?.strength
+              )
             );
             if (matchedItem) {
               priorDispensedByMedItemId.set(
@@ -508,7 +515,12 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         let matchedRxStrength = '';
         if (rxRecord) {
           const matchedRxItem = (rxRecord.items || []).find((ri: any) =>
-            doesMedicineMatchProduct(ri.medicationName, product.name, product.generic?.name)
+            doesMedicineMatchProduct(
+              `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+              product.name,
+              product.generic?.name,
+              product.strength
+            )
           );
           if (!matchedRxItem) {
             throw AppError.badRequest(

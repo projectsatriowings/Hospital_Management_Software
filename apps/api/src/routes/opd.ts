@@ -1768,18 +1768,18 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
 
       const duplicateItem = await tx.investigationOrderItem.findFirst({
         where: {
-          status: { in: ['ORDERED', 'SAMPLE_COLLECTED', 'SCHEDULED', 'IN_PROGRESS'] },
+          status: { in: ['ORDERED', 'SAMPLE_COLLECTED', 'SCHEDULED', 'IN_PROGRESS', 'VERIFIED', 'COMPLETED'] },
           OR: validatedData.items.map((t) => ({
             testName: { equals: t.testName, mode: 'insensitive' },
           })),
           order: {
             tenantId,
             patientId: encounter.patientId,
-            status: { notIn: ['CANCELLED', 'COMPLETED'] },
+            status: { notIn: ['CANCELLED'] },
             createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
           },
         },
-        select: { orderId: true, testName: true },
+        select: { orderId: true, testName: true, status: true },
       });
       assertRepeatAllowedOrReject(
         validatedData.allowRepeat,
@@ -2001,6 +2001,12 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         patient: true,
         doctor: { include: { user: true } },
         appointment: true,
+        vitals: { take: 1, select: { id: true } },
+        diagnoses: { take: 1, select: { id: true } },
+        prescriptions: { take: 1, select: { id: true } },
+        investigations: { take: 1, select: { id: true } },
+        notes: { take: 1, select: { id: true } },
+        clinicalHistory: true,
       },
     });
 
@@ -2063,7 +2069,9 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       (encounter.vitals && encounter.vitals.length > 0) ||
       Boolean(resolvedClinicalHistory) ||
       (encounter.diagnoses && encounter.diagnoses.length > 0) ||
-      (encounter.prescriptions && encounter.prescriptions.length > 0);
+      (encounter.prescriptions && encounter.prescriptions.length > 0) ||
+      (encounter.investigations && encounter.investigations.length > 0) ||
+      (encounter.notes && encounter.notes.length > 0);
     const overrideReason = String(req.body?.overrideReason || '').trim();
     if (!hasClinicalMinimum && overrideReason.length < 5) {
       throw AppError.badRequest(

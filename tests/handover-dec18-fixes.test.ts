@@ -303,5 +303,13 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const vitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/vitalsAssessments.ts'), 'utf8');
     expect(vitalsRoute).toContain("['NO_SHOW', 'CANCELLED']");
+
+    const invUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/invoices/page.tsx'), 'utf8');
+    expect(invUi).toContain('Paise Only');
+    expect(invUi).toContain('Bill of Supply / Proforma (GSTIN Not Configured)');
+
+    expect(glSvc).toContain('GST Output Payable (CGST/SGST/IGST)');
+    expect(opdRoute).toContain("'VERIFIED', 'COMPLETED'");
+    expect(opdRoute).toContain('(encounter.investigations && encounter.investigations.length > 0)');
   });
 });

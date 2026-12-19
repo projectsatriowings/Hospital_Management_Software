@@ -104,14 +104,20 @@ export async function tryAutoPostJournal(
   const arAccount = findByTypeAndHint('ASSET', ['receivable', 'ar', '1100', '1200']) || cashAccount;
   const inventoryAccount = findByTypeAndHint('ASSET', ['inventory', 'stock', '1300']) || cashAccount;
   const apAccount = findByTypeAndHint('LIABILITY', ['payable', 'ap', '2000', '2100']);
-  let gstPayableAccount = findByTypeAndHint('LIABILITY', ['gst', 'tax', 'statutory', '2110']);
+  let gstPayableAccount = accounts.find(
+    (a: any) =>
+      a.accountType === 'LIABILITY' &&
+      ['2200', '2110', 'gst', 'output tax', 'cgst', 'sgst'].some((h) =>
+        `${a.accountCode} ${a.accountName}`.toLowerCase().includes(h)
+      )
+  );
   if (!gstPayableAccount && input.eventType === 'BILL_FINALIZED' && Number(input.taxAmount || 0) > 0) {
     gstPayableAccount = await tx.chartOfAccount
       .create({
         data: {
           tenantId: input.tenantId,
-          accountCode: '2110',
-          accountName: 'GST Output Payable',
+          accountCode: '2200',
+          accountName: 'GST Output Payable (CGST/SGST/IGST)',
           accountType: 'LIABILITY',
           isActive: true,
         },
