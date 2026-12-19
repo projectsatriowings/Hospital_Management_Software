@@ -67,6 +67,12 @@ async function computeMetrics(db: any, tenantId: string) {
   const { start: todayStart, end: todayEnd } = todayBoundsIst();
   const now = new Date();
 
+  const completedAppts = await db.appointment.findMany({
+    where: { tenantId, status: 'COMPLETED' },
+    select: { id: true },
+  });
+  const completedApptIds = completedAppts.map((a: any) => a.id);
+
   const [
     openNurseAssignedCompleted,
     futureGivenMar,
@@ -75,13 +81,15 @@ async function computeMetrics(db: any, tenantId: string) {
     mismatched500650,
     activeParaMar,
   ] = await Promise.all([
-    db.patientVitalsAssessment.count({
-      where: {
-        tenantId,
-        status: { in: ['NURSE_ASSIGNED', 'VITALS_PENDING', 'PENDING'] },
-        appointment: { status: 'COMPLETED' },
-      },
-    }),
+    completedApptIds.length > 0
+      ? db.patientVitalsAssessment.count({
+          where: {
+            tenantId,
+            status: { in: ['NURSE_ASSIGNED', 'VITALS_PENDING', 'PENDING'] },
+            appointmentId: { in: completedApptIds },
+          },
+        })
+      : Promise.resolve(0),
     db.medicationAdministration.count({
       where: {
         order: { admission: { tenantId } },
@@ -171,14 +179,22 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
       }
     }
   }
-  const staleAssigned = await tx.patientVitalsAssessment.findMany({
-    where: {
-      tenantId,
-      status: { in: ['NURSE_ASSIGNED', 'VITALS_PENDING', 'PENDING'] },
-      appointment: { status: 'COMPLETED' },
-    },
+  const completedApptsTx = await tx.appointment.findMany({
+    where: { tenantId, status: 'COMPLETED' },
     select: { id: true },
   });
+  const completedApptIdsTx = completedApptsTx.map((a: any) => a.id);
+  const staleAssigned =
+    completedApptIdsTx.length > 0
+      ? await tx.patientVitalsAssessment.findMany({
+          where: {
+            tenantId,
+            status: { in: ['NURSE_ASSIGNED', 'VITALS_PENDING', 'PENDING'] },
+            appointmentId: { in: completedApptIdsTx },
+          },
+          select: { id: true },
+        })
+      : [];
   if (staleAssigned.length > 0) {
     actions.opdVitalsSync += staleAssigned.length;
     if (!dryRun) {
@@ -292,9 +308,9 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
     }
   }
 
-  // 6. STALE NEWS2 ALERTS: Resolve active HIGH_NEWS2 alerts if patient's latest assessment is normal (<5)
+  // 6. STALE NEWS2 ALERTS: Deactivate active NEWS2 alerts if patient's latest assessment is normal (<5)
   const activeNewsAlerts = await tx.patientAlert.findMany({
-    where: { tenantId, status: 'ACTIVE', alertType: { contains: 'NEWS2', mode: 'insensitive' } },
+    where: { patient: { tenantId }, isActive: true, description: { contains: 'NEWS2', mode: 'insensitive' } },
   });
   for (const al of activeNewsAlerts) {
     const latestAss = await tx.patientVitalsAssessment.findFirst({
@@ -306,7 +322,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
       if (!dryRun) {
         await tx.patientAlert.update({
           where: { id: al.id },
-          data: { status: 'RESOLVED', resolvedAt: now },
+          data: { isActive: false },
         });
       }
     }
