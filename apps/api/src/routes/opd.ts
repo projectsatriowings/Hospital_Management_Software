@@ -2209,7 +2209,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         ...closedEncounter,
         status: closedEncounter.status,
         chargeStatus: chargeResult.success ? 'CAPTURED' : 'FAILED',
-        chargeAmount: 150.0,
+        chargeAmount: consultFeeAmount,
         chargeCapture: chargeResult,
       },
     });
@@ -2283,7 +2283,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
       }
     }
 
-    const [resolvedClinicalHistoryRaw, followUps] = await Promise.all([
+    const [resolvedClinicalHistoryRaw, followUps, hospFeeSetting, radStudies] = await Promise.all([
       Promise.resolve(
         Array.isArray(encounter.clinicalHistory)
           ? encounter.clinicalHistory[0] || null
@@ -2301,17 +2301,58 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
           take: 5,
         })
         .catch(() => []),
+      req.prismaTenant.hospitalSetting
+        .findFirst({ where: { key: 'billing.consultationFee' } })
+        .catch(() => null),
+      req.prismaTenant.radiologyStudy
+        .findMany({
+          where: {
+            OR: [
+              { encounterId: encounter.id },
+              {
+                patientId: encounter.patientId,
+                orderedAt: {
+                  gte: new Date(new Date(encounter.startTime).setHours(0, 0, 0, 0)),
+                  lte: new Date(new Date(encounter.startTime).setHours(23, 59, 59, 999)),
+                },
+              },
+            ],
+          },
+        })
+        .catch(() => []),
     ]);
     const resolvedClinicalHistory = resolvedClinicalHistoryRaw;
+    const baseInvestigations = encounter.investigations.flatMap((inv: any) => inv.items);
+    const existingNames = new Set(
+      baseInvestigations.map((i: any) => String(i.testName || i.name || '').toLowerCase())
+    );
+    const mergedInvestigations = [
+      ...baseInvestigations,
+      ...(radStudies || [])
+        .filter((rs: any) => !existingNames.has(String(rs.procedureName || '').toLowerCase()))
+        .map((rs: any) => ({
+          id: rs.id,
+          testName: rs.procedureName || rs.studyType || 'Radiology Study',
+          category: 'RADIOLOGY',
+          status: rs.status,
+        })),
+    ];
+    const configuredConsultFee = Number(
+      (encounter.doctor as any)?.consultationFee ?? (hospFeeSetting as any)?.value ?? 150
+    );
+    const hospAny: any = encounter.branch?.hospital || {};
 
     res.json({
       success: true,
       printableReport: {
         clinic: {
-          hospitalName: encounter.branch?.hospital?.name || 'Hospital',
+          hospitalName: hospAny.legalEntityName || hospAny.legalName || hospAny.name || 'Hospital',
           branchName: encounter.branch?.name || '',
           department: encounter.department?.name || 'General OPD',
+          gstin: hospAny.gstin || null,
+          address: hospAny.address || encounter.branch?.address || null,
         },
+        consultationFee: Number.isFinite(configuredConsultFee) && configuredConsultFee > 0 ? configuredConsultFee : 150,
         doctor: {
           name: encounter.doctor?.user
             ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
@@ -2334,7 +2375,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
         examinations: encounter.examinations || [],
         diagnoses: encounter.diagnoses,
         prescriptions: encounter.prescriptions.flatMap((p: any) => p.items),
-        investigations: encounter.investigations.flatMap((inv: any) => inv.items),
+        investigations: mergedInvestigations,
         followUps,
         certificates: encounter.certificates || [],
         notes: encounter.notes || [],

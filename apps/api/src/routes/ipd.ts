@@ -1771,20 +1771,41 @@ async function importOpdPrescriptionsToMar(
     select: { allergen: true, severity: true, reaction: true, status: true },
   });
 
-  const existingActiveOrders =
-    Array.isArray(admission.medicationOrders)
-      ? admission.medicationOrders
-      : await db.medicationOrder.findMany({
-          where: { admissionId: admission.id, status: 'ACTIVE' },
-          select: { medicationName: true, dose: true, frequency: true },
-        });
+  const normMedSig = (name: any, dose: any, freq: any) =>
+    `${String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '')}|${String(dose || '').toLowerCase().replace(/[^a-z0-9]/g, '')}|${String(freq || '').trim().toUpperCase()}`;
 
-  const existingSignatures = new Set(
-    existingActiveOrders.map(
-      (o: any) =>
-        `${String(o.medicationName || '').trim().toLowerCase()}|${String(o.dose || '').trim().toLowerCase()}|${String(o.frequency || '').trim().toUpperCase()}`
-    )
-  );
+  const existingActiveOrders = await db.medicationOrder.findMany({
+    where: { admissionId: admission.id, status: 'ACTIVE' },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, medicationName: true, dose: true, frequency: true },
+  });
+
+  const existingSignatures = new Set<string>();
+  const duplicateOrderIds: string[] = [];
+  for (const o of existingActiveOrders) {
+    const s = normMedSig(o.medicationName, o.dose, o.frequency);
+    if (existingSignatures.has(s)) {
+      duplicateOrderIds.push(o.id);
+    } else {
+      existingSignatures.add(s);
+    }
+  }
+  if (duplicateOrderIds.length > 0) {
+    await db.medicationOrder.updateMany({
+      where: { id: { in: duplicateOrderIds } },
+      data: { status: 'DISCONTINUED', discontinuedAt: new Date() },
+    });
+    await db.auditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: 'MAR_DUPLICATE_AUTO_STOPPED',
+        entity: 'Admission',
+        entityId: admission.id,
+        after: { discontinuedOrderIds: duplicateOrderIds },
+      },
+    }).catch(() => {});
+  }
 
   const createdOrders: any[] = [];
   const skippedAllergies: string[] = [];
@@ -1800,7 +1821,7 @@ async function importOpdPrescriptionsToMar(
           : baseName;
       const dose = String(item.dosage || strength || 'As prescribed').trim();
       const freq = String(item.frequency || 'OD').trim().toUpperCase();
-      const sig = `${fullMedName.toLowerCase()}|${dose.toLowerCase()}|${freq}`;
+      const sig = normMedSig(fullMedName, dose, freq);
       if (existingSignatures.has(sig)) continue;
 
       const conflicts = findAllergyConflicts([fullMedName], activeAllergies);

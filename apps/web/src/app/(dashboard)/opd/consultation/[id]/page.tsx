@@ -610,10 +610,13 @@ export default function ConsultationWorkspacePage({
           <div>
             <h1>${esc(clinicTitle || 'OPD Consultation & Prescription')}</h1>
             <div style="color:dimgray;margin-top:2px">${esc(clinicDept)}</div>
+            ${r.clinic?.address ? `<div style="color:dimgray;font-size:11px">${esc(r.clinic.address)}</div>` : ''}
+            ${r.clinic?.gstin ? `<div style="color:dimgray;font-size:11px"><strong>GSTIN:</strong> ${esc(r.clinic.gstin)}</div>` : ''}
           </div>
           <div style="text-align:right">
             <strong>${esc(doctorName)}</strong>${doctorMeta ? `<div style="color:dimgray">${esc(doctorMeta)}</div>` : ''}
             <div><strong>Date:</strong> ${esc(consultDate)}</div>
+            ${r.consultationFee ? `<div><strong>Consultation Fee:</strong> ₹${Number(r.consultationFee).toFixed(2)}</div>` : ''}
           </div>
         </div>
         <div class="meta">

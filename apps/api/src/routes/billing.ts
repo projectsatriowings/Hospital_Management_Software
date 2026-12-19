@@ -523,7 +523,7 @@ router.get(
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { patientId, status, billType, page = '1', limit = '50' } = req.query;
+    const { patientId, status, billType, from, to, page = '1', limit = '50' } = req.query;
 
     const where: any = { tenantId };
     const real = (v: any) => v && v !== 'undefined' && v !== 'null';
@@ -533,6 +533,17 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
       where.status = s === 'FINALIZED' || s === 'INVOICED' ? { in: ['INVOICED', 'FINALIZED'] } : s;
     }
     if (real(billType)) where.billType = String(billType);
+    if (real(from) || real(to)) {
+      where.billDate = {};
+      if (real(from)) {
+        const fromStr = String(from);
+        where.billDate.gte = new Date(fromStr.includes('T') ? fromStr : `${fromStr}T00:00:00.000Z`);
+      }
+      if (real(to)) {
+        const toStr = String(to);
+        where.billDate.lte = new Date(toStr.includes('T') ? toStr : `${toStr}T23:59:59.999Z`);
+      }
+    }
 
     const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 200);
 

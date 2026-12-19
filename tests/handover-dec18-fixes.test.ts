@@ -368,5 +368,14 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     const hospitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hospitals.ts'), 'utf8');
     expect(hospitalsRoute).toContain("verificationStatus: 'VERIFIED'");
     expect(billingPageUi).toContain('const dateParams = bounds.from && bounds.to');
+
+    // V2 Single-Prompt fixes: billing from/to filter, Paracetamol 650 starter, OPD print radStudies + consultFeeAmount, MAR auto-dedupe, HR auto-sync
+    expect(billingRoute).toContain('where.billDate = {}');
+    expect(starterMasters).toContain('MED-PARA650');
+    expect(opdRoute).toContain('chargeAmount: consultFeeAmount');
+    expect(opdRoute).toContain('mergedInvestigations');
+    expect(ipdRoute).toContain('MAR_DUPLICATE_AUTO_STOPPED');
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('syncStaffToEmployees');
   });
 });

@@ -95,6 +95,18 @@ export async function seedHospitalStarterMasters(
           taxRate: 5,
         },
         {
+          code: `${prefix}-MED-PARA650`,
+          name: 'Paracetamol 650mg Tablet',
+          categoryName: 'Analgesics & Antipyretics',
+          unitName: 'Tablet',
+          genericName: 'Paracetamol',
+          dosageForm: 'Tablet',
+          strength: '650mg',
+          requiresPrescription: false,
+          reorderLevel: 50,
+          taxRate: 18,
+        },
+        {
           code: `${prefix}-MED-AMOX500`,
           name: 'Amoxicillin 500mg Capsule',
           categoryName: 'Antibiotics',

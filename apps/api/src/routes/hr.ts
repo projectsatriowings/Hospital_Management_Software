@@ -82,6 +82,78 @@ const ProcessPayrollSchema = z.object({
 // =========================================================================
 
 // GET /api/v1/hr/employees
+async function syncStaffToEmployees(db: any, tenantId: string, actorUserId?: string) {
+  const activeStaff = await prisma.staff.findMany({
+    where: { isActive: true, branch: { hospital: { tenantId } } },
+    include: {
+      department: { select: { name: true } },
+      user: {
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          roles: { select: { role: { select: { name: true } } } },
+        },
+      },
+    },
+  });
+
+  const existingEmployees = await db.employee.findMany({
+    where: { tenantId },
+    select: { userId: true },
+  });
+  const linkedUserIds = new Set(existingEmployees.map((e: any) => e.userId));
+
+  let createdCount = 0;
+  for (const s of activeStaff) {
+    if (!s.userId || linkedUserIds.has(s.userId)) continue;
+    const employeeCode = s.employeeId || generateEmployeeCode();
+    const codeCollision = await prisma.employee.findUnique({
+      where: { employeeCode },
+      select: { id: true },
+    });
+    const roleNames = ((s as any).user?.roles || [])
+      .map((ur: any) => ur?.role?.name)
+      .filter(Boolean);
+    const primaryRole = roleNames[0] || null;
+    const deptName = (s as any).department?.name || null;
+    const derivedDesignation =
+      s.designation && s.designation !== 'Hospital Staff'
+        ? s.designation
+        : primaryRole || (deptName ? `${deptName} Staff` : 'Staff Member');
+    await db.employee.create({
+      data: {
+        tenantId,
+        userId: s.userId,
+        employeeCode: codeCollision ? generateEmployeeCode() : employeeCode,
+        departmentId: s.departmentId || undefined,
+        designation: derivedDesignation,
+        employmentType: 'FULL_TIME',
+        joiningDate: s.createdAt || new Date(),
+        status: 'ACTIVE',
+      },
+    });
+    linkedUserIds.add(s.userId);
+    createdCount++;
+  }
+
+  if (createdCount > 0 && actorUserId) {
+    await db.auditLog.create({
+      data: {
+        tenantId,
+        userId: actorUserId,
+        action: 'HR_STAFF_SYNCED',
+        entity: 'Employee',
+        entityId: tenantId,
+        after: { createdCount, totalStaff: activeStaff.length },
+      },
+    }).catch(() => {});
+  }
+
+  return { createdCount, totalStaff: activeStaff.length };
+}
+
 router.get('/employees', requirePermission('hr.employees.manage'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
@@ -99,7 +171,7 @@ router.get('/employees', requirePermission('hr.employees.manage'), async (req, r
       ];
     }
 
-    const [employees, activeStaffCount] = await Promise.all([
+    let [employees, activeStaffCount] = await Promise.all([
       req.prismaTenant.employee.findMany({
         where,
         include: {
@@ -113,6 +185,21 @@ router.get('/employees', requirePermission('hr.employees.manage'), async (req, r
         where: { isActive: true, branch: { hospital: { tenantId } } },
       }),
     ]);
+
+    if (employees.length === 0 && !departmentId && !status && !search && activeStaffCount > 0) {
+      const synced = await syncStaffToEmployees(req.prismaTenant, tenantId, req.user?.userId);
+      if (synced.createdCount > 0) {
+        employees = await req.prismaTenant.employee.findMany({
+          where,
+          include: {
+            user: { select: { id: true, firstName: true, lastName: true, email: true } },
+            department: true,
+            credentials: true,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+      }
+    }
 
     const existingUserIds = new Set(employees.map((e: any) => e.userId).filter(Boolean));
     const unlinkedStaffCount = await prisma.staff.count({
@@ -138,76 +225,12 @@ router.get('/employees', requirePermission('hr.employees.manage'), async (req, r
 router.post('/employees/sync-from-staff', requirePermission('hr.employees.manage'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const activeStaff = await prisma.staff.findMany({
-      where: { isActive: true, branch: { hospital: { tenantId } } },
-      include: {
-        department: { select: { name: true } },
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            roles: { select: { role: { select: { name: true } } } },
-          },
-        },
-      },
-    });
-
-    const existingEmployees = await req.prismaTenant.employee.findMany({
-      where: { tenantId },
-      select: { userId: true },
-    });
-    const linkedUserIds = new Set(existingEmployees.map((e: any) => e.userId));
-
-    let createdCount = 0;
-    for (const s of activeStaff) {
-      if (!s.userId || linkedUserIds.has(s.userId)) continue;
-      const employeeCode = s.employeeId || generateEmployeeCode();
-      const codeCollision = await prisma.employee.findUnique({
-        where: { employeeCode },
-        select: { id: true },
-      });
-      const roleNames = ((s as any).user?.roles || [])
-        .map((ur: any) => ur?.role?.name)
-        .filter(Boolean);
-      const primaryRole = roleNames[0] || null;
-      const deptName = (s as any).department?.name || null;
-      const derivedDesignation =
-        s.designation && s.designation !== 'Hospital Staff'
-          ? s.designation
-          : primaryRole || (deptName ? `${deptName} Staff` : 'Staff Member');
-      await req.prismaTenant.employee.create({
-        data: {
-          tenantId,
-          userId: s.userId,
-          employeeCode: codeCollision ? generateEmployeeCode() : employeeCode,
-          departmentId: s.departmentId || undefined,
-          designation: derivedDesignation,
-          employmentType: 'FULL_TIME',
-          joiningDate: s.createdAt || new Date(),
-          status: 'ACTIVE',
-        },
-      });
-      linkedUserIds.add(s.userId);
-      createdCount++;
-    }
-
-    await req.prismaTenant.auditLog.create({
-      data: {
-        tenantId,
-        userId: req.user!.userId,
-        action: 'HR_STAFF_SYNCED',
-        entity: 'Employee',
-        entityId: tenantId,
-        after: { createdCount, totalStaff: activeStaff.length },
-      },
-    }).catch(() => {});
+    const { createdCount, totalStaff } = await syncStaffToEmployees(req.prismaTenant, tenantId, req.user!.userId);
 
     res.json({
       success: true,
       message: createdCount > 0 ? `Synced ${createdCount} staff member(s) into HR Employee profiles` : 'All active staff already have HR Employee profiles',
-      data: { createdCount, totalStaff: activeStaff.length },
+      data: { createdCount, totalStaff },
     });
   } catch (error) {
     next(error);
