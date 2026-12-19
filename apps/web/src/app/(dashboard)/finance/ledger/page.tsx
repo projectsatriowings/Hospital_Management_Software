@@ -33,8 +33,9 @@ export default function GeneralLedgerPage() {
   const [agingSummary, setAgingSummary] = useState<any | null>(null);
   const [reportSummary, setReportSummary] = useState<any | null>(null);
 
-  // Search
+  // Search & Filter
   const [searchQuery, setSearchQuery] = useState('');
+  const [journalStatusFilter, setJournalStatusFilter] = useState<'ALL' | 'POSTED' | 'REVERSED'>('ALL');
 
   // Modals
   const [isNewJournalOpen, setIsNewJournalOpen] = useState(false);
@@ -347,17 +348,29 @@ export default function GeneralLedgerPage() {
       {activeTab === 'journals' && (
         <div className="space-y-4">
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-border flex justify-between items-center">
+            <div className="p-4 border-b border-border flex flex-wrap justify-between items-center gap-3">
               <div>
                 <h2 className="text-sm font-bold text-text">Journal Audit Trail</h2>
-                <p className="text-xs text-text-muted">Chronological posted double-entry journal transactions</p>
+                <p className="text-xs text-text-muted">Chronological posted &amp; reversed double-entry journal transactions</p>
               </div>
-              <button
-                onClick={() => setIsNewJournalOpen(true)}
-                className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
-              >
-                + Post Entry
-              </button>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Filter journals by status"
+                  value={journalStatusFilter}
+                  onChange={(e) => setJournalStatusFilter(e.target.value as any)}
+                  className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-text"
+                >
+                  <option value="ALL">All Journals</option>
+                  <option value="POSTED">POSTED</option>
+                  <option value="REVERSED">REVERSED / Reversals</option>
+                </select>
+                <button
+                  onClick={() => setIsNewJournalOpen(true)}
+                  className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
+                >
+                  + Post Entry
+                </button>
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -389,7 +402,13 @@ export default function GeneralLedgerPage() {
                     </td>
                   </tr>
                 ) : (
-                  journals.map((jrn) => (
+                  journals
+                    .filter((jrn) => {
+                      if (journalStatusFilter === 'POSTED') return jrn.status === 'POSTED' && !String(jrn.referenceNumber || '').startsWith('REV-');
+                      if (journalStatusFilter === 'REVERSED') return jrn.status === 'REVERSED' || String(jrn.referenceNumber || '').startsWith('REV-');
+                      return true;
+                    })
+                    .map((jrn) => (
                     <tr key={jrn.id} className="hover:bg-surface-subtle/80 align-top">
                       <td className="px-6 py-4 font-mono font-bold text-text">{jrn.referenceNumber}</td>
                       <td className="px-6 py-4">{formatDateIN(jrn.entryDate)}</td>

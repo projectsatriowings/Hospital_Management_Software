@@ -562,6 +562,42 @@ export default function ConsultationWorkspacePage({
         '';
       const rVitals = Array.isArray(r.vitals) ? r.vitals[0] : r.vitals;
       const v = rVitals || encounter?.vitals?.[0] || vitals || null;
+      const computePrintNews2 = (vit: any): number | null => {
+        if (!vit) return null;
+        let score = 0;
+        const rr = Number(vit.respiratoryRate);
+        if (Number.isFinite(rr) && rr > 0) {
+          if (rr <= 8 || rr >= 25) score += 3;
+          else if (rr >= 21) score += 2;
+          else if (rr <= 11) score += 1;
+        }
+        const spo2 = Number(vit.spo2);
+        if (Number.isFinite(spo2) && spo2 > 0) {
+          if (spo2 <= 91) score += 3;
+          else if (spo2 <= 93) score += 2;
+          else if (spo2 <= 95) score += 1;
+        }
+        const sbp = Number(vit.bpSystolic);
+        if (Number.isFinite(sbp) && sbp > 0) {
+          if (sbp <= 90 || sbp >= 220) score += 3;
+          else if (sbp <= 100) score += 2;
+          else if (sbp <= 110) score += 1;
+        }
+        const hr = Number(vit.pulse ?? vit.pulseRate ?? vit.heartRate);
+        if (Number.isFinite(hr) && hr > 0) {
+          if (hr <= 40 || hr >= 131) score += 3;
+          else if (hr >= 111) score += 2;
+          else if (hr <= 50 || hr >= 91) score += 1;
+        }
+        const temp = Number(vit.temperature);
+        if (Number.isFinite(temp) && temp > 0) {
+          if (temp <= 35.0) score += 3;
+          else if (temp >= 39.1) score += 2;
+          else if (temp <= 36.0 || temp >= 38.1) score += 1;
+        }
+        return score;
+      };
+      const printNews2 = computePrintNews2(v);
       const vitalParts = v
         ? [
             v.bpSystolic && v.bpDiastolic ? `BP ${v.bpSystolic}/${v.bpDiastolic} mmHg` : null,
@@ -570,6 +606,7 @@ export default function ConsultationWorkspacePage({
             v.spo2 ? `SpO2 ${v.spo2}%` : null,
             v.respiratoryRate ? `RR ${v.respiratoryRate}/min` : null,
             v.weight ? `Wt ${v.weight} kg` : null,
+            printNews2 !== null ? `NEWS2: ${printNews2} (${printNews2 >= 7 ? 'HIGH' : printNews2 >= 5 ? 'MEDIUM' : 'LOW'})` : null,
           ].filter(Boolean)
         : [];
       const activeAllergies: string[] =

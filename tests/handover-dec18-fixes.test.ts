@@ -392,5 +392,12 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     // V6 fixes: Last Given uses full date+time, isAdmissionClosed includes CLOSED, pharmacy print prefers product.name/strength
     expect(ipdChartUi).toContain('formatDateTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)');
     expect(ipdChartUi).toContain("admission?.status === 'CLOSED'");
+
+    // V7 fixes: MAR Order Discontinued label, OVERDUE next dose, Rx print NEWS2, Ledger status filter
+    expect(ipdChartUi).toContain('Order Discontinued');
+    expect(ipdChartUi).toContain('OVERDUE');
+    const opdConsultUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
+    expect(opdConsultUi).toContain('computePrintNews2');
+    expect(ledgerUi).toContain('journalStatusFilter');
   });
 });

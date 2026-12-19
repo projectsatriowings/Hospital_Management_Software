@@ -957,11 +957,14 @@ export default function IpdChartPage() {
                               {lastNurseName ? ` • By ${lastNurseName}` : ''}
                             </span>
                           )}
-                          {nextPending?.scheduledTime && (
-                            <span className="text-text-muted block mt-0.5">
-                              Next ({nextPending.status}): {formatDateTimeIN(nextPending.scheduledTime)}
-                            </span>
-                          )}
+                          {nextPending?.scheduledTime && (() => {
+                            const isOverdue = new Date(nextPending.scheduledTime).getTime() < Date.now();
+                            return (
+                              <span className={`block mt-0.5 ${isOverdue ? 'text-critical-text font-semibold' : 'text-text-muted'}`}>
+                                Next ({isOverdue ? 'OVERDUE' : nextPending.status}): {formatDateTimeIN(nextPending.scheduledTime)}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-5 py-4 text-right">
                           {canAdministerSlot && !isAdmissionClosed ? (
@@ -1005,6 +1008,10 @@ export default function IpdChartPage() {
                             >
                               Administer Fresh Dose
                             </button>
+                          ) : canAdministerMar && (order.status === 'DISCONTINUED' || order.status === 'CANCELLED') ? (
+                            <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
+                              {order.status === 'DISCONTINUED' ? 'Order Discontinued' : 'Order Cancelled'}
+                            </span>
                           ) : canAdministerMar ? (
                             <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
                               Admission Closed
