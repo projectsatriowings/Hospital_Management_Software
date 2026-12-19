@@ -308,22 +308,30 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
     }
   }
 
-  // 6. STALE NEWS2 ALERTS: Deactivate active NEWS2 alerts if patient's latest assessment is normal (<5)
+  // 6. STALE NEWS2 ALERTS: Deactivate active NEWS2 alerts if patient's latest submitted assessment has normal vitals
   const activeNewsAlerts = await tx.patientAlert.findMany({
     where: { patient: { tenantId }, isActive: true, description: { contains: 'NEWS2', mode: 'insensitive' } },
   });
   for (const al of activeNewsAlerts) {
     const latestAss = await tx.patientVitalsAssessment.findFirst({
-      where: { tenantId, patientId: al.patientId, news2Score: { not: null } },
+      where: { tenantId, patientId: al.patientId, submittedAt: { not: null } },
       orderBy: { submittedAt: 'desc' },
     });
-    if (latestAss && Number(latestAss.news2Score) < 5) {
-      actions.staleNews2Alert++;
-      if (!dryRun) {
-        await tx.patientAlert.update({
-          where: { id: al.id },
-          data: { isActive: false },
-        });
+    if (latestAss) {
+      const sbp = Number(latestAss.bpSystolic ?? 120);
+      const hr = Number(latestAss.pulseRate ?? latestAss.heartRate ?? 75);
+      const spo2 = Number(latestAss.spo2 ?? 98);
+      const rr = Number(latestAss.respiratoryRate ?? 16);
+      const temp = Number(latestAss.temperature ?? 37);
+      const isNormal = sbp >= 111 && sbp <= 219 && hr >= 51 && hr <= 90 && spo2 >= 96 && rr >= 12 && rr <= 20 && temp >= 36.1 && temp <= 38.0;
+      if (isNormal) {
+        actions.staleNews2Alert++;
+        if (!dryRun) {
+          await tx.patientAlert.update({
+            where: { id: al.id },
+            data: { isActive: false },
+          });
+        }
       }
     }
   }
