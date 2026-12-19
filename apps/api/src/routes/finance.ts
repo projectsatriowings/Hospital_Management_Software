@@ -580,7 +580,7 @@ router.get('/reports/summary', requirePermission('finance.ledger.view'), async (
       req.prismaTenant.bill.findMany({
         where: {
           tenantId,
-          status: { not: 'CANCELLED' },
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           ...(hasDate ? { billDate: dateFilter } : {}),
           ...(validBranchId ? { branchId: validBranchId } : {}),
           ...(validCategory ? { billType: validCategory } : {}),

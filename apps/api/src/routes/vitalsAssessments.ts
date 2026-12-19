@@ -357,6 +357,7 @@ router.get(
 
         const where: any = { tenantId };
         if (status) where.status = status;
+        else where.createdAt = { gte: new Date(Date.now() - 36 * 60 * 60 * 1000) };
         if (branchId) where.branchId = branchId;
         if (departmentId) where.departmentId = departmentId;
         if (assignedNurseId) where.assignedNurseId = assignedNurseId;

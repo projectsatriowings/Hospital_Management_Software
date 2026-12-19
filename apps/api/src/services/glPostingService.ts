@@ -236,13 +236,23 @@ export async function tryAutoPostJournal(
 }
 
 const reconcileLocks = new Map<string, Promise<void>>();
+const reconcileCompletedAt = new Map<string, number>();
+
+export function invalidateReconcileCache(tenantId?: string) {
+  if (tenantId) reconcileCompletedAt.delete(tenantId);
+  else reconcileCompletedAt.clear();
+}
 
 /**
  * Idempotently reconciles missing BILL_FINALIZED, PAYMENT_RECEIVED, and GST_RECLASS
  * journals for all finalized/paid bills and completed payments in a tenant.
- * Serialized per-tenant to prevent concurrent GET /accounts + GET /journals races.
+ * Serialized per-tenant with a short TTL cache to prevent concurrent races & 15s timeouts.
  */
-export async function reconcileBillingJournals(db: any, tenantId: string, userId?: string) {
+export async function reconcileBillingJournals(db: any, tenantId: string, userId?: string, force = false) {
+  const lastRun = reconcileCompletedAt.get(tenantId) || 0;
+  if (!force && Date.now() - lastRun < 60_000) {
+    return;
+  }
   const existingLock = reconcileLocks.get(tenantId);
   if (existingLock) {
     await existingLock.catch(() => {});
@@ -251,25 +261,91 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
   const run = (async () => {
     const allAutoJournals = await db.journal
       .findMany({
-        where: { tenantId, reference: { not: null } },
-        select: { id: true, reference: true, createdAt: true },
+        where: { tenantId },
+        select: { id: true, reference: true, description: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       })
       .catch(() => []);
     const seenRefs = new Set<string>();
+    const seenAutoDesc = new Set<string>();
     const dupIds: string[] = [];
     for (const j of allAutoJournals) {
       const ref = String(j.reference || '').trim();
-      if (!ref) continue;
-      if (seenRefs.has(ref)) {
+      const desc = String(j.description || '').trim();
+      const isAutoDesc =
+        desc.startsWith('Finalized Invoice ') || desc.startsWith('GST Output Reclassification for Invoice ');
+      if (ref && seenRefs.has(ref)) {
         dupIds.push(j.id);
-      } else {
-        seenRefs.add(ref);
+        continue;
       }
+      if (isAutoDesc && seenAutoDesc.has(desc)) {
+        dupIds.push(j.id);
+        continue;
+      }
+      if (ref) seenRefs.add(ref);
+      if (isAutoDesc) seenAutoDesc.add(desc);
     }
     if (dupIds.length > 0) {
       await db.journalLine.deleteMany({ where: { journalId: { in: dupIds } } }).catch(() => {});
       await db.journal.deleteMany({ where: { id: { in: dupIds } } }).catch(() => {});
+    }
+
+    // Ensure 2210 CGST & 2220 SGST exist and migrate any legacy 2200/2110 GST Output lines into 2210/2220
+    const acctsInit = await db.chartOfAccount.findMany({ where: { tenantId, isActive: true } }).catch(() => []);
+    const cgstAccInit = acctsInit.find((a: any) => a.accountCode === '2210');
+    const sgstAccInit = acctsInit.find((a: any) => a.accountCode === '2220');
+    const legacy2200 = acctsInit.find((a: any) => a.accountCode === '2200');
+    if (cgstAccInit && sgstAccInit && legacy2200) {
+      const legacyLines = await db.journalLine
+        .findMany({
+          where: { accountId: legacy2200.id, journal: { tenantId } },
+        })
+        .catch(() => []);
+      for (const ll of legacyLines) {
+        const cr = roundMoney(Number(ll.credit || 0));
+        const dr = roundMoney(Number(ll.debit || 0));
+        if (cr > 0) {
+          const cgstAmt = roundMoney(cr / 2);
+          const sgstAmt = roundMoney(cr - cgstAmt);
+          await db.journalLine
+            .update({
+              where: { id: ll.id },
+              data: { accountId: cgstAccInit.id, credit: cgstAmt, description: `${ll.description || 'GST'} (CGST)` },
+            })
+            .catch(() => {});
+          await db.journalLine
+            .create({
+              data: {
+                journalId: ll.journalId,
+                accountId: sgstAccInit.id,
+                debit: 0,
+                credit: sgstAmt,
+                description: `${ll.description || 'GST'} (SGST)`,
+              },
+            })
+            .catch(() => {});
+        } else if (dr > 0) {
+          const cgstAmt = roundMoney(dr / 2);
+          const sgstAmt = roundMoney(dr - cgstAmt);
+          await db.journalLine
+            .update({
+              where: { id: ll.id },
+              data: { accountId: cgstAccInit.id, debit: cgstAmt },
+            })
+            .catch(() => {});
+          await db.journalLine
+            .create({
+              data: {
+                journalId: ll.journalId,
+                accountId: sgstAccInit.id,
+                debit: sgstAmt,
+                credit: 0,
+                description: ll.description || 'SGST Adjustment',
+              },
+            })
+            .catch(() => {});
+        }
+      }
     }
 
     const posArJournals = await db.journal
@@ -336,6 +412,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
   ]);
 
   for (const b of finalizedBills) {
+    if (seenRefs.has(`BILLING:${b.id}:BILL_FINALIZED`)) continue;
     await tryAutoPostJournal(db, {
       tenantId,
       userId,
@@ -350,6 +427,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
   }
 
   for (const p of completedPayments) {
+    if (seenRefs.has(`BILLING:${p.id}:PAYMENT_RECEIVED`)) continue;
     await tryAutoPostJournal(db, {
       tenantId,
       userId,
@@ -428,6 +506,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
   reconcileLocks.set(tenantId, run);
   try {
     await run;
+    reconcileCompletedAt.set(tenantId, Date.now());
   } finally {
     reconcileLocks.delete(tenantId);
   }

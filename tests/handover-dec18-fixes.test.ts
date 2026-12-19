@@ -77,7 +77,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(billingRoute).toContain("invalidateTenantCache(req.tenantId, 'dashboard')");
 
     const financeRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/finance.ts'), 'utf8');
-    expect(financeRoute).toContain("status: { not: 'CANCELLED' }");
+    expect(financeRoute).toContain("status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] }");
 
     const myDayUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/MyDayDashboard.tsx'), 'utf8');
     expect(myDayUi).toContain('upcomingTotalCount');
@@ -334,5 +334,8 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const billingPageUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/page.tsx'), 'utf8');
     expect(billingPageUi).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(b.status)");
+
+    expect(glSvc).toContain('reconcileCompletedAt');
+    expect(glSvc).toContain('legacy2200');
   });
 });

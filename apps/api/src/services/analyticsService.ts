@@ -660,7 +660,9 @@ export async function getFinancialAnalytics(
     }),
   ]);
 
-  const activeBills = bills.filter((b: any) => b.status !== 'CANCELLED');
+  const activeBills = bills.filter((b: any) =>
+    ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'].includes(b.status)
+  );
   const cancelledBills = bills.filter((b: any) => b.status === 'CANCELLED');
 
   const reconciled = reconcileRevenueMetrics({
