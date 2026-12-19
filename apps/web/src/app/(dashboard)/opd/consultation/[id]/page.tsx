@@ -1,6 +1,6 @@
 'use client';
 
-import { formatDateIN, formatDateTimeIN, parseDateInputIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN, parseDateInputIN, maskPhoneIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -998,7 +998,7 @@ export default function ConsultationWorkspacePage({
         name: resolvedPatientName,
         gender: pb.gender,
         ageYears: pb.age,
-        mobile: pb.mobile || encounter.patient?.mobile || undefined,
+        mobile: maskPhoneIN(pb.mobile || encounter.patient?.mobile, '') || undefined,
         bloodGroup:
           formatBloodGroup(
             pb.bloodGroup && pb.bloodGroup !== 'Unknown'

@@ -263,4 +263,33 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
     expect(platformRoute).toContain("status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] }");
   });
+
+  it('16. Fixes 1-8: bell count=items, PAYMENT_RECORDED audit, HR role designations, Patient360 vitals, default 13:00-14:00 lunch break, PatientPicker phone mask, bed certify housekeeping sync, MAR hard block', () => {
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain('return { count: visibleItems.length, totalCount: items.length, items: visibleItems }');
+
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain("action: 'PAYMENT_RECORDED'");
+
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('derivedDesignation');
+    expect(hrRoute).toContain("action: 'HR_STAFF_SYNCED'");
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain('Latest Vitals Summary');
+    expect(p360).toContain('mobile: maskPhoneIN(patient.mobile)');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain("breakStart: '13:00'");
+    expect(schedRoute).toContain("breakEnd: '14:00'");
+
+    const picker = fs.readFileSync(path.join(ROOT, 'apps/web/src/components/PatientPicker.tsx'), 'utf8');
+    expect(picker).toContain('maskPhoneIN(patient.mobile)');
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('locationRef: bed.id');
+
+    const ipdChart = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
+    expect(ipdChart).toContain('liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)');
+  });
 });
