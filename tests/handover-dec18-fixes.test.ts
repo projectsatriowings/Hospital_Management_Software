@@ -317,5 +317,15 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const rxUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'), 'utf8');
     expect(rxUi).toContain('Object.values(dispenseFormItems).reduce');
+
+    expect(glSvc).toContain("case 'POS_CASH_SALE':");
+    expect(glSvc).toContain('Number(b.totalTax || 0)');
+    expect(pharmacyRoute).toContain("eventType: 'POS_CASH_SALE'");
+
+    const clearanceSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/billingClearanceService.ts'), 'utf8');
+    expect(clearanceSvc).not.toContain("'DRAFT'");
+
+    const ipdChartUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
+    expect(ipdChartUi).toContain('marChecks.timeVerificationChecked');
   });
 });

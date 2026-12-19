@@ -4,6 +4,7 @@ import { roundMoney } from '../utils/money';
 export type GlEventType =
   | 'BILL_FINALIZED'
   | 'PAYMENT_RECEIVED'
+  | 'POS_CASH_SALE'
   | 'REFUND_ISSUED'
   | 'GRN_RECEIVED'
   | 'INSURANCE_SETTLED';
@@ -125,6 +126,7 @@ export async function tryAutoPostJournal(
       .catch(() => apAccount);
   }
   if (!gstPayableAccount) gstPayableAccount = apAccount;
+  const pharmacyRevAccount = findByTypeAndHint('REVENUE', ['4030', 'pharmacy']) || findByTypeAndHint('REVENUE', ['revenue', 'income', 'patient', '4000']);
   const revenueAccount = findByTypeAndHint('REVENUE', ['revenue', 'income', 'patient', '4000']);
 
   let debitAccount: any;
@@ -134,6 +136,10 @@ export async function tryAutoPostJournal(
     case 'BILL_FINALIZED':
       debitAccount = arAccount;
       creditAccount = revenueAccount;
+      break;
+    case 'POS_CASH_SALE':
+      debitAccount = cashAccount;
+      creditAccount = pharmacyRevAccount;
       break;
     case 'PAYMENT_RECEIVED':
     case 'INSURANCE_SETTLED':
@@ -158,7 +164,9 @@ export async function tryAutoPostJournal(
   const journalNumber = `JRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(count + 1).padStart(4, '0')}-${crypto.randomInt(100, 1000)}`;
 
   const taxSplit =
-    input.eventType === 'BILL_FINALIZED' && Number(input.taxAmount || 0) > 0 && gstPayableAccount
+    (input.eventType === 'BILL_FINALIZED' || input.eventType === 'POS_CASH_SALE') &&
+    Number(input.taxAmount || 0) > 0 &&
+    gstPayableAccount
       ? Math.min(roundMoney(Number(input.taxAmount || 0)), roundMoney(amount - 0.01))
       : 0;
   const netRevenue = roundMoney(amount - taxSplit);
@@ -206,7 +214,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
           status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           grossTotal: { gt: 0 },
         },
-        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
+        select: { id: true, billNumber: true, grossTotal: true, totalTax: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       })
       .catch(() => []),
@@ -226,9 +234,9 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
         where: {
           tenantId,
           status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
-          taxAmount: { gt: 0 },
+          totalTax: { gt: 0 },
         },
-        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
+        select: { id: true, billNumber: true, grossTotal: true, totalTax: true, createdAt: true },
       })
       .catch(() => []),
   ]);
@@ -241,7 +249,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
       sourceModule: 'BILLING',
       sourceRefId: b.id,
       amount: Number(b.grossTotal || 0),
-      taxAmount: Number(b.taxAmount || 0),
+      taxAmount: Number(b.totalTax || 0),
       description: `Finalized Invoice ${b.billNumber}`,
       entryDate: b.createdAt,
     }).catch(() => {});
@@ -272,7 +280,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
     const revAcc = accounts.find((a: any) => a.accountType === 'REVENUE');
     if (gstAcc && revAcc) {
       for (const b of gstBillsWithJournals) {
-        const taxAmt = roundMoney(Number(b.taxAmount || 0));
+        const taxAmt = roundMoney(Number(b.totalTax || 0));
         if (taxAmt <= 0) continue;
         const finRef = `BILLING:${b.id}:BILL_FINALIZED`;
         const reclassRef = `BILLING:${b.id}:GST_RECLASS`;

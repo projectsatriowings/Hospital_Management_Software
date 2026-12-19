@@ -1775,7 +1775,17 @@ export default function IpdChartPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={marSubmitting}
+                  disabled={
+                    marSubmitting ||
+                    (marStatus === 'GIVEN' &&
+                      !(
+                        marChecks.patientVerificationChecked &&
+                        marChecks.medicationVerificationChecked &&
+                        marChecks.doseVerificationChecked &&
+                        marChecks.routeVerificationChecked &&
+                        marChecks.timeVerificationChecked
+                      ))
+                  }
                   className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
                 >
                   {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}

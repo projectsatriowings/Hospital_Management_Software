@@ -31,7 +31,7 @@ import { usePermissions } from '@/lib/permissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 
-function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPos = false) {
+function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPos = false, hospitalGstin?: string | null) {
   const esc = (v: any) =>
     String(v ?? '')
       .replace(/&/g, '&amp;')
@@ -49,15 +49,24 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
           ? `${baseName} ${strength}`
           : baseName;
       const route = it.route ? ` (${it.route})` : '';
+      const batchNo = it.batchNumber || it.batch?.batchNumber || 'FEFO';
+      const expRaw = it.expiryDate || it.batch?.expiryDate;
+      const expStr = expRaw ? ` (Exp: ${formatDateTimeIN(expRaw).split(',')[0]})` : '';
       return `<tr>
         <td>${idx + 1}</td>
         <td><strong>${esc(label)}${esc(route)}</strong></td>
-        <td>${esc(it.batchNumber || it.batch?.batchNumber || 'FEFO')}</td>
+        <td>${esc(batchNo)}${esc(expStr)}</td>
         <td style="text-align:right">${esc(it.quantity)}</td>
         <td style="text-align:right">Rs. ${Number(it.totalPrice ?? (Number(it.unitPrice || 0) * Number(it.quantity || 1))).toFixed(2)}</td>
       </tr>`;
     })
     .join('');
+  const taxAmt = Number(disp.taxAmount ?? disp.totalTax ?? 0);
+  const cgst = Number((taxAmt / 2).toFixed(2));
+  const sgst = Number((taxAmt - cgst).toFixed(2));
+  const pharmacistName = disp.dispensedBy
+    ? `${disp.dispensedBy.firstName || ''} ${disp.dispensedBy.lastName || ''}`.trim()
+    : 'Licensed Pharmacist';
   const html = `<!doctype html>
 <html>
 <head>
@@ -78,17 +87,22 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
 <body>
   <div class="hdr">
     <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Dispensing Receipt</h1>
+    ${hospitalGstin ? `<div><strong>GSTIN:</strong> ${esc(hospitalGstin)}</div>` : ''}
     <div>${disp.receiptNumber ? `Receipt: ${esc(disp.receiptNumber)} · ` : ''}Date: ${esc(formatDateTimeIN(disp.createdAt || new Date()))}</div>
   </div>
   <div class="meta">
     <div><strong>Customer / Patient:</strong> ${esc(patName)}${disp.patient?.mrn ? ` (MRN: ${esc(disp.patient.mrn)})` : ''}</div>
+    <div><strong>Dispensed By:</strong> ${esc(pharmacistName)}</div>
     ${disp.paymentMethod ? `<div><strong>Payment Mode:</strong> ${esc(disp.paymentMethod)}</div>` : ''}
   </div>
   <table>
-    <thead><tr><th>#</th><th>Item</th><th>Batch</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead>
+    <thead><tr><th>#</th><th>Item (Strength / Route)</th><th>Batch &amp; Expiry</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="5">No items</td></tr>'}</tbody>
   </table>
-  <div class="tot">Total: Rs. ${Number(disp.totalAmount || 0).toFixed(2)}</div>
+  <div class="tot">
+    ${taxAmt > 0 ? `<div style="font-weight:normal;font-size:10px">CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)} (HSN 3004)</div>` : ''}
+    <div>Total: Rs. ${Number(disp.totalAmount || 0).toFixed(2)}</div>
+  </div>
   <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`;

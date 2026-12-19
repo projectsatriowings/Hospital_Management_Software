@@ -1136,10 +1136,11 @@ router.post('/pos', requirePermission('pharmacy.pos'), async (req, res, next) =>
         await tryAutoPostJournal(tx, {
           tenantId,
           userId,
-          eventType: 'PAYMENT_RECEIVED',
+          eventType: 'POS_CASH_SALE',
           sourceModule: 'PHARMACY',
           sourceRefId: paymentRecord.id,
           amount: grandTotal,
+          taxAmount: totalTaxAmount,
           description: `Pharmacy POS Sale (${receiptNumber})`,
         });
       }
