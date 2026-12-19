@@ -2179,6 +2179,16 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         where: { appointmentId: encounter.appointmentId },
         data: { status: 'COMPLETED', consultEndTime: now },
       });
+
+      await req.prismaTenant.patientVitalsAssessment
+        .updateMany({
+          where: {
+            appointmentId: encounter.appointmentId,
+            status: { in: ['PENDING', 'VITALS_PENDING', 'NURSE_ASSIGNED', 'VITALS_COMPLETED'] },
+          },
+          data: { status: 'DOCTOR_REVIEWED' },
+        })
+        .catch(() => {});
     } else {
       await req.prismaTenant.queue.updateMany({
         where: {

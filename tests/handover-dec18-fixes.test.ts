@@ -383,5 +383,10 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(opdRoute).toContain('VITALS_REQUIRED_BEFORE_CLOSE');
     expect(analyticsRoute).toContain('Finalized bills today');
     expect(payReceiptUi).toContain('REVERSED');
+
+    // V5 fixes: OPD close marks vitals DOCTOR_REVIEWED, IPD chart disables closed Administer & uses full date+time
+    expect(opdRoute).toContain("status: 'DOCTOR_REVIEWED'");
+    expect(ipdChartUi).toContain('canAdministerSlot && !isAdmissionClosed');
+    expect(ipdChartUi).toContain('formatDateTimeIN(nextPending.scheduledTime)');
   });
 });

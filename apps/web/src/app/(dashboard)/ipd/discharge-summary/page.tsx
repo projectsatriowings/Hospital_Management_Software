@@ -639,7 +639,7 @@ export default function DischargeSummaryPage() {
                                   <Download className="w-3.5 h-3.5 mr-1" />
                                   PDF
                                 </Button>
-                                {row.admissionStatus !== 'DISCHARGED' && canApproveOrFinalize && (
+                                {row.admissionStatus !== 'DISCHARGED' && row.admissionStatus !== 'CLOSED' && row.admissionStatus !== 'CANCELLED' && canApproveOrFinalize && (
                                   <Button
                                     size="sm"
                                     disabled={

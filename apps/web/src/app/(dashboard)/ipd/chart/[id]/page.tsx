@@ -959,12 +959,12 @@ export default function IpdChartPage() {
                           )}
                           {nextPending?.scheduledTime && (
                             <span className="text-text-muted block mt-0.5">
-                              Next ({nextPending.status}): {formatTimeIN(nextPending.scheduledTime)}
+                              Next ({nextPending.status}): {formatDateTimeIN(nextPending.scheduledTime)}
                             </span>
                           )}
                         </td>
                         <td className="px-5 py-4 text-right">
-                          {canAdministerSlot ? (
+                          {canAdministerSlot && !isAdmissionClosed ? (
                             <button
                               onClick={() => {
                                 setAdministerOrder({ ...order, targetAdministrationId: nextPending?.id || order.id });
@@ -986,8 +986,7 @@ export default function IpdChartPage() {
                           ) : canAdministerMar &&
                             order.status !== 'DISCONTINUED' &&
                             order.status !== 'CANCELLED' &&
-                            admission?.status !== 'DISCHARGED' &&
-                            admission?.status !== 'CANCELLED' ? (
+                            !isAdmissionClosed ? (
                             <button
                               onClick={() => {
                                 setAdministerOrder({ ...order, targetAdministrationId: order.id, isFreshDose: true });
