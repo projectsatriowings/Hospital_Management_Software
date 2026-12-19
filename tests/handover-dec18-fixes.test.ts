@@ -411,5 +411,9 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(hrEmployeesUi).toContain('Loading HR profiles');
     expect(billingPageUi).toContain('setBills([])');
     expect(ledgerUi).toContain('Draft invoices are excluded from GL &amp; AR');
+
+    // Remaining 2 fixes: OPD vitals sync to NursingAssessment + resolveNormalizedNews2Alerts
+    expect(opdRoute).toContain('resolveNormalizedNews2Alerts');
+    expect(opdRoute).toContain('VITALS_SYNC');
   });
 });

@@ -13,7 +13,7 @@ import {
 } from '../utils/orderDeduplication';
 import { defaultEventBus } from '@enterprise-hms/modules';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
-import { triggerNews2EscalationAlert } from '../services/news2AlertService';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
 import multer from 'multer';
 
 const router = Router();
@@ -849,6 +849,88 @@ router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.cr
         source: 'OPD_VITALS',
         encounterId: encounter.id,
       });
+    } else if (news2) {
+      await resolveNormalizedNews2Alerts({
+        prismaTenant: req.prismaTenant,
+        tenantId: req.tenantId!,
+        patientId: encounter.patientId,
+      }).catch(() => {});
+    }
+
+    // Sync OPD vitals to PatientVitalsAssessment and any active IPD admission NursingAssessment so NEWS2 is single-source
+    try {
+      const vitalsAssPayload: any = {
+        encounterId: encounter.id,
+        status: 'DOCTOR_REVIEWED',
+        entryMethod: 'DOCTOR_RECORDED',
+        bpSystolic: data.bpSystolic ?? undefined,
+        bpDiastolic: data.bpDiastolic ?? undefined,
+        pulseRate: data.pulse ?? undefined,
+        heartRate: data.pulse ?? undefined,
+        temperature: data.temperature ?? undefined,
+        temperatureUnit: 'C',
+        spo2: data.spo2 ?? undefined,
+        respiratoryRate: data.respiratoryRate ?? undefined,
+        heightCm: data.height ?? undefined,
+        weightKg: data.weight ?? undefined,
+        enteredById: req.user!.userId,
+        submittedById: req.user!.userId,
+        entryAt: new Date(),
+        submittedAt: new Date(),
+        reviewedAt: new Date(),
+        reviewedByDoctorId: req.user!.userId,
+      };
+      const existingAss = encounter.appointmentId
+        ? await req.prismaTenant.patientVitalsAssessment.findFirst({ where: { appointmentId: encounter.appointmentId } })
+        : await req.prismaTenant.patientVitalsAssessment.findFirst({ where: { encounterId: encounter.id } });
+      if (existingAss) {
+        await req.prismaTenant.patientVitalsAssessment.update({ where: { id: existingAss.id }, data: vitalsAssPayload });
+      } else {
+        await req.prismaTenant.patientVitalsAssessment.create({
+          data: {
+            tenantId: req.tenantId!,
+            patientId: encounter.patientId,
+            appointmentId: encounter.appointmentId || undefined,
+            branchId: encounter.branchId,
+            departmentId: encounter.departmentId,
+            assignedDoctorId: encounter.doctorId || undefined,
+            ...vitalsAssPayload,
+          },
+        });
+      }
+
+      const activeAdmission = await req.prismaTenant.admission.findFirst({
+        where: {
+          tenantId: req.tenantId!,
+          patientId: encounter.patientId,
+          status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        },
+        orderBy: { admissionDate: 'desc' },
+      });
+      if (activeAdmission && news2) {
+        await req.prismaTenant.nursingAssessment.create({
+          data: {
+            admissionId: activeAdmission.id,
+            nurseId: req.user!.userId,
+            assessmentType: 'VITALS_SYNC',
+            vitalSigns: {
+              bpSystolic: data.bpSystolic,
+              bpDiastolic: data.bpDiastolic,
+              pulse: data.pulse,
+              temperature: data.temperature,
+              spo2: data.spo2,
+              respiratoryRate: data.respiratoryRate,
+              consciousness: data.consciousness || 'ALERT',
+              onOxygen: Boolean(data.onOxygen),
+            },
+            news2Score: news2.score,
+            news2Risk: news2.risk,
+            notes: 'Synced from OPD vitals recording',
+          },
+        });
+      }
+    } catch (syncErr) {
+      console.error('[OPD] Failed to sync OPD vitals to assessment/IPD:', syncErr);
     }
 
     res.status(201).json({
