@@ -199,5 +199,6 @@ export async function resolveNormalizedNews2Alerts(params: {
       },
     })
     .catch(() => {});
+  await notificationService.resolveByPatientId(tenantId, patientId, 'NEWS2').catch(() => 0);
   await invalidateSidebarBadgesCache(tenantId);
 }

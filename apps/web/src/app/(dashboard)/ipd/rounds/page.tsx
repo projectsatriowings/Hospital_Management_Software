@@ -147,6 +147,7 @@ export default function DoctorRoundsPage() {
               <tr>
                 <th className="px-6 py-4">Bed Location</th>
                 <th className="px-6 py-4">Patient</th>
+                <th className="px-6 py-4">Latest NEWS2</th>
                 <th className="px-6 py-4">Admission Reason</th>
                 <th className="px-6 py-4">Admission Date</th>
                 <th className="px-6 py-4 text-right">Actions</th>
@@ -155,13 +156,13 @@ export default function DoctorRoundsPage() {
             <tbody className="divide-y divide-border">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-text-muted">
+                  <td colSpan={6} className="px-6 py-8 text-center text-text-muted">
                     Loading physician rounds list...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-text-muted">
+                  <td colSpan={6} className="px-6 py-8 text-center text-text-muted">
                     No active inpatients found for rounding.
                   </td>
                 </tr>
@@ -190,11 +191,15 @@ export default function DoctorRoundsPage() {
                         <div className="font-semibold text-text">
                           {adm.patient?.firstName} {adm.patient?.lastName}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted mt-0.5">
-                          <span>MRN: {adm.patient?.mrn} • {adm.patient?.gender}</span>
-                          {adm.latestNews2 && (
+                        <div className="text-xs text-text-muted font-mono">
+                          MRN: {adm.patient?.mrn} • {adm.patient?.gender}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        {adm.latestNews2 ? (
+                          <div>
                             <span
-                              className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${
+                              className={`inline-flex text-xs font-semibold px-2 py-0.5 rounded border ${
                                 Number(adm.latestNews2.news2Score) >= 7
                                   ? 'bg-critical-bg text-critical-text border-critical-border'
                                   : Number(adm.latestNews2.news2Score) >= 5
@@ -203,10 +208,16 @@ export default function DoctorRoundsPage() {
                               }`}
                             >
                               NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
-                              {adm.latestNews2.createdAt ? ` · ${formatDateTimeIN(adm.latestNews2.createdAt)}` : ''}
                             </span>
-                          )}
-                        </div>
+                            {adm.latestNews2.createdAt && (
+                              <div className="text-[11px] text-text-muted mt-1">
+                                {formatDateTimeIN(adm.latestNews2.createdAt)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-text-muted">No vitals</span>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-xs text-text">
                         {adm.reason || 'General inpatient care'}

@@ -839,7 +839,7 @@ router.post('/encounters/:id/vitals', requireAnyPermission(['opd.consultation.cr
       },
     });
 
-    if (news2 && (news2.score >= 5 || news2.redFlag)) {
+    if (news2 && (news2.score >= 7 || news2.redFlag)) {
       await triggerNews2EscalationAlert({
         prismaTenant: req.prismaTenant,
         tenantId: req.tenantId!,

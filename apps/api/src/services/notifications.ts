@@ -129,6 +129,24 @@ class NotificationService implements INotificationService {
     return count;
   }
 
+  async resolveByPatientId(tenantId: string, patientId: string, titleIncludes = 'NEWS2'): Promise<number> {
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const item of this.inAppNotifications.values()) {
+      if (
+        item.tenantId === tenantId &&
+        !item.isRead &&
+        item.metadata?.patientId === patientId &&
+        (!titleIncludes || item.title.includes(titleIncludes))
+      ) {
+        item.isRead = true;
+        item.readAt = now;
+        count++;
+      }
+    }
+    return count;
+  }
+
   async markAsRead(tenantId: string, notificationId: string, requiredRecipientId?: string): Promise<boolean> {
     const item = this.inAppNotifications.get(notificationId);
     if (!item || item.tenantId !== tenantId) return false;

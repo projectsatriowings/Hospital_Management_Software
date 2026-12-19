@@ -1255,7 +1255,7 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
       (item: any) => normalizeVitalsForDedupe(item.vitalSigns) === targetVitalsKey
     );
     if (dbDuplicate) {
-      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+      if (news2 && (news2.score >= 7 || news2.redFlag)) {
         await triggerNews2EscalationAlert({
           prismaTenant: req.prismaTenant,
           tenantId: req.tenantId!,
@@ -1312,7 +1312,7 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
         },
         include: { nurse: { select: { firstName: true, lastName: true } } },
       });
-      if (news2 && (news2.score >= 5 || news2.redFlag)) {
+      if (news2 && (news2.score >= 7 || news2.redFlag)) {
         await triggerNews2EscalationAlert({
           prismaTenant: req.prismaTenant,
           tenantId: req.tenantId!,
