@@ -16,7 +16,7 @@ import {
   measureBillDiscount,
   requestDiscountApproval,
 } from '../utils/billDiscount';
-import { tryAutoPostJournal } from '../services/glPostingService';
+import { tryAutoPostJournal, invalidateReconcileCache } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
 import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
@@ -936,6 +936,7 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
     });
 
     invalidateAnalyticsCache(tenantId);
+    invalidateReconcileCache(tenantId);
     void invalidateTenantNs(tenantId, 'dashboard:sidebar-badges');
 
     res.json({

@@ -5,7 +5,7 @@ import { authenticateToken, requireModule, requirePermission, requireAnyPermissi
 import { AppError } from '../utils/errors';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { roundMoney } from '../utils/money';
-import { tryAutoPostJournal } from '../services/glPostingService';
+import { tryAutoPostJournal, invalidateReconcileCache } from '../services/glPostingService';
 import { formatDateIN } from '../utils/hospitalTime';
 import { findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
@@ -802,6 +802,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
 
     if (!outcome.idempotentReplay) {
       invalidateAnalyticsCache(tenantId);
+      invalidateReconcileCache(tenantId);
       void invalidateTenantCache(tenantId, 'dashboard:sidebar-badges');
     }
 

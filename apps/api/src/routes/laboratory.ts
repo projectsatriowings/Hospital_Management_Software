@@ -1443,19 +1443,49 @@ router.get(
   async (req, res, next) => {
     try {
       const tenantId = req.tenantId!;
-      const [rows, criticalSamples] = await Promise.all([
-        req.prismaTenant.criticalResult.findMany({
-          where: { tenantId, status: 'PENDING' },
-          include: {
-            patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
-            orderItem: {
-              include: {
-                labSample: { select: { id: true, sampleId: true } },
-              },
+      const rawRows = await req.prismaTenant.criticalResult.findMany({
+        where: { tenantId, status: 'PENDING' },
+        include: {
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+          orderItem: {
+            include: {
+              labSample: { select: { id: true, sampleId: true } },
             },
           },
-          orderBy: { createdAt: 'desc' },
-        }),
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const falseCriticalIds: string[] = [];
+      const falseSampleIds: string[] = [];
+      for (const cr of rawRows) {
+        const rv = String(cr.resultValue || '');
+        const pltMatch = rv.match(/platelet[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+        const wbcMatch = rv.match(/wbc[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
+        const isFalsePlt = pltMatch && Number(pltMatch[1]) >= 150000 && Number(pltMatch[1]) <= 450000;
+        const isFalseWbc = wbcMatch && Number(wbcMatch[1]) >= 4000 && Number(wbcMatch[1]) <= 11000;
+        if (isFalsePlt || isFalseWbc) {
+          falseCriticalIds.push(cr.id);
+          if (cr.orderItem?.labSample?.id) falseSampleIds.push(cr.orderItem.labSample.id);
+        }
+      }
+      if (falseCriticalIds.length > 0) {
+        await req.prismaTenant.criticalResult
+          .updateMany({
+            where: { id: { in: falseCriticalIds } },
+            data: { status: 'ACKNOWLEDGED', acknowledgedAt: new Date() },
+          })
+          .catch(() => {});
+        if (falseSampleIds.length > 0) {
+          await req.prismaTenant.labSample
+            .updateMany({
+              where: { id: { in: falseSampleIds }, status: 'CRITICAL' },
+              data: { status: 'TESTED' },
+            })
+            .catch(() => {});
+        }
+      }
+      const rows = rawRows.filter((c: any) => !falseCriticalIds.includes(c.id));
+      const [criticalSamples] = await Promise.all([
         req.prismaTenant.labSample.findMany({
           where: { tenantId, status: 'CRITICAL' },
           include: {

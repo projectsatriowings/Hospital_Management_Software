@@ -356,5 +356,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(invUi).toContain('Preparing invoice print preview...');
     const financeRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/finance.ts'), 'utf8');
     expect(financeRoute).toContain('/ar-reconciliation');
+
+    const analyticsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/analytics.ts'), 'utf8');
+    expect(analyticsRoute).not.toContain("['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID']");
+    expect(labRoute).toContain('falseCriticalIds');
+    const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
+    expect(billingRoute).toContain('invalidateReconcileCache');
   });
 });

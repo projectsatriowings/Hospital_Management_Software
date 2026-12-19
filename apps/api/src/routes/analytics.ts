@@ -369,11 +369,11 @@ router.get('/my-day', async (req, res, next) => {
           db.bill.count({
             where: {
               ...branchWhere,
-              status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
+              status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
               outstandingAmount: { gt: 0 },
             },
           }),
-          db.bill.count({ where: { ...branchWhere, billDate: todayRange, status: { not: 'CANCELLED' } } }),
+          db.bill.count({ where: { ...branchWhere, billDate: todayRange, status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] } } }),
         ]).then(([reconciledToday, unpaidCount, billsTodayCount]) => [
           { _sum: { amount: reconciledToday.collectedRevenue } },
           unpaidCount,
@@ -1146,7 +1146,7 @@ router.get(
             prisma.bill.count({
               where: {
                 tenantId,
-                status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
+                status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
                 outstandingAmount: { gt: 0 },
                 billDate: dateRange,
                 ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
