@@ -1806,43 +1806,70 @@ export default function IpdChartPage() {
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Administration Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={marNotes}
-                  onChange={(e) => setMarNotes(e.target.value)}
-                  placeholder="e.g. Tolerated well, taken with water..."
-                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
-                />
-              </div>
+              {(() => {
+                const coreOf = (s: string) =>
+                  String(s || '')
+                    .toLowerCase()
+                    .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                    .replace(/[^a-z0-9]+/g, ' ')
+                    .trim();
+                const curCore = coreOf(administerOrder.medicationName);
+                const otherConcurrent = medOrders.filter(
+                  (o: any) => o.id !== administerOrder.id && o.status === 'ACTIVE' && coreOf(o.medicationName) === curCore
+                );
+                const needsDupOverride = marStatus === 'GIVEN' && otherConcurrent.length > 0;
+                const dupNoteMissing = needsDupOverride && marNotes.trim().length < 5;
+                return (
+                  <>
+                    {needsDupOverride && (
+                      <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-warning-text text-xs">
+                        <strong>Duplicate Therapy Warning:</strong> Concurrent active order ({otherConcurrent.map((o: any) => `${o.medicationName} ${o.dose} ${o.frequency}`).join(', ')}) exists. Enter override rationale (min 5 chars) in Notes below to administer.
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium text-text mb-1">
+                        {needsDupOverride ? 'Override Rationale / Administration Notes *' : 'Administration Notes (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={marNotes}
+                        onChange={(e) => setMarNotes(e.target.value)}
+                        placeholder={needsDupOverride ? 'Enter duplicate-therapy override rationale (min 5 chars)...' : 'e.g. Tolerated well, taken with water...'}
+                        className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                        required={needsDupOverride}
+                      />
+                    </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setAdministerOrder(null)}
-                  className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    marSubmitting ||
-                    (marStatus === 'GIVEN' &&
-                      !(
-                        marChecks.patientVerificationChecked &&
-                        marChecks.medicationVerificationChecked &&
-                        marChecks.doseVerificationChecked &&
-                        marChecks.routeVerificationChecked &&
-                        marChecks.timeVerificationChecked
-                      ))
-                  }
-                  className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
-                >
-                  {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}
-                </button>
-              </div>
+                    <div className="flex justify-end gap-3 pt-3 border-t border-border">
+                      <button
+                        type="button"
+                        onClick={() => setAdministerOrder(null)}
+                        className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          marSubmitting ||
+                          dupNoteMissing ||
+                          (marStatus === 'GIVEN' &&
+                            !(
+                              marChecks.patientVerificationChecked &&
+                              marChecks.medicationVerificationChecked &&
+                              marChecks.doseVerificationChecked &&
+                              marChecks.routeVerificationChecked &&
+                              marChecks.timeVerificationChecked
+                            ))
+                        }
+                        className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
+                      >
+                        {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </div>
         )}

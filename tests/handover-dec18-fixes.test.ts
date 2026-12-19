@@ -342,5 +342,13 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(revRecon).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID']");
     expect(labRoute).toContain('normalizedToCatalogUnit');
     expect(ipdChartUi).toContain('Duplicate Therapy Warning:');
+    expect(glSvc).toContain('posBillIds');
+    expect(dischargeSvc).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID']");
+
+    const ledgerUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/finance/ledger/page.tsx'), 'utf8');
+    expect(ledgerUi).toContain("General Ledger Journals ({loading ? '…' : journals.length})");
+
+    const payReceiptUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/payments/page.tsx'), 'utf8');
+    expect(payReceiptUi).toContain('GST Included (CGST / SGST)');
   });
 });

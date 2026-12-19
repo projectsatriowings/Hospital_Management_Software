@@ -392,10 +392,19 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
       .findMany({
         where: {
           tenantId,
-          status: 'COMPLETED',
+          status: { in: ['COMPLETED', 'SUCCESS'] },
           amount: { gt: 0 },
         },
-        select: { id: true, receiptNumber: true, amount: true, paidAt: true, createdAt: true, bill: { select: { billNumber: true } } },
+        select: {
+          id: true,
+          billId: true,
+          receiptNumber: true,
+          transactionRef: true,
+          amount: true,
+          paidAt: true,
+          createdAt: true,
+          bill: { select: { billNumber: true, totalTax: true } },
+        },
         orderBy: { createdAt: 'asc' },
       })
       .catch(() => []),
@@ -411,7 +420,28 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
       .catch(() => []),
   ]);
 
+  const posBillIds = new Set(
+    completedPayments
+      .filter((p: any) => String(p.transactionRef || '').startsWith('POS-') && p.billId)
+      .map((p: any) => p.billId)
+  );
+  if (posBillIds.size > 0) {
+    const dupPosFinRefs = Array.from(posBillIds).map((bid) => `BILLING:${bid}:BILL_FINALIZED`);
+    const dupPosJournals = await db.journal
+      .findMany({
+        where: { tenantId, reference: { in: dupPosFinRefs } },
+        select: { id: true },
+      })
+      .catch(() => []);
+    if (dupPosJournals.length > 0) {
+      const ids = dupPosJournals.map((j: any) => j.id);
+      await db.journalLine.deleteMany({ where: { journalId: { in: ids } } }).catch(() => {});
+      await db.journal.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
+    }
+  }
+
   for (const b of finalizedBills) {
+    if (posBillIds.has(b.id)) continue;
     if (seenRefs.has(`BILLING:${b.id}:BILL_FINALIZED`)) continue;
     await tryAutoPostJournal(db, {
       tenantId,
@@ -427,6 +457,23 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
   }
 
   for (const p of completedPayments) {
+    const isPos = String(p.transactionRef || '').startsWith('POS-');
+    if (isPos) {
+      const posRef = `PHARMACY:${p.id}:POS_CASH_SALE`;
+      if (seenRefs.has(posRef) || seenRefs.has(`PHARMACY:${p.id}:PAYMENT_RECEIVED`)) continue;
+      await tryAutoPostJournal(db, {
+        tenantId,
+        userId,
+        eventType: 'POS_CASH_SALE',
+        sourceModule: 'PHARMACY',
+        sourceRefId: p.id,
+        amount: Number(p.amount || 0),
+        taxAmount: Number(p.bill?.totalTax || 0),
+        description: `Pharmacy POS Sale (${p.receiptNumber || p.transactionRef || p.id.slice(0, 8)})`,
+        entryDate: p.paidAt || p.createdAt,
+      }).catch(() => {});
+      continue;
+    }
     if (seenRefs.has(`BILLING:${p.id}:PAYMENT_RECEIVED`)) continue;
     await tryAutoPostJournal(db, {
       tenantId,

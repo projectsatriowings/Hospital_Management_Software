@@ -292,7 +292,7 @@ export default function GeneralLedgerPage() {
             }`}
           >
             <FileText className="w-4 h-4" />
-            General Ledger Journals ({journals.length})
+            General Ledger Journals ({loading ? '…' : journals.length})
           </button>
           <button
             onClick={() => setActiveTab('accounts')}
@@ -302,7 +302,7 @@ export default function GeneralLedgerPage() {
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            Chart of Accounts ({accounts.length})
+            Chart of Accounts ({loading ? '…' : accounts.length})
           </button>
           <button
             onClick={() => setActiveTab('trialBalance')}

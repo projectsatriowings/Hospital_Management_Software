@@ -8,7 +8,7 @@ import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
 import { Button, Badge, Input, Dialog, Select, TableSkeletonRows } from '@enterprise-hms/ui';
 
-function openReceiptPrintWindow(p: any, hospitalName: string) {
+function openReceiptPrintWindow(p: any, hospitalName: string, hospitalGstin?: string | null) {
   const esc = (v: any) =>
     String(v ?? '')
       .replace(/&/g, '&amp;')
@@ -16,6 +16,9 @@ function openReceiptPrintWindow(p: any, hospitalName: string) {
       .replace(/>/g, '&gt;');
   const patName = p.patient ? `${p.patient.firstName || ''} ${p.patient.lastName || ''}`.trim() : 'Walk-in';
   const billLabel = p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit' : 'Direct Payment');
+  const taxAmt = Number(p.bill?.totalTax ?? p.bill?.taxAmount ?? 0);
+  const cgst = Number((taxAmt / 2).toFixed(2));
+  const sgst = Number((taxAmt - cgst).toFixed(2));
   const html = `<!doctype html>
 <html>
 <head>
@@ -35,14 +38,16 @@ function openReceiptPrintWindow(p: any, hospitalName: string) {
 <body>
   <div class="hdr">
     <h1>${esc(hospitalName || 'Hospital')}</h1>
+    ${hospitalGstin ? `<div style="font-size:10px"><strong>GSTIN:</strong> ${esc(hospitalGstin)}</div>` : ''}
     <div>OFFICIAL PAYMENT RECEIPT</div>
   </div>
   <div class="box">
     <div class="row"><span>Receipt Number</span><strong>${esc(p.receiptNumber)}</strong></div>
     <div class="row"><span>Payment Date</span><span>${esc(formatDateTimeIN(p.paymentDate || p.createdAt))}</span></div>
     <div class="row"><span>Patient</span><strong>${esc(patName)}${p.patient?.mrn ? ` (${esc(p.patient.mrn)})` : ''}</strong></div>
-    <div class="row"><span>Against Bill</span><span>${esc(billLabel)}</span></div>
+    <div class="row"><span>Against Bill</span><span>${esc(billLabel)}${p.bill?.billType ? ` (${esc(p.bill.billType)})` : ''}</span></div>
     <div class="row"><span>Payment Mode</span><span>${esc(p.paymentMethod)}${p.transactionRef ? ` (${esc(p.transactionRef)})` : ''}</span></div>
+    ${taxAmt > 0 ? `<div class="row"><span>GST Included (CGST / SGST)</span><span>Rs. ${cgst.toFixed(2)} + Rs. ${sgst.toFixed(2)}</span></div>` : ''}
     <div class="row amt"><span>Amount Received</span><span>Rs. ${Number(p.amount || 0).toFixed(2)}</span></div>
   </div>
   <div class="ftr">Electronically generated receipt · Printed ${esc(formatDateTimeIN(new Date()))}</div>
@@ -60,7 +65,9 @@ function openReceiptPrintWindow(p: any, hospitalName: string) {
 }
 
 export default function PaymentsList() {
-  const hospitalName = useHospitalProfile()?.name || 'Hospital';
+  const hospitalProfile = useHospitalProfile();
+  const hospitalName = hospitalProfile?.name || 'Hospital';
+  const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
   const [payments, setPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -261,7 +268,7 @@ export default function PaymentsList() {
                     <button
                       type="button"
                       onClick={() => {
-                        const ok = openReceiptPrintWindow(p, hospitalName);
+                        const ok = openReceiptPrintWindow(p, hospitalName, hospitalGstin);
                         if (!ok) {
                           setFeedback({ type: 'error', text: 'Popup blocked. Allow popups to print receipt.' });
                         }

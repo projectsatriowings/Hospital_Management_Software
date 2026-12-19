@@ -90,7 +90,9 @@ export async function finalizeAdmissionDischarge(
   );
 
   const unpaidBills = (admission.encounter?.bills || []).filter(
-    (b: any) => Number(b.outstandingAmount || 0) > 0.01
+    (b: any) =>
+      ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(String(b.status || '').toUpperCase()) &&
+      Number(b.outstandingAmount || 0) > 0.01
   );
   if (unpaidBills.length > 0 && !hasValidOverride) {
     const outstandingAmount = unpaidBills.reduce(
