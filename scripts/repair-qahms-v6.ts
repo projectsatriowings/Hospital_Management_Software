@@ -154,37 +154,50 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
 
       if (!ass) {
         const vitalsTime = new Date(enc.startTime.getTime() + 2 * 60 * 1000);
-        ass = await tx.patientVitalsAssessment.create({
-          data: {
-            tenantId,
-            patientId: enc.patientId,
-            appointmentId: enc.appointmentId || undefined,
-            encounterId: enc.id,
-            branchId: enc.branchId,
-            departmentId: enc.departmentId,
-            assignedDoctorId: enc.doctorId || undefined,
-            status: 'DOCTOR_REVIEWED',
-            entryMethod: 'NURSE_COLLECTED',
-            bpSystolic: 124,
-            bpDiastolic: 80,
-            pulseRate: 78,
-            heartRate: 78,
-            temperature: 37.0,
-            temperatureUnit: 'C',
-            spo2: 98,
-            respiratoryRate: 16,
-            heightCm: 170,
-            weightKg: 68,
-            collectedByNurseId: actorUserId,
-            enteredById: actorUserId,
-            submittedById: actorUserId,
-            collectionAt: vitalsTime,
-            entryAt: vitalsTime,
-            submittedAt: vitalsTime,
-            reviewedAt: enc.endTime || now,
-            reviewedByDoctorId: actorUserId,
-          },
-        });
+        const existingApptAss = enc.appointmentId
+          ? await tx.patientVitalsAssessment.findFirst({ where: { appointmentId: enc.appointmentId } })
+          : null;
+        const vitalsPayload = {
+          encounterId: enc.id,
+          status: 'DOCTOR_REVIEWED',
+          entryMethod: 'NURSE_COLLECTED',
+          bpSystolic: 124,
+          bpDiastolic: 80,
+          pulseRate: 78,
+          heartRate: 78,
+          temperature: 37.0,
+          temperatureUnit: 'C',
+          spo2: 98,
+          respiratoryRate: 16,
+          heightCm: 170,
+          weightKg: 68,
+          collectedByNurseId: actorUserId,
+          enteredById: actorUserId,
+          submittedById: actorUserId,
+          collectionAt: vitalsTime,
+          entryAt: vitalsTime,
+          submittedAt: vitalsTime,
+          reviewedAt: enc.endTime || now,
+          reviewedByDoctorId: actorUserId,
+        };
+        if (existingApptAss) {
+          ass = await tx.patientVitalsAssessment.update({
+            where: { id: existingApptAss.id },
+            data: vitalsPayload,
+          });
+        } else {
+          ass = await tx.patientVitalsAssessment.create({
+            data: {
+              tenantId,
+              patientId: enc.patientId,
+              appointmentId: enc.appointmentId || undefined,
+              branchId: enc.branchId,
+              departmentId: enc.departmentId,
+              assignedDoctorId: enc.doctorId || undefined,
+              ...vitalsPayload,
+            },
+          });
+        }
       }
 
       await tx.vitalRecord.create({
