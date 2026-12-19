@@ -309,7 +309,13 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(invUi).toContain('Bill of Supply / Proforma (GSTIN Not Configured)');
 
     expect(glSvc).toContain('GST Output Payable (CGST/SGST/IGST)');
+    expect(glSvc).toContain('reconcileBillingJournals');
+    expect(glSvc).toContain('GST_RECLASS');
     expect(opdRoute).toContain("'VERIFIED', 'COMPLETED'");
     expect(opdRoute).toContain('(encounter.investigations && encounter.investigations.length > 0)');
+    expect(pharmacyRoute).toContain('extractStrengthToken(medWithStrength)');
+
+    const rxUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/pharmacy/prescriptions/page.tsx'), 'utf8');
+    expect(rxUi).toContain('Object.values(dispenseFormItems).reduce');
   });
 });

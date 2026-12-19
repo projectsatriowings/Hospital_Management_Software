@@ -158,7 +158,7 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
     if (modality && modality !== 'ALL') where.modality = String(modality);
     if (status) where.status = String(status);
 
-    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const { page, limit, skip } = parsePagination(req.query, 50, 100);
 
     const [studies, total, pacs] = await Promise.all([
       req.prismaTenant.radiologyStudy.findMany({

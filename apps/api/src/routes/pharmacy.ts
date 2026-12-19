@@ -251,7 +251,17 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
       take: 1000,
     });
 
-    const findMatchingProduct = (medName: string, baseMedName: string) => {
+    const findMatchingProduct = (medWithStrength: string, medName: string, baseMedName: string) => {
+      const strictHits = catalogProducts.filter((p: any) =>
+        doesMedicineMatchProduct(medWithStrength, p.name, p.generic?.name, p.strength)
+      );
+      if (strictHits.length > 0) {
+        return strictHits[0];
+      }
+      if (extractStrengthToken(medWithStrength)) {
+        // Prescribed strength was specified; never silently fall back to a different strength SKU
+        return null;
+      }
       const searchTerms = Array.from(new Set([medName, baseMedName].filter((t) => t.length >= 2))).map((t) =>
         t.toLowerCase()
       );
@@ -264,24 +274,17 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
         });
         if (hit) return hit;
       }
-      if (baseMedName.length >= 3) {
-        const lowerMed = medName.toLowerCase();
-        return (
-          catalogProducts.find(
-            (c: any) => c.name && c.name.trim().length >= 3 && lowerMed.includes(c.name.trim().toLowerCase())
-          ) || null
-        );
-      }
       return null;
     };
 
     const itemsWithBatches = rx.items.map((item: any) => {
       const medName = String(item.medicationName || item.drugName || '').trim();
+      const medWithStrength = `${medName} ${item.strength || item.dosage || ''}`.trim();
       const baseMedName = medName
         .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
-      const product = findMatchingProduct(medName, baseMedName);
+      const product = findMatchingProduct(medWithStrength, medName, baseMedName);
 
         const medLower = medName.toLowerCase();
         let dispensedQuantity = 0;

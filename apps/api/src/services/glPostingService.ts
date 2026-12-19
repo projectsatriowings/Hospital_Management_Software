@@ -192,3 +192,118 @@ export async function tryAutoPostJournal(
 
   return { posted: true, journalId: journal.id };
 }
+
+/**
+ * Idempotently reconciles missing BILL_FINALIZED, PAYMENT_RECEIVED, and GST_RECLASS
+ * journals for all finalized/paid bills and completed payments in a tenant.
+ */
+export async function reconcileBillingJournals(db: any, tenantId: string, userId?: string) {
+  const [finalizedBills, completedPayments, gstBillsWithJournals] = await Promise.all([
+    db.bill
+      .findMany({
+        where: {
+          tenantId,
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
+          grossTotal: { gt: 0 },
+        },
+        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []),
+    db.payment
+      .findMany({
+        where: {
+          tenantId,
+          status: 'COMPLETED',
+          amount: { gt: 0 },
+        },
+        select: { id: true, receiptNumber: true, amount: true, paidAt: true, createdAt: true, bill: { select: { billNumber: true } } },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []),
+    db.bill
+      .findMany({
+        where: {
+          tenantId,
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
+          taxAmount: { gt: 0 },
+        },
+        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
+      })
+      .catch(() => []),
+  ]);
+
+  for (const b of finalizedBills) {
+    await tryAutoPostJournal(db, {
+      tenantId,
+      userId,
+      eventType: 'BILL_FINALIZED',
+      sourceModule: 'BILLING',
+      sourceRefId: b.id,
+      amount: Number(b.grossTotal || 0),
+      taxAmount: Number(b.taxAmount || 0),
+      description: `Finalized Invoice ${b.billNumber}`,
+      entryDate: b.createdAt,
+    }).catch(() => {});
+  }
+
+  for (const p of completedPayments) {
+    await tryAutoPostJournal(db, {
+      tenantId,
+      userId,
+      eventType: 'PAYMENT_RECEIVED',
+      sourceModule: 'BILLING',
+      sourceRefId: p.id,
+      amount: Number(p.amount || 0),
+      description: `Payment Receipt ${p.receiptNumber || p.id.slice(0, 8)} for Bill ${p.bill?.billNumber || ''}`.trim(),
+      entryDate: p.paidAt || p.createdAt,
+    }).catch(() => {});
+  }
+
+  if (gstBillsWithJournals.length > 0) {
+    const accounts = await db.chartOfAccount
+      .findMany({ where: { tenantId, isActive: true }, orderBy: { accountCode: 'asc' } })
+      .catch(() => []);
+    const gstAcc = accounts.find(
+      (a: any) =>
+        a.accountType === 'LIABILITY' &&
+        ['2200', '2110', 'gst', 'output tax'].some((h) => `${a.accountCode} ${a.accountName}`.toLowerCase().includes(h))
+    );
+    const revAcc = accounts.find((a: any) => a.accountType === 'REVENUE');
+    if (gstAcc && revAcc) {
+      for (const b of gstBillsWithJournals) {
+        const taxAmt = roundMoney(Number(b.taxAmount || 0));
+        if (taxAmt <= 0) continue;
+        const finRef = `BILLING:${b.id}:BILL_FINALIZED`;
+        const reclassRef = `BILLING:${b.id}:GST_RECLASS`;
+        const [finJournal, existingReclass] = await Promise.all([
+          db.journal.findFirst({ where: { tenantId, reference: finRef }, include: { lines: true } }).catch(() => null),
+          db.journal.findFirst({ where: { tenantId, reference: reclassRef }, select: { id: true } }).catch(() => null),
+        ]);
+        const alreadyHasGstLine = finJournal?.lines?.some((l: any) => l.accountId === gstAcc.id && Number(l.credit || 0) > 0);
+        if (finJournal && !alreadyHasGstLine && !existingReclass) {
+          const count = await db.journal.count({ where: { tenantId } });
+          await db.journal
+            .create({
+              data: {
+                tenantId,
+                journalNumber: `JRN-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(count + 1).padStart(4, '0')}-${crypto.randomInt(100, 1000)}`,
+                date: b.createdAt || new Date(),
+                description: `GST Output Reclassification for Invoice ${b.billNumber}`,
+                reference: reclassRef,
+                status: 'POSTED',
+                createdById: userId || null,
+                lines: {
+                  create: [
+                    { accountId: revAcc.id, debit: taxAmt, credit: 0, description: `Reclassify GST from Revenue (${b.billNumber})` },
+                    { accountId: gstAcc.id, debit: 0, credit: taxAmt, description: `GST Output Payable (${b.billNumber})` },
+                  ],
+                },
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    }
+  }
+}

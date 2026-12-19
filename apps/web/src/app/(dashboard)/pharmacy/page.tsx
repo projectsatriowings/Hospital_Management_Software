@@ -62,7 +62,7 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Pharmacy Receipt - ${esc(disp.receiptNumber || disp.id)}</title>
+  <title>Pharmacy Receipt - ${esc(disp.receiptNumber || (disp.id ? disp.id.slice(0, 8).toUpperCase() : 'PHM'))}</title>
   <style>
     @page { size: A5; margin: 14mm; }
     body { font-family: Arial, sans-serif; color: black; font-size: 11px; line-height: 1.5; }

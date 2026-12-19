@@ -103,6 +103,8 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
         orderBy: { accountCode: 'asc' },
       });
     }
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
 
     const lineSums = await req.prismaTenant.journalLine.groupBy({
       by: ['accountId'],
@@ -195,34 +197,8 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
 router.get('/journals', requirePermission('finance.ledger.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const recentFinalizedBills = await req.prismaTenant.bill
-      .findMany({
-        where: {
-          tenantId,
-          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
-          grossTotal: { gt: 0 },
-          createdAt: { gte: new Date(Date.now() - 14 * 86_400_000) },
-        },
-        select: { id: true, billNumber: true, grossTotal: true, taxAmount: true, createdAt: true },
-        take: 50,
-      })
-      .catch(() => []);
-    if (recentFinalizedBills.length > 0) {
-      const { tryAutoPostJournal } = await import('../services/glPostingService');
-      for (const b of recentFinalizedBills) {
-        await tryAutoPostJournal(req.prismaTenant, {
-          tenantId,
-          userId: req.user?.userId,
-          eventType: 'BILL_FINALIZED',
-          sourceModule: 'BILLING',
-          sourceRefId: b.id,
-          amount: Number(b.grossTotal || 0),
-          taxAmount: Number(b.taxAmount || 0),
-          description: `Finalized Invoice ${b.billNumber}`,
-          entryDate: b.createdAt,
-        }).catch(() => {});
-      }
-    }
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
     const journals = await req.prismaTenant.journal.findMany({
       where: { tenantId },
       include: {

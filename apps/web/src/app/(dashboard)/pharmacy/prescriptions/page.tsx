@@ -608,7 +608,15 @@ export default function PrescriptionQueuePage() {
             <Button variant="secondary" onClick={() => setIsDispenseOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={handleConfirmDispense} disabled={isSubmitting}>
+            <Button
+              variant="primary"
+              onClick={handleConfirmDispense}
+              disabled={
+                isSubmitting ||
+                !selectedRx ||
+                Object.values(dispenseFormItems).reduce((sum: number, s: any) => sum + (parseInt(String(s?.quantity || 0), 10) || 0), 0) <= 0
+              }
+            >
               {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
             </Button>
           </>
