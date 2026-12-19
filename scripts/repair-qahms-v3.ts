@@ -169,7 +169,7 @@ async function computeMetrics(db: any, tenantId: string) {
   });
 
   const aaravPatients = await db.patient.findMany({
-    where: { tenantId, firstName: { contains: 'Aarav', mode: 'insensitive' }, isActive: true },
+    where: { tenantId, firstName: { contains: 'Aarav', mode: 'insensitive' }, status: { not: 'MERGED' }, mergedIntoPatientId: null },
     orderBy: { createdAt: 'asc' },
     select: { id: true, firstName: true, lastName: true, dateOfBirth: true, mrn: true },
   });
@@ -491,9 +491,9 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
     }
   }
 
-  // 6. AARAV DUPLICATE MERGE (no hard delete): group by same firstName+lastName+DOB, keep oldest, reassign refs, deactivate duplicates
+  // 6. AARAV DUPLICATE MERGE (no hard delete): group by same firstName+lastName+DOB, keep oldest, reassign refs, mark MERGED
   const aaravs = await tx.patient.findMany({
-    where: { tenantId, firstName: { contains: 'Aarav', mode: 'insensitive' }, isActive: true },
+    where: { tenantId, firstName: { contains: 'Aarav', mode: 'insensitive' }, status: { not: 'MERGED' }, mergedIntoPatientId: null },
     orderBy: { createdAt: 'asc' },
   });
   const byKey = new Map<string, any[]>();
@@ -518,7 +518,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
         await tx.radiologyStudy.updateMany({ where: { patientId: dup.id }, data: { patientId: primary.id } });
         await tx.patient.update({
           where: { id: dup.id },
-          data: { isActive: false },
+          data: { status: 'MERGED', mergedIntoPatientId: primary.id, mergedAt: new Date() },
         });
       }
     }
