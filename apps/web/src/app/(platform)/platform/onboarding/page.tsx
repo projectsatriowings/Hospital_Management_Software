@@ -142,6 +142,8 @@ export default function OnboardingWizardPage() {
   const [maxBeds, setMaxBeds] = useState('200');
   const [maxBedsEdited, setMaxBedsEdited] = useState(false);
   const [maxHospitals, setMaxHospitals] = useState('1');
+  const [maxBranches, setMaxBranches] = useState('1');
+  const [maxBranchesEdited, setMaxBranchesEdited] = useState(false);
   const [activateImmediately, setActivateImmediately] = useState(true);
 
   useEffect(() => {
@@ -454,6 +456,13 @@ export default function OnboardingWizardPage() {
       if (new Date(licenseExpiryDate).getTime() <= new Date(licenseStartDate).getTime()) {
         return 'License expiry date must be after start date';
       }
+      const parsedBranches = maxBranches.trim() !== '' ? Number(maxBranches) : NaN;
+      if (Number.isNaN(parsedBranches) || parsedBranches < 1 || parsedBranches > 1000) {
+        return 'Max branches must be between 1 and 1,000';
+      }
+      if (parsedBranches < branches.length) {
+        return `Max branches (${parsedBranches}) cannot be less than the ${branches.length} branch(es) configured in Step 2 (including the main branch)`;
+      }
       return null;
     }
     return null;
@@ -468,6 +477,9 @@ export default function OnboardingWizardPage() {
     setError(null);
     if (step === 1 && !hospitalName) {
       setHospitalName(organizationName);
+    }
+    if (step === 2 && !maxBranchesEdited && Number(maxBranches || 0) < branches.length) {
+      setMaxBranches(String(Math.max(1, branches.length)));
     }
     setStep((prev) => Math.min(6, prev + 1));
   };
@@ -519,6 +531,7 @@ export default function OnboardingWizardPage() {
         maxUsers: maxUsers.trim() !== '' ? Number(maxUsers) : 100,
         maxBeds: maxBeds.trim() !== '' ? Number(maxBeds) : 0,
         maxHospitals: maxHospitals.trim() !== '' ? Number(maxHospitals) : 1,
+        maxBranches: maxBranches.trim() !== '' ? Number(maxBranches) : Math.max(1, branches.length),
         activateImmediately,
       });
       setResult(res.data);
@@ -1288,7 +1301,7 @@ export default function OnboardingWizardPage() {
                 onChange={(e) => setGracePeriodDays(restrictDigits(e.target.value, 2))}
               />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <Input
                 label="Max Users"
                 type="text"
@@ -1315,6 +1328,16 @@ export default function OnboardingWizardPage() {
                 inputMode="numeric"
                 value={maxHospitals}
                 onChange={(e) => setMaxHospitals(restrictDigits(e.target.value, 3))}
+              />
+              <Input
+                label="Max Branches (incl. main) *"
+                type="text"
+                inputMode="numeric"
+                value={maxBranches}
+                onChange={(e) => {
+                  setMaxBranchesEdited(true);
+                  setMaxBranches(restrictDigits(e.target.value, 4));
+                }}
               />
             </div>
             <label className="flex items-center gap-2 text-sm pt-2">
@@ -1356,7 +1379,7 @@ export default function OnboardingWizardPage() {
               <div>
                 <span className="text-text-muted">License Validity &amp; Limits:</span>
                 <div className="font-semibold">
-                  {licenseStartDate} &rarr; {licenseExpiryDate} ({gracePeriodDays}d grace) &middot; {maxUsers} users, {maxBeds} beds, {maxHospitals} hospital(s)
+                  {licenseStartDate} &rarr; {licenseExpiryDate} ({gracePeriodDays}d grace) &middot; {maxUsers || 100} users, {maxBeds || 0} beds, {maxHospitals || 1} hospital(s), {maxBranches || 1} branch(es) (incl. main)
                 </div>
               </div>
               <div><span className="text-text-muted">Activation:</span> <div className="font-semibold">{activateImmediately ? 'ACTIVE immediately' : 'INACTIVE (staged)'}</div></div>

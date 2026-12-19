@@ -3,7 +3,7 @@ import { verifyLicense, SignedLicense } from '@enterprise-hms/modules';
 import { AppError } from '../utils/errors';
 import { isPlatformTenantCode } from './platformTenant';
 
-export type LicenseQuotaResource = 'users' | 'beds' | 'hospitals';
+export type LicenseQuotaResource = 'users' | 'beds' | 'hospitals' | 'branches';
 
 const LICENSE_BLOCK_TTL_MS = 15_000;
 const licenseBlockCache = new Map<
@@ -70,7 +70,7 @@ export function getCachedLicenseBlockIfFresh(tenantId: string): { hit: boolean; 
 }
 
 /**
- * Enforces signed license quota limits (maxUsers, maxBeds, maxHospitals) for a tenant.
+ * Enforces signed license quota limits (maxUsers, maxBeds, maxHospitals, maxBranches) for a tenant.
  * No-ops if the tenant has no signed license installed; rejects if the license is
  * tampered/invalid or if currentCount >= configured limit.
  */
@@ -135,6 +135,14 @@ export async function enforceLicenseQuota(
       throw AppError.forbidden(
         `Licensed hospital limit reached (${currentCount}/${maxHospitals} hospitals). Upgrade your license to add more hospitals.`,
         'HOSPITAL_LIMIT_EXCEEDED'
+      );
+    }
+  } else if (resource === 'branches') {
+    const maxBranches = limits.maxBranches ?? limits.branches;
+    if (typeof maxBranches === 'number' && maxBranches >= 1 && currentCount >= maxBranches) {
+      throw AppError.forbidden(
+        `Licensed branch limit reached (${currentCount}/${maxBranches} branches, including the main branch). Upgrade your license to add more branches.`,
+        'BRANCH_LIMIT_EXCEEDED'
       );
     }
   }
