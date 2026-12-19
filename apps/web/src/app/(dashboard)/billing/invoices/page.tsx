@@ -537,6 +537,7 @@ export default function InvoicesList() {
   };
 
   const filteredBills = bills.filter((b) => {
+    if (filterType && b.billType !== filterType) return false;
     if (!search) return true;
     const term = search.toLowerCase();
     const num = (b.billNumber || '').toLowerCase();

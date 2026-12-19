@@ -63,7 +63,7 @@ export default function BillingDashboard() {
       const [summaryRes, billsRes, paymentsRes] = await Promise.all([
         billingApi.getSummary(dateParams).catch(() => null),
         billingApi.getBills({ limit: 100, ...(dateParams || {}) }),
-        billingApi.getPayments(),
+        billingApi.getPayments(dateParams),
       ]);
 
       if (summaryRes?.data) setSummary(summaryRes.data);

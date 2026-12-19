@@ -1345,8 +1345,12 @@ export const billingApi = {
       body: JSON.stringify(data),
     });
   },
-  getPayments: async () => {
-    return request('/billing/payments');
+  getPayments: async (params?: { from?: string; to?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.from) query.set('from', params.from);
+    if (params?.to) query.set('to', params.to);
+    const qs = query.toString();
+    return request(`/billing/payments${qs ? `?${qs}` : ''}`);
   },
   getInvoicePdfUrl: (billId: string) => {
     return `${API_BASE}/billing/bills/${billId}/invoice-pdf`;

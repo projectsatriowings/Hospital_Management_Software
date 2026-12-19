@@ -38,17 +38,23 @@ function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
       .replace(/>/g, '&gt;');
   const pat = rx?.patient || {};
   const rows = (rx?.items || [])
-    .map(
-      (it: any, idx: number) => `<tr>
+    .map((it: any, idx: number) => {
+      const baseName = it.medicationName || it.drugName || 'Medication';
+      const strength = it.strength || it.product?.strength || '';
+      const medLabel =
+        strength && !String(baseName).toLowerCase().includes(String(strength).toLowerCase())
+          ? `${baseName} ${strength}`
+          : baseName;
+      return `<tr>
         <td>${idx + 1}</td>
-        <td><strong>${esc(it.medicationName || it.drugName || 'Medication')}</strong></td>
+        <td><strong>${esc(medLabel)}</strong></td>
         <td>${esc(it.dosage || '—')}</td>
         <td>${esc(it.frequency || '—')}</td>
         <td>${esc(it.duration || '—')}</td>
         <td style="text-align:right">${esc(it.quantity ?? '—')}</td>
         <td>${esc(it.instructions || '—')}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join('');
   return `<!doctype html>
 <html>

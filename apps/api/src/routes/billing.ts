@@ -1841,10 +1841,18 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
 router.get('/payments', requirePermission('billing.payments.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    const { from, to } = req.query as Record<string, string>;
+    const real = (v: any) => v && v !== 'undefined' && v !== 'null';
+    const paymentWhere: any = { tenantId };
+    if (real(from) || real(to)) {
+      paymentWhere.paymentDate = {};
+      if (real(from)) paymentWhere.paymentDate.gte = new Date(String(from).includes('T') ? String(from) : `${from}T00:00:00.000Z`);
+      if (real(to)) paymentWhere.paymentDate.lte = new Date(String(to).includes('T') ? String(to) : `${to}T23:59:59.999Z`);
+    }
     const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
     const [payments, total, allSummaryRows] = await Promise.all([
       req.prismaTenant.payment.findMany({
-        where: { tenantId },
+        where: paymentWhere,
         include: {
           patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
           bill: { select: { id: true, billNumber: true, grossTotal: true } },
@@ -1855,7 +1863,7 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
         take,
         skip,
       }),
-      req.prismaTenant.payment.count({ where: { tenantId } }),
+      req.prismaTenant.payment.count({ where: paymentWhere }),
       req.prismaTenant.payment.findMany({
         where: { tenantId, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } },
         select: { amount: true, paymentType: true, refunds: { select: { amount: true } } },
