@@ -443,7 +443,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
   const todayCxrOrderItems = await tx.investigationOrderItem.findMany({
     where: {
       category: 'RADIOLOGY',
-      order: { tenantId, orderedAt: { gte: todayStart, lte: todayEnd } },
+      order: { patient: { tenantId }, createdAt: { gte: todayStart, lte: todayEnd } },
       radiologyStudy: null,
     },
     include: { order: true },
@@ -461,7 +461,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
           bodyPart: item.testName || 'Chest',
           priority: item.order.priority || 'ROUTINE',
           status: 'SCHEDULED',
-          scheduledTime: item.order.orderedAt || new Date(),
+          scheduledTime: item.order.createdAt || new Date(),
         },
       });
     }
