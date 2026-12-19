@@ -1459,10 +1459,10 @@ router.get(
       const falseSampleIds: string[] = [];
       for (const cr of rawRows) {
         const rv = String(cr.resultValue || '');
-        const pltMatch = rv.match(/platelet[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-        const wbcMatch = rv.match(/wbc[^0-9]*([0-9]+(?:\.[0-9]+)?)/i);
-        const isFalsePlt = pltMatch && Number(pltMatch[1]) >= 150000 && Number(pltMatch[1]) <= 450000;
-        const isFalseWbc = wbcMatch && Number(wbcMatch[1]) >= 4000 && Number(wbcMatch[1]) <= 11000;
+        const firstNumMatch = rv.match(/([0-9]+(?:\.[0-9]+)?)/);
+        const firstNum = firstNumMatch ? Number(firstNumMatch[1]) : NaN;
+        const isFalsePlt = Number.isFinite(firstNum) && firstNum >= 150000 && firstNum <= 450000;
+        const isFalseWbc = Number.isFinite(firstNum) && firstNum >= 4000 && firstNum <= 11000;
         if (isFalsePlt || isFalseWbc) {
           falseCriticalIds.push(cr.id);
           if (cr.orderItem?.labSample?.id) falseSampleIds.push(cr.orderItem.labSample.id);

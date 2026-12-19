@@ -190,8 +190,21 @@ export default function DoctorRoundsPage() {
                         <div className="font-semibold text-text">
                           {adm.patient?.firstName} {adm.patient?.lastName}
                         </div>
-                        <div className="text-xs text-text-muted">
-                          MRN: {adm.patient?.mrn} • {adm.patient?.gender}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted mt-0.5">
+                          <span>MRN: {adm.patient?.mrn} • {adm.patient?.gender}</span>
+                          {adm.latestNews2 && (
+                            <span
+                              className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${
+                                Number(adm.latestNews2.news2Score) >= 7
+                                  ? 'bg-critical-bg text-critical-text border-critical-border'
+                                  : Number(adm.latestNews2.news2Score) >= 5
+                                    ? 'bg-warning-bg text-warning-text border-warning-border'
+                                    : 'bg-stable-bg text-stable-text border-stable-border'
+                              }`}
+                            >
+                              NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-6 py-4 text-xs text-text">
