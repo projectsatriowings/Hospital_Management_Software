@@ -1,6 +1,6 @@
 'use client';
 
-import { formatDateIN } from '@/lib/dateFormat';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
@@ -203,6 +203,7 @@ export default function DoctorRoundsPage() {
                               }`}
                             >
                               NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
+                              {adm.latestNews2.createdAt ? ` · ${formatDateTimeIN(adm.latestNews2.createdAt)}` : ''}
                             </span>
                           )}
                         </div>
@@ -245,7 +246,23 @@ export default function DoctorRoundsPage() {
                 <h3 className="text-base font-bold text-text">
                   Document Inpatient Round: {selectedAdmission.patient?.firstName} {selectedAdmission.patient?.lastName}
                 </h3>
-                <p className="text-xs text-text-muted">MRN: {selectedAdmission.patient?.mrn}</p>
+                <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                  <p className="text-xs text-text-muted">MRN: {selectedAdmission.patient?.mrn}</p>
+                  {selectedAdmission.latestNews2 && (
+                    <span
+                      className={`text-[11px] font-semibold px-1.5 py-0.5 rounded border ${
+                        Number(selectedAdmission.latestNews2.news2Score) >= 7
+                          ? 'bg-critical-bg text-critical-text border-critical-border'
+                          : Number(selectedAdmission.latestNews2.news2Score) >= 5
+                            ? 'bg-warning-bg text-warning-text border-warning-border'
+                            : 'bg-stable-bg text-stable-text border-stable-border'
+                      }`}
+                    >
+                      NEWS2: {selectedAdmission.latestNews2.news2Score} ({selectedAdmission.latestNews2.news2Risk || 'LOW'})
+                      {selectedAdmission.latestNews2.createdAt ? ` · ${formatDateTimeIN(selectedAdmission.latestNews2.createdAt)}` : ''}
+                    </span>
+                  )}
+                </div>
               </div>
               <button onClick={() => setRoundModalOpen(false)} className="text-text-muted font-bold">x</button>
             </div>

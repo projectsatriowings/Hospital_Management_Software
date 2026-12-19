@@ -189,7 +189,10 @@ export async function resolveNormalizedNews2Alerts(params: {
       where: {
         patientId,
         isActive: true,
-        description: { startsWith: 'NEWS2 ' },
+        OR: [
+          { description: { contains: 'NEWS2', mode: 'insensitive' } },
+          { alertType: 'CLINICAL', severity: 'HIGH' },
+        ],
       },
       data: {
         isActive: false,

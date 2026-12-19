@@ -384,7 +384,7 @@ export default function LaboratoryWorklist() {
             value: existing?.value != null ? String(existing.value) : existing?.resultValue != null ? String(existing.resultValue) : '',
             unit: existing?.unit || param.unit || '',
             referenceRange: existing?.referenceRange || refRange,
-            flag: (existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL',
+            flag: (String(existing?.flag || '').startsWith('CRITICAL') ? 'CRITICAL' : existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL',
           };
         })
       );
@@ -395,7 +395,7 @@ export default function LaboratoryWorklist() {
       setParamVal(existing?.value != null ? String(existing.value) : existing?.resultValue != null ? String(existing.resultValue) : '');
       setParamUnit(existing?.unit || 'g/dL');
       setParamRange(existing?.referenceRange || '13.0 - 17.0');
-      setParamFlag((existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL');
+      setParamFlag((String(existing?.flag || '').startsWith('CRITICAL') ? 'CRITICAL' : existing?.flag || 'NORMAL') as 'NORMAL' | 'LOW' | 'HIGH' | 'CRITICAL');
     }
     setIsResultOpen(true);
   };
@@ -810,7 +810,7 @@ export default function LaboratoryWorklist() {
                             </>
                           );
                         })()}
-                        {sample && status === 'VERIFIED' && (
+                        {sample && (status === 'VERIFIED' || status === 'CRITICAL' || status === 'TESTED') && (
                           <button
                             type="button"
                             onClick={() => setViewingReportItem(item)}

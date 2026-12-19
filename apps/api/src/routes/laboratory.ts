@@ -1553,9 +1553,37 @@ router.post('/critical-results/:id/acknowledge', requireAnyPermission(['laborato
     const body = AcknowledgeCriticalSchema.parse(req.body);
 
     const updated = await req.prismaTenant.$transaction(async (tx: any) => {
-      const alert = await tx.criticalResult.findFirst({
+      let alert = await tx.criticalResult.findFirst({
         where: { id: req.params.id, tenantId },
       });
+      if (!alert) {
+        const fallbackSample = await tx.labSample.findFirst({
+          where: { id: req.params.id, tenantId },
+          include: {
+            results: { where: { flag: { in: ['CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH'] } }, take: 3 },
+          },
+        });
+        if (fallbackSample) {
+          alert = await tx.criticalResult.findFirst({
+            where: { tenantId, orderItemId: fallbackSample.orderItemId },
+          });
+          if (!alert) {
+            const valSummary =
+              (fallbackSample.results || [])
+                .map((r: any) => `${r.notes?.split(':')[0] || 'Param'}: ${r.value}${r.unit ? ` ${r.unit}` : ''}`)
+                .join('; ') || 'Critical lab value';
+            alert = await tx.criticalResult.create({
+              data: {
+                tenantId,
+                patientId: fallbackSample.patientId,
+                orderItemId: fallbackSample.orderItemId,
+                resultValue: valSummary,
+                status: 'PENDING',
+              },
+            });
+          }
+        }
+      }
       if (!alert) {
         throw AppError.notFound('Critical result alert not found');
       }
