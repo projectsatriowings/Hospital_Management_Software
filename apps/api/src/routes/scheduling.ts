@@ -218,8 +218,8 @@ async function getDefaultOpdHours(req: any) {
     endTime: '17:00',
     slotDuration: 15,
     maxOverbooking: 0,
-    breakStart: '',
-    breakEnd: '',
+    breakStart: '13:00',
+    breakEnd: '14:00',
     leaveDates: [] as string[],
   };
   try {
@@ -255,8 +255,8 @@ async function getDefaultOpdHours(req: any) {
       endTime: hm.test(get('opd.endTime') || '') ? get('opd.endTime') : defaults.endTime,
       slotDuration: Number.isInteger(slot) && slot >= 5 && slot <= 120 ? slot : defaults.slotDuration,
       maxOverbooking: Number.isInteger(overbook) && overbook >= 0 && overbook <= 10 ? overbook : defaults.maxOverbooking,
-      breakStart: hm.test(get('opd.breakStart') || '') ? get('opd.breakStart') : '',
-      breakEnd: hm.test(get('opd.breakEnd') || '') ? get('opd.breakEnd') : '',
+      breakStart: hm.test(get('opd.breakStart') || '') ? get('opd.breakStart') : defaults.breakStart,
+      breakEnd: hm.test(get('opd.breakEnd') || '') ? get('opd.breakEnd') : defaults.breakEnd,
       leaveDates,
     };
   } catch {

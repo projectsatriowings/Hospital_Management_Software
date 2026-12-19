@@ -200,7 +200,7 @@ export default function BedBoardPage() {
           {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-critical mt-1">{bedBoard?.occupiedBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
-          <p className="text-xs text-text-muted font-medium uppercase">Cleaning</p>
+          <p className="text-xs text-text-muted font-medium uppercase">Awaiting Certify / Cleaning</p>
           {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{bedBoard?.cleaningBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">

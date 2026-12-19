@@ -1908,7 +1908,10 @@ export default function IpdChartPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingMed}
+                  disabled={
+                    isSubmittingMed ||
+                    (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5))
+                  }
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
                   {isSubmittingMed ? 'Saving...' : 'Save Medication Order'}
