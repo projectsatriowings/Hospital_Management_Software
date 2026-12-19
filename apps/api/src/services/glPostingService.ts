@@ -63,6 +63,10 @@ export async function tryAutoPostJournal(
       { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
       { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
       { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
+      { accountCode: '2200', accountName: 'GST Output Payable (CGST/SGST/IGST)', accountType: 'LIABILITY' },
+      { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
+      { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
+      { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },
       { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
       { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
       { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
@@ -105,7 +109,28 @@ export async function tryAutoPostJournal(
   const arAccount = findByTypeAndHint('ASSET', ['receivable', 'ar', '1100', '1200']) || cashAccount;
   const inventoryAccount = findByTypeAndHint('ASSET', ['inventory', 'stock', '1300']) || cashAccount;
   const apAccount = findByTypeAndHint('LIABILITY', ['payable', 'ap', '2000', '2100']);
-  let gstPayableAccount = accounts.find(
+  let cgstAccount = accounts.find(
+    (a: any) => a.accountType === 'LIABILITY' && `${a.accountCode} ${a.accountName}`.toLowerCase().includes('cgst')
+  );
+  let sgstAccount = accounts.find(
+    (a: any) => a.accountType === 'LIABILITY' && `${a.accountCode} ${a.accountName}`.toLowerCase().includes('sgst')
+  );
+  if ((!cgstAccount || !sgstAccount) && (input.eventType === 'BILL_FINALIZED' || input.eventType === 'POS_CASH_SALE') && Number(input.taxAmount || 0) > 0) {
+    await tx.chartOfAccount
+      .createMany({
+        data: [
+          { tenantId: input.tenantId, accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY', isActive: true },
+          { tenantId: input.tenantId, accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY', isActive: true },
+          { tenantId: input.tenantId, accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY', isActive: true },
+        ],
+        skipDuplicates: true,
+      })
+      .catch(() => {});
+    const refreshed = await tx.chartOfAccount.findMany({ where: { tenantId: input.tenantId, isActive: true } }).catch(() => accounts);
+    cgstAccount = refreshed.find((a: any) => a.accountCode === '2210') || cgstAccount;
+    sgstAccount = refreshed.find((a: any) => a.accountCode === '2220') || sgstAccount;
+  }
+  let gstPayableAccount = cgstAccount || accounts.find(
     (a: any) =>
       a.accountType === 'LIABILITY' &&
       ['2200', '2110', 'gst', 'output tax', 'cgst', 'sgst'].some((h) =>
@@ -171,17 +196,26 @@ export async function tryAutoPostJournal(
       : 0;
   const netRevenue = roundMoney(amount - taxSplit);
 
+  const cgstSplit = taxSplit > 0 ? roundMoney(taxSplit / 2) : 0;
+  const sgstSplit = taxSplit > 0 ? roundMoney(taxSplit - cgstSplit) : 0;
   const linesData =
-    taxSplit > 0 && gstPayableAccount
+    taxSplit > 0 && cgstAccount && sgstAccount
       ? [
           { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
           { accountId: creditAccount.id, debit: 0, credit: netRevenue, description: `${input.description} (Net Revenue)` },
-          { accountId: gstPayableAccount.id, debit: 0, credit: taxSplit, description: `${input.description} (GST Output Payable)` },
+          { accountId: cgstAccount.id, debit: 0, credit: cgstSplit, description: `${input.description} (CGST Output Payable)` },
+          { accountId: sgstAccount.id, debit: 0, credit: sgstSplit, description: `${input.description} (SGST Output Payable)` },
         ]
-      : [
-          { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
-          { accountId: creditAccount.id, debit: 0, credit: amount, description: input.description },
-        ];
+      : taxSplit > 0 && gstPayableAccount
+        ? [
+            { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
+            { accountId: creditAccount.id, debit: 0, credit: netRevenue, description: `${input.description} (Net Revenue)` },
+            { accountId: gstPayableAccount.id, debit: 0, credit: taxSplit, description: `${input.description} (GST Output Payable)` },
+          ]
+        : [
+            { accountId: debitAccount.id, debit: amount, credit: 0, description: input.description },
+            { accountId: creditAccount.id, debit: 0, credit: amount, description: input.description },
+          ];
 
   const journal = await tx.journal.create({
     data: {
@@ -201,11 +235,71 @@ export async function tryAutoPostJournal(
   return { posted: true, journalId: journal.id };
 }
 
+const reconcileLocks = new Map<string, Promise<void>>();
+
 /**
  * Idempotently reconciles missing BILL_FINALIZED, PAYMENT_RECEIVED, and GST_RECLASS
  * journals for all finalized/paid bills and completed payments in a tenant.
+ * Serialized per-tenant to prevent concurrent GET /accounts + GET /journals races.
  */
 export async function reconcileBillingJournals(db: any, tenantId: string, userId?: string) {
+  const existingLock = reconcileLocks.get(tenantId);
+  if (existingLock) {
+    await existingLock.catch(() => {});
+    return;
+  }
+  const run = (async () => {
+    const allAutoJournals = await db.journal
+      .findMany({
+        where: { tenantId, reference: { not: null } },
+        select: { id: true, reference: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []);
+    const seenRefs = new Set<string>();
+    const dupIds: string[] = [];
+    for (const j of allAutoJournals) {
+      const ref = String(j.reference || '').trim();
+      if (!ref) continue;
+      if (seenRefs.has(ref)) {
+        dupIds.push(j.id);
+      } else {
+        seenRefs.add(ref);
+      }
+    }
+    if (dupIds.length > 0) {
+      await db.journalLine.deleteMany({ where: { journalId: { in: dupIds } } }).catch(() => {});
+      await db.journal.deleteMany({ where: { id: { in: dupIds } } }).catch(() => {});
+    }
+
+    const posArJournals = await db.journal
+      .findMany({
+        where: {
+          tenantId,
+          reference: { startsWith: 'PHARMACY:', endsWith: ':PAYMENT_RECEIVED' },
+        },
+        include: { lines: { include: { account: true } } },
+      })
+      .catch(() => []);
+    if (posArJournals.length > 0) {
+      const accts = await db.chartOfAccount.findMany({ where: { tenantId, isActive: true } }).catch(() => []);
+      const phRev = accts.find((a: any) => a.accountCode === '4030') || accts.find((a: any) => a.accountType === 'REVENUE');
+      if (phRev) {
+        for (const pj of posArJournals) {
+          const arCreditLine = (pj.lines || []).find(
+            (l: any) => Number(l.credit || 0) > 0 && String(l.account?.accountCode || '') === '1100'
+          );
+          if (arCreditLine) {
+            await db.journalLine
+              .update({
+                where: { id: arCreditLine.id },
+                data: { accountId: phRev.id, description: `${pj.description} (POS Revenue Reclassified)` },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    }
   const [finalizedBills, completedPayments, gstBillsWithJournals] = await Promise.all([
     db.bill
       .findMany({
@@ -272,7 +366,9 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
     const accounts = await db.chartOfAccount
       .findMany({ where: { tenantId, isActive: true }, orderBy: { accountCode: 'asc' } })
       .catch(() => []);
-    const gstAcc = accounts.find(
+    const cgstAcc = accounts.find((a: any) => a.accountCode === '2210');
+    const sgstAcc = accounts.find((a: any) => a.accountCode === '2220');
+    const gstAcc = cgstAcc || accounts.find(
       (a: any) =>
         a.accountType === 'LIABILITY' &&
         ['2200', '2110', 'gst', 'output tax'].some((h) => `${a.accountCode} ${a.accountName}`.toLowerCase().includes(h))
@@ -285,12 +381,29 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
         const finRef = `BILLING:${b.id}:BILL_FINALIZED`;
         const reclassRef = `BILLING:${b.id}:GST_RECLASS`;
         const [finJournal, existingReclass] = await Promise.all([
-          db.journal.findFirst({ where: { tenantId, reference: finRef }, include: { lines: true } }).catch(() => null),
+          db.journal.findFirst({ where: { tenantId, reference: finRef }, include: { lines: { include: { account: true } } } }).catch(() => null),
           db.journal.findFirst({ where: { tenantId, reference: reclassRef }, select: { id: true } }).catch(() => null),
         ]);
-        const alreadyHasGstLine = finJournal?.lines?.some((l: any) => l.accountId === gstAcc.id && Number(l.credit || 0) > 0);
+        const alreadyHasGstLine = finJournal?.lines?.some(
+          (l: any) =>
+            Number(l.credit || 0) > 0 &&
+            ['2200', '2210', '2220', '2230'].includes(String(l.account?.accountCode || ''))
+        );
         if (finJournal && !alreadyHasGstLine && !existingReclass) {
           const count = await db.journal.count({ where: { tenantId } });
+          const cgstAmt = roundMoney(taxAmt / 2);
+          const sgstAmt = roundMoney(taxAmt - cgstAmt);
+          const reclassLines =
+            cgstAcc && sgstAcc
+              ? [
+                  { accountId: revAcc.id, debit: taxAmt, credit: 0, description: `Reclassify GST from Revenue (${b.billNumber})` },
+                  { accountId: cgstAcc.id, debit: 0, credit: cgstAmt, description: `CGST Output Payable (${b.billNumber})` },
+                  { accountId: sgstAcc.id, debit: 0, credit: sgstAmt, description: `SGST Output Payable (${b.billNumber})` },
+                ]
+              : [
+                  { accountId: revAcc.id, debit: taxAmt, credit: 0, description: `Reclassify GST from Revenue (${b.billNumber})` },
+                  { accountId: gstAcc.id, debit: 0, credit: taxAmt, description: `GST Output Payable (${b.billNumber})` },
+                ];
           await db.journal
             .create({
               data: {
@@ -302,10 +415,7 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
                 status: 'POSTED',
                 createdById: userId || null,
                 lines: {
-                  create: [
-                    { accountId: revAcc.id, debit: taxAmt, credit: 0, description: `Reclassify GST from Revenue (${b.billNumber})` },
-                    { accountId: gstAcc.id, debit: 0, credit: taxAmt, description: `GST Output Payable (${b.billNumber})` },
-                  ],
+                  create: reclassLines,
                 },
               },
             })
@@ -313,5 +423,12 @@ export async function reconcileBillingJournals(db: any, tenantId: string, userId
         }
       }
     }
+  }
+  })();
+  reconcileLocks.set(tenantId, run);
+  try {
+    await run;
+  } finally {
+    reconcileLocks.delete(tenantId);
   }
 }

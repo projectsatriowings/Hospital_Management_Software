@@ -140,11 +140,16 @@ export default function BillingDashboard() {
   );
   const totalOutstanding = Number(
     summary?.outstandingBalance ??
-    bills.filter((b) => b.status !== 'CANCELLED').reduce((sum, b) => sum + Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)), 0)
+    bills
+      .filter((b) => ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(b.status))
+      .reduce((sum, b) => sum + Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)), 0)
   );
   const scopeMeta = getBillingScopeBounds(scope);
   const totalInvoiceCount = Number(summary?.totalBills ?? bills.length);
-  const pendingBillsCount = Number(summary?.outstandingCount ?? bills.filter((b) => b.status !== 'CANCELLED' && Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)) > 0).length);
+  const pendingBillsCount = Number(
+    summary?.outstandingCount ??
+    bills.filter((b) => ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(b.status) && Math.max(0, (b.grossTotal || 0) - (b.paidAmount || 0)) > 0).length
+  );
   const draftBills = bills.filter((b) => b.status === 'DRAFT').length;
   const fmtInr = (val: number) =>
     Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

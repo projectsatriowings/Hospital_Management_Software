@@ -118,7 +118,9 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
 
 export default function PharmacyDashboard() {
   const { can, ready: permsReady } = usePermissions();
-  const hospitalName = useHospitalProfile()?.name || 'Hospital';
+  const hospitalProfile = useHospitalProfile();
+  const hospitalName = hospitalProfile?.name || 'Hospital';
+  const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
   const canDispense = can('pharmacy.dispense');
   const canPos = can('pharmacy.pos');
   const [dispensings, setDispensings] = useState<any[]>([]);
@@ -514,7 +516,7 @@ export default function PharmacyDashboard() {
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      const ok = openPharmacyDispensingPrintWindow(disp, hospitalName, false);
+                      const ok = openPharmacyDispensingPrintWindow(disp, hospitalName, false, hospitalGstin);
                       if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
                     }}
                   >
@@ -613,7 +615,7 @@ export default function PharmacyDashboard() {
                 variant="outline"
                 type="button"
                 onClick={() => {
-                  const ok = openPharmacyDispensingPrintWindow(posSuccess, hospitalName, true);
+                  const ok = openPharmacyDispensingPrintWindow(posSuccess, hospitalName, true, hospitalGstin);
                   if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
                 }}
               >

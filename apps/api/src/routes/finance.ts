@@ -24,6 +24,9 @@ const DEFAULT_COA = [
   { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
   { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
   { accountCode: '2200', accountName: 'GST Output Payable (CGST/SGST/IGST)', accountType: 'LIABILITY' },
+  { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },
   { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
   { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
   { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
@@ -95,7 +98,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
       orderBy: { accountCode: 'asc' },
     });
 
-    if (accounts.length === 0 || !accounts.some((a: any) => a.accountCode === '2200')) {
+    if (accounts.length === 0 || !accounts.some((a: any) => a.accountCode === '2210')) {
       await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },

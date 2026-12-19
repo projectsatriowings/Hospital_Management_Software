@@ -327,5 +327,12 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const ipdChartUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
     expect(ipdChartUi).toContain('marChecks.timeVerificationChecked');
+
+    expect(glSvc).toContain('CGST Output Payable');
+    expect(glSvc).toContain('SGST Output Payable');
+    expect(glSvc).toContain('reconcileLocks');
+
+    const billingPageUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/billing/page.tsx'), 'utf8');
+    expect(billingPageUi).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(b.status)");
   });
 });

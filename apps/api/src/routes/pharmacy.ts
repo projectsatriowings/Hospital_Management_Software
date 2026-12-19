@@ -1213,9 +1213,18 @@ router.get('/dispensings', requireAnyPermission(['pharmacy.dispense', 'pharmacy.
       take: 50,
     });
 
+    const enriched = dispensings.map((d: any) => {
+      const itemsSubTotal = (d.items || []).reduce((sum: number, it: any) => sum + Number(it.totalPrice || 0), 0);
+      const computedTax = Math.max(0, roundMoney(Number(d.totalAmount || 0) - itemsSubTotal));
+      return {
+        ...d,
+        taxAmount: computedTax,
+      };
+    });
+
     res.json({
       success: true,
-      data: dispensings,
+      data: enriched,
     });
   } catch (error) {
     next(error);
@@ -1256,9 +1265,18 @@ router.get('/controlled-register', requireAnyPermission(['pharmacy.dispense', 'p
       take: 100,
     });
 
+    const enriched = dispensings.map((d: any) => {
+      const itemsSubTotal = (d.items || []).reduce((sum: number, it: any) => sum + Number(it.totalPrice || 0), 0);
+      const computedTax = Math.max(0, roundMoney(Number(d.totalAmount || 0) - itemsSubTotal));
+      return {
+        ...d,
+        taxAmount: computedTax,
+      };
+    });
+
     res.json({
       success: true,
-      data: dispensings,
+      data: enriched,
     });
   } catch (error) {
     next(error);
