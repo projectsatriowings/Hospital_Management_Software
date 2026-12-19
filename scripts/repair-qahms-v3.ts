@@ -485,7 +485,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
       if (!dryRun) {
         await tx.medicationOrder.update({
           where: { id: o.id },
-          data: { status: 'DISCONTINUED', discontinuedAt: new Date() },
+          data: { status: 'DISCONTINUED' },
         });
       }
     } else {

@@ -1793,7 +1793,7 @@ async function importOpdPrescriptionsToMar(
   if (duplicateOrderIds.length > 0) {
     await db.medicationOrder.updateMany({
       where: { id: { in: duplicateOrderIds } },
-      data: { status: 'DISCONTINUED', discontinuedAt: new Date() },
+      data: { status: 'DISCONTINUED' },
     });
     await db.auditLog.create({
       data: {
