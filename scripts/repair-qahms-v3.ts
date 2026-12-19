@@ -306,19 +306,21 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
           status: 'ACTIVE',
         },
       });
-      await tx.inventoryLedger.create({
-        data: {
-          tenantId,
-          productId: para650.id,
-          batchId: batch.id,
-          locationId: location.id,
-          transactionType: 'OPENING_STOCK',
-          quantityChange: 120,
-          balanceAfter: 120,
-          referenceType: 'REPAIR_QAHMS_V3',
-          createdById: actorUserId,
-        },
-      });
+      if (actorUserId) {
+        await tx.inventoryLedger.create({
+          data: {
+            tenantId,
+            productId: para650.id,
+            batchId: batch.id,
+            locationId: location.id,
+            transactionType: 'OPENING',
+            quantity: 120,
+            referenceId: batch.id,
+            userId: actorUserId,
+            notes: 'REPAIR_QAHMS_V3 opening stock for Paracetamol 650mg',
+          },
+        });
+      }
     }
   }
 
