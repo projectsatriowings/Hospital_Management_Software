@@ -1156,6 +1156,24 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         description: `Payment Receipt ${receiptNumber} for Bill ${bill.billNumber}`,
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYMENT_RECORDED',
+          entity: 'BillPayment',
+          entityId: payment.id,
+          after: {
+            billId: bill.id,
+            billNumber: bill.billNumber,
+            receiptNumber,
+            amount: payAmount,
+            paymentMode: body.paymentMode,
+            balanceAmount: newBalance,
+          },
+        },
+      });
+
       if (idempotencyKey) {
         await tx.auditLog.create({
           data: {

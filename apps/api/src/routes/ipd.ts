@@ -361,7 +361,20 @@ router.patch(
         );
       }
       const updated = await req.prismaTenant.bed.update({ where: { id: bed.id }, data: { status } });
+      if (status === 'AVAILABLE') {
+        await req.prismaTenant.housekeepingTask
+          .updateMany({
+            where: {
+              tenantId: req.tenantId!,
+              locationRef: bed.id,
+              status: { in: ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS'] },
+            },
+            data: { status: 'COMPLETED', completedTime: new Date() },
+          })
+          .catch(() => {});
+      }
       invalidateAnalyticsCache(req.tenantId!);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       await req.prismaTenant.auditLog
         .create({
           data: {

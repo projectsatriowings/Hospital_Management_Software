@@ -140,7 +140,18 @@ router.post('/employees/sync-from-staff', requirePermission('hr.employees.manage
     const tenantId = req.tenantId!;
     const activeStaff = await prisma.staff.findMany({
       where: { isActive: true, branch: { hospital: { tenantId } } },
-      include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+      include: {
+        department: { select: { name: true } },
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            roles: { select: { role: { select: { name: true } } } },
+          },
+        },
+      },
     });
 
     const existingEmployees = await req.prismaTenant.employee.findMany({
@@ -157,13 +168,22 @@ router.post('/employees/sync-from-staff', requirePermission('hr.employees.manage
         where: { employeeCode },
         select: { id: true },
       });
+      const roleNames = ((s as any).user?.roles || [])
+        .map((ur: any) => ur?.role?.name)
+        .filter(Boolean);
+      const primaryRole = roleNames[0] || null;
+      const deptName = (s as any).department?.name || null;
+      const derivedDesignation =
+        s.designation && s.designation !== 'Hospital Staff'
+          ? s.designation
+          : primaryRole || (deptName ? `${deptName} Staff` : 'Staff Member');
       await req.prismaTenant.employee.create({
         data: {
           tenantId,
           userId: s.userId,
           employeeCode: codeCollision ? generateEmployeeCode() : employeeCode,
           departmentId: s.departmentId || undefined,
-          designation: s.designation || 'Hospital Staff',
+          designation: derivedDesignation,
           employmentType: 'FULL_TIME',
           joiningDate: s.createdAt || new Date(),
           status: 'ACTIVE',
@@ -172,6 +192,17 @@ router.post('/employees/sync-from-staff', requirePermission('hr.employees.manage
       linkedUserIds.add(s.userId);
       createdCount++;
     }
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId,
+        userId: req.user!.userId,
+        action: 'HR_STAFF_SYNCED',
+        entity: 'Employee',
+        entityId: tenantId,
+        after: { createdCount, totalStaff: activeStaff.length },
+      },
+    }).catch(() => {});
 
     res.json({
       success: true,

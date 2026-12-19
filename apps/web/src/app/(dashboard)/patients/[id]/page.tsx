@@ -829,7 +829,7 @@ export default function PatientDetailPage({
     gender: patient.gender,
     ageYears: age,
     bloodGroup: formatBloodGroup(patient.bloodGroup) || undefined,
-    mobile: patient.mobile,
+    mobile: maskPhoneIN(patient.mobile),
     allergyStatus: patient.allergyStatus,
     allergies: (patient.allergies || [])
       .filter((a: any) => a.status === 'ACTIVE')
@@ -1173,6 +1173,37 @@ export default function PatientDetailPage({
                 )}
               </div>
             </div>
+            {(() => {
+              const latestVitalEvent = timeline.find((e: any) => e.details?.vitals);
+              const latestV =
+                latestVitalEvent?.details?.vitals ||
+                patient.encounters?.find((e: any) => e.vitals?.length > 0)?.vitals?.[0] ||
+                null;
+              return (
+                <div className="md:col-span-2 p-4 rounded-xl border border-border bg-surface-subtle space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-sm text-text">Latest Vitals Summary</h4>
+                    {latestVitalEvent?.date && (
+                      <span className="text-xs text-text-muted tabular-nums">
+                        {formatDateIN(latestVitalEvent.date)}
+                      </span>
+                    )}
+                  </div>
+                  {latestV ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
+                      <div><span className="text-text-muted block">BP</span><strong>{latestV.bpSystolic ?? '—'}/{latestV.bpDiastolic ?? '—'} mmHg</strong></div>
+                      <div><span className="text-text-muted block">Pulse</span><strong>{latestV.pulse ?? latestV.heartRate ?? '—'} bpm</strong></div>
+                      <div><span className="text-text-muted block">Temp</span><strong>{latestV.temperature ?? '—'} °C</strong></div>
+                      <div><span className="text-text-muted block">SpO2</span><strong>{latestV.spo2 ?? '—'}%</strong></div>
+                      <div><span className="text-text-muted block">Resp. Rate</span><strong>{latestV.respiratoryRate ?? latestV.respRate ?? '—'} /min</strong></div>
+                      <div><span className="text-text-muted block">NEWS2</span><strong>{latestV.news2Score != null ? `${latestV.news2Score} (${formatStatusLabel(latestV.news2Risk || 'LOW')})` : '—'}</strong></div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-text-muted">No vitals recorded yet for this patient.</p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1368,7 +1399,9 @@ export default function PatientDetailPage({
                     <div className="absolute -left-[31px] top-1 w-3.5 h-3.5 rounded-full bg-brand border-2 border-border shadow-sm" />
                     <div className="bg-surface-subtle p-3.5 rounded-lg border border-border">
                       <div className="flex items-center justify-between text-xs text-text-muted mb-1">
-                        <span className="font-semibold text-text">{event.title}</span>
+                        <span className="font-semibold text-text">
+                          {String(event.title || '').replace(/_/g, ' ')}
+                        </span>
                         <span className="tabular-nums">{formatDateIN(event.date)}</span>
                       </div>
                       {event.details?.diagnoses?.length > 0 && (
