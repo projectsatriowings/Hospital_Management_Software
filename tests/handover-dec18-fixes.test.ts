@@ -377,5 +377,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(ipdRoute).toContain('MAR_DUPLICATE_AUTO_STOPPED');
     const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
     expect(hrRoute).toContain('syncStaffToEmployees');
+
+    // V4 fixes: MAR future block, Vitals required before close, Finalized bills label, Payments REVERSED filter
+    expect(ipdRoute).toContain('MAR_FUTURE_TIME_BLOCKED');
+    expect(opdRoute).toContain('VITALS_REQUIRED_BEFORE_CLOSE');
+    expect(analyticsRoute).toContain('Finalized bills today');
+    expect(payReceiptUi).toContain('REVERSED');
   });
 });

@@ -2093,18 +2093,54 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       );
     }
 
+    if (!encounter.vitals || encounter.vitals.length === 0) {
+      const ass =
+        (encounter.appointmentId
+          ? await req.prismaTenant.patientVitalsAssessment
+              .findFirst({ where: { appointmentId: encounter.appointmentId } })
+              .catch(() => null)
+          : null) ||
+        (await req.prismaTenant.patientVitalsAssessment
+          .findFirst({
+            where: { patientId: encounter.patientId, status: { in: ['VITALS_COMPLETED', 'DOCTOR_REVIEWED'] } },
+            orderBy: { submittedAt: 'desc' },
+          })
+          .catch(() => null));
+      if (ass && (ass.bpSystolic || ass.bpDiastolic || ass.pulseRate || ass.temperature || ass.spo2 || ass.respiratoryRate)) {
+        const syncedVital = await req.prismaTenant.vitalRecord.create({
+          data: {
+            encounterId: encounter.id,
+            temperature: ass.temperature ?? undefined,
+            pulse: ass.pulseRate ?? ass.heartRate ?? undefined,
+            respiratoryRate: ass.respiratoryRate ?? undefined,
+            bpSystolic: ass.bpSystolic ?? undefined,
+            bpDiastolic: ass.bpDiastolic ?? undefined,
+            spo2: ass.spo2 ?? undefined,
+            height: ass.heightCm ?? undefined,
+            weight: ass.weightKg ?? undefined,
+            recordedById: ass.collectedByNurseId || ass.enteredById || req.user!.userId,
+            recordedAt: ass.collectionAt || ass.entryAt || new Date(),
+          },
+        });
+        encounter.vitals = [syncedVital];
+      }
+    }
+
+    const hasVitals = Boolean(encounter.vitals && encounter.vitals.length > 0);
     const hasClinicalMinimum =
-      (encounter.vitals && encounter.vitals.length > 0) ||
+      hasVitals ||
       Boolean(resolvedClinicalHistory) ||
       (encounter.diagnoses && encounter.diagnoses.length > 0) ||
       (encounter.prescriptions && encounter.prescriptions.length > 0) ||
       (encounter.investigations && encounter.investigations.length > 0) ||
       (encounter.notes && encounter.notes.length > 0);
     const overrideReason = String(req.body?.overrideReason || '').trim();
-    if (!hasClinicalMinimum && overrideReason.length < 5) {
+    if ((!hasVitals || !hasClinicalMinimum) && overrideReason.length < 5) {
       throw AppError.badRequest(
-        'Record at least one clinical entry (Vitals, SOAP Note, Diagnosis, or Prescription) before completing the consultation, or provide an override reason (min 5 chars).',
-        'CLINICAL_MINIMUM_REQUIRED'
+        !hasVitals
+          ? 'Record patient vitals (BP, Pulse, Temp, SpO2, RR) before completing the consultation, or provide an override reason (min 5 chars).'
+          : 'Record at least one clinical entry (Vitals, SOAP Note, Diagnosis, or Prescription) before completing the consultation, or provide an override reason (min 5 chars).',
+        !hasVitals ? 'VITALS_REQUIRED_BEFORE_CLOSE' : 'CLINICAL_MINIMUM_REQUIRED'
       );
     }
 
@@ -2158,7 +2194,8 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     const [hospFeeSetting, docProfile] = await Promise.all([
       req.prismaTenant.hospitalSetting
         .findFirst({
-          where: { hospitalId: encounter.hospitalId, key: 'billing.consultationFee' },
+          where: { key: 'billing.consultationFee' },
+          orderBy: { updatedAt: 'desc' },
           select: { value: true },
         })
         .catch(() => null),
@@ -2168,7 +2205,16 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
             .catch(() => null)
         : Promise.resolve(null),
     ]);
-    const configuredFee = Number(docProfile?.consultationFee ?? hospFeeSetting?.value ?? 150);
+    const hospFee = Number(hospFeeSetting?.value ?? 0);
+    const docFee = Number(docProfile?.consultationFee ?? 0);
+    const configuredFee =
+      Number.isFinite(hospFee) && hospFee > 0 && (!Number.isFinite(docFee) || docFee <= 0 || docFee === 150)
+        ? hospFee
+        : Number.isFinite(docFee) && docFee > 0
+          ? docFee
+          : hospFee > 0
+            ? hospFee
+            : 150.0;
     const consultFeeAmount = Number.isFinite(configuredFee) && configuredFee > 0 ? configuredFee : 150.0;
     const doctorLabel = encounter.doctor?.user
       ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`

@@ -74,6 +74,7 @@ export default function PaymentsList() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'SUCCESS' | 'REVERSED' | 'REFUNDED'>('ALL');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Refund modal
@@ -149,12 +150,16 @@ export default function PaymentsList() {
   };
 
   const filteredPayments = payments.filter((p) => {
+    if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
     if (!search) return true;
     const term = search.toLowerCase();
     const rcpt = (p.receiptNumber || '').toLowerCase();
     const pat = `${p.patient?.firstName || ''} ${p.patient?.lastName || ''}`.toLowerCase();
     const bill = (p.bill?.billNumber || '').toLowerCase();
-    return rcpt.includes(term) || pat.includes(term) || bill.includes(term);
+    const status = (p.status || '').toLowerCase();
+    const ptype = (p.paymentType || '').toLowerCase();
+    const tref = (p.transactionRef || '').toLowerCase();
+    return rcpt.includes(term) || pat.includes(term) || bill.includes(term) || status.includes(term) || ptype.includes(term) || tref.includes(term);
   });
 
   return (
@@ -188,13 +193,24 @@ export default function PaymentsList() {
       )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-border bg-surface-subtle/60 flex items-center justify-between">
+        <div className="p-4 border-b border-border bg-surface-subtle/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           <Input
-            placeholder="Search by Receipt #, Patient, or Bill #..."
+            placeholder="Search by Receipt #, Patient, Bill #, POS, or Status..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full sm:w-80 bg-surface"
+            className="w-full sm:w-96 bg-surface"
           />
+          <select
+            aria-label="Filter payments by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="h-10 rounded-lg border border-border bg-surface px-3 text-sm text-text"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="SUCCESS">SUCCESS</option>
+            <option value="REVERSED">REVERSED</option>
+            <option value="REFUNDED">REFUNDED</option>
+          </select>
         </div>
 
         {loading && payments.length === 0 ? (

@@ -1988,6 +1988,12 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
           'MAR_BACKDATE_FORBIDDEN'
         );
       }
+      if (parsedTime.getTime() > Date.now() + 5 * 60 * 1000) {
+        throw AppError.badRequest(
+          'MAR doses cannot be recorded with a future time. Administration time is recorded using current server time.',
+          'MAR_FUTURE_TIME_BLOCKED'
+        );
+      }
     }
 
     let adminRecord = await req.prismaTenant.medicationAdministration.findFirst({

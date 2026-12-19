@@ -527,7 +527,7 @@ router.get('/my-day', async (req, res, next) => {
         href: '/billing',
         items: [
           { label: 'Collected today (₹)', value: roundMoney(collected?._sum?.amount || 0), tone: 'stable' },
-          { label: 'Bills raised today', value: billsToday },
+          { label: 'Finalized bills today', value: billsToday },
           { label: 'Unpaid bills', value: unpaid, tone: unpaid > 0 ? 'warning' : undefined },
         ],
       });
