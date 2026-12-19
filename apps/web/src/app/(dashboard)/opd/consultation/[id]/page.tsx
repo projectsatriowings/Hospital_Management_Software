@@ -523,9 +523,18 @@ export default function ConsultationWorkspacePage({
         Array.isArray(r.prescriptions) && r.prescriptions.length > 0
           ? r.prescriptions
           : encounter?.prescriptions || [];
-      const rxItems = rawPrescriptions.flatMap((p: any) =>
+      const rxItemsRaw = rawPrescriptions.flatMap((p: any) =>
         Array.isArray(p?.items) ? p.items : p ? [p] : []
       );
+      const seenRxKeys = new Set<string>();
+      const rxItems = rxItemsRaw.filter((it: any) => {
+        const key = it.id
+          ? `id:${it.id}`
+          : `${String(it.medicationName || it.drugName || '').toLowerCase()}|${String(it.dosage || '').toLowerCase()}|${String(it.frequency || '').toUpperCase()}`;
+        if (seenRxKeys.has(key)) return false;
+        seenRxKeys.add(key);
+        return true;
+      });
       const rxRows = rxItems
         .map((it: any, idx: number) => {
           const medLabel = `${it.medicationName || it.drugName || it.medicineName || 'Medication'}${

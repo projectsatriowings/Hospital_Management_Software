@@ -54,8 +54,10 @@ export default function BillingDashboard() {
   modalOpenRef.current = isCreateOpen;
 
   const loadData = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
+    if (!silent) {
+      setLoading(true);
+      setSummary(null);
+    } else setRefreshing(true);
     setError(null);
     try {
       const bounds = getBillingScopeBounds(scope);

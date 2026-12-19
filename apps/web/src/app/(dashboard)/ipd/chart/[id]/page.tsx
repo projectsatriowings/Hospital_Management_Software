@@ -887,9 +887,13 @@ export default function IpdChartPage() {
                       (a: any) => a.status === 'MISSED' || a.status === 'WITHHELD'
                     ).length;
                     const isPrnOrder = /\b(PRN|SOS|AS\s*NEEDED)\b/i.test(order.frequency || '');
-                    const pendingAdmins = admins.filter(
-                      (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED' || a.status === 'PENDING'
-                    );
+                    const isOrderClosed =
+                      order.status === 'DISCONTINUED' || order.status === 'CANCELLED' || isAdmissionClosed;
+                    const pendingAdmins = isOrderClosed
+                      ? []
+                      : admins.filter(
+                          (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED' || a.status === 'PENDING'
+                        );
                     const nowMs = Date.now();
                     const dueNowAdmins = pendingAdmins.filter(
                       (a: any) => !a.scheduledTime || new Date(a.scheduledTime).getTime() <= nowMs + 30 * 60 * 1000 || a.status === 'DELAYED'

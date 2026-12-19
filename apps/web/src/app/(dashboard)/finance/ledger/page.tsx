@@ -385,30 +385,37 @@ export default function GeneralLedgerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {loading && journals.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-8">
-                      <div className="space-y-3">
-                        <Skeleton className="h-5 w-full" />
-                        <Skeleton className="h-5 w-5/6" />
-                        <Skeleton className="h-5 w-4/6" />
-                      </div>
-                    </td>
-                  </tr>
-                ) : journals.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
-                      No journals posted yet. Click &quot;New Journal Entry&quot; to record the first ledger entry.
-                    </td>
-                  </tr>
-                ) : (
-                  journals
-                    .filter((jrn) => {
-                      if (journalStatusFilter === 'POSTED') return jrn.status === 'POSTED' && !String(jrn.referenceNumber || '').startsWith('REV-');
-                      if (journalStatusFilter === 'REVERSED') return jrn.status === 'REVERSED' || String(jrn.referenceNumber || '').startsWith('REV-');
-                      return true;
-                    })
-                    .map((jrn) => (
+                {(() => {
+                  const filteredJournals = journals.filter((jrn) => {
+                    if (journalStatusFilter === 'POSTED') return jrn.status === 'POSTED' && !String(jrn.referenceNumber || '').startsWith('REV-');
+                    if (journalStatusFilter === 'REVERSED') return jrn.status === 'REVERSED' || String(jrn.referenceNumber || '').startsWith('REV-');
+                    return true;
+                  });
+                  if (loading && journals.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={5} className="px-6 py-8">
+                          <div className="space-y-3">
+                            <Skeleton className="h-5 w-full" />
+                            <Skeleton className="h-5 w-5/6" />
+                            <Skeleton className="h-5 w-4/6" />
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+                  if (filteredJournals.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
+                          {journals.length === 0
+                            ? 'No journals posted yet. Click "+ Post Entry" to record the first ledger entry.'
+                            : `No ${journalStatusFilter.toLowerCase()} journals found for this filter.`}
+                        </td>
+                      </tr>
+                    );
+                  }
+                  return filteredJournals.map((jrn) => (
                     <tr key={jrn.id} className="hover:bg-surface-subtle/80 align-top">
                       <td className="px-6 py-4 font-mono font-bold text-text">{jrn.referenceNumber}</td>
                       <td className="px-6 py-4">{formatDateIN(jrn.entryDate)}</td>
@@ -437,8 +444,8 @@ export default function GeneralLedgerPage() {
                         </span>
                       </td>
                     </tr>
-                  ))
-                )}
+                  ));
+                })()}
               </tbody>
             </table>
             </div>

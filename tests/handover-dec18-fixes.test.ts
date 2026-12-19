@@ -399,5 +399,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     const opdConsultUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
     expect(opdConsultUi).toContain('computePrintNews2');
     expect(ledgerUi).toContain('journalStatusFilter');
+
+    // V8 fixes: isOrderClosed excludes discontinued from dueNow, Rx print dedupe, Ledger filteredJournals empty-state, Billing scope clears stale summary
+    expect(ipdChartUi).toContain('isOrderClosed');
+    expect(opdConsultUi).toContain('seenRxKeys');
+    expect(ledgerUi).toContain('filteredJournals');
+    expect(billingPageUi).toContain('setSummary(null)');
   });
 });
