@@ -525,8 +525,14 @@ export default function HumanResourcesDashboard() {
             </div>
             <div className="text-xs text-text-muted flex items-center gap-3">
               <span>
-                Showing {filteredEmployees.length} of {employees.length} HR profiles
-                {staffMeta.activeStaffCount > 0 ? ` · ${staffMeta.activeStaffCount} active hospital staff` : ''}
+                {loading && employees.length === 0 ? (
+                  'Loading HR profiles…'
+                ) : (
+                  <>
+                    Showing {filteredEmployees.length} of {employees.length} HR profiles
+                    {staffMeta.activeStaffCount > 0 ? ` · ${staffMeta.activeStaffCount} active hospital staff` : ''}
+                  </>
+                )}
               </span>
               {staffMeta.unlinkedStaffCount > 0 && (
                 <button

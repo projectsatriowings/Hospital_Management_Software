@@ -57,6 +57,8 @@ export default function BillingDashboard() {
     if (!silent) {
       setLoading(true);
       setSummary(null);
+      setBills([]);
+      setPayments([]);
     } else setRefreshing(true);
     setError(null);
     try {

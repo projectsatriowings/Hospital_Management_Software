@@ -405,5 +405,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(opdConsultUi).toContain('seenRxKeys');
     expect(ledgerUi).toContain('filteredJournals');
     expect(billingPageUi).toContain('setSummary(null)');
+
+    // V10 fixes: HR loading label, Billing scope clears bills/payments, Ledger Draft-excluded note
+    const hrEmployeesUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/hr/employees/page.tsx'), 'utf8');
+    expect(hrEmployeesUi).toContain('Loading HR profiles');
+    expect(billingPageUi).toContain('setBills([])');
+    expect(ledgerUi).toContain('Draft invoices are excluded from GL &amp; AR');
   });
 });

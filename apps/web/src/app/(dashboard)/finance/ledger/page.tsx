@@ -351,7 +351,7 @@ export default function GeneralLedgerPage() {
             <div className="p-4 border-b border-border flex flex-wrap justify-between items-center gap-3">
               <div>
                 <h2 className="text-sm font-bold text-text">Journal Audit Trail</h2>
-                <p className="text-xs text-text-muted">Chronological posted &amp; reversed double-entry journal transactions</p>
+                <p className="text-xs text-text-muted">Chronological posted &amp; reversed double-entry journal transactions · Draft invoices are excluded from GL &amp; AR (only finalized/paid/reversed transactions post)</p>
               </div>
               <div className="flex items-center gap-2">
                 <select
