@@ -2705,6 +2705,7 @@ export const platformAdminApi = {
     request('/platform-admin/customers/onboard', {
       method: 'POST',
       body: JSON.stringify(data),
+      timeoutMs: 90_000,
     }),
   updateCustomer: async (tenantId: string, data: Record<string, any>) =>
     request(`/platform-admin/customers/${tenantId}`, {
