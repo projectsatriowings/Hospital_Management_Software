@@ -2,10 +2,13 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma, createTenantClient } from '@enterprise-hms/database';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
+import { parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
+import { invalidateSidebarBadgesCache } from './platform';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
 import {
   personNameSchema,
   indianMobileSchema,
@@ -17,6 +20,7 @@ import {
   isFutureDate,
   maskAadhaar,
   BLOOD_GROUPS,
+  formatBloodGroup,
   AADHAAR_REGEX,
   PERSON_NAME_REGEX,
   INDIAN_MOBILE_REGEX,
@@ -49,16 +53,18 @@ const PatientBaseFieldsSchema = z.object({
     z
       .number({ invalid_type_error: 'Age must be a whole number' })
       .int('Age must be a whole number')
-      .min(0, 'Age must be between 0 and 150')
-      .max(150, 'Age must be between 0 and 150')
+      .min(0, 'Age must be between 0 and 120')
+      .max(120, 'Age must be 120 or under (confirm DOB if > 120)')
       .optional()
   ),
   gender: z.string().trim().min(1, 'Gender is required'),
-  bloodGroup: z
-    .enum(BLOOD_GROUPS)
-    .optional()
-    .nullable()
-    .or(z.literal('').transform(() => undefined)),
+  bloodGroup: z.preprocess(
+    (v) => {
+      if (v === '' || v === null || v === undefined) return undefined;
+      return formatBloodGroup(v) || v;
+    },
+    z.enum(BLOOD_GROUPS).optional().nullable()
+  ),
   maritalStatus: z.string().optional(),
   mobile: indianMobileSchema('Mobile number'),
   alternatePhone: z
@@ -90,6 +96,9 @@ const PatientBaseFieldsSchema = z.object({
     .transform((v) => (v ? v.replace(/\s+/g, '') : ''))
     .refine((v) => !v || AADHAAR_REGEX.test(v), {
       message: 'Aadhaar must be exactly 12 digits',
+    })
+    .refine((v) => !v || !/^(\d)\1{11}$/.test(v), {
+      message: 'Aadhaar cannot be 12 repeated identical digits',
     }),
   insuranceProvider: z
     .string()
@@ -302,13 +311,16 @@ router.use(requireModule('patients'));
 // GET /api/v1/patients/duplicates (duplicate detection by name + DOB + mobile)
 router.get('/duplicates', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const { firstName, lastName, mobile, dateOfBirth } = req.query as Record<string, string>;
+    const { firstName, lastName, mobile, dateOfBirth, mrn } = req.query as Record<string, string>;
 
-    if (!firstName && !lastName && !mobile) {
+    if (!firstName && !lastName && !mobile && !mrn) {
       return res.json({ success: true, data: [], hasDuplicates: false });
     }
 
     const conditions: any[] = [];
+    if (mrn && mrn.trim()) {
+      conditions.push({ mrn: { equals: mrn.trim(), mode: 'insensitive' } });
+    }
     if (mobile) {
       conditions.push({ mobile });
     }
@@ -355,26 +367,44 @@ router.get('/duplicates', requirePermission('patients.read'), async (req, res, n
 // GET /api/v1/patients (Master Patient Index with search, filter, pagination)
 router.get('/', requirePermission('patients.read'), async (req, res, next) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10) || 20));
-    const skip = (page - 1) * limit;
-    const q = (req.query.q as string)?.trim();
+    const { page, limit, skip } = parsePagination(req.query, 20, 100);
+    const rawQ = (req.query.q as string)?.trim() || '';
+    const q = rawQ.replace(/[%_\\]/g, '').trim();
     const gender = req.query.gender as string;
     const status = req.query.status as string;
 
+    if (rawQ && !q) {
+      return res.json({
+        success: true,
+        data: [],
+        meta: { total: 0, page, limit, totalPages: 0 },
+      });
+    }
+
     const where: any = {
       mergedIntoPatientId: null,
+      ...(req.query.includeWalkIns !== 'true'
+        ? { OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }] }
+        : {}),
     };
 
     if (q) {
-      where.OR = [
-        { mrn: { contains: q, mode: 'insensitive' } },
-        { firstName: { contains: q, mode: 'insensitive' } },
-        { lastName: { contains: q, mode: 'insensitive' } },
-        { mobile: { contains: q } },
-        { email: { contains: q, mode: 'insensitive' } },
-        { abhaNumber: { contains: q } },
-      ];
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const tokenMatches = (term: string) => ({
+        OR: [
+          { mrn: { contains: term, mode: 'insensitive' as const } },
+          { firstName: { contains: term, mode: 'insensitive' as const } },
+          { lastName: { contains: term, mode: 'insensitive' as const } },
+          { mobile: { contains: term, mode: 'insensitive' as const } },
+          { email: { contains: term, mode: 'insensitive' as const } },
+          { abhaNumber: { contains: term, mode: 'insensitive' as const } },
+        ],
+      });
+      if (tokens.length > 1) {
+        where.AND = tokens.map(tokenMatches);
+      } else {
+        where.OR = tokenMatches(q).OR;
+      }
     }
 
     if (gender) {
@@ -384,23 +414,58 @@ router.get('/', requirePermission('patients.read'), async (req, res, next) => {
       where.status = status;
     }
 
-    const [patients, total] = await Promise.all([
+    const [rawPatients, total] = await Promise.all([
       req.prismaTenant.patient.findMany({
         where,
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: {
-          allergies: { where: { status: 'ACTIVE' } },
-          alerts: { where: { isActive: true } },
+        select: {
+          id: true,
+          tenantId: true,
+          hospitalId: true,
+          mrn: true,
+          firstName: true,
+          middleName: true,
+          lastName: true,
+          dateOfBirth: true,
+          gender: true,
+          bloodGroup: true,
+          allergyStatus: true,
+          mobile: true,
+          email: true,
+          city: true,
+          status: true,
+          registrationDate: true,
+          createdAt: true,
+          allergies: { where: { status: 'ACTIVE' }, select: { id: true, allergen: true, severity: true } },
+          alerts: { where: { isActive: true }, select: { id: true, alertType: true, severity: true, description: true } },
         },
       }),
       req.prismaTenant.patient.count({ where }),
     ]);
 
+    let patients = rawPatients;
+    if (q && page === 1) {
+      const qLower = q.toLowerCase();
+      const qDigits = q.replace(/\D/g, '');
+      patients = [...rawPatients].sort((a: any, b: any) => {
+        const aExact =
+          a.mrn?.toLowerCase() === qLower || (qDigits.length >= 6 && a.mobile === qDigits) ? 0 : 1;
+        const bExact =
+          b.mrn?.toLowerCase() === qLower || (qDigits.length >= 6 && b.mobile === qDigits) ? 0 : 1;
+        return aExact - bExact;
+      });
+    }
+
+    const normalizedPatients = patients.map((p: any) => ({
+      ...p,
+      bloodGroup: formatBloodGroup(p.bloodGroup) || p.bloodGroup,
+    }));
+
     res.json({
       success: true,
-      data: patients,
+      data: normalizedPatients,
       meta: {
         page,
         limit,
@@ -568,6 +633,46 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       }
     }
 
+    // Auto-link PatientInsurance policy when registered with insurance details
+    if (patient.insuranceProvider && patient.insurancePolicyNumber) {
+      try {
+        let provider = await req.prismaTenant.insuranceProvider.findFirst({
+          where: {
+            tenantId: req.tenantId!,
+            name: { contains: patient.insuranceProvider, mode: 'insensitive' },
+          },
+        });
+        if (!provider) {
+          const codeSlug = patient.insuranceProvider
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 8) || 'INS';
+          provider = await req.prismaTenant.insuranceProvider.create({
+            data: {
+              tenantId: req.tenantId!,
+              name: patient.insuranceProvider,
+              code: `${req.tenantId!.slice(0, 6)}:${codeSlug}-${crypto.randomInt(100, 999)}`,
+              isActive: true,
+            },
+          });
+        }
+        const validFrom = new Date();
+        const validTo = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+        await req.prismaTenant.patientInsurance.create({
+          data: {
+            patientId: patient.id,
+            providerId: provider.id,
+            policyNumber: patient.insurancePolicyNumber,
+            validFrom,
+            validTo,
+            isActive: true,
+          },
+        });
+      } catch {
+        // Non-blocking: patient record already created
+      }
+    }
+
     // Record the DPDP consents captured at registration against the current privacy notice.
     if (dpdpConsent) {
       const notice = await req.prismaTenant.privacyNotice
@@ -614,6 +719,9 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
         })
         .catch(() => undefined);
     }
+
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
 
     res.status(201).json({
       success: true,
@@ -701,6 +809,9 @@ router.post('/merge', requirePermission('patients.merge'), async (req, res, next
       return merged;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.json({
       success: true,
       message: `Patient ${source.mrn} successfully merged into ${target.mrn}`,
@@ -728,7 +839,10 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
           include: {
             doctor: { include: { user: true } },
             diagnoses: true,
-            prescriptions: true,
+            prescriptions: {
+              orderBy: { createdAt: 'desc' },
+              include: { items: true },
+            },
           },
         },
         appointments: {
@@ -761,7 +875,10 @@ router.get('/:id', requirePermission('patients.read'), async (req, res, next) =>
 
     res.json({
       success: true,
-      data: patient,
+      data: {
+        ...patient,
+        bloodGroup: formatBloodGroup(patient.bloodGroup) || patient.bloodGroup,
+      },
     });
   } catch (error) {
     next(error);
@@ -1064,6 +1181,9 @@ router.post('/:id/allergies', requirePermission('patients.update'), async (req, 
       return newAllergy;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: allergy,
@@ -1089,6 +1209,9 @@ router.post('/:id/alerts', requirePermission('patients.update'), async (req, res
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: alert,
@@ -1099,7 +1222,16 @@ router.post('/:id/alerts', requirePermission('patients.update'), async (req, res
 });
 
 // PATCH /api/v1/patients/:id/alerts/:alertId/resolve (Acknowledge / resolve patient safety alert)
-router.patch('/:id/alerts/:alertId/resolve', requirePermission('patients.update'), async (req, res, next) => {
+router.patch(
+  '/:id/alerts/:alertId/resolve',
+  requireAnyPermission([
+    'patients.update',
+    'ipd.nursing.create',
+    'ipd.rounds.create',
+    'opd.consultation.create',
+    'opd.vitals.create',
+  ]),
+  async (req, res, next) => {
   try {
     const existing = await req.prismaTenant.patientAlert.findFirst({
       where: { id: req.params.alertId, patientId: req.params.id },
@@ -1122,6 +1254,8 @@ router.patch('/:id/alerts/:alertId/resolve', requirePermission('patients.update'
         after: { isActive: false, resolutionNote: req.body?.resolutionNote || null },
       },
     });
+
+    invalidateSidebarBadgesCache(req.tenantId!);
 
     res.json({ success: true, data: updated });
   } catch (error) {
@@ -1228,6 +1362,9 @@ router.post('/:id/documents', requirePermission('patients.update'), async (req, 
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: doc,
@@ -1312,6 +1449,9 @@ router.post('/:id/consents', requirePermission('patients.update'), async (req, r
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    invalidateSidebarBadgesCache(req.tenantId!);
+
     res.status(201).json({
       success: true,
       data: consent,
@@ -1342,7 +1482,7 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
 
     const canClinical = can('opd.consultation.read', 'opd.consultation.create', 'ipd.admissions.read');
 
-    const [histories, diagnoses, labSamples, studies, dispensings, surgeries, procedures, discharges, followUps] =
+    const [histories, diagnoses, labSamples, studies, dispensings, prescriptions, surgeries, procedures, discharges, followUps] =
       await Promise.all([
         canClinical && has('opd')
           ? safe(
@@ -1410,13 +1550,40 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
               []
             )
           : [],
+        has('opd') && can('opd.prescriptions.read', 'opd.consultation.read', 'pharmacy.dispense', 'ipd.medication.read')
+          ? safe(
+              db.prescription.findMany({
+                where: { patientId },
+                orderBy: { createdAt: 'desc' },
+                take: 50,
+                include: {
+                  doctor: { select: { user: { select: { firstName: true, lastName: true } } } },
+                  items: true,
+                },
+              }),
+              []
+            )
+          : [],
         has('ot') && can('ot.requests.read', 'ot.schedules.read', 'opd.consultation.read')
           ? safe(
               db.surgeryRequest.findMany({
                 where: { patientId },
                 orderBy: { createdAt: 'desc' },
                 take: 30,
-                include: { schedules: { select: { scheduledStart: true, actualEnd: true, status: true } } },
+                include: {
+                  schedules: {
+                    select: {
+                      scheduledStart: true,
+                      actualEnd: true,
+                      status: true,
+                      notes: {
+                        orderBy: { createdAt: 'desc' },
+                        take: 1,
+                        select: { preOpDiagnosis: true, postOpDiagnosis: true },
+                      },
+                    },
+                  },
+                },
               }),
               []
             )
@@ -1534,15 +1701,41 @@ router.get('/:id/emr', requirePermission('patients.read'), async (req, res, next
             quantity: i.quantity,
           })),
         })),
-        procedures: [
-          ...(surgeries as any[]).map((s) => ({
-            id: s.id,
-            kind: 'SURGERY',
-            name: s.procedureName,
-            date: s.schedules?.[0]?.actualEnd || s.schedules?.[0]?.scheduledStart || s.createdAt,
-            status: s.schedules?.[0]?.status || s.status,
-            notes: s.diagnosis || null,
+        prescriptions: (prescriptions as any[]).map((rx) => ({
+          id: rx.id,
+          prescriptionNumber: rx.prescriptionNumber || null,
+          encounterId: rx.encounterId,
+          date: rx.createdAt,
+          status: rx.status,
+          doctor: docName(rx.doctor),
+          items: (rx.items || []).map((it: any) => ({
+            id: it.id,
+            medicationName: it.medicationName,
+            strength: it.strength || null,
+            dosage: it.dosage,
+            route: it.route || null,
+            frequency: it.frequency,
+            duration: it.duration,
+            quantity: it.quantity ?? null,
           })),
+        })),
+        procedures: [
+          ...(surgeries as any[]).map((s) => {
+            const latestNote = s.schedules?.[0]?.notes?.[0];
+            const diagParts = [
+              s.diagnosis ? `Request: ${s.diagnosis}` : null,
+              latestNote?.preOpDiagnosis ? `Pre-op: ${latestNote.preOpDiagnosis}` : null,
+              latestNote?.postOpDiagnosis ? `Post-op: ${latestNote.postOpDiagnosis}` : null,
+            ].filter(Boolean);
+            return {
+              id: s.id,
+              kind: 'SURGERY',
+              name: s.procedureName,
+              date: s.schedules?.[0]?.actualEnd || s.schedules?.[0]?.scheduledStart || s.createdAt,
+              status: s.schedules?.[0]?.status || s.status,
+              notes: diagParts.length > 0 ? diagParts.join(' · ') : null,
+            };
+          }),
           ...(procedures as any[]).map((p) => ({
             id: p.id,
             kind: 'PROCEDURE',

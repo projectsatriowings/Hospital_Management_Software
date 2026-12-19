@@ -1,16 +1,18 @@
 import { Router } from 'express';
+import crypto from 'crypto';
+import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import {
   LoginInputSchema,
   RefreshTokenInputSchema,
   ChangePasswordInputSchema,
 } from '@enterprise-hms/types';
-import { defaultResolver, EDITION_PRESETS } from '@enterprise-hms/modules';
+import { defaultResolver, EDITION_PRESETS, getCanonicalCatalog } from '@enterprise-hms/modules';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
-import { HOSPITAL_ADMIN_PERMISSIONS } from '../utils/hospitalPermissions';
-import { standardRolePermissionKeys } from '../utils/standardRoles';
-import { authenticateToken } from '../middleware/auth';
+import { resolveUserRolesAndPermissions } from '../utils/standardRoles';
+import { authenticateToken, invalidateAuthCaches } from '../middleware/auth';
+import { getOrSetTenantCache } from '../utils/tenantCache';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
@@ -52,40 +54,7 @@ async function assertTenantCanAccess(tenant: any) {
 }
 
 function buildRolePermissions(user: any): { roles: string[]; permissions: string[] } {
-  const roles: string[] = [];
-  const permissionsSet = new Set<string>();
-  const isPlatTenant = isPlatformTenantCode(user.tenant?.code);
-
-  for (const ur of user.roles) {
-    roles.push(ur.role.name);
-    if (
-      ur.role.name === 'System Administrator' ||
-      ur.role.name === 'Super Admin' ||
-      (isPlatTenant && ur.role.name === 'Platform Super Admin')
-    ) {
-      permissionsSet.add('*');
-    } else if (ur.role.name === 'Hospital Admin') {
-      // The Hospital Admin role is administrative only. Its stored permission rows are
-      // ignored, so older tenants seeded with every permission do not get clinical write access
-      // (prescribing, dispensing, result entry). Clinical work goes through clinical roles.
-      for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
-        permissionsSet.add(perm);
-      }
-      continue;
-    }
-    // Standard roles always get their built-in permissions (even if the tenant's stored
-    // role rows are out of date); extra permissions granted in the Roles screen still apply.
-    for (const perm of standardRolePermissionKeys(ur.role.name) || []) {
-      permissionsSet.add(perm);
-    }
-    for (const rp of ur.role.permissions) {
-      permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
-    }
-  }
-  return {
-    roles,
-    permissions: permissionsSet.has('*') ? ['*'] : Array.from(permissionsSet),
-  };
+  return resolveUserRolesAndPermissions(user.roles, isPlatformTenantCode(user.tenant?.code));
 }
 
 // Demo login signs in without a password, so it must be switched on explicitly
@@ -171,34 +140,40 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     const { roles, permissions } = buildRolePermissions(user);
 
     // Generate tokens
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     const refreshToken = authService.generateRefreshToken();
-    await authService.createSession(user.id, refreshToken);
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
-    const enabledModules = await entitlementService.getTenantModules(user.tenantId);
-
-    await authService.logSecurityEvent(
-      user.tenantId,
-      'auth.login.success',
-      user.id,
-      req.ip,
-      req.headers['user-agent'] as string
-    );
+    const [, enabledModules] = await Promise.all([
+      authService.createSession(user.id, refreshToken),
+      entitlementService.getTenantModules(user.tenantId),
+      prisma.user
+        .update({
+          where: { id: user.id },
+          data: { lastLoginAt: new Date() },
+        })
+        .catch(() => {}),
+      authService
+        .logSecurityEvent(
+          user.tenantId,
+          'auth.login.success',
+          user.id,
+          req.ip,
+          req.headers['user-agent'] as string
+        )
+        .catch(() => {}),
+    ]);
 
     setSessionCookies(res, accessToken, refreshToken);
     const transportMode = resolveAuthTransportMode(req);
@@ -267,16 +242,19 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
 
     const { roles, permissions } = buildRolePermissions(user);
 
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     await authService.logSecurityEvent(
       user.tenantId,
@@ -357,21 +335,37 @@ router.post('/logout', async (req, res, next) => {
 // GET /api/v1/auth/me
 router.get('/me', authenticateToken, async (req, res, next) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: req.user!.userId },
-      include: {
-        tenant: true,
-        roles: {
-          include: {
-            role: true,
+    const { data: user } = await getOrSetTenantCache({
+      tenantId: req.tenantId!,
+      namespace: 'auth:me',
+      key: req.user!.userId,
+      ttlSeconds: 60,
+      loader: async () =>
+        prisma.user.findUnique({
+          where: { id: req.user!.userId },
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            tenantId: true,
+            tenant: {
+              select: { name: true, code: true, organizationType: true },
+            },
+            staffRecord: {
+              select: {
+                branchId: true,
+                branch: { select: { hospitalId: true } },
+              },
+            },
+            doctorRecord: {
+              select: {
+                branchId: true,
+                branch: { select: { hospitalId: true } },
+              },
+            },
           },
-        },
-        staffRecord: {
-          include: {
-            branch: true,
-          },
-        },
-      },
+        }),
     });
 
     if (!user) {
@@ -393,8 +387,8 @@ router.get('/me', authenticateToken, async (req, res, next) => {
           isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(req.user!.roles),
         roles: req.user!.roles,
         permissions: req.user!.permissions,
-        hospitalId: user.staffRecord?.branch?.hospitalId,
-        branchId: user.staffRecord?.branchId,
+        hospitalId: user.staffRecord?.branch?.hospitalId || user.doctorRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId || user.doctorRecord?.branchId,
       },
     });
   } catch (err) {
@@ -405,41 +399,64 @@ router.get('/me', authenticateToken, async (req, res, next) => {
 // GET /api/v1/auth/capabilities
 router.get('/capabilities', authenticateToken, async (req, res, next) => {
   try {
-    const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
-    const capabilities = defaultResolver.getCapabilities(
-      enabledModules,
-      req.user!.permissions
-    );
-    const platformTenant =
-      (await isPlatformTenant(req.tenantId!)) && isPlatformAdminRole(req.user!.roles);
+    const tenantId = req.tenantId!;
+    const userId = req.user!.userId;
+    const { data: payload } = await getOrSetTenantCache({
+      tenantId,
+      namespace: 'auth:capabilities',
+      key: userId,
+      ttlSeconds: 60,
+      loader: async () => {
+        const enabledModules = await entitlementService.getTenantModules(tenantId);
+        const capabilities = defaultResolver.getCapabilities(
+          enabledModules,
+          req.user!.permissions
+        );
+        const platformTenant =
+          Boolean((req as any).isPlatformTenant) && isPlatformAdminRole(req.user!.roles);
 
-    let editionId = 'custom';
-    let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
-    if (!platformTenant) {
-      const enabledSet = new Set(enabledModules);
-      for (const preset of Object.values(EDITION_PRESETS)) {
-        const resolved = defaultResolver.resolveDependencies(preset.modules).enabled;
-        if (
-          resolved.length === enabledSet.size &&
-          resolved.every((m) => enabledSet.has(m))
-        ) {
-          editionId = preset.id;
-          editionName = preset.name;
-          break;
+        let editionId = 'custom';
+        let editionName = platformTenant ? 'Platform Provider' : 'Custom Edition';
+        if (!platformTenant) {
+          const enabledSet = new Set(enabledModules);
+          for (const preset of Object.values(EDITION_PRESETS)) {
+            const resolved = defaultResolver.resolveDependencies(preset.modules).enabled;
+            if (
+              resolved.length === enabledSet.size &&
+              resolved.every((m) => enabledSet.has(m))
+            ) {
+              editionId = preset.id;
+              editionName = preset.name;
+              break;
+            }
+          }
+        } else {
+          editionId = 'platform-provider';
         }
-      }
-    } else {
-      editionId = 'platform-provider';
-    }
+
+        const canonicalCatalog = getCanonicalCatalog().map((m) => ({
+          id: m.id,
+          name: m.name,
+          description: m.description,
+          kind: m.kind,
+          status: m.status || 'ENABLED',
+          statusReason: m.statusReason,
+          enabledForTenant: m.id === 'foundation' || enabledModules.includes(m.id),
+        }));
+
+        return {
+          ...capabilities,
+          catalogModules: canonicalCatalog,
+          isPlatformTenant: platformTenant,
+          editionId,
+          editionName,
+        };
+      },
+    });
 
     res.json({
       success: true,
-      data: {
-        ...capabilities,
-        isPlatformTenant: platformTenant,
-        editionId,
-        editionName,
-      },
+      data: payload,
     });
   } catch (err) {
     next(err);
@@ -472,6 +489,7 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
     });
     await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
     authService.revokeUserTokens(user.id);
+    invalidateAuthCaches({ userId: user.id });
 
     await authService.logSecurityEvent(
       user.tenantId,
@@ -630,16 +648,19 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    const accessToken = authService.generateAccessToken({
-      userId: user.id,
-      tenantId: user.tenantId,
-      email: user.email,
-      roles,
-      permissions,
-      hospitalId: user.staffRecord?.branch?.hospitalId,
-      branchId: user.staffRecord?.branchId,
-      tokenVersion: (user as any).tokenVersion ?? 1,
-    });
+    const accessToken = authService.generateAccessToken(
+      {
+        userId: user.id,
+        tenantId: user.tenantId,
+        email: user.email,
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        tokenVersion: (user as any).tokenVersion ?? 1,
+      },
+      { compactPermissions: true }
+    );
 
     const refreshToken = authService.generateRefreshToken();
     await authService.createSession(user.id, refreshToken);
@@ -684,6 +705,143 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
         },
         enabledModules,
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ForgotPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+});
+
+const ResetPasswordSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  code: z.string().trim().min(6, 'Reset code must be 6 digits').max(12),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
+// POST /api/v1/auth/forgot-password (Self-service password reset request)
+router.post('/forgot-password', authRateLimiter, async (req, res, next) => {
+  try {
+    const { email } = ForgotPasswordSchema.parse(req.body);
+    const normalizedEmail = email.toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: { email: normalizedEmail, isActive: true },
+      select: { id: true, tenantId: true, email: true, firstName: true },
+    });
+
+    if (user) {
+      const code = String(crypto.randomInt(100000, 1000000));
+      const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      const key = `pwd_reset_${user.id}`;
+      const payload = JSON.stringify({ codeHash, expiresAt });
+
+      const existing = await prisma.systemSetting.findFirst({
+        where: { tenantId: user.tenantId, key },
+      });
+      if (existing) {
+        await prisma.systemSetting.update({ where: { id: existing.id }, data: { value: payload } });
+      } else {
+        await prisma.systemSetting.create({ data: { tenantId: user.tenantId, key, value: payload } });
+      }
+
+      if (process.env.EMAIL_WEBHOOK_URL) {
+        fetch(process.env.EMAIL_WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'PASSWORD_RESET',
+            to: user.email,
+            firstName: user.firstName,
+            code,
+            expiresAt,
+          }),
+        }).catch(() => {});
+      }
+
+      await authService.logSecurityEvent(
+        user.tenantId,
+        'auth.password_reset.requested',
+        user.id,
+        req.ip,
+        req.headers['user-agent'] as string
+      );
+    }
+
+    res.json({
+      success: true,
+      message: 'If an active account exists for that email, a 6-digit password reset code has been sent (valid for 15 minutes).',
+      data: {
+        emailSent: Boolean(process.env.EMAIL_WEBHOOK_URL),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/reset-password (Verify reset code and update password)
+router.post('/reset-password', authRateLimiter, async (req, res, next) => {
+  try {
+    const { email, code, newPassword } = ResetPasswordSchema.parse(req.body);
+    const normalizedEmail = email.toLowerCase();
+    const user = await prisma.user.findFirst({
+      where: { email: normalizedEmail, isActive: true },
+      select: { id: true, tenantId: true, email: true },
+    });
+
+    if (!user) {
+      throw AppError.badRequest('Invalid or expired password reset code');
+    }
+
+    const key = `pwd_reset_${user.id}`;
+    const setting = await prisma.systemSetting.findFirst({
+      where: { tenantId: user.tenantId, key },
+    });
+    if (!setting?.value) {
+      throw AppError.badRequest('No active password reset request found. Please request a new code.');
+    }
+
+    let parsed: { codeHash?: string; expiresAt?: string } = {};
+    try {
+      parsed = JSON.parse(setting.value);
+    } catch {
+      throw AppError.badRequest('Invalid password reset token state');
+    }
+
+    if (!parsed.expiresAt || new Date(parsed.expiresAt).getTime() < Date.now()) {
+      await prisma.systemSetting.delete({ where: { id: setting.id } });
+      throw AppError.badRequest('Password reset code has expired. Please request a new one.');
+    }
+
+    const submittedHash = crypto.createHash('sha256').update(code.trim()).digest('hex');
+    if (submittedHash !== parsed.codeHash) {
+      throw AppError.badRequest('Invalid password reset code');
+    }
+
+    const passwordHash = await authService.hashPassword(newPassword);
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash },
+      }),
+      prisma.systemSetting.delete({ where: { id: setting.id } }),
+    ]);
+
+    authService.resetFailedAttempts(user.email);
+    await authService.logSecurityEvent(
+      user.tenantId,
+      'auth.password_reset.completed',
+      user.id,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    res.json({
+      success: true,
+      message: 'Your password has been reset successfully. You can now sign in with your new password.',
     });
   } catch (err) {
     next(err);

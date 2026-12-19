@@ -1,12 +1,14 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
-import { authenticateToken, requireAnyPermission, requirePermission } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches, requireAnyPermission, requirePermission } from '../middleware/auth';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import { authService } from '../services/authService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 
 const router = Router();
 
@@ -56,42 +58,88 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
   try {
     const branchId = (req.query.branchId as string | undefined)?.trim();
     const departmentId = (req.query.departmentId as string | undefined)?.trim();
-    const users = await req.prismaTenant.user.findMany({
-      where: {
-        ...(branchId && branchId !== 'all' ? { staffRecord: { branchId } } : {}),
-        ...(departmentId && departmentId !== 'all' ? { staffRecord: { departmentId } } : {}),
-      },
-      include: {
-        roles: {
-          include: {
-            role: true,
-          },
-        },
-        staffRecord: {
-          include: {
-            branch: { select: { id: true, name: true, hospitalId: true } },
-          },
-        },
-        doctorRecord: {
-          include: {
-            branch: { select: { id: true, name: true, hospitalId: true } },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const search = (req.query.search as string | undefined)?.trim();
+    const sortBy = (req.query.sortBy as string | undefined)?.trim();
+    const sortOrder = (req.query.sortOrder as string | undefined)?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
+    const andClauses: any[] = [];
+    if (branchId && branchId !== 'all') {
+      andClauses.push({
+        OR: [{ staffRecord: { branchId } }, { doctorRecord: { branchId } }],
+      });
+    }
+    if (departmentId && departmentId !== 'all') {
+      andClauses.push({
+        OR: [{ staffRecord: { departmentId } }, { doctorRecord: { departmentId } }],
+      });
+    }
+    if (req.hospitalId) {
+      andClauses.push({
+        OR: [
+          { staffRecord: { branch: { hospitalId: req.hospitalId } } },
+          { doctorRecord: { branch: { hospitalId: req.hospitalId } } },
+          { AND: [{ staffRecord: null }, { doctorRecord: null }] },
+        ],
+      });
+    }
+    if (search) {
+      andClauses.push({
+        OR: [
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { lastName: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+        ],
+      });
+    }
+    const where: any = andClauses.length > 0 ? { AND: andClauses } : {};
+    const orderBy =
+      sortBy === 'name'
+        ? [{ firstName: sortOrder }, { lastName: sortOrder }]
+        : sortBy === 'email'
+        ? { email: sortOrder }
+        : sortBy === 'lastLoginAt'
+        ? { lastLoginAt: sortOrder }
+        : { createdAt: sortOrder };
 
-    const scopedUsers = req.hospitalId
-      ? users.filter((u: any) => {
-          const userHospitalId =
-            u.staffRecord?.branch?.hospitalId || u.doctorRecord?.branch?.hospitalId;
-          return !userHospitalId || userHospitalId === req.hospitalId;
-        })
-      : users;
+    const [users, total] = await Promise.all([
+      req.prismaTenant.user.findMany({
+        where,
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          isActive: true,
+          lastLoginAt: true,
+          roles: {
+            select: {
+              roleId: true,
+              role: { select: { name: true } },
+            },
+          },
+          staffRecord: {
+            select: {
+              branchId: true,
+              branch: { select: { id: true, name: true, hospitalId: true } },
+            },
+          },
+          doctorRecord: {
+            select: {
+              branch: { select: { hospitalId: true } },
+            },
+          },
+        },
+        orderBy,
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.user.count({ where }),
+    ]);
 
     res.json({
       success: true,
-      data: scopedUsers.map(mapUser),
+      data: users.map(mapUser),
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (error: any) {
     res.status(500).json({
@@ -123,6 +171,9 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
     }
     let isDoctor = false;
     if (body.roleIds?.length) {
+      if (new Set(body.roleIds).size > 1) {
+        throw AppError.badRequest('A user can only be assigned a single role');
+      }
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
         select: { id: true, name: true },
@@ -157,6 +208,10 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       if (!branch) {
         throw AppError.forbidden('Invalid branchId for this hospital');
       }
+    }
+
+    if (isDoctor && !body.departmentId) {
+      throw AppError.badRequest('Department is required when creating a doctor', 'DEPARTMENT_REQUIRED');
     }
 
     const passwordHash = await authService.hashPassword(body.password);
@@ -212,6 +267,10 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
         },
       });
     });
+
+    if (req.tenantId && (body.departmentId || isDoctor)) {
+      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    }
 
     await prisma.auditLog
       .create({
@@ -275,6 +334,9 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     const wasDoctor = targetUser.roles?.some((ur: any) => ur.role?.name === DOCTOR_ROLE_NAME);
     let nextIsDoctor = wasDoctor;
     if (body.roleIds) {
+      if (new Set(body.roleIds).size > 1) {
+        throw AppError.badRequest('A user can only be assigned a single role');
+      }
       const roles = await req.prismaTenant.role.findMany({
         where: { id: { in: body.roleIds } },
         select: { id: true, name: true },
@@ -439,6 +501,12 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
     if (!isActive) {
       await authService.revokeUserTokensPersistent(req.params.id);
     }
+    invalidateAuthCaches({ userId: req.params.id });
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'auth:me');
+      await invalidateTenantCache(req.tenantId, 'masters:branches');
+      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    }
 
     await prisma.auditLog
       .create({
@@ -506,6 +574,10 @@ router.post('/:id/reset-password', requirePermission('staff.update'), async (req
       await tx.session.deleteMany({ where: { userId: existing.id } });
     });
     await authService.revokeUserTokensPersistent(existing.id);
+    invalidateAuthCaches({ userId: existing.id });
+    if (req.tenantId) {
+      await invalidateTenantCache(req.tenantId, 'auth:me');
+    }
     authService.resetFailedAttempts(existing.email);
 
     await prisma.auditLog

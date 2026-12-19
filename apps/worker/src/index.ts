@@ -171,10 +171,17 @@ export async function processJobPayload(jobName: string, data: any): Promise<any
 export function startWorker() {
   const redisUrl = process.env.REDIS_URL;
 
-  if (redisUrl && redisUrl.startsWith('redis://')) {
+  if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
     console.log(`[Worker] Connecting to Redis at ${redisUrl}...`);
     try {
-      const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });
+      const connection = new IORedis(redisUrl, {
+        maxRetriesPerRequest: null,
+        connectTimeout: 2000,
+        retryStrategy: (times) => Math.min(times * 1000, 15000),
+      });
+      connection.on('error', () => {
+        // Prevent unhandled Redis connection errors in worker process
+      });
 
       const worker = new Worker(
         'enterprise-hms-jobs',

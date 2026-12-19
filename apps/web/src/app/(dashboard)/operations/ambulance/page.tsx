@@ -1,8 +1,9 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { ambulanceApi, patientsApi, encountersApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function AmbulanceDashboard() {
   const [loading, setLoading] = useState(true);
@@ -188,23 +189,23 @@ export default function AmbulanceDashboard() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Total Fleet</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.totalVehicles ?? ambulances.length}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.totalVehicles ?? ambulances.length}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Available</p>
-          <p className="text-xl font-bold text-stable mt-1">{stats?.availableVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{stats?.availableVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Dispatched</p>
-          <p className="text-xl font-bold text-info mt-1">{stats?.dispatchedVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{stats?.dispatchedVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Maintenance</p>
-          <p className="text-xl font-bold text-warning mt-1">{stats?.maintenanceVehicles ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{stats?.maintenanceVehicles ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Active Trips</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.activeTrips ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.activeTrips ?? 0}</p>}
         </div>
       </div>
 
@@ -228,6 +229,15 @@ export default function AmbulanceDashboard() {
 
       {/* TAB 1: FLEET LIST */}
       {activeTab === 'fleet' && (
+        loading ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            Loading ambulance fleet...
+          </div>
+        ) : ambulances.length === 0 ? (
+          <div className="bg-surface border border-border rounded-xl p-12 text-center text-text-muted">
+            No ambulances registered in the fleet yet.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {ambulances.map((amb) => {
             const isAvail = amb.status === 'AVAILABLE';
@@ -299,6 +309,7 @@ export default function AmbulanceDashboard() {
             );
           })}
         </div>
+        )
       )}
 
       {/* TAB 2: TRIPS LOG */}
@@ -351,7 +362,7 @@ export default function AmbulanceDashboard() {
                       {tr.patient ? `${tr.patient.firstName} ${tr.patient.lastName}` : 'Direct Call / Unregistered'}
                     </td>
                     <td className="px-5 py-4 font-mono text-text-muted">
-                      {new Date(tr.dispatchTime).toLocaleString()}
+                      {formatDateTimeIN(tr.dispatchTime)}
                     </td>
                     <td className="px-5 py-4">
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${ tr.status ==='COMPLETED'

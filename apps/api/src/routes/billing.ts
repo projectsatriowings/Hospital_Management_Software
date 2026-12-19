@@ -8,15 +8,20 @@ import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { moneySchema, quantitySchema } from '@enterprise-hms/types';
 import { pdfService } from '../services/pdfService';
-import { roundMoney, calculateLineTotal, computeBillTotals } from '../utils/money';
+import { roundMoney, calculateLineTotal, computeBillTotals, toPaise, fromPaise } from '../utils/money';
+import { loadReconciledRevenueMetrics } from '../utils/revenueReconciliation';
 import {
   DISCOUNT_APPROVAL_THRESHOLD_PERCENT,
   applyBillDiscount,
   measureBillDiscount,
   requestDiscountApproval,
 } from '../utils/billDiscount';
-import { tryAutoPostJournal } from '../services/glPostingService';
+import { tryAutoPostJournal, invalidateReconcileCache } from '../services/glPostingService';
 import { getAdmissionBillingClearance } from '../services/billingClearanceService';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache as invalidateTenantNs } from '../utils/tenantCache';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import {
   getPaymentGateway,
   getRazorpayKeyId,
@@ -152,6 +157,19 @@ router.post('/payments/webhook', async (req, res) => {
 // Authentication and Module Enforcement
 router.use(authenticateToken);
 router.use(requireModule('billing'));
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.tenantId) {
+        invalidateAnalyticsCache(req.tenantId);
+        void invalidateTenantCache(req.tenantId, 'analytics');
+        void invalidateTenantCache(req.tenantId, 'dashboard');
+        void invalidateTenantNs(req.tenantId, 'dashboard:sidebar-badges');
+      }
+    });
+  }
+  next();
+});
 
 // Validation Schemas
 const CreateBillSchema = z.object({
@@ -334,15 +352,20 @@ router.get('/tariffs', requirePermission('billing.tariffs.read'), async (req, re
     const tenantId = req.tenantId!;
     const { category } = req.query;
 
-    const tariffs = await req.prismaTenant.tariff.findMany({
-      where: { tenantId, isActive: true },
-      include: {
-        items: {
-          include: { chargeMaster: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const tariffs = await getOrSetCache<any[]>(
+      tenantCacheKey(tenantId, 'tariffs', 'active'),
+      900,
+      () =>
+        req.prismaTenant.tariff.findMany({
+          where: { tenantId, isActive: true },
+          include: {
+            items: {
+              include: { chargeMaster: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+    );
 
     let result = tariffs;
     if (category) {
@@ -450,10 +473,57 @@ router.get('/charges', requirePermission('billing.tariffs.read'), async (req, re
 // 2. INVOICES & BILLS
 // =========================================================================
 
+// GET /api/v1/billing/summary — canonical revenue summary shared with Reports & Dashboard
+router.get(
+  '/summary',
+  requireAnyPermission(['billing.bills.read', 'billing.payments.read', 'billing.cashier']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { from, to, branchId } = req.query as Record<string, string>;
+      const parseBound = (val?: string, endOfDay = false): Date | undefined => {
+        if (!val || val === 'undefined' || val === 'null') return undefined;
+        const trimmed = val.trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          const ist = new Date(endOfDay ? `${trimmed}T23:59:59.999+05:30` : `${trimmed}T00:00:00.000+05:30`);
+          if (!Number.isNaN(ist.getTime())) return ist;
+        }
+        const d = new Date(trimmed);
+        if (Number.isNaN(d.getTime())) return undefined;
+        return d;
+      };
+      const resolvedBranchId = branchId && branchId !== 'all' ? branchId : req.branchId || undefined;
+      const fromBound = parseBound(from, false);
+      const toBound = parseBound(to, true);
+      const summary = await loadReconciledRevenueMetrics(req.prismaTenant, tenantId, {
+        from: fromBound,
+        to: toBound,
+        hospitalId: req.hospitalId || undefined,
+        branchId: resolvedBranchId,
+      });
+      res.json({
+        success: true,
+        data: {
+          ...summary,
+          scope: {
+            from: fromBound ? fromBound.toISOString() : null,
+            to: toBound ? toBound.toISOString() : null,
+            branchId: resolvedBranchId || null,
+            label: fromBound || toBound ? 'DATE_RANGE' : 'ALL_TIME',
+          },
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// GET /api/v1/billing/bills
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { patientId, status, billType, page = '1', limit = '50' } = req.query;
+    const { patientId, status, billType, from, to, page = '1', limit = '50' } = req.query;
 
     const where: any = { tenantId };
     const real = (v: any) => v && v !== 'undefined' && v !== 'null';
@@ -463,10 +533,19 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
       where.status = s === 'FINALIZED' || s === 'INVOICED' ? { in: ['INVOICED', 'FINALIZED'] } : s;
     }
     if (real(billType)) where.billType = String(billType);
+    if (real(from) || real(to)) {
+      where.billDate = {};
+      if (real(from)) {
+        const fromStr = String(from);
+        where.billDate.gte = new Date(fromStr.includes('T') ? fromStr : `${fromStr}T00:00:00.000Z`);
+      }
+      if (real(to)) {
+        const toStr = String(to);
+        where.billDate.lte = new Date(toStr.includes('T') ? toStr : `${toStr}T23:59:59.999Z`);
+      }
+    }
 
-    const take = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 50));
-    const pageNum = Math.max(1, parseInt(String(page), 10) || 1);
-    const skip = (pageNum - 1) * take;
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 200);
 
     const [bills, total] = await Promise.all([
       req.prismaTenant.bill.findMany({
@@ -488,7 +567,7 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
     res.json({
       success: true,
       data: bills.map(withOutstanding),
-      pagination: { total, page: pageNum, limit: take },
+      pagination: buildPaginationMeta(pageNum, take, total),
     });
   } catch (error) {
     next(error);
@@ -572,18 +651,26 @@ router.post('/bills', requirePermission('billing.bills.create'), async (req, res
     const itemsToCreate: any[] = [];
     for (const i of body.items || []) {
       let chargeMasterId = defaultCharge.id;
+      let defaultTaxRate = 0;
       if (i.chargeMasterId) {
         const cm = await req.prismaTenant.chargeMaster.findFirst({
           where: { id: i.chargeMasterId, tenantId },
-          select: { id: true },
+          select: { id: true, taxRate: true },
         });
         if (!cm) throw AppError.notFound('ChargeMaster item not found in your organization');
         chargeMasterId = cm.id;
+        defaultTaxRate = Number(cm.taxRate || 0);
       }
 
       const price = roundMoney(i.unitPrice ?? i.rate ?? 0);
       const discount = roundMoney(i.discountAmount || 0);
-      const tax = roundMoney(i.taxAmount || 0);
+      const taxableBase = Math.max(0, roundMoney(price * i.quantity - discount));
+      const tax =
+        i.taxAmount !== undefined
+          ? roundMoney(i.taxAmount)
+          : defaultTaxRate > 0
+          ? roundMoney((taxableBase * defaultTaxRate) / 100)
+          : 0;
       const lineTotal = calculateLineTotal(i.quantity, price, discount, tax);
 
       itemsToCreate.push({
@@ -667,8 +754,11 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
         throw AppError.notFound('Bill invoice not found');
       }
 
-      if (bill.status === 'PAID' || bill.status === 'CANCELLED') {
-        throw AppError.badRequest(`Cannot modify bill with status ${bill.status}`, 'INVALID_STATUS_TRANSITION');
+      if (bill.status !== 'DRAFT') {
+        throw AppError.badRequest(
+          `Cannot modify bill with status ${bill.status}; finalized/invoiced bills are immutable. Create a new draft bill or credit note.`,
+          'INVOICE_IMMUTABLE'
+        );
       }
 
       let chargeMasterId = body.chargeMasterId;
@@ -693,12 +783,39 @@ router.post('/bills/:id/items', requirePermission('billing.bills.edit'), async (
       const discount = roundMoney(body.discountAmount || 0);
       const tax = roundMoney(body.taxAmount || 0);
       const lineTotal = calculateLineTotal(body.quantity, price, discount, tax);
+      const targetModule = body.sourceModule || 'OPD';
+      const targetServiceName = (body.serviceName || body.description || 'Clinical Service').trim();
+
+      if (body.sourceRefId) {
+        const dupByRef = bill.items.find(
+          (it: any) => it.sourceModule === targetModule && it.sourceRefId === body.sourceRefId
+        );
+        if (dupByRef) {
+          throw AppError.conflict('Charge item with this source reference already exists on this bill', 'DUPLICATE_BILL_ITEM');
+        }
+      }
+
+      const dupByName = bill.items.find(
+        (it: any) =>
+          String(it.serviceName || '').trim().toLowerCase() === targetServiceName.toLowerCase() &&
+          it.sourceModule === targetModule
+      );
+      if (
+        dupByName &&
+        (!(req.body as any)?.allowDuplicate ||
+          String((req.body as any)?.duplicateReason || '').trim().length < 5)
+      ) {
+        throw AppError.conflict(
+          `Duplicate charge "${targetServiceName}" already exists on this draft bill. Provide allowDuplicate=true and duplicateReason (min 5 chars) to add again.`,
+          'DUPLICATE_BILL_ITEM'
+        );
+      }
 
       const newItem = await tx.billItem.create({
         data: {
           billId: bill.id,
           chargeMasterId,
-          serviceName: body.serviceName || body.description || 'Clinical Service',
+          serviceName: targetServiceName,
           quantity: body.quantity,
           unitPrice: price,
           discountAmount: discount,
@@ -822,11 +939,16 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
         sourceModule: 'BILLING',
         sourceRefId: finalizedBill.id,
         amount: finalizedBill.grossTotal,
+        taxAmount: Number((finalizedBill as any).totalTax ?? (finalizedBill as any).taxAmount ?? 0),
         description: `Finalized Invoice ${invoiceNumber}`,
       });
 
       return finalizedBill;
     });
+
+    invalidateAnalyticsCache(tenantId);
+    invalidateReconcileCache(tenantId);
+    void invalidateTenantNs(tenantId, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
@@ -923,6 +1045,12 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
       if (bill.status === 'CANCELLED') {
         throw AppError.badRequest('Cannot collect payment for a cancelled bill', 'INVALID_STATUS_TRANSITION');
       }
+      if (bill.status === 'DRAFT') {
+        throw AppError.badRequest(
+          'Finalize the draft bill before collecting payment.',
+          'FINALIZE_BEFORE_PAYMENT'
+        );
+      }
 
       // Check idempotency key replay
       if (idempotencyKey) {
@@ -971,12 +1099,14 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         }
       }
 
-      const currentOutstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
-      if (bill.status === 'PAID' || currentOutstanding <= 0.009) {
+      const currentOutstandingPaise = Math.max(0, Math.round(roundMoney(bill.grossTotal - (bill.paidAmount || 0)) * 100));
+      const currentOutstanding = currentOutstandingPaise / 100;
+      const payAmountPaise = Math.round(payAmount * 100);
+      if (bill.status === 'PAID' || currentOutstandingPaise <= 0) {
         throw AppError.badRequest('Bill is already fully paid', 'BILL_ALREADY_PAID');
       }
 
-      if (payAmount > roundMoney(currentOutstanding + 0.01)) {
+      if (payAmountPaise > currentOutstandingPaise) {
         throw AppError.badRequest(
           `Payment amount (${payAmount.toFixed(2)}) exceeds outstanding balance (${currentOutstanding.toFixed(2)})`,
           'OVERPAYMENT_NOT_ALLOWED'
@@ -1036,6 +1166,24 @@ router.post('/bills/:id/payments', requirePermission('billing.payments.create'),
         sourceRefId: payment.id,
         amount: payAmount,
         description: `Payment Receipt ${receiptNumber} for Bill ${bill.billNumber}`,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'PAYMENT_RECORDED',
+          entity: 'BillPayment',
+          entityId: payment.id,
+          after: {
+            billId: bill.id,
+            billNumber: bill.billNumber,
+            receiptNumber,
+            amount: payAmount,
+            paymentMode: body.paymentMode,
+            balanceAmount: newBalance,
+          },
+        },
       });
 
       if (idempotencyKey) {
@@ -1350,8 +1498,19 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
     const body = ApplyAdvanceSchema.parse(req.body || {});
+    const idempotencyKey = (req.headers['idempotency-key'] as string | undefined)?.trim();
 
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        const lockKey = `${tenantId}:adv:${req.params.id}:${idempotencyKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`.catch(() => {});
+        const existingLog = await tx.auditLog.findFirst({
+          where: { tenantId, action: 'ADVANCE_IDEMPOTENCY', entity: 'BillPayment', entityId: `${req.params.id}:${idempotencyKey}` },
+        });
+        if (existingLog?.after) {
+          return { ...(existingLog.after as any), idempotentReplay: true };
+        }
+      }
       const bill = await tx.bill.findFirst({
         where: { tenantId, id: req.params.id },
         include: { items: true, patient: true },
@@ -1359,6 +1518,12 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
       if (!bill) throw AppError.notFound('Bill invoice not found');
       if (bill.status === 'CANCELLED' || bill.status === 'PAID') {
         throw AppError.badRequest(`Cannot apply advance to bill with status ${bill.status}`);
+      }
+      if (bill.status === 'DRAFT') {
+        throw AppError.badRequest(
+          'Finalize the draft bill before applying patient advance.',
+          'FINALIZE_BEFORE_PAYMENT'
+        );
       }
 
       const outstanding = Math.max(0, roundMoney(bill.grossTotal - (bill.paidAmount || 0)));
@@ -1393,17 +1558,18 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
         throw AppError.badRequest('Patient has no available advance balance', 'INSUFFICIENT_ADVANCE');
       }
 
-      const applyAmount = body.amount
-        ? roundMoney(body.amount)
-        : roundMoney(Math.min(availableAdvance, outstanding));
+      const applyPaise = body.amount
+        ? toPaise(body.amount)
+        : Math.min(toPaise(availableAdvance), toPaise(outstanding));
+      const applyAmount = fromPaise(applyPaise);
 
-      if (applyAmount > availableAdvance + 0.001) {
+      if (applyPaise > toPaise(availableAdvance)) {
         throw AppError.badRequest(
           `Requested advance (${applyAmount.toFixed(2)}) exceeds available balance (${availableAdvance.toFixed(2)})`,
           'INSUFFICIENT_ADVANCE'
         );
       }
-      if (applyAmount > outstanding + 0.001) {
+      if (applyPaise > toPaise(outstanding)) {
         throw AppError.badRequest(
           `Requested advance (${applyAmount.toFixed(2)}) exceeds bill balance (${outstanding.toFixed(2)})`,
           'OVERPAYMENT_NOT_ALLOWED'
@@ -1425,35 +1591,54 @@ router.post('/bills/:id/apply-advance', requirePermission('billing.payments.crea
         },
       });
 
-      const newPaid = roundMoney((bill.paidAmount || 0) + applyAmount);
-      const rawBal = roundMoney(bill.grossTotal - newPaid);
-      const newBalance = rawBal <= 0.009 ? 0 : rawBal;
-      const newStatus = newBalance === 0 ? 'PAID' : 'PARTIALLY_PAID';
+      const newPaidPaise = toPaise(bill.paidAmount || 0) + applyPaise;
+      const newBalancePaise = Math.max(0, toPaise(bill.grossTotal) - newPaidPaise);
+      const newPaid = fromPaise(newPaidPaise);
+      const newBalance = fromPaise(newBalancePaise);
+      const newStatus = newBalancePaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
 
-      const updatedBill = await tx.bill.update({
-        where: { id: bill.id },
+      const billClaim = await tx.bill.updateMany({
+        where: { id: bill.id, paidAmount: bill.paidAmount, grossTotal: bill.grossTotal },
         data: {
           paidAmount: newPaid,
           outstandingAmount: newBalance,
           status: newStatus,
-          patientPayable: Math.max(
-            0,
-            roundMoney(bill.grossTotal - newPaid - (bill.payerExpected || 0))
+          patientPayable: fromPaise(
+            Math.max(0, newBalancePaise - toPaise(bill.payerExpected || 0))
           ),
         },
+      });
+      if (billClaim.count === 0) {
+        throw AppError.conflict('Bill balance changed concurrently; please retry applying advance');
+      }
+      const updatedBill = await tx.bill.findFirst({
+        where: { id: bill.id },
         include: { items: true, patient: true },
       });
 
-      return {
+      const payloadOut = {
         payment,
         bill: { ...updatedBill, totalAmount: updatedBill.grossTotal, balanceAmount: newBalance },
         remainingAdvance: roundMoney(availableAdvance - applyAmount),
       };
+      if (idempotencyKey) {
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: 'ADVANCE_IDEMPOTENCY',
+            entity: 'BillPayment',
+            entityId: `${bill.id}:${idempotencyKey}`,
+            after: payloadOut,
+          },
+        }).catch(() => {});
+      }
+      return payloadOut;
     });
 
-    res.status(201).json({
+    res.status(result.idempotentReplay ? 200 : 201).json({
       success: true,
-      message: 'Advance applied to bill successfully',
+      message: result.idempotentReplay ? 'Advance application already recorded (idempotent replay)' : 'Advance applied to bill successfully',
       data: result,
     });
   } catch (error) {
@@ -1656,19 +1841,52 @@ router.post('/bills/:id/pay-online/verify', requirePermission('billing.payments.
 router.get('/payments', requirePermission('billing.payments.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const payments = await req.prismaTenant.payment.findMany({
-      where: { tenantId },
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
-        bill: { select: { id: true, billNumber: true, grossTotal: true } },
-        receivedBy: { select: { firstName: true, lastName: true } },
-        refunds: true,
-      },
-      orderBy: { paymentDate: 'desc' },
-      take: 50,
-    });
+    const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
+    const [payments, total, allSummaryRows] = await Promise.all([
+      req.prismaTenant.payment.findMany({
+        where: { tenantId },
+        include: {
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+          bill: { select: { id: true, billNumber: true, grossTotal: true } },
+          receivedBy: { select: { firstName: true, lastName: true } },
+          refunds: true,
+        },
+        orderBy: { paymentDate: 'desc' },
+        take,
+        skip,
+      }),
+      req.prismaTenant.payment.count({ where: { tenantId } }),
+      req.prismaTenant.payment.findMany({
+        where: { tenantId, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } },
+        select: { amount: true, paymentType: true, refunds: { select: { amount: true } } },
+      }),
+    ]);
 
-    res.json({ success: true, data: payments });
+    let cashCollected = 0;
+    let advanceDeposits = 0;
+    let advanceAllocations = 0;
+    let refundedAmount = 0;
+    for (const p of allSummaryRows) {
+      const amt = roundMoney(p.amount || 0);
+      const ref = roundMoney((p.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0));
+      refundedAmount = roundMoney(refundedAmount + ref);
+      if (p.paymentType === 'ADVANCE') advanceDeposits = roundMoney(advanceDeposits + amt);
+      else if (p.paymentType === 'ADVANCE_APPLICATION') advanceAllocations = roundMoney(advanceAllocations + amt);
+      else cashCollected = roundMoney(cashCollected + amt);
+    }
+
+    res.json({
+      success: true,
+      data: payments,
+      summary: {
+        cashCollected,
+        advanceDeposits,
+        advanceAllocations,
+        refundedAmount,
+        netCashCollected: roundMoney(cashCollected + advanceDeposits - refundedAmount),
+      },
+      pagination: buildPaginationMeta(pageNum, take, total),
+    });
   } catch (error) {
     next(error);
   }
@@ -1874,10 +2092,26 @@ router.get('/bills/:id/invoice-pdf', requirePermission('billing.bills.read'), as
     }
 
     const profile = await getHospitalProfile(req);
-    const pdfBuffer = await pdfService.generateInvoicePdf({ ...withOutstanding(bill), hospitalName: profile.name });
+    const hospitalAddress = [
+      bill.hospital?.address,
+      bill.hospital?.city,
+      bill.hospital?.state,
+      bill.hospital?.pincode,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const pdfBuffer = await pdfService.generateInvoicePdf({
+      ...withOutstanding(bill),
+      hospitalName: bill.hospital?.name || profile.name,
+      hospitalAddress: hospitalAddress || undefined,
+      hospitalGstin: (bill.hospital as any)?.gstin || (profile as any)?.gstin || undefined,
+    });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(bill.billNumber || bill.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Invoice-${bill.billNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Invoice-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);
@@ -1903,9 +2137,12 @@ router.get('/payments/:id/receipt-pdf', requirePermission('billing.payments.read
 
     const profile = await getHospitalProfile(req);
     const pdfBuffer = await pdfService.generateReceiptPdf({ ...payment, hospitalName: profile.name });
+    const isDownload = String(req.query.download || '') === '1' || String(req.query.disposition || '').toLowerCase() === 'attachment';
+    const safeNumber = String(payment.receiptNumber || payment.id).replace(/[^A-Za-z0-9._-]/g, '_');
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="Receipt-${payment.receiptNumber}.pdf"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `${isDownload ? 'attachment' : 'inline'}; filename="Receipt-${safeNumber}.pdf"`);
     res.send(pdfBuffer);
   } catch (error) {
     next(error);
@@ -1961,9 +2198,16 @@ router.post('/bills/:id/items/:itemId/reverse', requirePermission('billing.bills
         },
       });
 
+      const existingItemDisc = roundMoney(
+        bill.items.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)
+      );
+      const billLevelDisc = Math.max(0, roundMoney((bill.totalDiscount || 0) - existingItemDisc));
       const allItems = [...bill.items, reversalItem];
       const subTotal = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + i.quantity * i.unitPrice, 0)));
-      const totalDiscount = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0)));
+      const totalDiscount = Math.max(
+        0,
+        roundMoney(billLevelDisc + allItems.reduce((s: number, i: any) => s + (i.discountAmount || 0), 0))
+      );
       const totalTax = Math.max(0, roundMoney(allItems.reduce((s: number, i: any) => s + (i.taxAmount || 0), 0)));
       const grossTotal = Math.max(0, roundMoney(subTotal - totalDiscount + totalTax));
       const paidAmount = roundMoney(bill.paidAmount || 0);
@@ -2324,10 +2568,10 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
     const userId = req.user!.userId;
     const body = AllocatePaymentSchema.parse(req.body);
 
-    const allocSum = roundMoney(body.allocations.reduce((s, a) => s + a.amount, 0));
-    if (Math.abs(allocSum - roundMoney(body.amount)) > 0.01) {
+    const allocSumPaise = body.allocations.reduce((s, a) => s + toPaise(a.amount), 0);
+    if (allocSumPaise !== toPaise(body.amount)) {
       throw AppError.badRequest(
-        `Sum of bill allocations (${allocSum.toFixed(2)}) must match total payment amount (${body.amount.toFixed(2)})`,
+        `Sum of bill allocations (${fromPaise(allocSumPaise).toFixed(2)}) must match total payment amount (${body.amount.toFixed(2)})`,
         'ALLOCATION_MISMATCH'
       );
     }
@@ -2369,10 +2613,12 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
           throw AppError.badRequest(`Cannot allocate payment to cancelled bill ${bill.billNumber}`);
         }
 
-        const currentOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - (bill.paidAmount || 0)));
-        if (alloc.amount > currentOutstanding + 0.01) {
+        const currentOutstandingPaise = Math.max(0, toPaise(bill.grossTotal || 0) - toPaise(bill.paidAmount || 0));
+        const allocPaise = toPaise(alloc.amount);
+        if (allocPaise > currentOutstandingPaise) {
           throw AppError.badRequest(
-            `Allocation (${alloc.amount.toFixed(2)}) exceeds outstanding (${currentOutstanding.toFixed(2)}) on bill ${bill.billNumber}`
+            `Allocation (${alloc.amount.toFixed(2)}) exceeds outstanding (${fromPaise(currentOutstandingPaise).toFixed(2)}) on bill ${bill.billNumber}`,
+            'OVERPAYMENT_NOT_ALLOWED'
           );
         }
 
@@ -2384,7 +2630,7 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
             patientId: body.patientId,
             receiptNumber,
             paymentMethod: body.paymentMethod,
-            amount: roundMoney(alloc.amount),
+            amount: fromPaise(allocPaise),
             transactionRef: body.transactionRef || null,
             status: 'SUCCESS',
             paymentType: body.paymentMethod === 'ADVANCE' ? 'ADVANCE_APPLICATION' : 'BILL_PAYMENT',
@@ -2392,19 +2638,22 @@ router.post('/payments/allocate', requirePermission('billing.payments.create'), 
           },
         });
 
-        const newPaid = roundMoney((bill.paidAmount || 0) + alloc.amount);
-        const newOutstanding = Math.max(0, roundMoney((bill.grossTotal || 0) - newPaid));
-        const nextStatus = newOutstanding <= 0.009 ? 'PAID' : 'PARTIALLY_PAID';
+        const newPaidPaise = toPaise(bill.paidAmount || 0) + allocPaise;
+        const newOutstandingPaise = Math.max(0, toPaise(bill.grossTotal || 0) - newPaidPaise);
+        const nextStatus = newOutstandingPaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
 
-        await tx.bill.update({
-          where: { id: bill.id },
+        const allocClaim = await tx.bill.updateMany({
+          where: { id: bill.id, paidAmount: bill.paidAmount, grossTotal: bill.grossTotal },
           data: {
-            paidAmount: newPaid,
-            outstandingAmount: newOutstanding,
-            patientPayable: Math.max(0, roundMoney(newOutstanding - (bill.payerExpected || 0))),
+            paidAmount: fromPaise(newPaidPaise),
+            outstandingAmount: fromPaise(newOutstandingPaise),
+            patientPayable: fromPaise(Math.max(0, newOutstandingPaise - toPaise(bill.payerExpected || 0))),
             status: nextStatus,
           },
         });
+        if (allocClaim.count === 0) {
+          throw AppError.conflict(`Bill ${bill.billNumber} balance changed concurrently; please retry`);
+        }
 
         payments.push(payment);
       }

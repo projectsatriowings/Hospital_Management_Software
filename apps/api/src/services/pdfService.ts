@@ -1,7 +1,10 @@
 import PDFDocument from 'pdfkit';
+import { formatDateTimeIN } from '../utils/hospitalTime';
 
 export interface InvoicePdfData {
   hospitalName?: string;
+  hospitalAddress?: string;
+  hospitalGstin?: string;
   billNumber: string;
   billDate?: Date;
   status?: string;
@@ -69,6 +72,33 @@ export interface LabReportPdfData {
   criticalNotice?: string;
 }
 
+function numberToIndianWords(amount: number): string {
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigit = (n: number) => (n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ''}`);
+  const intToWords = (n: number): string => {
+    if (n === 0) return 'Zero';
+    let out = '';
+    const crore = Math.floor(n / 10000000);
+    const lakh = Math.floor((n % 10000000) / 100000);
+    const thousand = Math.floor((n % 100000) / 1000);
+    const hundred = Math.floor((n % 1000) / 100);
+    const rest = n % 100;
+    if (crore) out += `${intToWords(crore)} Crore `;
+    if (lakh) out += `${twoDigit(lakh)} Lakh `;
+    if (thousand) out += `${twoDigit(thousand)} Thousand `;
+    if (hundred) out += `${ones[hundred]} Hundred `;
+    if (rest) out += `${twoDigit(rest)}`;
+    return out.trim();
+  };
+  const safe = Math.max(0, Number(amount) || 0);
+  const rupees = Math.floor(safe);
+  const paise = Math.round((safe - rupees) * 100);
+  return paise > 0
+    ? `Rupees ${intToWords(rupees)} and ${twoDigit(paise)} Paise Only`
+    : `Rupees ${intToWords(rupees)} Only`;
+}
+
 export class PdfService {
   /**
    * Generates a clinical/financial tax invoice PDF
@@ -76,6 +106,8 @@ export class PdfService {
   async generateInvoicePdf(rawData: any): Promise<Buffer> {
     const data: InvoicePdfData = {
       hospitalName: rawData.hospitalName || rawData.hospital?.name || 'Hospital',
+      hospitalAddress: rawData.hospitalAddress || '',
+      hospitalGstin: rawData.hospitalGstin || '',
       billNumber: rawData.billNumber || 'INV-000000',
       billDate: rawData.billDate || rawData.createdAt || new Date(),
       status: rawData.status || 'FINALIZED',
@@ -86,13 +118,21 @@ export class PdfService {
         gender: rawData.patient?.gender || 'N/A',
         phone: rawData.patient?.mobile || rawData.patient?.phone || '',
       },
-      items: (rawData.items || []).map((i: any) => ({
-        serviceName: i.serviceName || 'Clinical Service',
-        quantity: Number(i.quantity) || 1,
-        unitPrice: Number(i.unitPrice) || 0,
-        lineTotal: Number(i.lineTotal) || (Number(i.quantity) || 1) * (Number(i.unitPrice) || 0),
-        sourceModule: i.sourceModule || 'OPD',
-      })),
+      items: (rawData.items || []).map((i: any) => {
+        const qty = Number(i.quantity) || 1;
+        const unitPrice = Number(i.unitPrice) || 0;
+        const lineTotal =
+          Number(i.lineTotal ?? i.netAmount ?? i.totalPrice) || Number((qty * unitPrice).toFixed(2));
+        const mod = String(i.sourceModule || rawData.billType || 'OPD').toUpperCase();
+        const hsnSac = i.hsnCode || i.sacCode || (mod === 'PHARMACY' ? 'HSN 3004' : 'SAC 999311');
+        return {
+          serviceName: `${i.serviceName || i.description || i.chargeMaster?.name || 'Clinical Service'} (${hsnSac})`,
+          quantity: qty,
+          unitPrice,
+          lineTotal,
+          sourceModule: mod,
+        };
+      }),
       subTotal: Number(rawData.subTotal) || 0,
       totalTax: Number(rawData.totalTax) || 0,
       discountAmount: Number(rawData.totalDiscount || rawData.discountAmount) || 0,
@@ -111,7 +151,14 @@ export class PdfService {
 
       // 1. Header
       doc.fontSize(18).font('Helvetica-Bold').text(data.hospitalName || 'Hospital', { align: 'left' });
-      doc.fontSize(9).font('Helvetica').fillColor('#64748b').text('TAX INVOICE & BILL OF SUPPLY', { align: 'left' });
+      if (data.hospitalAddress) {
+        doc.fontSize(8.5).font('Helvetica').fillColor('#475569').text(data.hospitalAddress, { align: 'left' });
+      }
+      if (data.hospitalGstin) {
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#334155').text(`GSTIN: ${data.hospitalGstin}`, { align: 'left' });
+      }
+      const docTitle = data.status === 'DRAFT' ? 'PROFORMA ESTIMATE (UNFINALIZED DRAFT)' : 'TAX INVOICE & BILL OF SUPPLY';
+      doc.fontSize(9).font('Helvetica').fillColor('#64748b').text(docTitle, { align: 'left' });
       doc.moveDown(0.5);
 
       // Line
@@ -127,33 +174,56 @@ export class PdfService {
 
       doc.fontSize(9).font('Helvetica-Bold').text('INVOICE DETAILS:', 340, topY);
       doc.font('Helvetica').text(`Invoice #: ${data.billNumber}`, 340);
-      doc.text(`Date: ${new Date(data.billDate || new Date()).toISOString().slice(0, 10)}`, 340);
+      const formattedInvoiceDate = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      }).format(new Date(data.billDate || new Date()));
+      doc.text(`Date: ${formattedInvoiceDate}`, 340);
       doc.text(`Bill Type: ${data.billType} | Status: ${data.status}`, 340);
 
       doc.moveDown(2);
 
       // 3. Line Items Table Header
-      const tableTop = Math.max(doc.y, topY + 70);
-      doc.rect(40, tableTop, 515, 20).fill('#f1f5f9');
-      doc.fillColor('#1e293b').font('Helvetica-Bold').fontSize(9);
-      doc.text('Item Description', 48, tableTop + 5);
-      doc.text('Module', 240, tableTop + 5);
-      doc.text('Qty', 330, tableTop + 5, { width: 30, align: 'right' });
-      doc.text('Rate', 380, tableTop + 5, { width: 60, align: 'right' });
-      doc.text('Total', 470, tableTop + 5, { width: 75, align: 'right' });
+      const drawTableHeader = (yPos: number) => {
+        doc.rect(40, yPos, 515, 20).fill('#f1f5f9');
+        doc.fillColor('#1e293b').font('Helvetica-Bold').fontSize(9);
+        doc.text('Item Description', 48, yPos + 5);
+        doc.text('Module', 240, yPos + 5);
+        doc.text('Qty', 330, yPos + 5, { width: 30, align: 'right' });
+        doc.text('Rate', 380, yPos + 5, { width: 60, align: 'right' });
+        doc.text('Total', 470, yPos + 5, { width: 75, align: 'right' });
+      };
 
-      // Table Rows
+      const tableTop = Math.max(doc.y, topY + 70);
+      drawTableHeader(tableTop);
+
+      // Table Rows with automatic pagination
       let currentY = tableTop + 24;
       doc.font('Helvetica').fontSize(9).fillColor('#334155');
 
       for (const item of data.items || []) {
-        doc.text(item.serviceName, 48, currentY, { width: 185 });
+        const desc = item.serviceName || 'Clinical Service';
+        const rowHeight = Math.max(20, doc.heightOfString(desc, { width: 185 }) + 6);
+        if (currentY + rowHeight > 710) {
+          doc.addPage();
+          drawTableHeader(40);
+          currentY = 64;
+          doc.font('Helvetica').fontSize(9).fillColor('#334155');
+        }
+        doc.text(desc, 48, currentY, { width: 185 });
         doc.text(item.sourceModule || 'OPD', 240, currentY);
         doc.text(item.quantity.toString(), 330, currentY, { width: 30, align: 'right' });
         doc.text(`Rs. ${item.unitPrice.toFixed(2)}`, 380, currentY, { width: 60, align: 'right' });
         doc.text(`Rs. ${item.lineTotal.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
-        currentY += 20;
+        currentY += rowHeight;
+      }
+
+      if (currentY > 640) {
+        doc.addPage();
+        currentY = 50;
       }
 
       doc.strokeColor('#e2e8f0').lineWidth(0.5).moveTo(40, currentY).lineTo(555, currentY).stroke();
@@ -174,9 +244,20 @@ export class PdfService {
       }
 
       if (data.totalTax) {
-        doc.text('Taxes / GST:', summaryLeft, currentY);
+        const cgst = Number((data.totalTax / 2).toFixed(2));
+        const sgst = Number((data.totalTax - cgst).toFixed(2));
+        doc.text('Taxes / GST (HSN 3004 — Place of Supply: Intrastate):', summaryLeft, currentY);
         doc.text(`+Rs. ${data.totalTax.toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
-        currentY += 16;
+        currentY += 14;
+        doc.fontSize(8).fillColor('#64748b');
+        doc.text(`CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)} | IGST: Rs. 0.00`, summaryLeft, currentY);
+        currentY += 14;
+        doc.fontSize(9).fillColor('#475569');
+      } else {
+        doc.fontSize(8).fillColor('#64748b');
+        doc.text('Clinical Services (SAC 999311): GST Exempt', summaryLeft, currentY);
+        currentY += 14;
+        doc.fontSize(9).fillColor('#475569');
       }
 
       doc.strokeColor('#cbd5e1').lineWidth(0.5).moveTo(summaryLeft, currentY).lineTo(555, currentY).stroke();
@@ -185,7 +266,11 @@ export class PdfService {
       doc.font('Helvetica-Bold').fontSize(11).fillColor('#0f172a');
       doc.text('Gross Total:', summaryLeft, currentY);
       doc.text(`Rs. ${(data.grossTotal || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
-      currentY += 18;
+      currentY += 15;
+
+      doc.font('Helvetica').fontSize(8).fillColor('#475569');
+      doc.text(`Amount in Words: ${numberToIndianWords(data.grossTotal || 0)}`, 40, currentY, { width: 320 });
+      currentY += 4;
 
       doc.font('Helvetica').fontSize(9).fillColor('#047857');
       doc.text('Amount Paid:', summaryLeft, currentY);
@@ -196,8 +281,16 @@ export class PdfService {
       doc.text('Balance Due:', summaryLeft, currentY);
       doc.text(`Rs. ${(data.outstandingAmount || 0).toFixed(2)}`, 470, currentY, { width: 75, align: 'right' });
 
-      // 5. Footer & Terms
-      doc.fontSize(8).fillColor('#94a3b8').text('This is an electronically generated tax invoice requiring no physical signature.', 40, 780, {
+      // 5. Authorized Signatory & Terms
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#334155').text('Authorized Signatory', 400, 745, {
+        align: 'right',
+        width: 155,
+      });
+      doc.font('Helvetica').fontSize(8).fillColor('#64748b').text(data.hospitalName || 'Hospital Billing Desk', 400, 757, {
+        align: 'right',
+        width: 155,
+      });
+      doc.fontSize(8).fillColor('#94a3b8').text('This is an electronically generated tax invoice.', 40, 780, {
         align: 'center',
         width: 515,
       });
@@ -258,7 +351,7 @@ export class PdfService {
 
       rowY += 18;
       doc.text('Payment Date:', leftCol, rowY);
-      doc.text(new Date(data.paymentDate || new Date()).toLocaleString(), rightCol, rowY);
+      doc.text(formatDateTimeIN(data.paymentDate || new Date()), rightCol, rowY);
 
       rowY += 18;
       doc.text('Patient Name:', leftCol, rowY);
@@ -327,8 +420,13 @@ export class PdfService {
         referenceRange: r.referenceRange || '',
         flag: r.flag || 'NORMAL',
       })),
-      verifiedByName: `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim(),
-      criticalNotice: (rawSample.results || []).some((r: any) => r.flag === 'CRITICAL' || r.isCritical)
+      verifiedByName:
+        rawSample.status === 'VERIFIED' || rawSample.verifiedBy
+          ? `${pathologistObj.firstName || 'Pathologist'} ${pathologistObj.lastName || ''}`.trim()
+          : 'Pending Pathologist Verification',
+      criticalNotice: (rawSample.results || []).some(
+        (r: any) => String(r.flag || '').startsWith('CRITICAL') || r.isCritical
+      )
         ? 'Values exceed panic safety thresholds. Attending physician notified.'
         : undefined,
     };
@@ -358,25 +456,18 @@ export class PdfService {
       doc.text(`MRN: ${data.patient?.mrn}`, 50, infoY + 22);
       doc.text(`Gender: ${data.patient?.gender}`, 50, infoY + 36);
 
-      // Print times in the hospital's own time zone, not UTC
-      const tz = rawHospital?.timezone || 'Asia/Kolkata';
-      const fmt = (d: any) => {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-          timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-        }).formatToParts(new Date(d || new Date()));
-        const g = (t: string) => parts.find((p) => p.type === t)?.value || '';
-        return `${g('year')}-${g('month')}-${g('day')} ${g('hour') === '24' ? '00' : g('hour')}:${g('minute')}`;
-      };
-      const collDateStr = fmt(data.collectionTime);
-      const verDateStr = fmt(data.verifiedTime);
+      // Print times in Indian Standard Time (dd/mm/yyyy, HH:mm)
+      const collDateStr = formatDateTimeIN(data.collectionTime || new Date());
+      const verDateStr = formatDateTimeIN(data.verifiedTime || new Date());
 
       doc.text(`Sample ID: ${data.sampleId}`, 230, infoY + 8);
       doc.text(`Specimen: ${data.specimenType}`, 230, infoY + 22);
-      doc.text(`Collected: ${collDateStr}`, 230, infoY + 36);
+      doc.text(`Test: ${rawSample.orderItem?.testName || 'Laboratory Panel'}`, 230, infoY + 36);
 
       doc.text(`Report ID: ${String(data.reportId).slice(0, 8).toUpperCase()}`, 400, infoY + 8);
-      doc.text(`Verified: ${verDateStr}`, 400, infoY + 22);
-      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 400, infoY + 36);
+      doc.text(`Collected: ${collDateStr}`, 400, infoY + 22);
+      doc.text(`Verified: ${rawSample.status === 'VERIFIED' ? verDateStr : 'Pending'}`, 400, infoY + 36);
+      if (data.doctorName) doc.text(`Ref Doctor: Dr. ${data.doctorName}`, 50, infoY + 50);
 
       doc.moveDown(3);
 
@@ -400,6 +491,10 @@ export class PdfService {
       // Results Rows
       let rowY = tableY + 25;
       for (const res of data.results || []) {
+        if (rowY > 660) {
+          doc.addPage();
+          rowY = 50;
+        }
         const isAbnormal = res.flag && res.flag !== 'NORMAL';
         doc.font(isAbnormal ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
         doc.fillColor(isAbnormal ? '#b91c1c' : '#1e293b');

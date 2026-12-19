@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FlaskConical, Printer, Clock, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { publicReportApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { Button } from '@enterprise-hms/ui';
 
 function flagStyle(flag: string): { label: string; className: string } {
@@ -84,8 +85,8 @@ function PublicReportContent() {
   }
 
   const patientName = `${report.patient?.firstName || ''} ${report.patient?.lastName || ''}`.trim();
-  const collected = report.collectionTime ? new Date(report.collectionTime).toLocaleString('en-IN') : '-';
-  const verified = report.verifiedAt ? new Date(report.verifiedAt).toLocaleString('en-IN') : '-';
+  const collected = report.collectionTime ? formatDateTimeIN(report.collectionTime) : '-';
+  const verified = report.verifiedAt ? formatDateTimeIN(report.verifiedAt) : '-';
 
   return (
     <div className="min-h-screen bg-background py-8 px-4">
@@ -104,7 +105,7 @@ function PublicReportContent() {
               <div className="text-text-subtle text-xs uppercase font-semibold">Patient</div>
               <div className="font-semibold text-text">{patientName || '-'}</div>
               <div className="text-text-muted text-xs">
-                {report.patient?.mrn} {report.patient?.gender ? `· ${report.patient.gender}` : ''}
+                {report.patient?.mrn || report.patient?.mrnMasked || ''} {report.patient?.gender ? `· ${report.patient.gender}` : ''}
               </div>
             </div>
             <div>

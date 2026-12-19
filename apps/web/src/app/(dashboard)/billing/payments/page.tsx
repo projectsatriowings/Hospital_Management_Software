@@ -1,14 +1,80 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { CreditCard, Download, RefreshCw, RotateCcw } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { CreditCard, Download, Printer, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
-import { Button, Badge, Input, Dialog, Select } from '@enterprise-hms/ui';
+import { formatDateTimeIN } from '@/lib/dateFormat';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+import { Button, Badge, Input, Dialog, Select, TableSkeletonRows } from '@enterprise-hms/ui';
+
+function openReceiptPrintWindow(p: any, hospitalName: string, hospitalGstin?: string | null) {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const patName = p.patient ? `${p.patient.firstName || ''} ${p.patient.lastName || ''}`.trim() : 'Walk-in';
+  const billLabel = p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit' : 'Direct Payment');
+  const taxAmt = Number(p.bill?.totalTax ?? p.bill?.taxAmount ?? 0);
+  const cgst = Number((taxAmt / 2).toFixed(2));
+  const sgst = Number((taxAmt - cgst).toFixed(2));
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Payment Receipt - ${esc(p.receiptNumber)}</title>
+  <style>
+    @page { size: A5; margin: 14mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.6; }
+    .hdr { text-align: center; border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 14px; }
+    .hdr h1 { margin: 0; font-size: 16px; }
+    .box { border: 1px solid silver; border-radius: 6px; padding: 12px; }
+    .row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid whitesmoke; }
+    .amt { font-size: 15px; font-weight: bold; color: darkgreen; border-top: 1px solid black; margin-top: 8px; padding-top: 8px; }
+    .ftr { margin-top: 20px; text-align: center; font-size: 10px; color: dimgray; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>${esc(hospitalName || 'Hospital')}</h1>
+    ${hospitalGstin ? `<div style="font-size:10px"><strong>GSTIN:</strong> ${esc(hospitalGstin)}</div>` : ''}
+    <div>OFFICIAL PAYMENT RECEIPT</div>
+  </div>
+  <div class="box">
+    <div class="row"><span>Receipt Number</span><strong>${esc(p.receiptNumber)}</strong></div>
+    <div class="row"><span>Payment Date</span><span>${esc(formatDateTimeIN(p.paymentDate || p.createdAt))}</span></div>
+    <div class="row"><span>Patient</span><strong>${esc(patName)}${p.patient?.mrn ? ` (${esc(p.patient.mrn)})` : ''}</strong></div>
+    <div class="row"><span>Against Bill</span><span>${esc(billLabel)}${p.bill?.billType ? ` (${esc(p.bill.billType)})` : ''}</span></div>
+    <div class="row"><span>Payment Mode</span><span>${esc(p.paymentMethod)}${p.transactionRef ? ` (${esc(p.transactionRef)})` : ''}</span></div>
+    ${taxAmt > 0 ? `<div class="row"><span>GST Included (CGST / SGST)</span><span>Rs. ${cgst.toFixed(2)} + Rs. ${sgst.toFixed(2)}</span></div>` : ''}
+    <div class="row amt"><span>Amount Received</span><span>Rs. ${Number(p.amount || 0).toFixed(2)}</span></div>
+  </div>
+  <div class="ftr">Electronically generated receipt · Printed ${esc(formatDateTimeIN(new Date()))}</div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=720,height=800');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
 
 export default function PaymentsList() {
+  const hospitalProfile = useHospitalProfile();
+  const hospitalName = hospitalProfile?.name || 'Hospital';
+  const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
   const [payments, setPayments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'SUCCESS' | 'REVERSED' | 'REFUNDED'>('ALL');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Refund modal
@@ -18,21 +84,40 @@ export default function PaymentsList() {
   const [refundReason, setRefundReason] = useState('');
   const [submittingRefund, setSubmittingRefund] = useState(false);
 
-  const loadPayments = async () => {
-    setLoading(true);
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(refundTarget);
+
+  const loadPayments = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    else setRefreshing(true);
     try {
       const res = await billingApi.getPayments();
       if (res.data) setPayments(res.data);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setFeedback({ type: 'error', text: err.message || 'Failed to load payments' });
+      if (!silent) setFeedback({ type: 'error', text: err.message || 'Failed to load payments' });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadPayments();
-  }, []);
+    void loadPayments();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadPayments(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadPayments(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadPayments]);
 
   const handleOpenRefund = (p: any) => {
     const refundedSoFar = (p.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0);
@@ -65,12 +150,16 @@ export default function PaymentsList() {
   };
 
   const filteredPayments = payments.filter((p) => {
+    if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
     if (!search) return true;
     const term = search.toLowerCase();
     const rcpt = (p.receiptNumber || '').toLowerCase();
     const pat = `${p.patient?.firstName || ''} ${p.patient?.lastName || ''}`.toLowerCase();
     const bill = (p.bill?.billNumber || '').toLowerCase();
-    return rcpt.includes(term) || pat.includes(term) || bill.includes(term);
+    const status = (p.status || '').toLowerCase();
+    const ptype = (p.paymentType || '').toLowerCase();
+    const tref = (p.transactionRef || '').toLowerCase();
+    return rcpt.includes(term) || pat.includes(term) || bill.includes(term) || status.includes(term) || ptype.includes(term) || tref.includes(term);
   });
 
   return (
@@ -83,10 +172,12 @@ export default function PaymentsList() {
           </div>
           <p className="text-text-muted mt-1">Audit trail of point-of-sale collections, digital transactions, refunds, and payment receipts</p>
         </div>
-        <Button variant="secondary" onClick={() => loadPayments()} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </Button>
+        <AutoSyncBadge
+          lastUpdated={lastUpdated}
+          refreshing={loading || refreshing}
+          onRefresh={() => void loadPayments()}
+          intervalSeconds={10}
+        />
       </div>
 
       {feedback && (
@@ -102,15 +193,29 @@ export default function PaymentsList() {
       )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-border bg-surface-subtle/60 flex items-center justify-between">
+        <div className="p-4 border-b border-border bg-surface-subtle/60 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           <Input
-            placeholder="Search by Receipt #, Patient, or Bill #..."
+            placeholder="Search by Receipt #, Patient, Bill #, POS, or Status..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full sm:w-80 bg-surface"
+            className="w-full sm:w-96 bg-surface"
           />
+          <select
+            aria-label="Filter payments by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as any)}
+            className="h-10 rounded-lg border border-border bg-surface px-3 text-sm text-text"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="SUCCESS">SUCCESS</option>
+            <option value="REVERSED">REVERSED</option>
+            <option value="REFUNDED">REFUNDED</option>
+          </select>
         </div>
 
+        {loading && payments.length === 0 ? (
+          <TableSkeletonRows rows={5} cols={7} />
+        ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm text-text-muted">
             <thead className="bg-surface-subtle border-b border-border text-text-muted uppercase text-xs font-semibold">
@@ -129,13 +234,16 @@ export default function PaymentsList() {
                 <tr key={p.id} className="hover:bg-surface-subtle/60 transition-colors">
                   <td className="px-5 py-3.5">
                     <span className="font-bold font-mono text-text">{p.receiptNumber}</span>
-                    <div className="text-xs text-text-muted">{new Date(p.paymentDate).toLocaleString()}</div>
+                    <div className="text-xs text-text-muted">{formatDateTimeIN(p.paymentDate)}</div>
                   </td>
                   <td className="px-5 py-3.5 font-semibold text-text">
                     {p.patient ? `${p.patient.firstName} ${p.patient.lastName}` : 'Walk-in'}
                   </td>
                   <td className="px-5 py-3.5 font-mono text-xs text-text">
-                    {p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit' : 'Direct Payment')}
+                    {p.bill?.billNumber || (p.paymentType === 'ADVANCE' ? 'Advance Deposit (Liability)' : 'Direct Payment')}
+                    {p.paymentType === 'ADVANCE_APPLICATION' && (
+                      <div className="text-[10px] font-sans text-text-muted">Advance Allocation (Non-Cash)</div>
+                    )}
                   </td>
                   <td className="px-5 py-3.5">
                     <span className="font-semibold text-text text-xs px-2 py-0.5 rounded bg-surface-subtle">
@@ -163,7 +271,7 @@ export default function PaymentsList() {
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
-                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && (
+                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && p.paymentType !== 'ADVANCE_APPLICATION' && (
                       <button
                         type="button"
                         onClick={() => handleOpenRefund(p)}
@@ -175,11 +283,41 @@ export default function PaymentsList() {
                     )}
                     <button
                       type="button"
-                      onClick={() => billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`)}
+                      onClick={() => {
+                        const ok = openReceiptPrintWindow(p, hospitalName, hospitalGstin);
+                        if (!ok) {
+                          setFeedback({ type: 'error', text: 'Popup blocked. Allow popups to print receipt.' });
+                        }
+                      }}
                       className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer"
                     >
+                      <Printer className="w-3.5 h-3.5 mr-1" />
+                      Print
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingReceiptId === p.id}
+                      onClick={async () => {
+                        if (downloadingReceiptId) return;
+                        setDownloadingReceiptId(p.id);
+                        setFeedback(null);
+                        try {
+                          const out = await billingApi.downloadReceiptPdf(p.id, `Receipt-${p.receiptNumber}.pdf`);
+                          const kb = out ? ` (${(out.sizeBytes / 1024).toFixed(1)} KB)` : '';
+                          setFeedback({
+                            type: 'success',
+                            text: `Receipt PDF downloaded: ${out?.filename || `Receipt-${p.receiptNumber}.pdf`}${kb}`,
+                          });
+                        } catch (err: any) {
+                          setFeedback({ type: 'error', text: err?.message || 'Failed to download receipt PDF' });
+                        } finally {
+                          setDownloadingReceiptId(null);
+                        }
+                      }}
+                      className="inline-flex items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-border text-text hover:bg-surface-subtle cursor-pointer disabled:opacity-50"
+                    >
                       <Download className="w-3.5 h-3.5 mr-1" />
-                      Receipt
+                      {downloadingReceiptId === p.id ? 'Downloading...' : 'Receipt PDF'}
                     </button>
                   </td>
                 </tr>
@@ -194,6 +332,7 @@ export default function PaymentsList() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
 
       {/* Refund Modal */}

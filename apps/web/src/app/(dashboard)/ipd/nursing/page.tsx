@@ -1,13 +1,23 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { formatTimeIN } from '@/lib/dateFormat';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { ipdApi } from '@/lib/api';
-import { Select, Button, Dialog, Textarea, Input } from '@enterprise-hms/ui';
+import { ipdApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+import { Select, Button, Dialog, Textarea, Input, Skeleton, ErrorState, ToastContainer } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
+import { calculateNews2 } from '@enterprise-hms/types';
 import { AlertCircle, FileText, Activity, FlaskConical, Pill } from 'lucide-react';
 
 export default function NursingStationPage() {
+  const { can } = usePermissions();
+  const canRecordNursing = can('ipd.nursing.create');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeAdmissions, setActiveAdmissions] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [wardFilter, setWardFilter] = useState('ALL');
@@ -21,25 +31,89 @@ export default function NursingStationPage() {
   // NEWS2 vitals state
   const [vitalsModalOpen, setVitalsModalOpen] = useState(false);
   const [selectedAdmForVitals, setSelectedAdmForVitals] = useState<any>(null);
-  const [vitals, setVitals] = useState({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
+  const [vitals, setVitals] = useState({
+    respRate: '',
+    spo2: '',
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulse: '',
+    temperature: '',
+    consciousness: 'ALERT',
+    onOxygen: false,
+  });
   const [news2Result, setNews2Result] = useState<any>(null);
-  const [submittingVitals, setSubmittingVitals] = useState(false);
 
-  const loadData = async () => {
+  const liveNews2 = (() => {
+    const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+    const hasAny =
+      vitals.respRate.trim() !== '' ||
+      vitals.spo2.trim() !== '' ||
+      vitals.bpSystolic.trim() !== '' ||
+      vitals.pulse.trim() !== '' ||
+      vitals.temperature.trim() !== '';
+    if (!hasAny) return null;
+    return calculateNews2({
+      respRate: num(vitals.respRate),
+      spo2: num(vitals.spo2),
+      spo2Scale: vitals.spo2Scale,
+      onOxygen: vitals.onOxygen,
+      bpSystolic: num(vitals.bpSystolic),
+      pulse: num(vitals.pulse),
+      temperature: num(vitals.temperature),
+      consciousness: vitals.consciousness,
+    });
+  })();
+  const [submittingVitals, setSubmittingVitals] = useState(false);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const vitalsSubmitLockRef = useRef(false);
+  const vitalsIdempotencyKeyRef = useRef<string>('');
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(handoverModalOpen || vitalsModalOpen);
+
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
+      setLoadError(null);
       const res = await ipdApi.getNursingWorklist();
       setActiveAdmissions(res.data || []);
+      setLastUpdated(new Date());
     } catch (err: any) {
-      console.error('Failed to load nursing worklist data', err);
+      if (!silent) {
+        setLoadError(err?.message || 'Failed to load nursing worklist data');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadData]);
 
   const filtered = activeAdmissions.filter((adm) => {
     const name = `${adm.patient?.firstName || ''} ${adm.patient?.lastName || ''}`.toLowerCase();
@@ -73,7 +147,8 @@ export default function NursingStationPage() {
       setHandoverModalOpen(false);
       setHandoverNote('');
       setSelectedAdmForHandover(null);
-      await loadData();
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
     } catch (err) {
       console.error(err);
     } finally {
@@ -89,20 +164,48 @@ export default function NursingStationPage() {
 
   const openVitals = (adm: any) => {
     setSelectedAdmForVitals(adm);
-    setVitals({ respRate: '', spo2: '', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
+    setVitals({ respRate: '', spo2: '', spo2Scale: 'SCALE_1', bpSystolic: '', bpDiastolic: '', pulse: '', temperature: '', consciousness: 'ALERT', onOxygen: false });
     setNews2Result(null);
+    vitalsSubmitLockRef.current = false;
+    vitalsIdempotencyKeyRef.current =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `news2-${Date.now()}-${activeAdmissions.length}`;
     setVitalsModalOpen(true);
   };
 
   const handleSaveVitals = async () => {
-    if (!selectedAdmForVitals) return;
+    if (!selectedAdmForVitals || vitalsSubmitLockRef.current || submittingVitals) return;
+    if (
+      !vitals.respRate.trim() ||
+      !vitals.spo2.trim() ||
+      !vitals.bpSystolic.trim() ||
+      !vitals.bpDiastolic.trim() ||
+      !vitals.pulse.trim() ||
+      !vitals.temperature.trim()
+    ) {
+      showToast(
+        'Vitals required',
+        'Please enter RR, SpO2, Systolic BP, Diastolic BP, Pulse, and Temperature before saving.',
+        'error'
+      );
+      return;
+    }
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
+    if (Number(vitals.bpSystolic) <= Number(vitals.bpDiastolic)) {
+      showToast('Invalid Blood Pressure', 'Systolic BP must be greater than Diastolic BP.', 'error');
+      return;
+    }
+    vitalsSubmitLockRef.current = true;
     try {
       setSubmittingVitals(true);
       const res = await ipdApi.createNursingAssessment(selectedAdmForVitals.id, {
+        idempotencyKey: vitalsIdempotencyKeyRef.current,
+        recordedAt: new Date().toISOString(),
         vitals: {
           respRate: num(vitals.respRate),
           spo2: num(vitals.spo2),
+          spo2Scale: vitals.spo2Scale,
           onOxygen: vitals.onOxygen,
           bpSystolic: num(vitals.bpSystolic),
           bpDiastolic: num(vitals.bpDiastolic),
@@ -111,19 +214,40 @@ export default function NursingStationPage() {
           consciousness: vitals.consciousness,
         },
       });
-      setNews2Result(res.data?.news2 || null);
+      const savedNews2 = res.data?.news2 || null;
+      setNews2Result(savedNews2);
+      setVitalsModalOpen(false);
+      invalidateClientGetCache('/ipd');
+      await loadData(true);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      showToast(
+        'NEWS2 assessment saved',
+        savedNews2
+          ? `NEWS2 Score ${savedNews2.score} (${savedNews2.risk} risk) recorded.`
+          : 'Vitals recorded successfully.',
+        savedNews2?.risk === 'HIGH' ? 'warning' : 'success'
+      );
     } catch (err: any) {
-      alert(err.message || 'Failed to save vitals');
+      showToast(
+        'Failed to save NEWS2 assessment',
+        err?.message || 'Unable to save vitals. Your entered values were preserved so you can retry.',
+        'error'
+      );
     } finally {
+      vitalsSubmitLockRef.current = false;
       setSubmittingVitals(false);
     }
   };
 
-  // KPIs
+  // KPIs — count due/overdue MAR doses (scheduled <= now + 30 min window or DELAYED)
+  const dueCutoffMs = Date.now() + 30 * 60 * 1000;
+  const isDueNow = (a: any) =>
+    a.status === 'DELAYED' || !a.scheduledTime || new Date(a.scheduledTime).getTime() <= dueCutoffMs;
+
   const totalMedsDue = filtered.reduce((acc, adm) => {
     let due = 0;
     adm.medicationOrders?.forEach((o: any) => {
-      due += o.administrations?.length || 0;
+      due += (o.administrations || []).filter(isDueNow).length;
     });
     return acc + due;
   }, 0);
@@ -145,37 +269,53 @@ export default function NursingStationPage() {
             Manage your ward worklist: monitor tasks due, track medications, and record shift handovers.
           </p>
         </div>
-        <Link
-          href="/ipd/bed-board"
-          className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
-        >
-          Bed Board Visualizer
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => void loadData()}
+            intervalSeconds={10}
+          />
+          <Link
+            href="/ipd/bed-board"
+            className="inline-flex items-center px-4 py-2 border border-border text-sm font-medium rounded-lg text-text bg-surface hover:bg-surface-subtle shadow-sm transition-colors"
+          >
+            Bed Board Visualizer
+          </Link>
+        </div>
       </div>
 
       {/* Summary KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active Inpatients</p>
-          <p className="text-2xl font-bold text-text mt-2">{filtered.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-text mt-2 tabular-nums">{filtered.length}</p>}
           <p className="text-xs text-text-muted mt-1">Currently in selected ward(s)</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Meds Due / Overdue</p>
-          <p className="text-2xl font-bold text-critical mt-2">{totalMedsDue}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalMedsDue}</p>}
           <p className="text-xs text-text-muted mt-1">From MAR schedule</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
-          <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Pending Orders</p>
-          <p className="text-2xl font-bold text-warning mt-2">{totalPendingOrders}</p>
-          <p className="text-xs text-text-muted mt-1">Lab, Rad, Dietary</p>
+          <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Pending Ward Orders</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-warning mt-2 tabular-nums">{totalPendingOrders}</p>}
+          <p className="text-xs text-text-muted mt-1">IPD Lab, Rad &amp; Dietary</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Critical Alerts</p>
-          <p className="text-2xl font-bold text-critical mt-2">{totalAlerts}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : loadError ? <p className="text-2xl font-bold text-text-muted mt-2">—</p> : <p className="text-2xl font-bold text-critical mt-2 tabular-nums">{totalAlerts}</p>}
           <p className="text-xs text-text-muted mt-1">Active patient flags</p>
         </div>
       </div>
+
+      {loadError && (
+        <ErrorState
+          title="Unable to Load Nursing Worklist"
+          message={loadError}
+          onRetry={loadData}
+        />
+      )}
 
       {/* Main Worklist Table */}
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
@@ -231,7 +371,12 @@ export default function NursingStationPage() {
                   
                   const age = adm.patient?.dateOfBirth ? Math.floor((new Date().getTime() - new Date(adm.patient.dateOfBirth).getTime()) / 31557600000) : '?';
                   
-                  const medsCount = adm.medicationOrders?.reduce((acc: number, curr: any) => acc + (curr.administrations?.length || 0), 0) || 0;
+                  const medsCount =
+                    adm.medicationOrders?.reduce(
+                      (acc: number, curr: any) =>
+                        acc + (curr.administrations || []).filter(isDueNow).length,
+                      0
+                    ) || 0;
                   const ordersCount = adm.inpatientOrders?.length || 0;
                   
                   const activeAllergies = adm.patient?.allergies || [];
@@ -258,8 +403,19 @@ export default function NursingStationPage() {
                         <div className="font-semibold text-text">
                           {adm.patient?.firstName} {adm.patient?.lastName}
                         </div>
-                        <div className="text-xs text-text-muted mt-0.5">
-                          {adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}
+                        <div className="text-xs text-text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span>{adm.patient?.mrn} • {age}Y / {adm.patient?.gender?.charAt(0)}</span>
+                          {adm.latestNews2 && adm.latestNews2.news2Score !== null && adm.latestNews2.news2Score !== undefined && (
+                            <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                              adm.latestNews2.news2Risk === 'HIGH'
+                                ? 'bg-critical-bg text-critical-text border border-critical-border'
+                                : adm.latestNews2.news2Risk === 'MEDIUM'
+                                ? 'bg-warning-bg text-warning-text border border-warning-border'
+                                : 'bg-stable-bg text-stable-text border border-stable-border'
+                            }`}>
+                              NEWS2: {adm.latestNews2.news2Score} ({adm.latestNews2.news2Risk || 'LOW'})
+                            </span>
+                          )}
                         </div>
                         
                         {(activeAllergies.length > 0 || activeAlerts.length > 0) && (
@@ -271,9 +427,27 @@ export default function NursingStationPage() {
                               </span>
                             ))}
                             {activeAlerts.map((al: any) => (
-                              <span key={al.id} className="inline-flex items-center gap-1 text-[10px] font-semibold text-warning bg-warning-bg border border-warning-border px-1.5 py-0.5 rounded">
-                                <Activity className="w-3 h-3" />
-                                {al.title}
+                              <span key={al.id} className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-critical-text bg-critical-bg border border-critical-border px-2 py-0.5 rounded">
+                                <Activity className="w-3 h-3 shrink-0" />
+                                <span className="truncate max-w-[200px]" title={al.description || al.title}>
+                                  {al.description || al.title || 'Clinical Alert'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await patientsApi.resolveAlert(adm.patientId, al.id, 'Acknowledged by nurse');
+                                      showToast('Alert acknowledged', 'Clinical alert cleared and audited.', 'success');
+                                      await loadData();
+                                      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+                                    } catch (e: any) {
+                                      showToast('Acknowledge failed', e?.message || 'Unable to resolve alert', 'error');
+                                    }
+                                  }}
+                                  className="underline font-bold ml-1 hover:no-underline cursor-pointer"
+                                >
+                                  Ack
+                                </button>
                               </span>
                             ))}
                           </div>
@@ -311,7 +485,7 @@ export default function NursingStationPage() {
                             </div>
                             <div className="text-[10px] text-text-muted mt-1 flex justify-between items-center">
                               <span>By {latestNote.nurse?.firstName} {latestNote.nurse?.lastName}</span>
-                              <span>{new Date(latestNote.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span>
+                              <span>{formatTimeIN(latestNote.createdAt)}</span>
                             </div>
                           </div>
                         ) : (
@@ -320,11 +494,19 @@ export default function NursingStationPage() {
                       </td>
                       <td className="px-6 py-4 align-top text-right space-y-2">
                         <Link
-                          href={`/ipd/chart/${adm.id}`}
+                          href={`/ipd/chart/${adm.id}?tab=mar`}
                           className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-brand hover:text-brand-hover bg-brand-bg px-3 py-1.5 rounded-lg border border-brand/20 transition-colors"
+                        >
+                          <Pill className="w-3.5 h-3.5" /> {medsCount > 0 ? `Administer MAR (${medsCount})` : 'Open MAR'}
+                        </Link>
+                        <Link
+                          href={`/ipd/chart/${adm.id}`}
+                          className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-text hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border transition-colors"
                         >
                           <FileText className="w-3.5 h-3.5" /> Open Chart
                         </Link>
+                        {canRecordNursing && (
+                        <>
                         <button
                           onClick={() => openHandover(adm)}
                           className="w-full inline-flex justify-center items-center gap-1 text-xs font-semibold text-text hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border transition-colors mt-2"
@@ -337,6 +519,8 @@ export default function NursingStationPage() {
                         >
                           <Activity className="w-3.5 h-3.5" /> Record Vitals (NEWS2)
                         </button>
+                        </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -389,28 +573,28 @@ export default function NursingStationPage() {
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min)</label>
-              <Input type="number" value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="e.g. 16" />
+              <label className="block text-xs font-semibold text-text mb-1">Respiratory Rate (/min) *</label>
+              <Input type="number" required value={vitals.respRate} onChange={(e) => setVitals({ ...vitals, respRate: e.target.value })} placeholder="Enter RR" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%)</label>
-              <Input type="number" value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="e.g. 98" />
+              <label className="block text-xs font-semibold text-text mb-1">SpO2 (%) *</label>
+              <Input type="number" required value={vitals.spo2} onChange={(e) => setVitals({ ...vitals, spo2: e.target.value })} placeholder="Enter SpO2" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="e.g. 120" />
+              <label className="block text-xs font-semibold text-text mb-1">Systolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpSystolic} onChange={(e) => setVitals({ ...vitals, bpSystolic: e.target.value })} placeholder="Enter SBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg)</label>
-              <Input type="number" value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="e.g. 80" />
+              <label className="block text-xs font-semibold text-text mb-1">Diastolic BP (mmHg) *</label>
+              <Input type="number" required value={vitals.bpDiastolic} onChange={(e) => setVitals({ ...vitals, bpDiastolic: e.target.value })} placeholder="Enter DBP" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min)</label>
-              <Input type="number" value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="e.g. 72" />
+              <label className="block text-xs font-semibold text-text mb-1">Pulse (/min) *</label>
+              <Input type="number" required value={vitals.pulse} onChange={(e) => setVitals({ ...vitals, pulse: e.target.value })} placeholder="Enter Pulse" />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C)</label>
-              <Input type="number" step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="e.g. 36.8" />
+              <label className="block text-xs font-semibold text-text mb-1">Temperature (°C) *</label>
+              <Input type="number" required step="0.1" value={vitals.temperature} onChange={(e) => setVitals({ ...vitals, temperature: e.target.value })} placeholder="Enter Temp" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-text mb-1">Consciousness</label>
@@ -426,6 +610,17 @@ export default function NursingStationPage() {
                 <option value="UNRESPONSIVE">Unresponsive</option>
               </Select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-text mb-1">SpO2 Scale</label>
+              <Select
+                className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
+                value={vitals.spo2Scale}
+                onChange={(e: any) => setVitals({ ...vitals, spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2' })}
+              >
+                <option value="SCALE_1">Scale 1 (Standard)</option>
+                <option value="SCALE_2">Scale 2 (Hypercapnic / COPD)</option>
+              </Select>
+            </div>
             <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 text-sm text-text cursor-pointer">
                 <input
@@ -433,33 +628,66 @@ export default function NursingStationPage() {
                   checked={vitals.onOxygen}
                   onChange={(e) => setVitals({ ...vitals, onOxygen: e.target.checked })}
                 />
-                On supplemental oxygen
+                On supplemental oxygen (+2)
               </label>
             </div>
           </div>
 
-          {news2Result && (
-            <div className={`p-4 rounded-lg border text-center ${news2Result.risk === 'HIGH' ? 'bg-critical-bg border-critical-border text-critical-text' : news2Result.risk === 'MEDIUM' ? 'bg-warning-bg border-warning-border text-warning-text' : 'bg-stable-bg border-stable-border text-stable-text'}`}>
-              <div className="text-3xl font-bold">{news2Result.score}</div>
-              <div className="text-sm font-semibold">NEWS2 Score — {news2Result.risk} RISK</div>
-              <div className="text-xs mt-1">
-                {news2Result.risk === 'HIGH' && 'Urgent review by critical care / senior doctor required.'}
-                {news2Result.risk === 'MEDIUM' && 'Urgent review by ward doctor required; increase monitoring.'}
-                {news2Result.risk === 'LOW' && 'Continue routine monitoring.'}
+          {(news2Result || liveNews2) && (() => {
+            const active = news2Result || liveNews2;
+            const isPreview = !news2Result;
+            return (
+              <div className={`p-4 rounded-lg border text-center ${active.risk === 'HIGH' ? 'bg-critical-bg border-critical-border text-critical-text' : active.risk === 'MEDIUM' ? 'bg-warning-bg border-warning-border text-warning-text' : 'bg-stable-bg border-stable-border text-stable-text'}`}>
+                <div className="text-[11px] uppercase tracking-wider font-semibold opacity-80">
+                  {isPreview ? 'Live NEWS2 Preview' : 'Saved NEWS2 Result'}
+                </div>
+                <div className="text-3xl font-bold mt-0.5">{active.score}</div>
+                <div className="text-sm font-semibold">
+                  NEWS2 Score — {active.risk} RISK
+                  {active.redFlag && ' (RED FLAG)'}
+                </div>
+                <div className="text-xs mt-1">{active.escalationAlert}</div>
+                {active.components && Object.keys(active.components).length > 0 && (() => {
+                  const NEWS2_LABELS: Record<string, string> = {
+                    respRate: 'Resp. Rate',
+                    spo2: 'SpO2',
+                    onOxygen: 'Supplemental O2',
+                    bpSystolic: 'Systolic BP',
+                    pulse: 'Heart Rate',
+                    temperature: 'Temperature',
+                    consciousness: 'Consciousness',
+                  };
+                  return (
+                  <div className="mt-2 flex flex-wrap justify-center gap-1.5 text-[11px]">
+                    {Object.entries(active.components).map(([k, v]: [string, any]) => (
+                      <span key={k} className="px-2 py-0.5 rounded bg-surface/80 border border-border font-medium">
+                        {NEWS2_LABELS[k] || k}: {v}
+                      </span>
+                    ))}
+                  </div>
+                  );
+                })()}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="flex justify-end gap-3 pt-4 border-t border-border mt-6">
-            <Button variant="outline" onClick={() => setVitalsModalOpen(false)}>
+            <Button variant="outline" onClick={() => setVitalsModalOpen(false)} disabled={submittingVitals}>
               Close
             </Button>
-            <Button onClick={handleSaveVitals} disabled={submittingVitals}>
-              {submittingVitals ? 'Calculating...' : 'Save & Calculate NEWS2'}
+            <Button onClick={handleSaveVitals} disabled={submittingVitals} isLoading={submittingVitals}>
+              {submittingVitals ? 'Saving NEWS2...' : 'Save & Calculate NEWS2'}
             </Button>
           </div>
         </div>
       </Dialog>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
     </div>
   );
 }

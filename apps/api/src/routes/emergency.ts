@@ -3,7 +3,11 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { calculateNews2 } from '@enterprise-hms/types';
+import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
+import { autoCloseStaleErVisits } from '../services/staleCleanupService';
 
 const router = Router();
 
@@ -13,11 +17,14 @@ router.use(requireModule('emergency'));
 
 // Zod Schemas
 const FastRegisterSchema = z.object({
+  patientId: z.string().uuid().optional(),
   firstName: z.string().default('Unknown'),
   lastName: z.string().optional().default(''),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).default('UNKNOWN'),
   estimatedAge: z.number().int().min(0).max(120).optional(),
+  mobile: z.string().trim().optional(),
   arrivalMode: z.enum(['AMBULANCE', 'WALK_IN', 'WHEELCHAIR']).default('AMBULANCE'),
+  priority: z.enum(['RED', 'ORANGE', 'YELLOW', 'GREEN', 'BLUE']).optional(),
   broughtBy: z.string().optional(),
   chiefComplaint: z.string().min(1, 'Chief complaint is required'),
   isMlc: z.boolean().default(false),
@@ -38,10 +45,17 @@ const TriageSchema = z.object({
       systolic: z.number().optional(),
       diastolic: z.number().optional(),
       heartRate: z.number().optional(),
-      temperature: z.number().optional(),
+      temperature: z.number().min(25).max(45).optional(),
       oxygenSaturation: z.number().optional(),
       respiratoryRate: z.number().optional(),
     })
+    .refine(
+      (v) =>
+        v.systolic === undefined ||
+        v.diastolic === undefined ||
+        v.systolic > v.diastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
   isMlc: z.boolean().default(false),
   policeStation: z.string().optional(),
@@ -92,26 +106,42 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
     }
 
     const body = FastRegisterSchema.parse(req.body);
-    const mrn = generateEmergencyMrn();
 
-    // 1. Create Patient
-    const birthYear = body.estimatedAge ? new Date().getFullYear() - body.estimatedAge : 1990;
-    const approxDob = new Date(birthYear, 0, 1);
+    // 1. Link existing patient if patientId provided (no duplicate MRN), else create fast-track patient
+    let patient: any = null;
+    if (body.patientId) {
+      patient = await req.prismaTenant.patient.findFirst({
+        where: { id: body.patientId, tenantId },
+      });
+      if (!patient) {
+        throw AppError.notFound('Selected patient not found in this hospital');
+      }
+    } else {
+      const mrn = generateEmergencyMrn();
+      const hasEstimatedAge = body.estimatedAge !== undefined && Number.isFinite(body.estimatedAge);
+      const approxDob = hasEstimatedAge
+        ? new Date(Date.UTC(new Date().getFullYear() - body.estimatedAge!, 0, 1))
+        : null;
+      const cleanMobile = body.mobile && body.mobile.replace(/\D/g, '').length >= 10
+        ? body.mobile.replace(/\D/g, '').slice(-10)
+        : null;
 
-    const patient = await req.prismaTenant.patient.create({
-      data: {
-        tenantId,
-        hospitalId,
-        mrn,
-        firstName: body.firstName,
-        lastName: body.lastName.trim(),
-        gender: body.gender,
-        dateOfBirth: approxDob,
-        mobile: '0000000000',
-        registrationSource: 'EMERGENCY_FAST_TRACK',
-        status: 'ACTIVE',
-      },
-    });
+      patient = await req.prismaTenant.patient.create({
+        data: {
+          tenantId,
+          hospitalId,
+          mrn,
+          firstName: body.firstName?.trim() || 'Unknown',
+          lastName: body.lastName.trim(),
+          gender: body.gender || 'UNKNOWN',
+          dateOfBirth: approxDob,
+          isApproximateDob: true,
+          mobile: cleanMobile,
+          registrationSource: 'EMERGENCY_FAST_TRACK',
+          status: 'ACTIVE',
+        },
+      });
+    }
 
     // 2. Find or create ER Department
     let erDept = await req.prismaTenant.department.findFirst({
@@ -129,22 +159,16 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
       });
     }
 
-    // 3. Find Doctor
-    let doctor = await req.prismaTenant.doctor.findFirst({
-      where: { isActive: true },
-    });
-    if (!doctor) {
-      doctor = await req.prismaTenant.doctor.create({
-        data: {
-          userId,
-          branchId,
-          departmentId: erDept.id,
-          licenseNumber: 'ER-DOC-' + crypto.randomInt(1000, 10000),
-          specialization: 'Emergency Medicine',
+    // 3. Assign only a real clinical Doctor (never convert an Admin/Nurse into an ER doctor)
+    const doctor = await req.prismaTenant.doctor.findFirst({
+      where: {
+        isActive: true,
+        user: {
           isActive: true,
+          roles: { some: { role: { name: 'Doctor' } } },
         },
-      });
-    }
+      },
+    });
 
     // 4. Create Emergency Encounter
     const encounter = await req.prismaTenant.encounter.create({
@@ -153,12 +177,34 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
         hospitalId,
         branchId,
         departmentId: erDept.id,
-        doctorId: doctor.id,
+        doctorId: doctor ? doctor.id : null,
         patientId: patient.id,
         type: 'EMERGENCY',
-        status: 'OPEN',
+        status: body.priority ? 'IN_PROGRESS' : 'OPEN',
       },
     });
+
+    if (body.priority) {
+      await req.prismaTenant.triageAssessment.create({
+        data: {
+          encounterId: encounter.id,
+          arrivalMode: body.arrivalMode,
+          priority: body.priority,
+          chiefComplaint: body.chiefComplaint,
+          consciousness: 'ALERT',
+          triageNurseId: userId,
+        },
+      });
+    } else if (body.chiefComplaint?.trim()) {
+      await req.prismaTenant.encounterNote.create({
+        data: {
+          encounterId: encounter.id,
+          authorId: userId,
+          noteType: 'CHIEF_COMPLAINT',
+          content: body.chiefComplaint.trim(),
+        },
+      });
+    }
 
     // If MLC, create clinical alert
     if (body.isMlc) {
@@ -241,20 +287,15 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
           });
         }
 
-        let doctor = await req.prismaTenant.doctor.findFirst({
-          where: { isActive: true },
-        });
-        if (!doctor) {
-          doctor = await req.prismaTenant.doctor.create({
-            data: {
-              userId,
-              branchId,
-              departmentId: erDept.id,
-              licenseNumber: 'ER-DOC-' + crypto.randomInt(1000, 10000),
-              specialization: 'Emergency Medicine',
+        const doctor = await req.prismaTenant.doctor.findFirst({
+          where: {
+            isActive: true,
+            user: {
+              isActive: true,
+              roles: { some: { role: { name: 'Doctor' } } },
             },
-          });
-        }
+          },
+        });
 
         encounter = await req.prismaTenant.encounter.create({
           data: {
@@ -262,7 +303,7 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
             hospitalId,
             branchId,
             departmentId: erDept.id,
-            doctorId: doctor.id,
+            doctorId: doctor ? doctor.id : null,
             patientId: body.patientId,
             type: 'EMERGENCY',
             status: 'IN_PROGRESS',
@@ -288,7 +329,7 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
       throw AppError.notFound('Encounter not found');
     }
 
-    // Upsert Triage Assessment
+    // Upsert Triage Assessment & mark encounter IN_PROGRESS
     const triage = await req.prismaTenant.triageAssessment.upsert({
       where: { encounterId },
       update: {
@@ -309,6 +350,13 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
         triageNurseId: userId,
       },
     });
+
+    if (currentEncounter.status === 'OPEN') {
+      await req.prismaTenant.encounter.update({
+        where: { id: encounterId },
+        data: { status: 'IN_PROGRESS' },
+      });
+    }
 
     // Record Vitals if provided
     let vitalsRecord: any = null;
@@ -332,6 +380,32 @@ router.post('/triage', requirePermission('emergency.triage'), async (req, res, n
         pulseRate: created.pulse,
         oxygenSaturation: created.spo2,
       };
+
+      const triageNews2 = calculateNews2({
+        respRate: created.respiratoryRate ?? undefined,
+        spo2: created.spo2 ?? undefined,
+        bpSystolic: created.bpSystolic ?? undefined,
+        pulse: created.pulse ?? undefined,
+        temperature: created.temperature ?? undefined,
+      });
+      if (triageNews2.score >= 5 || triageNews2.redFlag) {
+        await triggerNews2EscalationAlert({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
+          userId,
+          news2: triageNews2,
+          source: 'OPD_VITALS',
+          encounterId,
+        });
+      } else {
+        await resolveNormalizedNews2Alerts({
+          prismaTenant: req.prismaTenant,
+          tenantId,
+          patientId: currentEncounter.patientId,
+        });
+      }
+      (vitalsRecord as any).news2 = triageNews2;
     }
 
     // MLC Alert
@@ -392,34 +466,54 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
   try {
     const tenantId = req.tenantId!;
     const now = new Date();
+    const { page, limit, skip } = parsePagination(req.query, 50, 100);
 
-    const encounters = await req.prismaTenant.encounter.findMany({
-      where: {
-        tenantId,
-        type: 'EMERGENCY',
-        status: { in: ['OPEN', 'IN_PROGRESS'] },
-        // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
-        admission: { is: null },
-      },
-      include: {
-        patient: {
-          select: {
-            id: true,
-            mrn: true,
-            firstName: true,
-            lastName: true,
-            gender: true,
-            dateOfBirth: true,
-            allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
-            alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+    const branchId = req.branchId || (req.query.branchId ? String(req.query.branchId) : undefined);
+    const where: any = {
+      tenantId,
+      type: 'EMERGENCY',
+      status: { in: ['OPEN', 'IN_PROGRESS'] },
+      // Once the patient is admitted to a ward the visit belongs to IPD, not the ER board
+      admission: { is: null },
+      ...(branchId && branchId !== 'all' ? { branchId } : {}),
+    };
+
+    await autoCloseStaleErVisits(req.prismaTenant, req.tenantId).catch(() => {});
+    const [encounters, allBoardMeta] = await Promise.all([
+      req.prismaTenant.encounter.findMany({
+        where,
+        include: {
+          patient: {
+            select: {
+              id: true,
+              mrn: true,
+              firstName: true,
+              lastName: true,
+              gender: true,
+              dateOfBirth: true,
+              allergies: { where: { status: 'ACTIVE' }, select: { allergen: true } },
+              alerts: { where: { isActive: true }, select: { description: true, severity: true } },
+            },
           },
+          triageAssessment: true,
+          notes: { where: { noteType: 'CHIEF_COMPLAINT' }, orderBy: { createdAt: 'desc' }, take: 1, select: { content: true } },
+          vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
+          doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
         },
-        triageAssessment: true,
-        vitals: { orderBy: { recordedAt: 'desc' }, take: 1 },
-        doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
-      },
-      orderBy: { startTime: 'asc' },
-    });
+        orderBy: { startTime: 'asc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.encounter.findMany({
+        where,
+        select: {
+          id: true,
+          startTime: true,
+          triageAssessment: { select: { priority: true } },
+        },
+      }),
+    ]);
+    const total = allBoardMeta.length;
 
     // Priority rank mapping: RED is highest urgency
     const priorityWeight: Record<string, number> = {
@@ -465,18 +559,38 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
         const priority = triage?.priority || 'YELLOW';
         const waitMinutes = Math.floor((now.getTime() - new Date(enc.startTime).getTime()) / (1000 * 60));
         const latestVitals = enc.vitals[0] || null;
+        const thresholdByPriority: Record<string, number> = {
+          RED: 5,
+          ORANGE: 10,
+          YELLOW: 30,
+          GREEN: 60,
+          BLUE: 120,
+        };
+        const waitThresholdMinutes = thresholdByPriority[priority] ?? 30;
+        const waitBreached = waitMinutes > waitThresholdMinutes;
+        const escalationLevel =
+          waitMinutes >= waitThresholdMinutes * 2 || (priority === 'RED' && waitBreached)
+            ? 'CRITICAL'
+            : waitBreached
+              ? 'BREACHED'
+              : waitMinutes >= Math.floor(waitThresholdMinutes * 0.75)
+                ? 'WARNING'
+                : 'NORMAL';
 
         return {
           encounterId: enc.id,
           patient: enc.patient,
           priority,
           priorityRank: priorityWeight[priority] || 99,
-          chiefComplaint: triage?.chiefComplaint || 'Pending assessment',
+          chiefComplaint: triage?.chiefComplaint || enc.notes?.[0]?.content || 'Pending assessment',
           consciousness: triage?.consciousness || 'ALERT',
           painScore: triage?.painScore ?? null,
           arrivalMode: triage?.arrivalMode || 'WALK_IN',
           arrivalTime: enc.startTime,
           elapsedMinutes: waitMinutes,
+          waitThresholdMinutes,
+          waitBreached,
+          escalationLevel,
           attendingDoctor: enc.doctor?.user ? `Dr. ${enc.doctor.user.firstName} ${enc.doctor.user.lastName}` : null,
           latestVitals,
           status: enc.status,
@@ -485,22 +599,77 @@ router.get('/board', requirePermission('emergency.board.view'), async (req, res,
       })
       .sort((a: any, b: any) => a.priorityRank - b.priorityRank || b.elapsedMinutes - a.elapsedMinutes);
 
+    const boardThresholdByPriority: Record<string, number> = {
+      RED: 5,
+      ORANGE: 10,
+      YELLOW: 30,
+      GREEN: 60,
+      BLUE: 120,
+    };
+
+    const allStageEvents = allBoardMeta.length
+      ? await req.prismaTenant.auditLog.findMany({
+          where: {
+            entity: 'Encounter',
+            entityId: { in: allBoardMeta.map((e: any) => e.id) },
+            action: { in: ['ER_TREATMENT_STARTED', 'ER_DISPOSITION_RECORDED'] },
+          },
+          select: { entityId: true, action: true, after: true },
+        })
+      : [];
+    const allStartedIds = new Set(
+      allStageEvents.filter((e: any) => e.action === 'ER_TREATMENT_STARTED').map((e: any) => e.entityId)
+    );
+    const allAdmitIds = new Set(
+      allStageEvents
+        .filter((e: any) => e.action === 'ER_DISPOSITION_RECORDED' && (e.after as any)?.disposition === 'ADMIT')
+        .map((e: any) => e.entityId)
+    );
+
+    const summaryCounts = {
+      total,
+      waiting: 0,
+      triaged: 0,
+      inTreatment: 0,
+      awaitingAdmission: 0,
+      breachedCount: 0,
+      red: 0,
+      orange: 0,
+      yellow: 0,
+      green: 0,
+      blue: 0,
+    };
+    for (const em of allBoardMeta as any[]) {
+      const stage = allAdmitIds.has(em.id)
+        ? 'AWAITING_ADMISSION'
+        : allStartedIds.has(em.id)
+        ? 'IN_TREATMENT'
+        : em.triageAssessment
+        ? 'TRIAGED'
+        : 'WAITING';
+      if (stage === 'WAITING') summaryCounts.waiting += 1;
+      else if (stage === 'TRIAGED') summaryCounts.triaged += 1;
+      else if (stage === 'IN_TREATMENT') summaryCounts.inTreatment += 1;
+      else if (stage === 'AWAITING_ADMISSION') summaryCounts.awaitingAdmission += 1;
+
+      const pri = em.triageAssessment?.priority;
+      if (pri === 'RED') summaryCounts.red += 1;
+      else if (pri === 'ORANGE') summaryCounts.orange += 1;
+      else if (pri === 'YELLOW') summaryCounts.yellow += 1;
+      else if (pri === 'GREEN') summaryCounts.green += 1;
+      else if (pri === 'BLUE') summaryCounts.blue += 1;
+
+      const thresh = boardThresholdByPriority[pri || 'YELLOW'] ?? 30;
+      const waitMins = Math.floor((now.getTime() - new Date(em.startTime).getTime()) / (1000 * 60));
+      if (waitMins > thresh) summaryCounts.breachedCount += 1;
+    }
+
     res.json({
       success: true,
       data: {
         patients: board,
-        counts: {
-          total: board.length,
-          waiting: board.filter((p: any) => p.stage === 'WAITING').length,
-          triaged: board.filter((p: any) => p.stage === 'TRIAGED').length,
-          inTreatment: board.filter((p: any) => p.stage === 'IN_TREATMENT').length,
-          awaitingAdmission: board.filter((p: any) => p.stage === 'AWAITING_ADMISSION').length,
-          red: board.filter((p: any) => p.priority === 'RED').length,
-          orange: board.filter((p: any) => p.priority === 'ORANGE').length,
-          yellow: board.filter((p: any) => p.priority === 'YELLOW').length,
-          green: board.filter((p: any) => p.priority === 'GREEN').length,
-          blue: board.filter((p: any) => p.priority === 'BLUE').length,
-        },
+        counts: summaryCounts,
+        pagination: buildPaginationMeta(page, limit, total),
       },
     });
   } catch (error) {

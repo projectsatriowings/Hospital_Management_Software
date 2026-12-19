@@ -7,6 +7,15 @@ import { publicFeedbackRateLimiter } from '../middleware/rateLimit';
 
 const router = Router();
 
+async function isFeedbackConsentWithdrawn(tenantId: string, patientId: string): Promise<boolean> {
+  const latest = await prisma.patientConsent.findFirst({
+    where: { tenantId, patientId, purposeCode: 'PATIENT_FEEDBACK' },
+    orderBy: { createdAt: 'desc' },
+    select: { status: true, withdrawnAt: true },
+  });
+  return Boolean(latest && (latest.status === 'REVOKED' || latest.status === 'WITHDRAWN' || latest.withdrawnAt));
+}
+
 // ---------------------------------------------------------------------------
 // Public patient feedback (no login). Staff share /feedback/<patientId> via
 // WhatsApp after a visit; patientId is an unguessable UUID. Registered BEFORE
@@ -23,6 +32,16 @@ router.get('/feedback/public/:patientId', publicFeedbackRateLimiter, async (req,
       return res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invalid feedback link' },
+      });
+    }
+
+    if (await isFeedbackConsentWithdrawn(patient.tenantId, req.params.patientId)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FEEDBACK_CONSENT_WITHDRAWN',
+          message: 'Patient has withdrawn feedback consent and no longer receives feedback requests.',
+        },
       });
     }
 
@@ -68,6 +87,16 @@ router.post('/feedback/public', publicFeedbackRateLimiter, async (req, res, next
       return res.status(404).json({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Invalid feedback link' },
+      });
+    }
+
+    if (await isFeedbackConsentWithdrawn(patient.tenantId, patient.id)) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'FEEDBACK_CONSENT_WITHDRAWN',
+          message: 'Patient has withdrawn feedback consent and no longer receives feedback requests.',
+        },
       });
     }
 
@@ -136,17 +165,36 @@ router.use(requireModule('crm'));
 // VALIDATION SCHEMAS
 // =========================================================================
 
+const FEEDBACK_CATEGORY_ALIAS: Record<string, 'CLINICAL' | 'NURSING' | 'FOOD' | 'CLEANLINESS' | 'BILLING' | 'FACILITY'> = {
+  CLINICAL: 'CLINICAL',
+  DOCTOR_CONSULTATION: 'CLINICAL',
+  NURSING: 'NURSING',
+  NURSING_CARE: 'NURSING',
+  FOOD: 'FOOD',
+  DIETARY_FOOD: 'FOOD',
+  CLEANLINESS: 'CLEANLINESS',
+  CLEANLINESS_FACILITIES: 'CLEANLINESS',
+  BILLING: 'BILLING',
+  BILLING_TRANSPARENCY: 'BILLING',
+  FACILITY: 'FACILITY',
+  WAIT_TIMES: 'FACILITY',
+};
+
 const CreateFeedbackSchema = z.object({
   patientId: z.string().min(1, 'Patient ID is required'),
-  encounterId: z.string().optional(),
-  rating: z.number().int().min(1).max(5),
-  category: z.enum(['CLINICAL', 'NURSING', 'FOOD', 'CLEANLINESS', 'BILLING', 'FACILITY']).default('CLINICAL'),
-  comments: z.string().optional(),
+  encounterId: z.string().nullish(),
+  rating: z.coerce.number().int().min(1).max(5),
+  category: z
+    .string()
+    .default('CLINICAL')
+    .transform((v) => FEEDBACK_CATEGORY_ALIAS[v.toUpperCase()] || v.toUpperCase())
+    .pipe(z.enum(['CLINICAL', 'NURSING', 'FOOD', 'CLEANLINESS', 'BILLING', 'FACILITY'])),
+  comments: z.string().nullish(),
 });
 
 const UpdateFeedbackStatusSchema = z.object({
   status: z.enum(['NEW', 'REVIEWED', 'RESOLVED']),
-  resolutionNote: z.string().optional(),
+  resolutionNote: z.string().nullish(),
 });
 
 // =========================================================================

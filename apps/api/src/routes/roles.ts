@@ -2,13 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { MODULE_CATALOG } from '@enterprise-hms/modules';
-import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
+import { authenticateToken, invalidateAuthCaches, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { ROLE_TEMPLATES } from '../utils/hospitalPermissions';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 
 const ROLE_READ_PERMISSIONS = ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'];
 const PROTECTED_PLATFORM_ROLES = new Set(['Platform Super Admin', 'System Administrator', 'Super Admin']);
@@ -96,12 +97,19 @@ async function recordRoleAudit(req: any, action: string, entityId: string, detai
 // GET /api/v1/roles - List roles with permissions
 router.get('/', requireAnyPermission(ROLE_READ_PERMISSIONS), async (req, res, next) => {
   try {
-    const roles = await req.prismaTenant.role.findMany({
-      include: roleInclude,
-      orderBy: { name: 'asc' },
-    });
+    const data = await getOrSetCache(
+      tenantCacheKey(req.tenantId!, 'roles', 'list'),
+      900,
+      async () => {
+        const roles = await req.prismaTenant.role.findMany({
+          include: roleInclude,
+          orderBy: { name: 'asc' },
+        });
+        return roles.map(mapRole);
+      }
+    );
 
-    res.json({ success: true, data: roles.map(mapRole) });
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }
@@ -310,6 +318,7 @@ router.put('/:id', requirePermission('roles.update'), async (req, res, next) => 
       });
       if (assignedUsers.length > 0) {
         for (const u of assignedUsers) {
+          invalidateAuthCaches({ userId: u.userId });
           await authService.revokeUserTokensPersistent(u.userId);
         }
       }
@@ -379,11 +388,15 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       return next(AppError.badRequest('User not found'));
     }
 
-    const existingAssignment = await req.prismaTenant.userRole.findFirst({
-      where: { userId: body.userId, roleId: req.params.id },
+    const existingAssignments = await req.prismaTenant.userRole.findMany({
+      where: { userId: body.userId },
+      select: { roleId: true },
     });
-    if (existingAssignment) {
+    if (existingAssignments.some((a: any) => a.roleId === req.params.id)) {
       return next(AppError.conflict('User already has this role'));
+    }
+    if (existingAssignments.length > 0) {
+      return next(AppError.conflict('A user can only have one role. Unassign the existing role before assigning another.'));
     }
 
     if (role.name === DOCTOR_ROLE_NAME) {
@@ -395,6 +408,7 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       data: { userId: body.userId, roleId: req.params.id },
     });
 
+    invalidateAuthCaches({ userId: body.userId });
     await authService.revokeUserTokensPersistent(body.userId);
     await recordRoleAudit(req, 'ROLE_ASSIGNED', req.params.id, {
       userId: body.userId,
@@ -445,6 +459,7 @@ router.delete(
 
         await tx.session.deleteMany({ where: { userId: req.params.userId } });
       });
+      invalidateAuthCaches({ userId: req.params.userId });
       await authService.revokeUserTokensPersistent(req.params.userId);
       await recordRoleAudit(req, 'ROLE_REVOKED', req.params.id, {
         userId: req.params.userId,

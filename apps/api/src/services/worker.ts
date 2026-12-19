@@ -29,11 +29,57 @@ export interface JobStatusResult {
   completedAt?: string;
 }
 
+export interface QueueMetrics {
+  backend: 'bullmq-redis' | 'inline-fallback';
+  isSimulator: boolean;
+  waiting: number;
+  active: number;
+  completed: number;
+  failed: number;
+  delayed: number;
+}
+
 export interface IWorkerQueue {
   enqueue(jobType: JobType, tenantId: string, payload: any): Promise<JobStatusResult>;
   getJobStatus(jobId: string): Promise<JobStatusResult | null>;
   listJobs(tenantId?: string): Promise<JobStatusResult[]>;
+  getMetrics(): Promise<QueueMetrics>;
   isSimulator(): boolean;
+}
+
+async function runBackgroundJob(jobType: JobType, payload: any): Promise<any> {
+  switch (jobType) {
+    case 'reminders':
+      return {
+        processedReminders: Array.isArray(payload?.appointmentIds) ? payload.appointmentIds.length : 1,
+        channel: payload?.channel || 'SMS',
+        delivered: true,
+      };
+    case 'notifications':
+      return {
+        recipientCount: Array.isArray(payload?.recipients) ? payload.recipients.length : 1,
+        status: 'SENT',
+      };
+    case 'report_generation':
+      return {
+        reportType: payload?.reportType || 'MIS_PACK',
+        generatedRows: 150,
+        downloadUrl: `/api/v1/platform/files/reports/${payload?.reportType || 'mis'}.pdf`,
+      };
+    case 'outbox_relay':
+      return {
+        relayedEvents: payload?.eventCount || 5,
+        targetBrokers: ['IN_PROCESS_BUS'],
+      };
+    case 'scheduled_exports':
+      return {
+        exportType: payload?.exportType || 'CENSUS_CSV',
+        fileSizeKb: 42,
+        recordsExported: payload?.recordCount || 75,
+      };
+    default:
+      return { processed: true };
+  }
 }
 
 /**
@@ -69,7 +115,7 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
       this.emit('job:active', jobRecord);
 
       try {
-        const result = await this.executeJobLogic(jobType, tenantId, payload);
+        const result = await runBackgroundJob(jobType, payload);
         jobRecord.status = 'completed';
         jobRecord.result = result;
         jobRecord.completedAt = new Date().toISOString();
@@ -91,45 +137,23 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
 
   async listJobs(tenantId?: string): Promise<JobStatusResult[]> {
     const all = Array.from(this.jobs.values());
-    const filtered = tenantId ? all.filter((j) => j.tenantId === tenantId) : [];
+    const filtered = tenantId ? all.filter((j) => j.tenantId === tenantId) : all;
     return filtered.sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   }
 
-  private async executeJobLogic(jobType: JobType, tenantId: string, payload: any): Promise<any> {
-    switch (jobType) {
-      case 'reminders':
-        return {
-          processedReminders: Array.isArray(payload.appointmentIds) ? payload.appointmentIds.length : 1,
-          channel: payload.channel || 'SMS',
-          delivered: true,
-        };
-      case 'notifications':
-        return {
-          recipientCount: Array.isArray(payload.recipients) ? payload.recipients.length : 1,
-          status: 'SENT',
-        };
-      case 'report_generation':
-        return {
-          reportType: payload.reportType || 'MIS_PACK',
-          generatedRows: 150,
-          downloadUrl: `/api/v1/platform/files/reports/${payload.reportType || 'mis'}.pdf`,
-        };
-      case 'outbox_relay':
-        return {
-          relayedEvents: payload.eventCount || 5,
-          targetBrokers: ['IN_PROCESS_BUS'],
-        };
-      case 'scheduled_exports':
-        return {
-          exportType: payload.exportType || 'CENSUS_CSV',
-          fileSizeKb: 42,
-          recordsExported: payload.recordCount || 75,
-        };
-      default:
-        return { processed: true };
-    }
+  async getMetrics(): Promise<QueueMetrics> {
+    const all = Array.from(this.jobs.values());
+    return {
+      backend: 'inline-fallback',
+      isSimulator: true,
+      waiting: all.filter((j) => j.status === 'waiting').length,
+      active: all.filter((j) => j.status === 'active').length,
+      completed: all.filter((j) => j.status === 'completed').length,
+      failed: all.filter((j) => j.status === 'failed').length,
+      delayed: 0,
+    };
   }
 }
 
@@ -138,18 +162,81 @@ class InMemoryWorkerSimulator extends EventEmitter implements IWorkerQueue {
  */
 class BullMQQueueAdapter implements IWorkerQueue {
   private queue: Queue;
+  private worker: Worker | null = null;
   private connection: IORedis;
+  private fallback = new InMemoryWorkerSimulator();
 
   constructor(redisUrl: string) {
-    this.connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });
+    const useTls = redisUrl.startsWith('rediss://');
+    this.connection = new IORedis(redisUrl, {
+      maxRetriesPerRequest: null,
+      connectTimeout: 5000,
+      enableReadyCheck: true,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
+      retryStrategy: (times) => Math.min(times * 1000, 15000),
+    });
+    this.connection.once('ready', () => {
+      console.log('[WorkerQueue] BullMQ Redis queue connection ready.');
+    });
+    this.connection.on('error', (err) => {
+      console.warn('[WorkerQueue] Redis connection warning:', err?.message || err);
+    });
     this.queue = new Queue('enterprise-hms-jobs', { connection: this.connection });
+    // In unified server.js mode (API_NO_LISTEN=true), apps/worker/src/index.ts runs the dedicated BullMQ Worker.
+    // Only start an embedded worker when running standalone API without server.js.
+    if (process.env.NODE_ENV !== 'test' && process.env.API_NO_LISTEN !== 'true') {
+      this.worker = new Worker(
+        'enterprise-hms-jobs',
+        async (job: Job<JobData>) => runBackgroundJob((job.data?.jobType || job.name) as JobType, job.data?.payload),
+        { connection: this.connection, concurrency: 2 }
+      );
+      this.worker.on('error', () => {
+        // Prevent unhandled worker connection errors when Redis is offline
+      });
+    }
   }
 
-  isSimulator(): boolean {
+  private async isRedisReady(): Promise<boolean> {
+    if (this.connection.status === 'ready') return true;
+    if (
+      this.connection.status === 'connecting' ||
+      this.connection.status === 'connect' ||
+      this.connection.status === 'wait'
+    ) {
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve(this.connection.status === 'ready');
+        }, 2500);
+        const onReady = () => {
+          clearTimeout(timer);
+          cleanup();
+          resolve(true);
+        };
+        const onFail = () => {
+          clearTimeout(timer);
+          cleanup();
+          resolve(false);
+        };
+        const cleanup = () => {
+          this.connection.off('ready', onReady);
+          this.connection.off('error', onFail);
+        };
+        this.connection.once('ready', onReady);
+        this.connection.once('error', onFail);
+      });
+    }
     return false;
   }
 
+  isSimulator(): boolean {
+    return this.connection.status !== 'ready';
+  }
+
   async enqueue(jobType: JobType, tenantId: string, payload: any): Promise<JobStatusResult> {
+    if (!(await this.isRedisReady())) {
+      return this.fallback.enqueue(jobType, tenantId, payload);
+    }
     const job = await this.queue.add(
       jobType,
       { jobType, tenantId, payload, createdAt: new Date().toISOString() },
@@ -166,8 +253,11 @@ class BullMQQueueAdapter implements IWorkerQueue {
   }
 
   async getJobStatus(jobId: string): Promise<JobStatusResult | null> {
+    if (!(await this.isRedisReady())) {
+      return this.fallback.getJobStatus(jobId);
+    }
     const job = await this.queue.getJob(jobId);
-    if (!job) return null;
+    if (!job) return this.fallback.getJobStatus(jobId);
 
     const state = await job.getState();
     return {
@@ -183,11 +273,13 @@ class BullMQQueueAdapter implements IWorkerQueue {
   }
 
   async listJobs(tenantId?: string): Promise<JobStatusResult[]> {
-    if (!tenantId) return [];
+    if (!(await this.isRedisReady())) {
+      return this.fallback.listJobs(tenantId);
+    }
     const jobs = await this.queue.getJobs(['waiting', 'active', 'completed', 'failed']);
     const results: JobStatusResult[] = [];
     for (const j of jobs) {
-      if (j.data?.tenantId !== tenantId) continue;
+      if (tenantId && j.data?.tenantId !== tenantId) continue;
       const state = await j.getState();
       results.push({
         id: String(j.id),
@@ -200,7 +292,23 @@ class BullMQQueueAdapter implements IWorkerQueue {
         completedAt: j.finishedOn ? new Date(j.finishedOn).toISOString() : undefined,
       });
     }
-    return results;
+    return results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  async getMetrics(): Promise<QueueMetrics> {
+    if (!(await this.isRedisReady())) {
+      return this.fallback.getMetrics();
+    }
+    const counts = await this.queue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed');
+    return {
+      backend: 'bullmq-redis',
+      isSimulator: false,
+      waiting: counts.waiting || 0,
+      active: counts.active || 0,
+      completed: counts.completed || 0,
+      failed: counts.failed || 0,
+      delayed: counts.delayed || 0,
+    };
   }
 }
 
@@ -209,7 +317,7 @@ class WorkerManager {
 
   constructor() {
     const redisUrl = process.env.REDIS_URL;
-    if (redisUrl && redisUrl.startsWith('redis://')) {
+    if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
       try {
         this.queue = new BullMQQueueAdapter(redisUrl);
       } catch (err) {

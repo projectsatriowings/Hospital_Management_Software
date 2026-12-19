@@ -1,10 +1,12 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
+import { ipdApi, emergencyApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
 import { Select } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function AdmissionsPage() {
   const { can } = useUserPermissions();
@@ -20,24 +22,45 @@ export default function AdmissionsPage() {
   const [selectedBedId, setSelectedBedId] = useState('');
   const [submittingAlloc, setSubmittingAlloc] = useState(false);
   const [allocError, setAllocError] = useState('');
+  const [transferringAdm, setTransferringAdm] = useState<any | null>(null);
+  const [transferBedId, setTransferBedId] = useState('');
+  const [transferReason, setTransferReason] = useState('');
+  const [submittingTransfer, setSubmittingTransfer] = useState(false);
+  const [transferError, setTransferError] = useState('');
 
   // New Admission Modal
   const [showNewModal, setShowNewModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
+  const [newModalBeds, setNewModalBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
+  const [selectedPatientObj, setSelectedPatientObj] = useState<any>(null);
+  const [newAdmissionBedId, setNewAdmissionBedId] = useState('');
   const [admissionType, setAdmissionType] = useState('PLANNED');
   const [admissionSource, setAdmissionSource] = useState('DIRECT');
+  const [sourceEncounterId, setSourceEncounterId] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [submittingNew, setSubmittingNew] = useState(false);
   const [newError, setNewError] = useState('');
+  const [listError, setListError] = useState('');
+  const [createdBanner, setCreatedBanner] = useState<{
+    id: string;
+    admissionNumber: string;
+    status: string;
+    bedLabel?: string;
+  } | null>(null);
 
   const loadAdmissions = async () => {
     try {
       setLoading(true);
-      const res = await ipdApi.getAdmissions();
+      setListError('');
+      const params = {
+        ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
+        limit: 200,
+      };
+      const res = await ipdApi.getAdmissions(params);
       setAdmissions(res.data || []);
     } catch (err: any) {
       console.error('Failed to load admissions', err);
+      setListError(err.message || 'Failed to load admissions');
     } finally {
       setLoading(false);
     }
@@ -45,6 +68,35 @@ export default function AdmissionsPage() {
 
   useEffect(() => {
     loadAdmissions();
+  }, [statusFilter]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const srcEnc = params.get('sourceEncounterId');
+    const pid = params.get('patientId');
+    if (!srcEnc) return;
+    setSourceEncounterId(srcEnc);
+    if (pid) setSelectedPatientId(pid);
+    setAdmissionType('EMERGENCY');
+    setAdmissionSource('EMERGENCY');
+    void (async () => {
+      try {
+        const [boardRes, bedsRes] = await Promise.all([
+          emergencyApi.getBoard().catch(() => null),
+          ipdApi.getBeds({ status: 'AVAILABLE' }).catch(() => ({ data: [] })),
+        ]);
+        const match = (boardRes?.data?.patients || []).find((p: any) => p.encounterId === srcEnc);
+        if (match) {
+          if (match.patient?.id) setSelectedPatientId(match.patient.id);
+          setReason(`[ER ${match.priority}] ${match.chiefComplaint || 'Emergency admission'}`);
+        }
+        setNewModalBeds(bedsRes?.data || []);
+        setShowNewModal(true);
+      } catch {
+        setShowNewModal(true);
+      }
+    })();
   }, []);
 
   const openAllocateModal = async (adm: any) => {
@@ -53,6 +105,7 @@ export default function AdmissionsPage() {
     setAllocError('');
     setFetchingBeds(true);
     try {
+      invalidateClientGetCache('/ipd/beds');
       const res = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setAvailableBeds(res.data || []);
     } catch (err: any) {
@@ -85,11 +138,14 @@ export default function AdmissionsPage() {
   const openNewAdmission = async () => {
     setShowNewModal(true);
     setNewError('');
+    setNewAdmissionBedId('');
     try {
-      const res = await patientsApi.getAll({ limit: 50 });
-      setPatients(res.data || []);
+      invalidateClientGetCache('/ipd/beds');
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
+      setNewModalBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setNewModalBeds([]);
+      setNewError(err?.message || 'Unable to load available beds.');
     }
   };
 
@@ -102,18 +158,44 @@ export default function AdmissionsPage() {
     try {
       setSubmittingNew(true);
       setNewError('');
-      await ipdApi.createAdmission({
+      const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
+        sourceEncounterId: sourceEncounterId || undefined,
+        bedId: newAdmissionBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      setSourceEncounterId(null);
+      const created = res.data;
+      const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
+      if (created?.id) {
+        setCreatedBanner({
+          id: created.id,
+          admissionNumber: created.admissionNumber,
+          status: created.status,
+          bedLabel: allocatedBed
+            ? `${allocatedBed.bedNumber} (${allocatedBed.ward?.name || 'Ward'})`
+            : undefined,
+        });
+      }
       setShowNewModal(false);
       setSelectedPatientId('');
+      setSelectedPatientObj(null);
+      setNewAdmissionBedId('');
       setReason('');
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/analytics');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadAdmissions();
     } catch (err: any) {
       setNewError(err.message || 'Failed to create admission');
+      if (err?.code === 'BED_CONFLICT' || /available|occupied/i.test(err?.message || '')) {
+        ipdApi
+          .getBeds({ status: 'AVAILABLE' })
+          .then((r) => setNewModalBeds(r.data || []))
+          .catch(() => {});
+      }
     } finally {
       setSubmittingNew(false);
     }
@@ -125,7 +207,12 @@ export default function AdmissionsPage() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -138,15 +225,50 @@ export default function AdmissionsPage() {
             Admission lifecycle, bed allocations, and clinical inpatient transfers.
           </p>
         </div>
-        {can('ipd.admissions.create') && (
+        {can('ipd.admissions.create') ? (
           <button
             onClick={openNewAdmission}
             className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
           >
             + New Admission
           </button>
+        ) : (
+          <span className="text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg">
+            New admissions are created by a Doctor role; Wards &amp; Beds are managed on Bed Board
+          </span>
         )}
       </div>
+
+      {createdBanner && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl border border-stable-border bg-stable-bg text-stable-text flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            Admission created: <span className="font-mono font-semibold">{createdBanner.admissionNumber}</span>{' '}
+            (ID: <span className="font-mono text-xs">{createdBanner.id}</span>)
+            {createdBanner.bedLabel ? ` • Bed ${createdBanner.bedLabel}` : ' • Bed Pending'}
+          </span>
+          <div className="flex items-center gap-3">
+            <Link href={`/ipd/chart/${createdBanner.id}`} className="font-semibold underline hover:no-underline">
+              Open Admission Detail
+            </Link>
+            <button
+              type="button"
+              onClick={() => setCreatedBanner(null)}
+              className="text-xs opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {listError && (
+        <div role="alert" className="p-3.5 rounded-xl border border-critical-border bg-critical-bg text-critical-text text-sm">
+          {listError}
+        </div>
+      )}
 
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
         <div className="p-4 border-b border-border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -163,7 +285,11 @@ export default function AdmissionsPage() {
             className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
           >
             <option value="ALL">All Statuses</option>
+            <option value="ACTIVE">Active (Admitted + Requested)</option>
+            <option value="REQUESTED">Requested (Bed Pending)</option>
             <option value="ADMITTED">Admitted</option>
+            <option value="TRANSFERRED">Transferred</option>
+            <option value="DISCHARGE_PLANNED">Discharge Planned</option>
             <option value="DISCHARGED">Discharged</option>
             <option value="CANCELLED">Cancelled</option>
           </Select>
@@ -204,7 +330,7 @@ export default function AdmissionsPage() {
                       <td className="px-6 py-4 font-mono font-medium text-text text-xs">
                         {adm.admissionNumber}
                         <span className="text-text-muted block font-sans">
-                          {new Date(adm.admissionDate).toLocaleDateString()}
+                          {formatDateIN(adm.admissionDate)}
                         </span>
                       </td>
                       <td className="px-6 py-4">
@@ -231,13 +357,15 @@ export default function AdmissionsPage() {
                           </div>
                         ) : adm.status === 'DISCHARGED' || adm.status === 'CANCELLED' ? (
                           <span className="text-xs text-text-muted">Released</span>
-                        ) : (
+                        ) : (can('ipd.admissions.edit') || can('ipd.beds.allocate')) ? (
                           <button
                             onClick={() => openAllocateModal(adm)}
                             className="text-xs font-semibold text-warning-text bg-warning-bg hover:bg-warning-bg border border-warning-border px-2.5 py-1 rounded-lg"
                           >
-                            Allocate Bed Now
+                            Assign Bed
                           </button>
+                        ) : (
+                          <span className="text-xs text-text-muted">Bed pending (Nurse/Doctor)</span>
                         )}
                       </td>
                       <td className="px-6 py-4">
@@ -253,6 +381,48 @@ export default function AdmissionsPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
+                        {['REQUESTED', 'APPROVED'].includes(adm.status) && can('ipd.admissions.edit') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const reason = window.prompt('Enter reason to cancel admission request (min 3 chars):');
+                              if (!reason || reason.trim().length < 3) return;
+                              try {
+                                await ipdApi.cancelAdmission(adm.id, reason.trim());
+                                invalidateClientGetCache('/ipd');
+                                await loadAdmissions();
+                              } catch (err: any) {
+                                alert(err?.message || 'Failed to cancel admission request');
+                              }
+                            }}
+                            className="inline-flex items-center text-xs font-medium text-critical hover:opacity-80 bg-critical-bg px-2.5 py-1.5 rounded-lg border border-critical-border"
+                          >
+                            Cancel Request
+                          </button>
+                        )}
+                        {bed && adm.status === 'ADMITTED' && (can('ipd.admissions.edit') || can('ipd.beds.allocate')) && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setTransferringAdm(adm);
+                              setTransferBedId('');
+                              setTransferReason('');
+                              setTransferError('');
+                              setFetchingBeds(true);
+                              try {
+                                const res = await ipdApi.getBeds({ status: 'AVAILABLE' });
+                                setAvailableBeds(res.data || []);
+                              } catch {
+                                setTransferError('Failed to fetch available beds.');
+                              } finally {
+                                setFetchingBeds(false);
+                              }
+                            }}
+                            className="inline-flex items-center text-xs font-semibold text-brand hover:underline bg-brand/10 px-2.5 py-1.5 rounded-lg border border-brand/20"
+                          >
+                            Transfer
+                          </button>
+                        )}
                         <Link
                           href={`/ipd/chart/${adm.id}`}
                           className="inline-flex items-center text-xs font-semibold text-info hover:text-info-text bg-info-bg px-3 py-1.5 rounded-lg border border-info-border"
@@ -272,7 +442,7 @@ export default function AdmissionsPage() {
       {/* Allocate Bed Modal */}
       {allocatingAdm && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-base font-semibold text-text">
                 Allocate Bed for {allocatingAdm.patient?.firstName} {allocatingAdm.patient?.lastName}
@@ -309,7 +479,12 @@ export default function AdmissionsPage() {
                   ))}
                 </Select>
                 {!fetchingBeds && availableBeds.length === 0 && (
-                  <p className="text-xs text-critical mt-1">No beds currently available with status AVAILABLE.</p>
+                  <p className="text-xs text-critical mt-1">
+                    No beds currently available with status AVAILABLE.{' '}
+                    <Link href="/ipd/bed-board" className="underline font-semibold text-brand">
+                      Add Ward / Bed in Bed Board &rarr;
+                    </Link>
+                  </p>
                 )}
               </div>
 
@@ -337,7 +512,7 @@ export default function AdmissionsPage() {
       {/* New Admission Modal */}
       {showNewModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-base font-semibold text-text">New Inpatient Admission</h3>
               <button
@@ -356,17 +531,44 @@ export default function AdmissionsPage() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => {
+                    setSelectedPatientId(patient?.id || '');
+                    setSelectedPatientObj(patient || null);
+                  }}
                   required
+                />
+                {selectedPatientObj && (
+                  <div className={`mt-2 p-2.5 rounded-lg border text-xs ${
+                    (selectedPatientObj.allergies || []).length > 0
+                      ? 'bg-critical-bg border-critical-border text-critical-text'
+                      : 'bg-surface-subtle border-border text-text-muted'
+                  }`}>
+                    <strong>Allergies:</strong>{' '}
+                    {(selectedPatientObj.allergies || []).length > 0
+                      ? selectedPatientObj.allergies
+                          .map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`)
+                          .join(', ')
+                      : 'No known active allergies (NKDA)'}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">
+                  Assign Bed Immediately (sets status ADMITTED)
+                </label>
+                <Select
+                  value={newAdmissionBedId}
+                  onChange={(e) => setNewAdmissionBedId(e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
                 >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn})
+                  <option value="">-- Request Admission Only (Bed Pending / REQUESTED) --</option>
+                  {newModalBeds.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.bedNumber} ({b.ward?.name || 'Ward'} • {b.bedType})
                     </option>
                   ))}
                 </Select>
@@ -426,6 +628,86 @@ export default function AdmissionsPage() {
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
                 >
                   {submittingNew ? 'Creating...' : 'Create Admission'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {transferringAdm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <h2 className="text-base font-bold text-text">Transfer Patient Bed</h2>
+            <p className="text-xs text-text-muted">
+              Move {transferringAdm.patient?.firstName} {transferringAdm.patient?.lastName} ({transferringAdm.admissionNumber}) to another available bed.
+            </p>
+            {transferError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {transferError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!transferBedId || submittingTransfer) return;
+                try {
+                  setSubmittingTransfer(true);
+                  setTransferError('');
+                  await ipdApi.transfer(transferringAdm.id, {
+                    toBedId: transferBedId,
+                    reason: transferReason.trim() || undefined,
+                  });
+                  setTransferringAdm(null);
+                  await loadAdmissions();
+                } catch (err: any) {
+                  setTransferError(err?.message || 'Failed to transfer bed');
+                } finally {
+                  setSubmittingTransfer(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Target Available Bed *</label>
+                <select
+                  value={transferBedId}
+                  onChange={(e) => setTransferBedId(e.target.value)}
+                  disabled={fetchingBeds}
+                  required
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                >
+                  <option value="">{fetchingBeds ? 'Loading available beds...' : 'Select an available bed...'}</option>
+                  {availableBeds.map((b: any) => (
+                    <option key={b.id} value={b.id}>
+                      {b.ward?.name || 'Ward'} — {b.bedNumber} ({b.bedType})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Transfer Reason</label>
+                <input
+                  type="text"
+                  value={transferReason}
+                  onChange={(e) => setTransferReason(e.target.value)}
+                  placeholder="Optional transfer reason..."
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface text-text"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setTransferringAdm(null)}
+                  className="px-4 py-2 border border-border rounded-lg text-sm text-text hover:bg-surface-subtle"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingTransfer || !transferBedId}
+                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
+                >
+                  {submittingTransfer ? 'Transferring...' : 'Confirm Transfer'}
                 </button>
               </div>
             </form>

@@ -19,7 +19,28 @@ export interface HospitalProfile {
   currency: string | null;
 }
 
+const profileCache = new Map<string, { value: HospitalProfile; expiresAt: number }>();
+const PROFILE_TTL_MS = 30_000;
+
+export function invalidateHospitalProfileCache(tenantId?: string) {
+  if (!tenantId) {
+    profileCache.clear();
+    return;
+  }
+  for (const key of profileCache.keys()) {
+    if (key.startsWith(`${tenantId}:`)) profileCache.delete(key);
+  }
+}
+
 export async function getHospitalProfile(req: any): Promise<HospitalProfile> {
+  const cacheKey = `${req.tenantId || ''}:${req.hospitalId || 'default'}`;
+  if (process.env.NODE_ENV !== 'test') {
+    const cached = profileCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+  }
+
   const db = req.prismaTenant;
   const hospital = req.hospitalId
     ? await db.hospital.findFirst({ where: { id: req.hospitalId } })
@@ -37,7 +58,7 @@ export async function getHospitalProfile(req: any): Promise<HospitalProfile> {
     ? [hospital.address, hospital.city, hospital.state, hospital.postalCode].filter(Boolean).join(', ')
     : '';
 
-  return {
+  const profile: HospitalProfile = {
     id: hospital?.id ?? null,
     name: brand('displayName') || hospital?.name || 'Hospital',
     legalName: hospital?.legalName || hospital?.legalEntityName || null,
@@ -52,4 +73,9 @@ export async function getHospitalProfile(req: any): Promise<HospitalProfile> {
     timezone: hospital?.timezone || null,
     currency: hospital?.currency || null,
   };
+
+  if (process.env.NODE_ENV !== 'test') {
+    profileCache.set(cacheKey, { value: profile, expiresAt: Date.now() + PROFILE_TTL_MS });
+  }
+  return profile;
 }

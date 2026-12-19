@@ -89,6 +89,7 @@ model Hospital {
   enterpriseId String?
   enterprise   Enterprise?       @relation("EnterpriseHospitals", fields: [enterpriseId], references: [id])
 
+    @@index([tenantId])
   @@map("hospitals")
 }
 
@@ -117,6 +118,8 @@ model Branch {
   housekeepingTasks HousekeepingTask[]
   schedules         DoctorSchedule[]
 
+  @@index([hospitalId, code])
+  @@index([code])
   @@map("branches")
 }
 
@@ -216,6 +219,8 @@ model User {
   uploadedPatientDocs       PatientDocument[]              @relation("PatientDocUploadedBy")
   deletedPatientDocs        PatientDocument[]              @relation("PatientDocDeletedBy")
 
+    @@index([tenantId])
+  @@index([tenantId, isActive])
   @@map("users")
 }
 
@@ -385,6 +390,8 @@ model AuditLog {
   tenant Tenant @relation(fields: [tenantId], references: [id])
 
   @@index([tenantId, createdAt])
+  @@index([tenantId, action, createdAt])
+  @@index([tenantId, entity, createdAt])
   @@index([entity, entityId])
   @@index([userId])
   @@map("audit_logs")
@@ -426,13 +433,13 @@ model Patient {
   firstName     String
   middleName    String?
   lastName      String
-  dateOfBirth   DateTime
+  dateOfBirth   DateTime?
   gender        String
   bloodGroup    String?
   maritalStatus String?
   allergyStatus AllergyStatus @default(NOT_ASSESSED)
 
-  mobile         String
+  mobile         String?
   alternatePhone String?
   email          String?
   address        String?
@@ -492,7 +499,12 @@ model Patient {
   feedbacks           PatientFeedback[]
 
   @@index([tenantId, mrn])
+  @@index([tenantId, mobile])
+  @@index([tenantId, firstName, lastName])
+  @@index([tenantId, mergedIntoPatientId, createdAt])
   @@index([mobile])
+  @@index([tenantId, status])
+  @@index([tenantId, createdAt])
   @@map("patients")
 }
 
@@ -581,8 +593,12 @@ model Appointment {
   queues     Queue[]
   telemedicineSession TelemedicineSession?
 
+  @@index([tenantId, appointmentDate, doctorId, status])
+  @@index([tenantId, status, appointmentDate])
   @@index([doctorId, appointmentDate])
   @@index([patientId])
+  @@index([tenantId])
+  @@index([tenantId, status])
   @@map("appointments")
 }
 
@@ -610,6 +626,8 @@ model Queue {
   branch      Branch       @relation(fields: [branchId], references: [id])
 
   @@unique([branchId, doctorId, queueDate, queueNumber])
+  @@index([tenantId])
+  @@index([tenantId, queueDate, status])
   @@map("queues")
 }
 
@@ -619,7 +637,7 @@ model Encounter {
   hospitalId    String
   branchId      String
   departmentId  String
-  doctorId      String
+  doctorId      String?
   patientId     String
   appointmentId String? @unique
 
@@ -632,7 +650,7 @@ model Encounter {
   updatedAt DateTime @updatedAt
 
   patient     Patient      @relation(fields: [patientId], references: [id])
-  doctor      Doctor       @relation(fields: [doctorId], references: [id])
+  doctor      Doctor?      @relation(fields: [doctorId], references: [id])
   department  Department   @relation(fields: [departmentId], references: [id])
   branch      Branch       @relation(fields: [branchId], references: [id])
   appointment Appointment? @relation(fields: [appointmentId], references: [id])
@@ -660,9 +678,13 @@ model Encounter {
   certificates            MedicalCertificate[]
   telemedicineSession     TelemedicineSession?
 
+  @@index([tenantId, type, status])
+  @@index([tenantId, patientId, startTime])
   @@index([patientId])
   @@index([doctorId])
   @@index([startTime])
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("encounters")
 }
 
@@ -773,6 +795,8 @@ model Prescription {
   items       PrescriptionItem[]
   dispensings PharmacyDispensing[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("prescriptions")
 }
 
@@ -815,7 +839,7 @@ model InvestigationOrder {
   tenantId     String
   patientId    String
   encounterId  String
-  doctorId     String
+  doctorId     String?
   departmentId String
   priority     String   @default("ROUTINE") // ROUTINE, URGENT, STAT
   status       String   @default("ORDERED") // ORDERED, SAMPLE_COLLECTED, RESULT_AVAILABLE
@@ -825,9 +849,12 @@ model InvestigationOrder {
 
   patient   Patient                  @relation(fields: [patientId], references: [id])
   encounter Encounter                @relation(fields: [encounterId], references: [id])
-  doctor    Doctor                   @relation(fields: [doctorId], references: [id])
+  doctor    Doctor?                  @relation(fields: [doctorId], references: [id])
   items     InvestigationOrderItem[]
 
+  @@index([tenantId])
+  @@index([tenantId, encounterId, status])
+  @@index([tenantId, status, createdAt])
   @@map("investigation_orders")
 }
 
@@ -1001,6 +1028,7 @@ model Admission {
   branchId              String
   patientId             String
   encounterId           String    @unique
+  sourceEncounterId     String?   @unique
   admissionNumber       String    @unique
   admissionDate         DateTime  @default(now())
   admissionType         String // PLANNED, EMERGENCY, TRANSFER, DAY_CARE
@@ -1035,8 +1063,11 @@ model Admission {
   dischargePlan      DischargePlan?
   dischargeSummary   DischargeSummary?
 
+  @@index([tenantId, status, admissionDate])
   @@index([patientId])
   @@index([encounterId])
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("admissions")
 }
 
@@ -1060,6 +1091,8 @@ model Ward {
   rooms Room[]
   beds  Bed[]
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("wards")
 }
 
@@ -1465,6 +1498,7 @@ model DischargeSummary {
   approvals     DischargeApproval[]
 
   @@index([tenantId, status])
+  @@index([tenantId, status, updatedAt])
   @@index([patientId])
   @@map("discharge_summaries")
 }
@@ -1660,6 +1694,8 @@ model DiagnosticCategory {
 
   services DiagnosticService[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("diagnostic_categories")
 }
 
@@ -1684,6 +1720,8 @@ model DiagnosticService {
   panels       DiagnosticPanel[]
   orderItems   InvestigationOrderItem[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("diagnostic_services")
 }
 
@@ -1712,6 +1750,8 @@ model DiagnosticParameter {
   ranges  DiagnosticParameterRange[]
   results LabResult[]
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("diagnostic_parameters")
 }
 
@@ -1742,6 +1782,8 @@ model SpecimenType {
   services DiagnosticService[]
   samples  LabSample[]
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("specimen_types")
 }
 
@@ -1766,6 +1808,9 @@ model LabSample {
   collectedBy  User?                  @relation("SampleCollectedBy", fields: [collectedById], references: [id])
   results      LabResult[]
 
+  @@index([tenantId])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, status, collectionTime])
   @@map("lab_samples")
 }
 
@@ -1806,6 +1851,8 @@ model CriticalResult {
   orderItem       InvestigationOrderItem         @relation(fields: [orderItemId], references: [id])
   acknowledgments CriticalResultAcknowledgment[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("critical_results")
 }
 
@@ -1847,6 +1894,9 @@ model RadiologyStudy {
   report     RadiologyReport?
   images     RadiologyImage[]
 
+  @@index([tenantId])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, modality, bodyPart])
   @@map("radiology_studies")
 }
 
@@ -1884,6 +1934,7 @@ model RadiologyImage {
   study      RadiologyStudy @relation(fields: [studyId], references: [id])
   uploadedBy User           @relation("RadiologyImageUploadedBy", fields: [uploadedById], references: [id])
 
+    @@index([tenantId])
   @@map("radiology_images")
 }
 
@@ -1903,6 +1954,7 @@ model ProductCategory {
 
   products Product[]
 
+    @@index([tenantId])
   @@map("product_categories")
 }
 
@@ -1917,6 +1969,7 @@ model GenericMedicine {
 
   products Product[]
 
+    @@index([tenantId])
   @@map("generic_medicines")
 }
 
@@ -1929,6 +1982,7 @@ model Unit {
 
   products Product[]
 
+    @@index([tenantId])
   @@map("units")
 }
 
@@ -1950,6 +2004,7 @@ model Supplier {
   batches       InventoryBatch[]
   PurchaseOrder PurchaseOrder[]
 
+    @@index([tenantId])
   @@map("suppliers")
 }
 
@@ -1982,6 +2037,7 @@ model Product {
   prItems         PurchaseRequestItem[]
   poItems         PurchaseOrderItem[]
 
+    @@index([tenantId])
   @@map("products")
 }
 
@@ -2001,6 +2057,7 @@ model InventoryLocation {
   ledgerEntries InventoryLedger[]
   dispensings   PharmacyDispensing[]
 
+    @@index([tenantId])
   @@map("inventory_locations")
 }
 
@@ -2029,6 +2086,8 @@ model InventoryBatch {
   dispensingItems PharmacyDispensingItem[]
 
   @@unique([productId, locationId, batchNumber])
+    @@index([tenantId])
+  @@index([tenantId, status, expiryDate])
   @@map("inventory_batches")
 }
 
@@ -2050,6 +2109,7 @@ model InventoryLedger {
   location InventoryLocation @relation(fields: [locationId], references: [id])
   user     User              @relation(fields: [userId], references: [id])
 
+    @@index([tenantId])
   @@map("inventory_ledgers")
 }
 
@@ -2069,6 +2129,8 @@ model GoodsReceipt {
   receivedBy User               @relation(fields: [receivedById], references: [id])
   items      GoodsReceiptItem[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("goods_receipts")
 }
 
@@ -2109,6 +2171,8 @@ model PharmacyDispensing {
   dispensedBy  User                     @relation(fields: [dispensedById], references: [id])
   items        PharmacyDispensingItem[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("pharmacy_dispensings")
 }
 
@@ -2148,6 +2212,7 @@ model ChargeMaster {
   tariffItems TariffItem[]
   billItems   BillItem[]
 
+    @@index([tenantId])
   @@map("charge_masters")
 }
 
@@ -2168,6 +2233,7 @@ model Tariff {
   items    TariffItem[]
   bills    Bill[]
 
+    @@index([tenantId])
   @@map("tariffs")
 }
 
@@ -2226,6 +2292,9 @@ model Bill {
   claims   Claim[]
 
   @@index([tenantId])
+  @@index([tenantId, status, billDate])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, patientId])
   @@map("bills")
 }
 
@@ -2268,6 +2337,7 @@ model Payment {
   refunds    Refund[]
 
   @@index([tenantId])
+    @@index([tenantId, paymentDate])
   @@map("payments")
 }
 
@@ -2286,6 +2356,8 @@ model Refund {
   payment    Payment @relation(fields: [paymentId], references: [id])
   refundedBy User    @relation("PaymentRefundedBy", fields: [refundedById], references: [id])
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("refunds")
 }
 
@@ -2304,6 +2376,7 @@ model InsuranceProvider {
   patientInsurances PatientInsurance[]
   claims            Claim[]
 
+    @@index([tenantId])
   @@map("insurance_providers")
 }
 
@@ -2322,6 +2395,7 @@ model Tpa {
   patientInsurances PatientInsurance[]
   claims            Claim[]
 
+    @@index([tenantId])
   @@map("tpas")
 }
 
@@ -2364,6 +2438,8 @@ model Claim {
   tpa         Tpa?              @relation(fields: [tpaId], references: [id])
   settlements ClaimSettlement[]
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("claims")
 }
 
@@ -2439,6 +2515,8 @@ model OperatingTheatre {
   branch    Branch            @relation(fields: [branchId], references: [id])
   schedules SurgerySchedule[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("operating_theatres")
 }
 
@@ -2460,6 +2538,8 @@ model SurgeryRequest {
   requestedBy Doctor            @relation(fields: [requestedById], references: [id])
   schedules   SurgerySchedule[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("surgery_requests")
 }
 
@@ -2568,6 +2648,8 @@ model PurchaseRequest {
   items          PurchaseRequestItem[]
   purchaseOrders PurchaseOrder[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("purchase_requests")
 }
 
@@ -2601,6 +2683,8 @@ model PurchaseOrder {
   createdBy User                @relation("POCreatedBy", fields: [createdById], references: [id])
   items     PurchaseOrderItem[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("purchase_orders")
 }
 
@@ -2637,6 +2721,7 @@ model Donor {
 
   donations BloodDonation[]
 
+    @@index([tenantId])
   @@map("donors")
 }
 
@@ -2705,6 +2790,7 @@ model SterilizationCycle {
 
   operator User @relation("CycleOperator", fields: [operatorId], references: [id])
 
+    @@index([tenantId])
   @@map("sterilization_cycles")
 }
 
@@ -2720,6 +2806,7 @@ model DietType {
 
   orders DietOrder[]
 
+    @@index([tenantId])
   @@map("diet_types")
 }
 
@@ -2761,6 +2848,8 @@ model HousekeepingTask {
   branch     Branch @relation(fields: [branchId], references: [id])
   assignedTo User?  @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("housekeeping_tasks")
 }
 
@@ -2776,6 +2865,8 @@ model Ambulance {
 
   trips AmbulanceTrip[]
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("ambulances")
 }
 
@@ -2797,6 +2888,8 @@ model AmbulanceTrip {
   encounter Encounter? @relation(fields: [encounterId], references: [id])
   driver    User       @relation("AmbulanceDriver", fields: [driverId], references: [id])
 
+    @@index([tenantId])
+  @@index([tenantId, status])
   @@map("ambulance_trips")
 }
 
@@ -2889,6 +2982,8 @@ model Employee {
   payslips       Payslip[]
   assignedAssets Asset[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("employees")
 }
 
@@ -3018,6 +3113,8 @@ model Journal {
   createdBy User          @relation("JournalCreatedBy", fields: [createdById], references: [id])
   lines     JournalLine[]
 
+    @@index([tenantId])
+  @@index([tenantId, date, status])
   @@map("journals")
 }
 
@@ -3053,6 +3150,8 @@ model Asset {
   assignedTo       Employee?         @relation(fields: [assignedToId], references: [id])
   maintenanceTasks MaintenanceTask[]
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("assets")
 }
 
@@ -3071,6 +3170,8 @@ model MaintenanceTask {
   asset      Asset? @relation(fields: [assetId], references: [id])
   assignedTo User?  @relation("MaintenanceAssignedTo", fields: [assignedToId], references: [id])
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("maintenance_tasks")
 }
 
@@ -3090,6 +3191,8 @@ model PatientFeedback {
   patient   Patient    @relation(fields: [patientId], references: [id])
   encounter Encounter? @relation(fields: [encounterId], references: [id])
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("patient_feedbacks")
 }
 
@@ -3103,6 +3206,8 @@ model Integration {
   status    String   @default("ACTIVE")
   createdAt DateTime @default(now())
 
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("integrations")
 }
 
@@ -3118,6 +3223,7 @@ model SecurityEvent {
 
   user User? @relation(fields: [userId], references: [id])
 
+    @@index([tenantId])
   @@map("security_events")
 }
 
@@ -3150,6 +3256,8 @@ model TelemedicineSession {
 
   @@index([doctorId, status])
   @@index([patientId])
+    @@index([tenantId])
+  @@index([tenantId, status, createdAt])
   @@map("telemedicine_sessions")
 }
 
@@ -3232,6 +3340,7 @@ model DataPrincipalRequest {
   updatedAt                  DateTime  @updatedAt
 
   @@index([tenantId, status])
+  @@index([tenantId, status, createdAt])
   @@index([tenantId, patientId])
   @@map("data_principal_requests")
 }
@@ -3348,6 +3457,7 @@ model IncidentNotification {
   incident SecurityIncident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
 
   @@index([incidentId, deliveryStatus])
+    @@index([tenantId])
   @@map("incident_notifications")
 }
 
@@ -3467,4 +3577,129 @@ model ScheduledReportRun {
 
   @@index([tenantId, scheduledReportId])
   @@map("scheduled_report_runs")
+}
+
+
+// --- HYBRID NURSE ASSIGNMENT, PATIENT VITALS & HANDOVER WORKFLOW ---
+
+model VitalsConfigField {
+  id             String   @id @default(uuid())
+  tenantId       String
+  key            String
+  label          String
+  fieldType      String   // NUMBER, TEXT, DROPDOWN, BOOLEAN, DATE
+  unit           String?
+  minValue       Float?
+  maxValue       Float?
+  referenceRange String?
+  optionsJson    Json?    // Array of strings for DROPDOWN
+  isRequired     Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  departmentId   String?  // Null = applies to all departments
+  version        Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([tenantId, key])
+  @@index([tenantId, isActive, sortOrder])
+  @@map("vitals_config_fields")
+}
+
+model PatientVitalsAssessment {
+  id                    String    @id @default(uuid())
+  tenantId              String
+  patientId             String
+  appointmentId         String?   @unique
+  encounterId           String?
+  branchId              String
+  departmentId          String?
+  assignedDoctorId      String?
+  assignedNurseId       String?
+  status                String    @default("UNASSIGNED") // UNASSIGNED, NURSE_ASSIGNED, VITALS_PENDING, VITALS_IN_PROGRESS, HANDOVER_PENDING, VITALS_COMPLETED, DOCTOR_REVIEWED
+  entryMethod           String?   // PAPER, DIGITAL
+  isEmergency           Boolean   @default(false)
+  emergencyPriority     String?   // RED, ORANGE, YELLOW, GREEN, BLUE
+
+  // Default Vitals
+  bpSystolic            Int?
+  bpDiastolic           Int?
+  pulseRate             Int?
+  heartRate             Int?
+  temperature           Float?
+  temperatureUnit       String?   @default("C") // C, F
+  spo2                  Float?
+  respiratoryRate       Int?
+  heightCm              Float?
+  weightKg              Float?
+  chiefComplaints       String?   @db.Text
+  nurseNotes            String?   @db.Text
+
+  // Dynamic Custom Vitals & Snapshot
+  customVitalsJson      Json?
+  configVersionSnapshot Json?
+
+  // Separate Actor & Timestamp Tracking
+  collectedByNurseId    String?
+  collectedByName       String?
+  enteredById           String?
+  startedById           String?
+  lastUpdatedById       String?
+  submittedById         String?
+  reviewedByDoctorId    String?
+  assignedById          String?
+
+  collectionAt          DateTime?
+  entryAt               DateTime?
+  assignedAt            DateTime?
+  submittedAt           DateTime?
+  reviewedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  handovers             AssessmentHandover[]
+  auditLogs             AssessmentAuditLog[]
+
+  @@index([tenantId, status])
+  @@index([tenantId, assignedNurseId, status])
+  @@index([tenantId, assignedDoctorId, status])
+  @@index([tenantId, patientId])
+  @@index([tenantId, branchId, departmentId])
+  @@map("patient_vitals_assessments")
+}
+
+model AssessmentHandover {
+  id           String    @id @default(uuid())
+  tenantId     String
+  assessmentId String
+  fromNurseId  String
+  toNurseId    String
+  reason       String    @db.Text
+  status       String    @default("PENDING") // PENDING, ACCEPTED, CANCELLED
+  initiatedAt  DateTime  @default(now())
+  acceptedAt   DateTime?
+
+  assessment   PatientVitalsAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assessmentId])
+  @@index([tenantId, toNurseId, status])
+  @@map("assessment_handovers")
+}
+
+model AssessmentAuditLog {
+  id                 String   @id @default(uuid())
+  tenantId           String
+  assessmentId       String
+  action             String   // CREATED, AUTO_ASSIGNED, MANUAL_ASSIGNED, REASSIGNED, DRAFT_SAVED, SUBMITTED, HANDOVER_INITIATED, HANDOVER_ACCEPTED, DOCTOR_REVIEWED, EMERGENCY_CREATED
+  actorId            String
+  actorRole          String?
+  previousValuesJson Json?
+  newValuesJson      Json?
+  reason             String?  @db.Text
+  createdAt          DateTime @default(now())
+
+  assessment         PatientVitalsAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assessmentId, createdAt])
+  @@map("assessment_audit_logs")
 }

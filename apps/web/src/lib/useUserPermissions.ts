@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { authApi } from './api';
+import { fetchSharedMe, hasPermission } from './permissions';
 
 export function useUserPermissions() {
   const [permissions, setPermissions] = useState<string[]>([]);
@@ -17,16 +17,18 @@ export function useUserPermissions() {
       setLoaded(true);
     };
 
-    authApi
-      .getMe()
-      .then((res: any) => {
-        const d = res?.data || {};
-        apply(
-          Array.isArray(d.roles) ? d.roles : [],
-          Array.isArray(d.permissions) ? d.permissions : []
-        );
-      })
-      .catch(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem('hms_user') || '{}');
+      if (Array.isArray(cached.roles) || Array.isArray(cached.permissions)) {
+        setRoles(Array.isArray(cached.roles) ? cached.roles : []);
+        setPermissions(Array.isArray(cached.permissions) ? cached.permissions : []);
+      }
+    } catch {}
+
+    fetchSharedMe().then((me) => {
+      if (me) {
+        apply(me.roles, me.permissions);
+      } else {
         try {
           const cached = JSON.parse(localStorage.getItem('hms_user') || '{}');
           apply(
@@ -36,29 +38,20 @@ export function useUserPermissions() {
         } catch {
           apply([], []);
         }
-      });
+      }
+    });
 
     return () => {
       cancelled = true;
     };
   }, []);
 
+  // Strictly match backend permission rules: Hospital Admin is administrative only and
+  // does NOT get clinical write wildcard permissions.
   const can = useCallback(
     (permission: string) => {
       if (!loaded) return false;
-      if (
-        permissions.includes('*') ||
-        permissions.includes('superadmin') ||
-        roles.includes('Super Admin') ||
-        roles.includes('System Administrator') ||
-        roles.includes('Hospital Admin')
-      ) {
-        return true;
-      }
-      if (permissions.includes(permission)) return true;
-      return permissions.some(
-        (p) => p.endsWith('.*') && permission.startsWith(p.slice(0, -1))
-      );
+      return hasPermission({ roles, permissions }, permission);
     },
     [loaded, permissions, roles]
   );

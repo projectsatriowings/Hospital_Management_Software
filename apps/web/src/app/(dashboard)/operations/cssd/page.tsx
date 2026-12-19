@@ -1,8 +1,9 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { cssdApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function CSSDDashboard() {
   const [loading, setLoading] = useState(true);
@@ -30,7 +31,7 @@ export default function CSSDDashboard() {
       setLoading(true);
       const [cycRes, statRes] = await Promise.all([
         cssdApi.getCycles(),
-        cssdApi.getStats(),
+        cssdApi.getStats().catch(() => ({ data: null })),
       ]);
       setCycles(cycRes.data || []);
       setStats(statRes.data || null);
@@ -53,9 +54,13 @@ export default function CSSDDashboard() {
         machineId,
         method,
       });
+      if (res.data) {
+        setCycles((prev) => [res.data, ...prev]);
+      }
       setNotice({ type: 'success', text: `Cycle ${res.data?.cycleNumber} started on ${machineId}` });
       setShowNewModal(false);
-      await loadData();
+      setSubmitting(false);
+      void loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to start cycle' });
     } finally {
@@ -69,14 +74,19 @@ export default function CSSDDashboard() {
 
     try {
       setCompleting(true);
+      const resultValue = chemIndicator && bioIndicator ? 'PASSED' : 'FAILED';
       const res = await cssdApi.completeCycle(completeCycleId, {
-        result: chemIndicator && bioIndicator ? 'PASSED' : 'FAILED',
+        result: resultValue,
         chemicalIndicatorPassed: chemIndicator,
         biologicalIndicatorPassed: bioIndicator,
       });
+      setCycles((prev) =>
+        prev.map((c) => (c.id === completeCycleId ? { ...c, result: resultValue, ...(res.data || {}) } : c))
+      );
       setNotice({ type: 'success', text: res.message || 'Sterilization cycle certified' });
       setCompleteCycleId(null);
-      await loadData();
+      setCompleting(false);
+      void loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err.message || 'Failed to complete cycle' });
     } finally {
@@ -127,22 +137,22 @@ export default function CSSDDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Cycles Run Today</p>
-          <p className="text-2xl font-bold text-text mt-2">{stats?.totalToday ?? cycles.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2">{stats?.totalToday ?? cycles.length}</p>}
           <p className="text-xs text-text-muted mt-1">Processed batches</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Active In-Chamber</p>
-          <p className="text-2xl font-bold text-info mt-2">{stats?.activeCycles ?? cycles.filter((c) => c.result === 'PENDING').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-info mt-2">{stats?.activeCycles ?? cycles.filter((c) => c.result === 'PENDING').length}</p>}
           <p className="text-xs text-text-muted mt-1">Currently undergoing cycle</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Passed / Certified</p>
-          <p className="text-2xl font-bold text-stable mt-2">{stats?.passedToday ?? cycles.filter((c) => c.result === 'PASSED').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-stable mt-2">{stats?.passedToday ?? cycles.filter((c) => c.result === 'PASSED').length}</p>}
           <p className="text-xs text-text-muted mt-1">Ready for OT dispatch</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Failed / Quarantined</p>
-          <p className="text-2xl font-bold text-critical mt-2">{stats?.failedToday ?? cycles.filter((c) => c.result === 'FAILED').length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-critical mt-2">{stats?.failedToday ?? cycles.filter((c) => c.result === 'FAILED').length}</p>}
           <p className="text-xs text-text-muted mt-1">Indicator test failures</p>
         </div>
       </div>
@@ -215,10 +225,10 @@ export default function CSSDDashboard() {
                       <span className="text-text-muted text-[11px]">{cyc.method}</span>
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {new Date(cyc.startTime).toLocaleString()}
+                      {formatDateTimeIN(cyc.startTime)}
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {cyc.endTime ? new Date(cyc.endTime).toLocaleString() : 'In Progress...'}
+                      {cyc.endTime ? formatDateTimeIN(cyc.endTime) : 'In Progress...'}
                     </td>
                     <td className="px-5 py-4 text-text font-medium">
                       {cyc.operator?.name || 'CSSD Technician'}

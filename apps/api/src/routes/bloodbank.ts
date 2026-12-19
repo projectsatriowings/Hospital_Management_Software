@@ -11,7 +11,7 @@ router.use(requireModule('bloodbank'));
 
 function generateCode(prefix: string): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const rand = crypto.randomInt(1000, 10000);
+  const rand = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `${prefix}-${dateStr}-${rand}`;
 }
 
@@ -104,7 +104,7 @@ router.get('/donors', requirePermission('bloodbank.donors.read'), async (req, re
         { firstName: { contains: String(search), mode: 'insensitive' } },
         { lastName: { contains: String(search), mode: 'insensitive' } },
         { donorId: { contains: String(search), mode: 'insensitive' } },
-        { mobile: { contains: String(search) } },
+        { mobile: { contains: String(search), mode: 'insensitive' } },
       ];
     }
 

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { privacyApi } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 
 type TabKey = 'notice' | 'requests' | 'retention' | 'audit';
 
@@ -166,31 +167,80 @@ export default function HospitalPrivacyPage() {
 
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditRow[]>([]);
   const [dpa, setDpa] = useState<DpaRecord | null>(null);
+  const [webhookStatus, setWebhookStatus] = useState<any | null>(null);
+  const [testingPing, setTestingPing] = useState(false);
+  const [acceptingDpa, setAcceptingDpa] = useState(false);
+  const [dpaRefInput, setDpaRefInput] = useState('');
+  const [dpaConfirmed, setDpaConfirmed] = useState(false);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
+  const [incidentForm, setIncidentForm] = useState({
+    title: '',
+    severity: 'MEDIUM' as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
+    description: '',
+  });
+  const [loggingIncident, setLoggingIncident] = useState(false);
+
+  const handleLogIncident = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!incidentForm.title.trim() || !incidentForm.description.trim()) return;
+    setLoggingIncident(true);
+    setError(null);
+    try {
+      await privacyApi.createIncident(incidentForm);
+      setIncidentForm({ title: '', severity: 'MEDIUM', description: '' });
+      showToast('Security incident logged');
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to log incident');
+    } finally {
+      setLoggingIncident(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 5000);
   };
 
+  const loadTabData = async (targetTab: TabKey) => {
+    try {
+      if (targetTab === 'notice') {
+        const [noticesRes, dpaRes, incRes, whRes] = await Promise.allSettled([
+          privacyApi.getNotices(),
+          privacyApi.getDpa(),
+          privacyApi.getIncidents(),
+          privacyApi.getWebhookStatus(),
+        ]);
+        if (noticesRes.status === 'fulfilled') setNoticeHistory(Array.isArray(noticesRes.value?.data) ? noticesRes.value.data : []);
+        if (dpaRes.status === 'fulfilled') setDpa(dpaRes.value?.data || null);
+        if (incRes.status === 'fulfilled') setIncidents(Array.isArray(incRes.value?.data) ? incRes.value.data : []);
+        if (whRes.status === 'fulfilled') setWebhookStatus(whRes.value?.data || null);
+      } else if (targetTab === 'requests') {
+        const reqRes = await privacyApi.getRequests();
+        setRequests(Array.isArray(reqRes?.data) ? reqRes.data : []);
+      } else if (targetTab === 'retention') {
+        const [retRes, execRes] = await Promise.allSettled([
+          privacyApi.getRetentionPolicies(),
+          privacyApi.getRetentionExecutions(),
+        ]);
+        if (retRes.status === 'fulfilled') setPolicies(Array.isArray(retRes.value?.data) ? retRes.value.data : []);
+        if (execRes.status === 'fulfilled') setExecutions(Array.isArray(execRes.value?.data) ? execRes.value.data : []);
+      } else if (targetTab === 'audit') {
+        const auditRes = await privacyApi.getPrivacyAudit();
+        setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
+      }
+    } catch {
+      // Non-fatal tab secondary fetch
+    }
+  };
+
   const loadAll = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [noticeRes, noticesRes, reqRes, retRes, execRes, auditRes, dpaRes, incRes] = await Promise.all([
-        privacyApi.getNotice(),
-        privacyApi.getNotices(),
-        privacyApi.getRequests(),
-        privacyApi.getRetentionPolicies(),
-        privacyApi.getRetentionExecutions(),
-        privacyApi.getPrivacyAudit(),
-        privacyApi.getDpa(),
-        privacyApi.getIncidents(),
-      ]);
-
+      const noticeRes = await privacyApi.getNotice();
       const n: PrivacyNotice | null = noticeRes?.data?.notice || null;
       setNotice(n);
-      setNoticeHistory(Array.isArray(noticesRes?.data) ? noticesRes.data : []);
       if (n) {
         setNoticeForm({
           version: `${n.version}-next`,
@@ -203,15 +253,10 @@ export default function HospitalPrivacyPage() {
           grievanceOfficerPhone: n.grievanceOfficerPhone || '',
         });
       }
-      setRequests(Array.isArray(reqRes?.data) ? reqRes.data : []);
-      setPolicies(Array.isArray(retRes?.data) ? retRes.data : []);
-      setExecutions(Array.isArray(execRes?.data) ? execRes.data : []);
-      setAuditLogs(Array.isArray(auditRes?.data) ? auditRes.data : []);
-      setDpa(dpaRes?.data || null);
-      setIncidents(Array.isArray(incRes?.data) ? incRes.data : []);
+      setLoading(false);
+      void loadTabData(activeTab);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load DPDP compliance settings');
-    } finally {
       setLoading(false);
     }
   };
@@ -219,6 +264,12 @@ export default function HospitalPrivacyPage() {
   useEffect(() => {
     loadAll();
   }, []);
+
+  useEffect(() => {
+    if (!loading) {
+      void loadTabData(activeTab);
+    }
+  }, [activeTab]);
 
   const handlePublishNotice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -500,7 +551,7 @@ export default function HospitalPrivacyPage() {
                   >
                     <div>
                       <span className="font-semibold text-text">v{item.version}</span> &mdash; {item.title}
-                      <p className="text-text-muted">Published: {new Date(item.publishedAt).toLocaleDateString()}</p>
+                      <p className="text-text-muted">Published: {formatDateIN(item.publishedAt)}</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <Badge variant={item.isActive ? 'stable' : item.archivedAt ? 'neutral' : 'outline'}>
@@ -544,7 +595,7 @@ export default function HospitalPrivacyPage() {
               </div>
               <p className="text-xs text-text-muted">
                 Export ID: <span className="font-mono">{exportInfo.exportId}</span> &bull; Expires:{' '}
-                {new Date(exportInfo.expiresAt).toLocaleString()}
+                {formatDateTimeIN(exportInfo.expiresAt)}
               </p>
             </div>
           )}
@@ -635,7 +686,7 @@ export default function HospitalPrivacyPage() {
                       </Badge>
                     </div>
                     <span className="text-xs text-text-muted">
-                      SLA ({r.slaDays}d) Due: {new Date(r.dueAt).toLocaleDateString()}
+                      SLA ({r.slaDays}d) Due: {formatDateIN(r.dueAt)}
                     </span>
                   </div>
                   <p className="text-sm text-text">
@@ -785,14 +836,14 @@ export default function HospitalPrivacyPage() {
                     <span className="font-semibold text-text">{log.action}</span>
                     <p className="text-text-muted">{log.entity}</p>
                   </div>
-                  <span className="text-text-muted shrink-0">{new Date(log.createdAt).toLocaleString()}</span>
+                  <span className="text-text-muted shrink-0">{formatDateTimeIN(log.createdAt)}</span>
                 </div>
               ))
             )}
           </div>
 
           <div className="space-y-6">
-            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-2 text-sm">
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
               <h2 className="text-lg font-semibold text-text">Data Processing Agreement (DPA)</h2>
               {dpa ? (
                 <>
@@ -816,6 +867,111 @@ export default function HospitalPrivacyPage() {
               ) : (
                 <p className="text-text-muted">No DPA recorded yet.</p>
               )}
+              {(!dpa || (dpa.status !== 'ACTIVE' && dpa.status !== 'EXECUTED')) && (
+                <div className="pt-3 border-t border-border space-y-2.5 text-xs">
+                  <Input
+                    label="Agreement Reference (Optional)"
+                    placeholder="Auto-generated if left blank"
+                    value={dpaRefInput}
+                    onChange={(e) => setDpaRefInput(e.target.value)}
+                  />
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dpaConfirmed}
+                      onChange={(e) => setDpaConfirmed(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span className="text-text-muted">
+                      As Data Fiduciary, we accept the DPDP Data Processing Agreement (v{dpa?.dpaVersion || '1.0'}) and approved subprocessors.
+                    </span>
+                  </label>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    isLoading={acceptingDpa}
+                    disabled={!dpaConfirmed || acceptingDpa}
+                    onClick={async () => {
+                      setAcceptingDpa(true);
+                      try {
+                        await privacyApi.acceptDpa({
+                          dpaVersion: dpa?.dpaVersion || '1.0',
+                          agreementReference: dpaRefInput.trim() || undefined,
+                        });
+                        showToast('Data Processing Agreement accepted and activated.');
+                        setDpaConfirmed(false);
+                        await loadAll();
+                      } catch (err: any) {
+                        setError(err?.message || 'Failed to accept DPA');
+                      } finally {
+                        setAcceptingDpa(false);
+                      }
+                    }}
+                  >
+                    Accept &amp; Execute DPA
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold text-text">DPDP Breach Webhook Status</h2>
+                <div className="flex items-center gap-2">
+                  <Badge variant={webhookStatus?.configured ? 'stable' : 'warning'} size="sm">
+                    {webhookStatus?.configured ? 'Configured' : 'Not Configured'}
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    isLoading={testingPing}
+                    onClick={async () => {
+                      setTestingPing(true);
+                      try {
+                        const res = await privacyApi.testWebhookPing();
+                        const entry = res?.data;
+                        if (entry?.status === 'SENT') {
+                          showToast(`DPDP webhook ping succeeded (HTTP ${entry.httpStatus || 200})`);
+                        } else {
+                          setError(entry?.error || 'Webhook ping failed');
+                        }
+                        await loadAll();
+                      } catch (err: any) {
+                        setError(err?.message || 'Webhook ping failed');
+                      } finally {
+                        setTestingPing(false);
+                      }
+                    }}
+                  >
+                    Send Test Ping
+                  </Button>
+                </div>
+              </div>
+              <div className="text-xs text-text-muted space-y-1">
+                <div>Endpoint: <span className="font-mono text-text">{webhookStatus?.endpointMasked || 'Not set in server env'}</span></div>
+                <div>Signature: <span className="font-semibold text-text">{webhookStatus?.signatureEnabled ? 'HMAC-SHA256 Signed' : 'Unsigned'}</span></div>
+                <div>
+                  Last Delivery:{' '}
+                  <span className="font-semibold text-text">
+                    {webhookStatus?.lastDeliveryStatus
+                      ? `${webhookStatus.lastDeliveryStatus} (${formatDateTimeIN(webhookStatus.lastDeliveryAt)})`
+                      : 'None recorded'}
+                  </span>
+                </div>
+              </div>
+              {Array.isArray(webhookStatus?.recentDeliveries) && webhookStatus.recentDeliveries.length > 0 && (
+                <div className="divide-y divide-border border border-border rounded-lg max-h-36 overflow-y-auto text-xs">
+                  {webhookStatus.recentDeliveries.map((d: any) => (
+                    <div key={d.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Badge variant={d.status === 'SENT' ? 'stable' : 'warning'} size="sm">{d.status}</Badge>
+                        <span className="font-mono text-text">{d.event}</span>
+                      </div>
+                      <span className="text-text-muted">{formatDateTimeIN(d.deliveredAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-3 text-sm">
@@ -823,14 +979,59 @@ export default function HospitalPrivacyPage() {
                 <AlertTriangle className="w-4 h-4 text-warning" />
                 Tenant Security Incidents
               </h2>
+              <form onSubmit={handleLogIncident} className="space-y-2.5 p-3 rounded-lg border border-border bg-surface-subtle">
+                <div className="text-xs font-semibold text-text">Log Security / Privacy Incident</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="sm:col-span-2">
+                    <Input
+                      placeholder="Incident title (e.g. Misdirected lab report)"
+                      value={incidentForm.title}
+                      onChange={(e) => setIncidentForm({ ...incidentForm, title: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <select
+                    aria-label="Incident severity"
+                    value={incidentForm.severity}
+                    onChange={(e) =>
+                      setIncidentForm({
+                        ...incidentForm,
+                        severity: e.target.value as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL',
+                      })
+                    }
+                    className="rounded-lg border border-border bg-surface px-2.5 py-2 text-xs text-text"
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Describe what happened and any affected records..."
+                  value={incidentForm.description}
+                  onChange={(e) => setIncidentForm({ ...incidentForm, description: e.target.value })}
+                  required
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-text"
+                />
+                <div className="flex justify-end">
+                  <Button type="submit" size="sm" variant="primary" isLoading={loggingIncident}>
+                    Log Incident
+                  </Button>
+                </div>
+              </form>
               {incidents.length === 0 ? (
                 <p className="text-text-muted">No security incidents reported for this hospital.</p>
               ) : (
                 incidents.map((inc) => (
                   <div key={inc.id} className="p-3 rounded border border-border space-y-1 text-xs">
-                    <div className="flex justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-text">{inc.incidentNumber}</span>
-                      <Badge variant="warning">{inc.severity}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="info">{inc.status || 'OPEN'}</Badge>
+                        <Badge variant="warning">{inc.severity}</Badge>
+                      </div>
                     </div>
                     <p className="font-medium text-text">{inc.title}</p>
                     <p className="text-text-muted">{inc.description}</p>

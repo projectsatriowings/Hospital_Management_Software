@@ -5,16 +5,10 @@ import { useParams } from 'next/navigation';
 import { Button, Badge, Skeleton } from '@enterprise-hms/ui';
 import { Video, CheckCircle2, AlertTriangle, Clock, Stethoscope } from 'lucide-react';
 import { telemedicineApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
 
 function formatDateTime(value?: string) {
-  if (!value) return '-';
-  return new Date(value).toLocaleString(undefined, {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeIN(value, '-');
 }
 
 export default function PatientJoinPage() {
@@ -27,6 +21,32 @@ export default function PatientJoinPage() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [consenting, setConsenting] = useState(false);
   const [joined, setJoined] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [mediaMessage, setMediaMessage] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const handleMediaTest = async () => {
+    setMediaMessage(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMediaStatus('error');
+      setMediaMessage('Camera/microphone test is unavailable in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setMediaStatus('ok');
+      setMediaMessage('Camera and microphone are working and permitted.');
+    } catch (err: any) {
+      setMediaStatus('error');
+      setMediaMessage(err?.message || 'Please allow camera and microphone access in your browser settings.');
+    }
+  };
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const loadInfo = useCallback(async () => {
     try {
@@ -60,10 +80,15 @@ export default function PatientJoinPage() {
   const handleJoin = async () => {
     try {
       await telemedicineApi.markJoined(token);
-    } catch {
-      // Joining the video matters more than the tracking call
+      setJoined(true);
+    } catch (err: any) {
+      if (err?.status === 400) {
+        setError(err.message || 'Cannot join video call yet.');
+        return;
+      }
+      // Joining the video matters more than a transient tracking failure
+      setJoined(true);
     }
-    setJoined(true);
   };
 
   if (loading) {
@@ -92,6 +117,8 @@ export default function PatientJoinPage() {
   }
 
   const isClosed = info.status === 'COMPLETED' || info.status === 'CANCELLED' || info.status === 'NO_SHOW';
+  const slotOpenMs = info.startTime ? new Date(info.startTime).getTime() - 15 * 60 * 1000 : 0;
+  const isNearSlotTime = !info.startTime || nowMs >= slotOpenMs;
 
   return (
     <div className="min-h-screen p-4 sm:p-8">
@@ -184,17 +211,39 @@ export default function PatientJoinPage() {
           <div className="p-6 bg-surface border border-border rounded-2xl text-center space-y-5">
             <CheckCircle2 className="w-10 h-10 mx-auto text-stable" />
             <div>
-              <h2 className="text-lg font-bold text-text">You are ready</h2>
+              <h2 className="text-lg font-bold text-text">
+                {isNearSlotTime ? 'You are ready' : 'Consent recorded — waiting for slot window'}
+              </h2>
               <p className="text-sm text-text-muted mt-1">
-                Tap the button below to join the video call with Dr. {info.doctorName}.
-                Your browser will ask permission for camera and microphone — please tap
-                &ldquo;Allow&rdquo;.
+                {isNearSlotTime
+                  ? `Tap the button below to join the video call with Dr. ${info.doctorName}. Your browser will ask permission for camera and microphone — please tap "Allow".`
+                  : `The video room opens 15 minutes before your scheduled slot (${formatDateTime(info.startTime)}).`}
               </p>
             </div>
-            <Button variant="primary" className="w-full py-3 text-base" onClick={handleJoin}>
-              <Video className="w-5 h-5 mr-2" />
-              Join Video Call
-            </Button>
+            <div className="space-y-3">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                onClick={handleMediaTest}
+              >
+                Test Camera &amp; Microphone
+              </Button>
+              {mediaMessage && (
+                <p className={`text-xs ${mediaStatus === 'ok' ? 'text-stable-text' : 'text-critical-text'}`}>
+                  {mediaMessage}
+                </p>
+              )}
+              <Button
+                variant="primary"
+                className="w-full py-3 text-base"
+                disabled={!isNearSlotTime}
+                onClick={handleJoin}
+              >
+                <Video className="w-5 h-5 mr-2" />
+                {isNearSlotTime ? 'Join Video Call' : 'Join Opens 15 Min Before Slot'}
+              </Button>
+            </div>
           </div>
         )}
       </div>

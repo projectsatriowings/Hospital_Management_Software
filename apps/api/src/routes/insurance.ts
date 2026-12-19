@@ -1,17 +1,29 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requirePermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { roundMoney } from '../utils/money';
 import { tryAutoPostJournal } from '../services/glPostingService';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { parsePagination, buildPaginationMeta } from '../utils/pagination';
 
 const router = Router();
 
 // Authentication and Module Enforcement
 router.use(authenticateToken);
 router.use(requireModule('insurance'));
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.on('finish', () => {
+      if (res.statusCode < 400 && req.tenantId) {
+        invalidateAnalyticsCache(req.tenantId);
+      }
+    });
+  }
+  next();
+});
 
 // Validation Schemas
 const CreateProviderSchema = z.object({
@@ -76,6 +88,46 @@ function generateClaimNumber(): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = crypto.randomInt(1000, 10000);
   return `CLM-${dateStr}-${rand}`;
+}
+
+export function computeClaimBalances(claim: any) {
+  const alreadySettled = roundMoney(
+    (claim.settlements || []).reduce((acc: number, s: any) => acc + Number(s.amount || 0), 0)
+  );
+  const maxCap = roundMoney(
+    claim.approvedAmount && claim.approvedAmount > 0 ? claim.approvedAmount : claim.claimedAmount || 0
+  );
+  const remainingCap = Math.max(0, roundMoney(maxCap - alreadySettled));
+  const billGross = roundMoney(claim.bill?.grossTotal || 0);
+  const billPaid = roundMoney(claim.bill?.paidAmount || 0);
+  const billOutstanding = claim.bill
+    ? Math.max(0, roundMoney(billGross - billPaid))
+    : remainingCap;
+  const settleableBalance = roundMoney(Math.min(remainingCap, billOutstanding));
+  const isSettledEffectively =
+    claim.status === 'SETTLED' ||
+    (claim.status === 'PARTIALLY_SETTLED' && settleableBalance <= 0.009);
+  const effectiveStatus = isSettledEffectively ? 'SETTLED' : claim.status;
+
+  return {
+    alreadySettled,
+    settledAmountTotal: alreadySettled,
+    maxCap,
+    remainingCap,
+    billOutstanding,
+    settleableBalance,
+    effectiveStatus,
+  };
+}
+
+function decorateClaim(claim: any) {
+  const balances = computeClaimBalances(claim);
+  return {
+    ...claim,
+    status: balances.effectiveStatus,
+    rawStatus: claim.status,
+    ...balances,
+  };
 }
 
 // =========================================================================
@@ -474,27 +526,162 @@ router.patch('/pre-auth/:id/status', requirePermission('insurance.claims.settle'
 router.get('/claims', requirePermission('insurance.claims.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { status, providerId } = req.query;
+    const { status, providerId, search } = req.query;
+    const { page, limit, skip } = parsePagination(req.query, 50, 200);
+
+    const normalizedStatus = status ? String(status).trim().toUpperCase() : 'ALL';
+    const isEffectiveSettlementFilter =
+      normalizedStatus === 'SETTLED' || normalizedStatus === 'PARTIALLY_SETTLED';
 
     const where: any = { tenantId };
-    if (status) where.status = String(status);
+    if (normalizedStatus !== 'ALL') {
+      where.status = isEffectiveSettlementFilter
+        ? { in: ['SETTLED', 'PARTIALLY_SETTLED'] }
+        : normalizedStatus;
+    }
     if (providerId) where.providerId = String(providerId);
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      where.OR = [
+        { claimNumber: { contains: q, mode: 'insensitive' } },
+        { bill: { billNumber: { contains: q, mode: 'insensitive' } } },
+        { bill: { patient: { firstName: { contains: q, mode: 'insensitive' } } } },
+        { bill: { patient: { lastName: { contains: q, mode: 'insensitive' } } } },
+        { bill: { patient: { mrn: { contains: q, mode: 'insensitive' } } } },
+        { provider: { name: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
 
-    const claims = await req.prismaTenant.claim.findMany({
-      where,
-      include: {
-        provider: true,
-        tpa: true,
-        bill: {
-          include: { patient: { select: { id: true, mrn: true, firstName: true, lastName: true } } },
+    const [rawClaims, rawTotal, allTenantClaims] = await Promise.all([
+      req.prismaTenant.claim.findMany({
+        where,
+        include: {
+          provider: true,
+          tpa: true,
+          bill: {
+            include: { patient: { select: { id: true, mrn: true, firstName: true, lastName: true } } },
+          },
+          settlements: true,
         },
-        settlements: true,
+        orderBy: { submissionDate: 'desc' },
+        ...(isEffectiveSettlementFilter ? {} : { take: limit, skip }),
+      }),
+      isEffectiveSettlementFilter ? Promise.resolve(0) : req.prismaTenant.claim.count({ where }),
+      req.prismaTenant.claim.findMany({
+        where: { tenantId },
+        select: {
+          status: true,
+          claimedAmount: true,
+          approvedAmount: true,
+          bill: { select: { grossTotal: true, paidAmount: true } },
+          settlements: { select: { amount: true } },
+        },
+      }),
+    ]);
+
+    const decoratedAll = rawClaims.map(decorateClaim);
+    const filteredClaims = isEffectiveSettlementFilter
+      ? decoratedAll.filter((c: any) => c.effectiveStatus === normalizedStatus)
+      : decoratedAll;
+    const total = isEffectiveSettlementFilter ? filteredClaims.length : rawTotal;
+    const pagedClaims = isEffectiveSettlementFilter
+      ? filteredClaims.slice(skip, skip + limit)
+      : filteredClaims;
+
+    let pendingAdjudicationCount = 0;
+    let readyToSettleCount = 0;
+    let settledCount = 0;
+    let rejectedCount = 0;
+    let totalClaimed = 0;
+    let totalApproved = 0;
+    let totalSettled = 0;
+
+    for (const c of allTenantClaims as any[]) {
+      const balances = computeClaimBalances(c);
+      const claimed = Number(c.claimedAmount || 0);
+      const approved = Number(c.approvedAmount || 0);
+      totalClaimed = roundMoney(totalClaimed + claimed);
+      totalApproved = roundMoney(totalApproved + approved);
+      totalSettled = roundMoney(totalSettled + balances.alreadySettled);
+
+      if (c.status === 'SUBMITTED' || c.status === 'UNDER_REVIEW') {
+        pendingAdjudicationCount += 1;
+      } else if (balances.effectiveStatus === 'SETTLED') {
+        settledCount += 1;
+      } else if (
+        ['APPROVED', 'PARTIALLY_APPROVED', 'PARTIALLY_SETTLED'].includes(balances.effectiveStatus) &&
+        balances.settleableBalance > 0.009
+      ) {
+        readyToSettleCount += 1;
+      } else if (balances.effectiveStatus === 'REJECTED') {
+        rejectedCount += 1;
+      }
+    }
+
+    res.json({
+      success: true,
+      data: pagedClaims,
+      pagination: buildPaginationMeta(page, limit, total),
+      summary: {
+        totalClaims: allTenantClaims.length,
+        pendingAdjudicationCount,
+        readyToSettleCount,
+        settledCount,
+        rejectedCount,
+        totalClaimed,
+        totalApproved,
+        totalSettled,
       },
-      orderBy: { submissionDate: 'desc' },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/insurance/claims/:id/audit
+router.get('/claims/:id/audit', requirePermission('insurance.claims.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const claim = await req.prismaTenant.claim.findFirst({
+      where: { tenantId, id: req.params.id },
+      include: {
+        settlements: {
+          include: { recordedBy: { select: { firstName: true, lastName: true, email: true } } },
+          orderBy: { settlementDate: 'desc' },
+        },
+      },
+    });
+    if (!claim) {
+      throw AppError.notFound('Insurance claim not found');
+    }
+
+    const rawAuditLogs = await req.prismaTenant.auditLog.findMany({
+      where: { tenantId, entity: 'Claim', entityId: claim.id },
+      orderBy: { createdAt: 'desc' },
       take: 50,
     });
+    const actorIds = Array.from(new Set(rawAuditLogs.map((l: any) => l.userId).filter(Boolean))) as string[];
+    const actors = actorIds.length
+      ? await req.prismaTenant.user.findMany({
+          where: { id: { in: actorIds } },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        })
+      : [];
+    const actorMap = new Map(actors.map((u: any) => [u.id, u]));
+    const auditLogs = rawAuditLogs.map((l: any) => ({
+      ...l,
+      user: l.userId ? actorMap.get(l.userId) || null : null,
+    }));
 
-    res.json({ success: true, data: claims });
+    res.json({
+      success: true,
+      data: {
+        claimId: claim.id,
+        claimNumber: claim.claimNumber,
+        settlements: claim.settlements,
+        auditLogs,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -522,16 +709,17 @@ router.get('/claims/:id', requirePermission('insurance.claims.read'), async (req
       throw AppError.notFound('Insurance claim not found');
     }
 
-    res.json({ success: true, data: claim });
+    res.json({ success: true, data: decorateClaim(claim) });
   } catch (error) {
     next(error);
   }
 });
 
 // POST /api/v1/insurance/claims (Create & Submit Claim from Bill)
-router.post('/claims', requirePermission('insurance.claims.create'), async (req, res, next) => {
+router.post('/claims', requireAnyPermission(['insurance.claims.create', 'insurance.claims.manage']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    const userId = req.user?.userId || null;
     const body = CreateClaimSchema.parse(req.body);
 
     const claim = await req.prismaTenant.$transaction(async (tx: any) => {
@@ -539,8 +727,16 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
         where: { tenantId, id: body.billId },
       });
       if (!bill) throw AppError.notFound('Bill invoice not found');
-      if (bill.status === 'CANCELLED') {
-        throw AppError.badRequest('Cannot submit insurance claim for a cancelled bill');
+      if (bill.status === 'CANCELLED' || bill.status === 'DRAFT') {
+        throw AppError.badRequest(
+          bill.status === 'DRAFT'
+            ? 'Finalize the bill invoice before submitting an insurance claim'
+            : 'Cannot submit insurance claim for a cancelled bill'
+        );
+      }
+      const billUnpaid = Math.max(0, roundMoney((bill.grossTotal || 0) - (bill.paidAmount || 0)));
+      if (billUnpaid <= 0.009) {
+        throw AppError.badRequest('Cannot submit insurance claim for an already settled bill');
       }
 
       const existingActiveClaim = await tx.claim.findFirst({
@@ -597,13 +793,30 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
         },
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CLAIM_SUBMITTED',
+          entity: 'Claim',
+          entityId: created.id,
+          after: {
+            claimNumber: created.claimNumber,
+            billId: bill.id,
+            billNumber: bill.billNumber,
+            claimedAmount: amount,
+            status: 'SUBMITTED',
+          },
+        },
+      });
+
       return created;
     });
 
     res.status(201).json({
       success: true,
       message: 'Insurance claim submitted successfully',
-      data: claim,
+      data: decorateClaim(claim),
     });
   } catch (error) {
     next(error);
@@ -611,7 +824,7 @@ router.post('/claims', requirePermission('insurance.claims.create'), async (req,
 });
 
 // POST /api/v1/insurance/claims/:id/settle (Transactional Claim Settlement & Bill Sync)
-router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), async (req, res, next) => {
+router.post('/claims/:id/settle', requireAnyPermission(['insurance.claims.settle', 'insurance.claims.manage']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -620,7 +833,7 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
     const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
       const claim = await tx.claim.findFirst({
         where: { tenantId, id: req.params.id },
-        include: { bill: true },
+        include: { bill: true, settlements: true },
       });
 
       if (!claim) {
@@ -631,22 +844,59 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         throw AppError.badRequest(`Cannot settle claim with status ${claim.status}`, 'INVALID_STATUS_TRANSITION');
       }
 
-      const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? 0);
-      if (settled > roundMoney(claim.claimedAmount) + 0.01) {
-        throw AppError.badRequest(
-          `Settled amount (${settled.toFixed(2)}) exceeds claimed amount (${claim.claimedAmount.toFixed(2)})`
+      const { alreadySettled, maxCap, remainingCap, billOutstanding: billRemaining, settleableBalance } =
+        computeClaimBalances(claim);
+
+      if (remainingCap <= 0.009 || billRemaining <= 0.009 || settleableBalance <= 0.009) {
+        const reqAmt = body.settledAmount ?? body.approvedAmount;
+        if (reqAmt !== undefined && reqAmt > Math.max(remainingCap, billRemaining) + 0.01) {
+          throw AppError.badRequest(
+            `Settled amount (${roundMoney(reqAmt).toFixed(2)}) exceeds settleable balance (${settleableBalance.toFixed(2)})`,
+            'OVERPAYMENT_NOT_ALLOWED'
+          );
+        }
+        throw AppError.conflict(
+          billRemaining <= 0.009
+            ? 'Invoice balance is already ₹0.00; claim cannot be settled further'
+            : 'Claim is already fully settled',
+          'DUPLICATE_SETTLEMENT'
         );
       }
 
-      const deduction = roundMoney(body.coPayAmount ?? body.deductionAmount ?? 0);
+      const settled = roundMoney(body.settledAmount ?? body.approvedAmount ?? settleableBalance);
+      if (settled <= 0) {
+        throw AppError.badRequest('Settlement amount must be greater than zero');
+      }
+      if (settled > remainingCap + 0.01) {
+        throw AppError.badRequest(
+          `Settled amount (${settled.toFixed(2)}) exceeds remaining settleable claim balance (${remainingCap.toFixed(2)})`,
+          'OVERPAYMENT_NOT_ALLOWED'
+        );
+      }
+      if (settled > billRemaining + 0.01) {
+        throw AppError.badRequest(
+          `Settled amount (${settled.toFixed(2)}) exceeds remaining unpaid invoice balance (${billRemaining.toFixed(2)})`,
+          'OVERPAYMENT_NOT_ALLOWED'
+        );
+      }
+
+      const deduction =
+        body.coPayAmount !== undefined || body.deductionAmount !== undefined
+          ? roundMoney(body.coPayAmount ?? body.deductionAmount ?? 0)
+          : roundMoney(claim.patientResponsibility ?? 0);
       const ref = body.paymentReference || body.transactionRef || 'SETTLE-REF';
-      const finalStatus = settled < claim.claimedAmount ? 'PARTIALLY_SETTLED' : 'SETTLED';
+      const cumulativeSettled = roundMoney(alreadySettled + settled);
+      const newPaid = roundMoney((claim.bill.paidAmount || 0) + settled);
+      const rawOutstanding = roundMoney(claim.bill.grossTotal - newPaid);
+      const newOutstanding = rawOutstanding <= 0.009 ? 0 : rawOutstanding;
+      const finalStatus =
+        cumulativeSettled + 0.01 < maxCap && newOutstanding > 0.009 ? 'PARTIALLY_SETTLED' : 'SETTLED';
       const settleDate = body.settlementDate ? new Date(body.settlementDate) : new Date();
 
       const claimUpdate = await tx.claim.updateMany({
         where: { id: claim.id, status: claim.status },
         data: {
-          approvedAmount: settled,
+          approvedAmount: maxCap,
           patientResponsibility: deduction,
           settlementDate: settleDate,
           status: finalStatus,
@@ -669,12 +919,9 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
 
       const updatedClaim = await tx.claim.findUnique({
         where: { id: claim.id },
-        include: { provider: true, tpa: true, settlements: true },
+        include: { provider: true, tpa: true, bill: true, settlements: true },
       });
 
-      const newPaid = roundMoney((claim.bill.paidAmount || 0) + settled);
-      const rawOutstanding = roundMoney(claim.bill.grossTotal - newPaid);
-      const newOutstanding = rawOutstanding <= 0.009 ? 0 : rawOutstanding;
       const nextBillStatus =
         claim.bill.status === 'CANCELLED'
           ? 'CANCELLED'
@@ -682,13 +929,16 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
           ? 'PAID'
           : 'PARTIALLY_PAID';
 
+      const nextPayerExpected = Math.max(0, roundMoney((claim.bill.payerExpected || 0) - settled));
+      const nextPatientPayable = Math.max(0, roundMoney(newOutstanding - nextPayerExpected));
+
       await tx.bill.updateMany({
         where: { id: claim.billId, paidAmount: claim.bill.paidAmount },
         data: {
           paidAmount: newPaid,
           outstandingAmount: newOutstanding,
-          patientPayable: newOutstanding,
-          payerExpected: Math.max(0, roundMoney((claim.bill.payerExpected || 0) - settled)),
+          patientPayable: nextPatientPayable,
+          payerExpected: nextPayerExpected,
           status: nextBillStatus,
         },
       });
@@ -703,6 +953,26 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
         description: `Insurance Claim Settlement (${claim.claimNumber})`,
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'CLAIM_SETTLED',
+          entity: 'Claim',
+          entityId: claim.id,
+          after: {
+            claimNumber: claim.claimNumber,
+            billNumber: claim.bill?.billNumber || null,
+            status: finalStatus,
+            settledAmount: settled,
+            cumulativeSettled,
+            transactionRef: ref,
+            billId: claim.billId,
+            billOutstanding: newOutstanding,
+          },
+        },
+      });
+
       return { updatedClaim, settlement, settled };
     });
 
@@ -710,7 +980,7 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
       success: true,
       message: 'Claim settled successfully',
       data: {
-        ...outcome.updatedClaim,
+        ...decorateClaim(outcome.updatedClaim),
         settlement: {
           ...outcome.settlement,
           settledAmount: outcome.settled,
@@ -723,7 +993,7 @@ router.post('/claims/:id/settle', requirePermission('insurance.claims.settle'), 
 });
 
 // PATCH /api/v1/insurance/claims/:id/adjudicate (Approve / Partially Approve / Reject Claim BEFORE Settlement)
-router.patch('/claims/:id/adjudicate', requirePermission('insurance.claims.settle'), async (req, res, next) => {
+router.patch('/claims/:id/adjudicate', requireAnyPermission(['insurance.claims.settle', 'insurance.claims.manage']), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
@@ -739,19 +1009,20 @@ router.patch('/claims/:id/adjudicate', requirePermission('insurance.claims.settl
         include: { bill: true },
       });
       if (!claim) throw AppError.notFound('Claim record not found');
-      if (claim.status === 'SETTLED') {
-        throw AppError.badRequest('Cannot adjudicate an already settled claim', 'INVALID_STATUS_TRANSITION');
+      if (['SETTLED', 'PARTIALLY_SETTLED', 'REJECTED'].includes(claim.status)) {
+        throw AppError.badRequest(`Cannot adjudicate a claim with status ${claim.status}`, 'INVALID_STATUS_TRANSITION');
       }
 
+      const billOutstanding = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
+      const defaultApproved = Math.min(roundMoney(claim.claimedAmount), billOutstanding);
       const approved =
         status === 'REJECTED'
           ? 0
-          : roundMoney(Number(approvedAmount ?? claim.claimedAmount));
+          : roundMoney(Number(approvedAmount ?? defaultApproved));
       if (approved > roundMoney(claim.claimedAmount) + 0.01) {
         throw AppError.badRequest('Approved amount cannot exceed claimed amount');
       }
 
-      const billOutstanding = Math.max(0, roundMoney((claim.bill.grossTotal || 0) - (claim.bill.paidAmount || 0)));
       const resp =
         patientResponsibility !== undefined
           ? roundMoney(Number(patientResponsibility))
@@ -784,14 +1055,21 @@ router.patch('/claims/:id/adjudicate', requirePermission('insurance.claims.settl
           action: 'CLAIM_ADJUDICATED',
           entity: 'Claim',
           entityId: claim.id,
-          after: { status, approvedAmount: approved, patientResponsibility: resp, remarks },
+          after: {
+            claimNumber: claim.claimNumber,
+            billNumber: claim.bill?.billNumber || null,
+            status,
+            approvedAmount: approved,
+            patientResponsibility: resp,
+            remarks,
+          },
         },
       });
 
       return updatedClaim;
     });
 
-    res.json({ success: true, message: `Claim marked as ${status}`, data: updated });
+    res.json({ success: true, message: `Claim marked as ${status}`, data: decorateClaim(updated) });
   } catch (error) {
     next(error);
   }

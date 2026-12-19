@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Search,
@@ -15,10 +15,16 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { dischargeSummaryApi } from '@/lib/api';
-import { Badge, Button, Dialog, EmptyState, ErrorState, Input, Select, Textarea } from '@enterprise-hms/ui';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
+import { findAllergyConflicts } from '@enterprise-hms/types';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { usePermissions } from '@/lib/permissions';
+import { Badge, Button, DateInput, Dialog, EmptyState, ErrorState, Input, Select, Textarea, ToastContainer } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 
 const CATEGORIES = [
   { key: 'all', label: 'All Discharges' },
+  { key: 'not_started', label: 'Not Started' },
   { key: 'ready', label: 'Ready for Discharge' },
   { key: 'draft', label: 'Draft' },
   { key: 'pending_approval', label: 'Pending Approval' },
@@ -56,7 +62,33 @@ function statusBadge(status: string) {
   }
 }
 
+function toIstDateTimeLocal(d: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+  return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}
+
+function istLocalToUtcIso(value?: string): string | undefined {
+  if (!value) return undefined;
+  if (/Z$|[+-]\d{2}:\d{2}$/.test(value)) {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  }
+  const normalized = value.length === 16 ? `${value}:00+05:30` : `${value}+05:30`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+}
+
 export default function DischargeSummaryPage() {
+  const hospitalProfile = useHospitalProfile();
   const [category, setCategory] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -64,15 +96,34 @@ export default function DischargeSummaryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [counts, setCounts] = useState({ all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+  const [counts, setCounts] = useState({ all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
   const [items, setItems] = useState<any[]>([]);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [finalizingId, setFinalizingId] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
+
+  const pushToast = useCallback((variant: ToastVariant, title: string, description?: string) => {
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}`;
+    setToasts((prev) => [...prev, { id, variant, title, description }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   // Editor modal state
   const [editorOpen, setEditorOpen] = useState(false);
   const [prefillData, setPrefillData] = useState<any | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<any>({});
+  const [formErrors, setFormErrors] = useState<{
+    dischargeDate?: string;
+    finalDiagnosis?: string;
+    hospitalCourse?: string;
+    dischargeCondition?: string;
+  }>({});
   const [medications, setMedications] = useState<any[]>([]);
+  const [dischargeAllergyOverride, setDischargeAllergyOverride] = useState(false);
+  const [dischargeAllergyRationale, setDischargeAllergyRationale] = useState('');
 
   // Preview / Print modal
   const [previewRow, setPreviewRow] = useState<any | null>(null);
@@ -82,6 +133,7 @@ export default function DischargeSummaryPage() {
   const [amendReason, setAmendReason] = useState('');
 
   const fetchList = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -91,29 +143,45 @@ export default function DischargeSummaryPage() {
         fromDate: fromDate || undefined,
         toDate: toDate || undefined,
       });
-      setCounts(res.data?.counts || { all: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
+      if (seq !== fetchSeqRef.current) return;
+      setCounts(res.data?.counts || { all: 0, not_started: 0, ready: 0, draft: 0, pending_approval: 0, completed: 0 });
       setItems(res.data?.items || []);
     } catch (err: any) {
+      if (seq !== fetchSeqRef.current) return;
       setError(err?.message || 'Failed to load discharge summaries');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [category, search, fromDate, toDate]);
 
   useEffect(() => {
-    fetchList();
-  }, [fetchList]);
+    const timer = setTimeout(() => {
+      void fetchList();
+    }, search.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchList, search]);
 
   const openEditor = async (admissionId: string) => {
     setError(null);
     setNotice(null);
+    const activeAllergies = (prefillData?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+    const dsConflicts = findAllergyConflicts(medications, activeAllergies);
+    if (dsConflicts.length > 0 && (!dischargeAllergyOverride || dischargeAllergyRationale.trim().length < 5)) {
+      setError(
+        `${dsConflicts[0].warning} Confirm allergy override and enter rationale (min 5 chars) before saving.`
+      );
+      return;
+    }
+    setFormErrors({});
     try {
       const res: any = await dischargeSummaryApi.prefill(admissionId);
       const data = res.data;
       setPrefillData(data);
       const existing = data.existingSummary;
       const adm = data.admission;
-      const roundNotes = (data.doctorRounds || []).map((r: any) => `${new Date(r.roundTime).toLocaleDateString()}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
+      const roundNotes = (data.doctorRounds || []).map((r: any) => `${r.roundTime ? formatDateIN(r.roundTime, '') : ''}: ${r.notes || r.assessment || ''}`).filter(Boolean).join('\n');
       const procNotes = (data.procedures || []).map((p: any) => p.procedureName || p.name).filter(Boolean).join(', ');
       const labNotes = (data.labSamples || []).map((l: any) => `${l.orderItem?.testName || l.sampleId}: Verified`).join('; ');
       const radNotes = (data.radStudies || []).map((r: any) => `${r.orderItem?.testName || r.studyNumber}: ${r.report?.impression || 'Verified'}`).join('; ');
@@ -125,7 +193,7 @@ export default function DischargeSummaryPage() {
         status: existing?.status || 'DRAFT',
         isLocked: Boolean(existing?.isLocked),
         dischargeType: existing?.dischargeType || 'NORMAL',
-        dischargeDate: existing?.dischargeDate ? new Date(existing.dischargeDate).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 16),
+        dischargeDate: existing?.dischargeDate ? toIstDateTimeLocal(new Date(existing.dischargeDate)) : toIstDateTimeLocal(),
         chiefComplaints: existing?.chiefComplaints || adm.reason || '',
         historyOfPresentIllness: existing?.historyOfPresentIllness || '',
         pastMedicalHistory: existing?.pastMedicalHistory || '',
@@ -195,12 +263,58 @@ export default function DischargeSummaryPage() {
     }
   };
 
+  const { can } = usePermissions();
+  const canSaveDraft = can('ipd.admissions.edit') || can('ipd.rounds.create') || can('ipd.nursing.create');
+  const canApproveOrFinalize = can('ipd.admissions.edit') || can('ipd.rounds.create');
+
   const handleSaveDraft = async () => {
-    setSaving(true);
+    if (!canSaveDraft) {
+      setError('You do not have permission to edit discharge summaries.');
+      return;
+    }
     setError(null);
+    const errs: {
+      dischargeDate?: string;
+      finalDiagnosis?: string;
+      hospitalCourse?: string;
+      dischargeCondition?: string;
+    } = {};
+    const utcDischargeIso = istLocalToUtcIso(form.dischargeDate);
+    if (!utcDischargeIso) {
+      errs.dischargeDate = 'Valid discharge date and time is required';
+    } else if (
+      prefillData?.admission?.admissionDate &&
+      new Date(utcDischargeIso).getTime() < new Date(prefillData.admission.admissionDate).getTime()
+    ) {
+      errs.dischargeDate = 'Discharge date and time cannot be earlier than admission date and time';
+    }
+    if (!(form.finalDiagnosis || form.primaryDiagnosis || '').trim()) {
+      errs.finalDiagnosis = 'Final diagnosis is required';
+    }
+    if (!(form.hospitalCourse || '').trim()) {
+      errs.hospitalCourse = 'Hospital course is required';
+    }
+    if (!(form.dischargeCondition || '').trim()) {
+      errs.dischargeCondition = 'General condition at discharge is required';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      return;
+    }
+    const activeAllergies = (prefillData?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+    const dsConflicts = findAllergyConflicts(medications, activeAllergies);
+    if (dsConflicts.length > 0 && (!dischargeAllergyOverride || dischargeAllergyRationale.trim().length < 5)) {
+      setError(
+        `${dsConflicts[0].warning} Confirm allergy override and enter rationale (min 5 chars) before saving.`
+      );
+      return;
+    }
+    setFormErrors({});
+    setSaving(true);
     try {
       const payload = {
         ...form,
+        dischargeDate: utcDischargeIso,
         medications,
         instructions: {
           dietInstructions: form.dietInstructions,
@@ -219,11 +333,25 @@ export default function DischargeSummaryPage() {
         },
       };
       const res: any = await dischargeSummaryApi.saveDraft(payload);
-      setForm((prev: any) => ({ ...prev, id: res.data?.id, status: res.data?.status }));
+      setForm((prev: any) => ({ ...prev, id: res.data?.id, status: res.data?.status || 'DRAFT' }));
+      setItems((prev) =>
+        prev.map((item) =>
+          item.admissionId === form.admissionId
+            ? {
+                ...item,
+                summaryStatus: res.data?.status || 'DRAFT',
+                summary: res.data || { id: res.data?.id, status: 'DRAFT' },
+              }
+            : item
+        )
+      );
       setNotice('Discharge summary saved as draft.');
+      pushToast('success', 'Draft saved', 'Discharge summary saved as draft.');
       await fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to save draft');
+      const msg = err?.message || 'Failed to save draft';
+      setError(msg);
+      pushToast('error', 'Save failed', msg);
     } finally {
       setSaving(false);
     }
@@ -233,11 +361,21 @@ export default function DischargeSummaryPage() {
     setError(null);
     try {
       await dischargeSummaryApi.submit(id);
+      setItems((prev) =>
+        prev.map((item) =>
+          item.summary?.id === id
+            ? { ...item, summaryStatus: 'PENDING_APPROVAL', summary: { ...item.summary, status: 'PENDING_APPROVAL' } }
+            : item
+        )
+      );
       setNotice('Submitted for doctor approval.');
+      pushToast('success', 'Submitted for approval', 'Discharge summary submitted for doctor review.');
       setEditorOpen(false);
-      await fetchList();
+      void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to submit for approval');
+      const msg = err?.message || 'Failed to submit for approval';
+      setError(msg);
+      pushToast('error', 'Submit failed', msg);
     }
   };
 
@@ -248,22 +386,46 @@ export default function DischargeSummaryPage() {
         doctorRegNumber: form.doctorRegNumber,
         doctorSignature: form.doctorSignature,
       });
+      setItems((prev) =>
+        prev.map((item) =>
+          item.summary?.id === id
+            ? { ...item, summaryStatus: 'COMPLETED', summary: { ...item.summary, status: 'COMPLETED', isLocked: true } }
+            : item
+        )
+      );
       setNotice('Discharge summary approved & finalized.');
+      pushToast('success', 'Summary approved', 'Discharge summary approved & locked.');
       setEditorOpen(false);
-      await fetchList();
+      void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to approve summary');
+      const msg = err?.message || 'Failed to approve summary';
+      setError(msg);
+      pushToast('error', 'Approval failed', msg);
     }
   };
 
   const handleFinalizeDischarge = async (id: string) => {
+    if (finalizingId) return;
     setError(null);
+    setFinalizingId(id);
     try {
-      await dischargeSummaryApi.finalizeDischarge(id);
-      setNotice('Patient discharged and bed released.');
-      await fetchList();
+      const res: any = await dischargeSummaryApi.finalizeDischarge(id);
+      setItems((prev) =>
+        prev.map((item) => (item.summary?.id === id ? { ...item, admissionStatus: 'DISCHARGED' } : item))
+      );
+      const msg = res?.alreadyDischarged ? 'Patient is already discharged.' : 'Patient discharged and bed released.';
+      setNotice(msg);
+      pushToast('success', 'Discharge finalized', msg);
+      setEditorOpen(false);
+      setPreviewRow(null);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void fetchList();
     } catch (err: any) {
-      setError(err?.message || 'Failed to finalize patient discharge');
+      const msg = err?.message || 'Failed to finalize patient discharge';
+      setError(msg);
+      pushToast('error', 'Finalize failed', msg);
+    } finally {
+      setFinalizingId(null);
     }
   };
 
@@ -344,11 +506,11 @@ export default function DischargeSummaryPage() {
               onClick={() => setCategory(c.key)}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition ${
                 active
-                  ? 'bg-brand text-white border-brand'
+                  ? 'bg-brand text-brand-foreground border-brand'
                   : 'bg-surface text-text border-border hover:bg-surface-subtle'
               }`}
             >
-              {c.label} ({count})
+              {c.label} ({loading && items.length === 0 ? '...' : error ? '—' : count})
             </button>
           );
         })}
@@ -361,21 +523,37 @@ export default function DischargeSummaryPage() {
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void fetchList();
+            }}
             placeholder="Search by Patient Name, UHID/MRN, or IP Admission No..."
-            className="pl-9"
+            className="pl-9 pr-20"
           />
+          {loading && items.length > 0 && (
+            <span className="absolute right-3 top-2.5 text-[11px] text-text-muted">Searching...</span>
+          )}
         </div>
-        <Input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
-        <Input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+        <DateInput
+          placeholder="From (dd/mm/yyyy)"
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+        />
+        <DateInput
+          placeholder="To (dd/mm/yyyy)"
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+        />
       </div>
 
       {/* Patient Table */}
       {loading && items.length === 0 ? (
         <div className="bg-surface border border-border rounded-xl p-6 text-sm text-text-muted">Loading discharge summaries...</div>
+      ) : error && items.length === 0 ? (
+        <ErrorState title="Failed to Load Discharge Records" message={error} onRetry={fetchList} />
       ) : items.length === 0 ? (
         <EmptyState
           title="No Discharge Records Found"
-          description="No inpatient admissions match the selected status or filters."
+          description={search.trim() ? `No inpatient admissions match "${search.trim()}".` : 'No inpatient admissions match the selected status or filters.'}
         />
       ) : (
         <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">
@@ -408,9 +586,9 @@ export default function DischargeSummaryPage() {
                       {calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}
                     </td>
                     <td className="px-4 py-3">{row.wardBed}</td>
-                    <td className="px-4 py-3">{new Date(row.admissionDate).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">{formatDateIN(row.admissionDate)}</td>
                     <td className="px-4 py-3">
-                      {row.dischargeDate ? new Date(row.dischargeDate).toLocaleDateString() : '—'}
+                      {row.dischargeDate ? formatDateIN(row.dischargeDate) : '—'}
                     </td>
                     <td className="px-4 py-3">
                       Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
@@ -420,29 +598,36 @@ export default function DischargeSummaryPage() {
                     <td className="px-4 py-3 text-right">
                       <div className="flex justify-end gap-1.5 flex-wrap">
                         {!row.summary ? (
-                          <Button size="sm" onClick={() => openEditor(row.admissionId)}>
-                            <Plus className="w-3.5 h-3.5 mr-1" />
-                            Create Summary
-                          </Button>
+                          canSaveDraft ? (
+                            <Button size="sm" onClick={() => openEditor(row.admissionId)}>
+                              <Plus className="w-3.5 h-3.5 mr-1" />
+                              Create Summary
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="outline" onClick={() => openEditor(row.admissionId)}>
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              View
+                            </Button>
+                          )
                         ) : (
                           <>
                             <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)}>
                               <Eye className="w-3.5 h-3.5 mr-1" />
                               Preview
                             </Button>
-                            {!row.summary.isLocked && (
+                            {!row.summary.isLocked && canSaveDraft && (
                               <Button size="sm" variant="secondary" onClick={() => openEditor(row.admissionId)}>
                                 <Edit3 className="w-3.5 h-3.5 mr-1" />
                                 Edit Draft
                               </Button>
                             )}
-                            {row.summary.status === 'DRAFT' && (
+                            {row.summary.status === 'DRAFT' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleSubmitForApproval(row.summary.id)}>
                                 <Send className="w-3.5 h-3.5 mr-1" />
                                 Submit
                               </Button>
                             )}
-                            {row.summary.status === 'PENDING_APPROVAL' && (
+                            {row.summary.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                               <Button size="sm" onClick={() => handleApprove(row.summary.id)}>
                                 <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
                                 Approve
@@ -454,9 +639,22 @@ export default function DischargeSummaryPage() {
                                   <Download className="w-3.5 h-3.5 mr-1" />
                                   PDF
                                 </Button>
-                                {row.admissionStatus !== 'DISCHARGED' && (
-                                  <Button size="sm" onClick={() => handleFinalizeDischarge(row.summary.id)}>
-                                    Finalize Discharge
+                                {row.admissionStatus !== 'DISCHARGED' && row.admissionStatus !== 'CLOSED' && row.admissionStatus !== 'CANCELLED' && canApproveOrFinalize && (
+                                  <Button
+                                    size="sm"
+                                    disabled={
+                                      finalizingId === row.summary.id ||
+                                      !row.summary.finalDiagnosis?.trim() ||
+                                      !row.summary.hospitalCourse?.trim()
+                                    }
+                                    title={
+                                      !row.summary.finalDiagnosis?.trim() || !row.summary.hospitalCourse?.trim()
+                                        ? 'Save a valid Final Diagnosis and Hospital Course before finalizing discharge'
+                                        : undefined
+                                    }
+                                    onClick={() => handleFinalizeDischarge(row.summary.id)}
+                                  >
+                                    {finalizingId === row.summary.id ? 'Finalizing...' : 'Finalize Discharge'}
                                   </Button>
                                 )}
                               </>
@@ -480,6 +678,16 @@ export default function DischargeSummaryPage() {
         title={form.isLocked ? 'View Finalized Discharge Summary' : 'Discharge Summary'}
       >
         <div className="space-y-5 max-h-[78vh] overflow-y-auto pr-1 text-xs">
+          {error && (
+            <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
+              {error}
+            </div>
+          )}
+          {!canSaveDraft && !form.isLocked && (
+            <div className="p-2.5 rounded-lg bg-surface-subtle border border-border text-text-muted text-xs">
+              Read-only view: only clinicians (Doctors / Nurses) can draft or edit clinical discharge summaries.
+            </div>
+          )}
           {/* A. Patient & Admission Details */}
           {adm && (
             <div className="bg-surface-subtle border border-border rounded-lg p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -487,7 +695,7 @@ export default function DischargeSummaryPage() {
               <div><span className="text-text-muted">Patient:</span> <span className="font-semibold">{adm.patient?.firstName} {adm.patient?.lastName}</span></div>
               <div><span className="text-text-muted">Age/Gender:</span> {calcAge(adm.patient?.dateOfBirth)} / {adm.patient?.gender}</div>
               <div><span className="text-text-muted">Admission No:</span> <span className="font-mono">{adm.admissionNumber}</span></div>
-              <div><span className="text-text-muted">Admitted:</span> {new Date(adm.admissionDate).toLocaleString()}</div>
+              <div><span className="text-text-muted">Admitted:</span> {formatDateTimeIN(adm.admissionDate)}</div>
               <div><span className="text-text-muted">Consultant:</span> Dr. {adm.attendingDoctor?.user?.firstName} {adm.attendingDoctor?.user?.lastName}</div>
             </div>
           )}
@@ -501,13 +709,33 @@ export default function DischargeSummaryPage() {
               options={DISCHARGE_TYPES}
               disabled={form.isLocked}
             />
-            <Input
-              label="Discharge Date & Time"
-              type="datetime-local"
-              value={form.dischargeDate || ''}
-              onChange={(e) => setForm({ ...form, dischargeDate: e.target.value })}
-              disabled={form.isLocked}
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <DateInput
+                label="Discharge Date (dd/mm/yyyy) *"
+                value={String(form.dischargeDate || '').slice(0, 10)}
+                min={adm?.admissionDate ? toIstDateTimeLocal(new Date(adm.admissionDate)).slice(0, 10) : undefined}
+                error={formErrors.dischargeDate}
+                onChange={(e) => {
+                  const datePart = e.target.value;
+                  const timePart = String(form.dischargeDate || '').slice(11, 16) || '12:00';
+                  setForm({ ...form, dischargeDate: datePart ? `${datePart}T${timePart}` : '' });
+                  if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
+                }}
+                disabled={form.isLocked}
+              />
+              <Input
+                label="Discharge Time (IST) *"
+                type="time"
+                value={String(form.dischargeDate || '').slice(11, 16) || '12:00'}
+                onChange={(e) => {
+                  const datePart = String(form.dischargeDate || '').slice(0, 10) || toIstDateTimeLocal().slice(0, 10);
+                  const timePart = e.target.value || '12:00';
+                  setForm({ ...form, dischargeDate: `${datePart}T${timePart}` });
+                  if (formErrors.dischargeDate) setFormErrors((prev) => ({ ...prev, dischargeDate: undefined }));
+                }}
+                disabled={form.isLocked}
+              />
+            </div>
           </div>
 
           {/* Type-specific documentation */}
@@ -574,7 +802,17 @@ export default function DischargeSummaryPage() {
               <Textarea label="History of Present Illness" rows={2} value={form.historyOfPresentIllness || ''} onChange={(e) => setForm({ ...form, historyOfPresentIllness: e.target.value })} disabled={form.isLocked} />
               <Textarea label="Clinical Examination Findings" rows={2} value={form.clinicalExamFindings || ''} onChange={(e) => setForm({ ...form, clinicalExamFindings: e.target.value })} disabled={form.isLocked} />
               <Input label="Provisional Diagnosis" value={form.provisionalDiagnosis || ''} onChange={(e) => setForm({ ...form, provisionalDiagnosis: e.target.value })} disabled={form.isLocked} />
-              <Input label="Final Diagnosis *" value={form.finalDiagnosis || ''} onChange={(e) => setForm({ ...form, finalDiagnosis: e.target.value })} disabled={form.isLocked} required />
+              <Input
+                label="Final Diagnosis *"
+                value={form.finalDiagnosis || ''}
+                error={formErrors.finalDiagnosis}
+                onChange={(e) => {
+                  setForm({ ...form, finalDiagnosis: e.target.value });
+                  if (formErrors.finalDiagnosis) setFormErrors((prev) => ({ ...prev, finalDiagnosis: undefined }));
+                }}
+                disabled={form.isLocked}
+                required
+              />
               <Input label="Primary Diagnosis" value={form.primaryDiagnosis || ''} onChange={(e) => setForm({ ...form, primaryDiagnosis: e.target.value })} disabled={form.isLocked} />
               <Input label="Comorbidities" value={form.comorbidities || ''} onChange={(e) => setForm({ ...form, comorbidities: e.target.value })} disabled={form.isLocked} />
             </div>
@@ -583,7 +821,18 @@ export default function DischargeSummaryPage() {
           {/* C. Treatment & Hospital Course */}
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">C. Treatment & Hospital Course</h4>
-            <Textarea label="Hospital Course *" rows={3} value={form.hospitalCourse || ''} onChange={(e) => setForm({ ...form, hospitalCourse: e.target.value })} disabled={form.isLocked} required />
+            <Textarea
+              label="Hospital Course *"
+              rows={3}
+              value={form.hospitalCourse || ''}
+              error={formErrors.hospitalCourse}
+              onChange={(e) => {
+                setForm({ ...form, hospitalCourse: e.target.value });
+                if (formErrors.hospitalCourse) setFormErrors((prev) => ({ ...prev, hospitalCourse: undefined }));
+              }}
+              disabled={form.isLocked}
+              required
+            />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Textarea label="Treatment Provided" rows={2} value={form.treatmentProvided || ''} onChange={(e) => setForm({ ...form, treatmentProvided: e.target.value })} disabled={form.isLocked} />
               <Textarea label="Procedures / Surgeries Performed" rows={2} value={form.proceduresPerformed || ''} onChange={(e) => setForm({ ...form, proceduresPerformed: e.target.value })} disabled={form.isLocked} />
@@ -594,6 +843,42 @@ export default function DischargeSummaryPage() {
 
           {/* D. Discharge Medications */}
           <div className="space-y-2 border-t border-border pt-3">
+            {(prefillData?.allergies || []).length > 0 && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                <div>
+                  <strong>Active Patient Allergies:</strong>{' '}
+                  {(prefillData.allergies || [])
+                    .map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`)
+                    .join(', ')}
+                </div>
+                {(() => {
+                  const dsConflicts = findAllergyConflicts(medications, prefillData.allergies || []);
+                  if (dsConflicts.length === 0) return null;
+                  return (
+                    <>
+                      <p className="font-semibold">{dsConflicts[0].warning}</p>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={dischargeAllergyOverride}
+                          onChange={(e) => setDischargeAllergyOverride(e.target.checked)}
+                        />
+                        <span>Override allergy alert for discharge medicines</span>
+                      </label>
+                      {dischargeAllergyOverride && (
+                        <input
+                          type="text"
+                          value={dischargeAllergyRationale}
+                          onChange={(e) => setDischargeAllergyRationale(e.target.value)}
+                          placeholder="Clinical override rationale (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <h4 className="font-bold text-text uppercase">D. Discharge Medications</h4>
               {!form.isLocked && (
@@ -635,7 +920,17 @@ export default function DischargeSummaryPage() {
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">E. Condition at Discharge & F. Instructions</h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="General Condition *" value={form.dischargeCondition || ''} onChange={(e) => setForm({ ...form, dischargeCondition: e.target.value })} disabled={form.isLocked} required />
+              <Input
+                label="General Condition *"
+                value={form.dischargeCondition || ''}
+                error={formErrors.dischargeCondition}
+                onChange={(e) => {
+                  setForm({ ...form, dischargeCondition: e.target.value });
+                  if (formErrors.dischargeCondition) setFormErrors((prev) => ({ ...prev, dischargeCondition: undefined }));
+                }}
+                disabled={form.isLocked}
+                required
+              />
               <Input label="Vital Signs" value={form.vitalSigns || ''} onChange={(e) => setForm({ ...form, vitalSigns: e.target.value })} disabled={form.isLocked} />
               <Input label="Mobility Status" value={form.mobilityStatus || ''} onChange={(e) => setForm({ ...form, mobilityStatus: e.target.value })} disabled={form.isLocked} />
             </div>
@@ -651,7 +946,7 @@ export default function DischargeSummaryPage() {
           <div className="space-y-3 border-t border-border pt-3">
             <h4 className="font-bold text-text uppercase">G. Follow-up & H. Doctor Authorization</h4>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Input label="Follow-up Date" type="date" value={form.followUpDate || ''} onChange={(e) => setForm({ ...form, followUpDate: e.target.value })} disabled={form.isLocked} />
+              <DateInput label="Follow-up Date" value={form.followUpDate || ''} onChange={(e) => setForm({ ...form, followUpDate: e.target.value })} disabled={form.isLocked} />
               <Input label="Follow-up Doctor" value={form.followUpDoctor || ''} onChange={(e) => setForm({ ...form, followUpDoctor: e.target.value })} disabled={form.isLocked} />
               <Input label="Department" value={form.followUpDepartment || ''} onChange={(e) => setForm({ ...form, followUpDepartment: e.target.value })} disabled={form.isLocked} />
               <Input label="Doctor Reg. Number" value={form.doctorRegNumber || ''} onChange={(e) => setForm({ ...form, doctorRegNumber: e.target.value })} disabled={form.isLocked} />
@@ -662,15 +957,15 @@ export default function DischargeSummaryPage() {
           {/* Footer Actions */}
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="outline" onClick={() => setEditorOpen(false)}>Close</Button>
-            {!form.isLocked && (
+            {!form.isLocked && canSaveDraft && (
               <>
                 <Button variant="secondary" onClick={handleSaveDraft} disabled={saving}>
                   {saving ? 'Saving...' : 'Save Draft'}
                 </Button>
-                {form.id && form.status === 'DRAFT' && (
+                {form.id && form.status === 'DRAFT' && canApproveOrFinalize && (
                   <Button onClick={() => handleSubmitForApproval(form.id)}>Submit for Approval</Button>
                 )}
-                {form.id && form.status === 'PENDING_APPROVAL' && (
+                {form.id && form.status === 'PENDING_APPROVAL' && canApproveOrFinalize && (
                   <Button onClick={() => handleApprove(form.id)}>Approve & Finalize</Button>
                 )}
               </>
@@ -687,29 +982,68 @@ export default function DischargeSummaryPage() {
       >
         {previewRow?.summary && (
           <div className="space-y-4 text-xs max-h-[78vh] overflow-y-auto">
-            <div className="border border-border rounded-lg p-6 bg-white text-black space-y-4 print:border-0">
+            <div className="border border-border rounded-lg p-6 bg-surface text-text space-y-4 print:border-0">
               <div className="text-center border-b pb-3">
-                <h2 className="text-lg font-bold uppercase">Hospital Discharge Summary</h2>
-                <p className="text-[11px] text-gray-600">
+                <p className="text-xs font-semibold text-brand uppercase tracking-wider">
+                  {hospitalProfile?.name || 'Hospital'}
+                </p>
+                {(hospitalProfile?.address || hospitalProfile?.phone || hospitalProfile?.email) && (
+                  <p className="text-[11px] text-text-muted">
+                    {[hospitalProfile?.address, hospitalProfile?.phone ? `Tel: ${hospitalProfile.phone}` : null, hospitalProfile?.email]
+                      .filter(Boolean)
+                      .join(' | ')}
+                  </p>
+                )}
+                <h2 className="text-lg font-bold uppercase mt-1">Hospital Discharge Summary</h2>
+                <p className="text-[11px] text-text-muted">
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] bg-gray-50 p-3 rounded">
+              <div className="grid grid-cols-2 gap-2 text-[11px] bg-surface-subtle p-3 rounded">
                 <div><strong>Patient:</strong> {previewRow.patient?.firstName} {previewRow.patient?.lastName}</div>
                 <div><strong>UHID/MRN:</strong> {previewRow.patient?.mrn}</div>
                 <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
                 <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
-                <div><strong>Admitted:</strong> {new Date(previewRow.admissionDate).toLocaleString()}</div>
+                <div><strong>Admitted:</strong> {formatDateTimeIN(previewRow.admissionDate)}</div>
+                <div><strong>{previewRow.admissionStatus === 'DISCHARGED' ? 'Discharged' : 'Planned Discharge'}:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</div>
                 <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
               </div>
+              {previewRow.summary.chiefComplaints && (
+                <div><strong>Chief Complaints:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.chiefComplaints}</p></div>
+              )}
+              {previewRow.summary.historyOfPresentIllness && (
+                <div><strong>History of Present Illness:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.historyOfPresentIllness}</p></div>
+              )}
+              {previewRow.summary.knownAllergies && (
+                <div><strong>Known Allergies:</strong><p className="mt-0.5">{previewRow.summary.knownAllergies}</p></div>
+              )}
               <div><strong>Final Diagnosis:</strong><p className="mt-0.5">{previewRow.summary.finalDiagnosis}</p></div>
+              {previewRow.summary.proceduresPerformed && (
+                <div><strong>Procedures Performed:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.proceduresPerformed}</p></div>
+              )}
               <div><strong>Hospital Course:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.hospitalCourse}</p></div>
+              {previewRow.summary.investigationResults && (
+                <div><strong>Investigation Results:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.investigationResults}</p></div>
+              )}
               <div><strong>Condition at Discharge:</strong><p className="mt-0.5">{previewRow.summary.dischargeCondition}</p></div>
+              {previewRow.summary.vitalSigns && (
+                <div><strong>Vitals / Clinical Status at Discharge:</strong><p className="mt-0.5">{previewRow.summary.vitalSigns}</p></div>
+              )}
+              {previewRow.summary.followUp?.followUpDate && (
+                <div>
+                  <strong>Follow-Up Plan:</strong>
+                  <p className="mt-0.5">
+                    {formatDateIN(previewRow.summary.followUp.followUpDate)}
+                    {previewRow.summary.followUp.doctorName ? ` — ${previewRow.summary.followUp.doctorName}` : ''}
+                    {previewRow.summary.followUp.instructions ? ` (${previewRow.summary.followUp.instructions})` : ''}
+                  </p>
+                </div>
+              )}
               {previewRow.summary.medicationItems?.length > 0 && (
                 <div>
                   <strong>Discharge Medications:</strong>
-                  <table className="w-full mt-1 border border-gray-300 text-[11px]">
-                    <thead className="bg-gray-100">
+                  <table className="w-full mt-1 border border-border-strong text-[11px]">
+                    <thead className="bg-surface-subtle">
                       <tr>
                         <th className="border p-1 text-left">Medicine</th>
                         <th className="border p-1 text-left">Dosage</th>
@@ -732,9 +1066,23 @@ export default function DischargeSummaryPage() {
                   </table>
                 </div>
               )}
+              {previewRow.billingSummary && (
+                <div className="bg-surface-subtle p-3 rounded border border-border text-[11px]">
+                  <strong>Final Bill &amp; Dues Summary:</strong>
+                  <p className="mt-0.5">
+                    {previewRow.billingSummary.billNumbers?.length > 0
+                      ? `Invoices: ${previewRow.billingSummary.billNumbers.join(', ')} | `
+                      : ''}
+                    Total Billed: ₹{(previewRow.billingSummary.totalBilled || 0).toFixed(2)} | Paid: ₹{(previewRow.billingSummary.totalPaid || 0).toFixed(2)} | Outstanding Due: ₹{(previewRow.billingSummary.outstandingDue || 0).toFixed(2)}
+                  </p>
+                </div>
+              )}
               <div className="pt-4 border-t flex justify-between text-[11px]">
                 <span>Status: {previewRow.summary.status}</span>
-                <span>Authorized: {previewRow.summary.doctorSignature || `Dr. ${previewRow.attendingDoctor?.user?.firstName || ''}`}</span>
+                <span>
+                  Authorized: {previewRow.summary.doctorSignature || `Dr. ${previewRow.attendingDoctor?.user?.firstName || ''} ${previewRow.attendingDoctor?.user?.lastName || ''}`.trim()}
+                  {previewRow.summary.doctorRegNumber ? ` (Reg: ${previewRow.summary.doctorRegNumber})` : ''}
+                </span>
               </div>
             </div>
             <div className="flex justify-end gap-2">
@@ -771,6 +1119,7 @@ export default function DischargeSummaryPage() {
           </div>
         </div>
       </Dialog>
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
     </div>
   );
 }

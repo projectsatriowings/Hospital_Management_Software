@@ -4,10 +4,21 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { validateSafeExternalUrl } from '../utils/urlSafety';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { storageService } from '../services/storage';
 import { roundMoney } from '../utils/money';
+import { notificationService } from '../services/notifications';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
+import {
+  findOrderIdempotencyReplay,
+  recordOrderIdempotencyKey,
+  assertRepeatAllowedOrReject,
+  appendRepeatReasonNote,
+} from '../utils/orderDeduplication';
+import { decryptIntegrationSecrets } from '../utils/tenantIntegrations';
 import multer from 'multer';
 
 const imageUpload = multer({
@@ -40,6 +51,9 @@ const CreateRadiologyOrderSchema = z.object({
   clinicalNotes: z.string().optional(),
   scheduledTime: z.string().optional(),
   price: z.number().min(0).default(120),
+  idempotencyKey: z.string().min(4).max(160).optional(),
+  allowRepeat: z.boolean().optional(),
+  repeatReason: z.string().trim().max(300).optional(),
   items: z.array(
     z.object({
       testName: z.string().min(1),
@@ -70,12 +84,32 @@ function generateStudyNumber(): string {
   return `RAD-${dateStr}-${rand}`;
 }
 
+const PACS_CACHE_TTL_MS = 30_000;
+const pacsConfigCache = new Map<string, { data: { baseUrl: string | null; isReachable: boolean }; expiresAt: number }>();
+
+export function invalidatePacsConfigCache(tenantId?: string) {
+  if (tenantId) pacsConfigCache.delete(tenantId);
+  else pacsConfigCache.clear();
+}
+
 async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ baseUrl: string | null; isReachable: boolean }> {
+  const cached = pacsConfigCache.get(tenantId);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.data;
+  }
   try {
-    const setting = await prismaTenant.systemSetting.findFirst({
-      where: { tenantId, key: 'PACS_VIEWER_URL' },
-    });
-    const baseUrl = setting?.value || process.env.PACS_VIEWER_URL || null;
+    const [encSetting, directSetting, hospSetting] = await Promise.all([
+      prismaTenant.systemSetting.findFirst({ where: { tenantId, key: 'integration_config:pacs' } }),
+      prismaTenant.systemSetting.findFirst({ where: { tenantId, key: 'PACS_VIEWER_URL' } }),
+      prismaTenant.hospitalSetting.findFirst({ where: { hospital: { tenantId }, key: 'PACS_VIEWER_URL' } }).catch(() => null),
+    ]);
+    const decryptedViewer = encSetting?.value ? decryptIntegrationSecrets(encSetting.value).viewerUrl : '';
+    const baseUrl =
+      (decryptedViewer && decryptedViewer.trim()) ||
+      directSetting?.value ||
+      hospSetting?.value ||
+      process.env.PACS_VIEWER_URL ||
+      null;
 
     let isReachable = false;
     let safeBaseUrl: string | null = null;
@@ -84,7 +118,7 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
         const url = await validateSafeExternalUrl(baseUrl);
         safeBaseUrl = url.toString();
         const controller = new AbortController();
-        const id = setTimeout(() => controller.abort(), 1500);
+        const id = setTimeout(() => controller.abort(), 1200);
         try {
           const res = await fetch(url.origin, {
             method: 'HEAD',
@@ -102,7 +136,9 @@ async function getPacsConfig(prismaTenant: any, tenantId: string): Promise<{ bas
         isReachable = false;
       }
     }
-    return { baseUrl: safeBaseUrl, isReachable };
+    const result = { baseUrl: safeBaseUrl, isReachable };
+    pacsConfigCache.set(tenantId, { data: result, expiresAt: Date.now() + PACS_CACHE_TTL_MS });
+    return result;
   } catch {
     return { baseUrl: null, isReachable: false };
   }
@@ -118,33 +154,92 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
     const tenantId = req.tenantId!;
     const { modality, status } = req.query;
 
-    const where: any = { tenantId };
+    const where: any = { tenantId, ...(status ? {} : { status: { not: 'CANCELLED' } }) };
     if (modality && modality !== 'ALL') where.modality = String(modality);
     if (status) where.status = String(status);
 
-    const studies = await req.prismaTenant.radiologyStudy.findMany({
-      where,
-      include: {
-        patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
-        orderItem: {
-          include: {
-            order: {
-              include: {
-                patient: true,
-                doctor: { include: { user: true } },
+    const { page, limit, skip } = parsePagination(req.query, 50, 100);
+
+    const [studies, total, pacs] = await Promise.all([
+      req.prismaTenant.radiologyStudy.findMany({
+        where,
+        select: {
+          id: true,
+          tenantId: true,
+          patientId: true,
+          orderItemId: true,
+          studyNumber: true,
+          modality: true,
+          bodyPart: true,
+          priority: true,
+          pacsReference: true,
+          status: true,
+          scheduledTime: true,
+          performedTime: true,
+          notes: true,
+          createdAt: true,
+          patient: { select: { id: true, mrn: true, firstName: true, lastName: true, gender: true, dateOfBirth: true } },
+          orderItem: {
+            select: {
+              id: true,
+              testName: true,
+              testCode: true,
+              orderedAt: true,
+              status: true,
+              order: {
+                select: {
+                  id: true,
+                  priority: true,
+                  notes: true,
+                  createdAt: true,
+                  patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+                  doctor: { select: { id: true, user: { select: { firstName: true, lastName: true } } } },
+                },
               },
             },
           },
+          report: {
+            select: {
+              id: true,
+              status: true,
+              clinicalIndication: true,
+              technique: true,
+              findings: true,
+              impression: true,
+              recommendations: true,
+              reportedById: true,
+              verifiedById: true,
+              createdAt: true,
+              updatedAt: true,
+              reportedBy: { select: { firstName: true, lastName: true } },
+              verifiedBy: { select: { firstName: true, lastName: true } },
+            },
+          },
+          images: { select: { id: true, fileName: true, mimeType: true, fileKey: true, fileSize: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
+          technician: { select: { firstName: true, lastName: true } },
         },
-        report: true,
-        images: { orderBy: { createdAt: 'asc' } },
-        technician: { select: { firstName: true, lastName: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
-    });
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      req.prismaTenant.radiologyStudy.count({ where }),
+      getPacsConfig(req.prismaTenant, tenantId),
+    ]);
 
-    const pacs = await getPacsConfig(req.prismaTenant, tenantId);
+    const formatIst = (value: Date | string | null | undefined): string | null => {
+      if (!value) return null;
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return null;
+      return `${d.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      })} IST`;
+    };
 
     const enriched = studies.map((s: any) => {
       let attachmentUrl = null;
@@ -152,14 +247,46 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
         attachmentUrl = s.pacsReference;
       }
 
+      const orderedAt = s.orderItem?.orderedAt || s.orderItem?.order?.createdAt || s.createdAt;
+      const resolvedPatient = s.patient || s.orderItem?.order?.patient || null;
+      const resolvedPriority = s.priority || s.orderItem?.order?.priority || 'ROUTINE';
+
       return {
         ...s,
-        pacsUrl: pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${s.studyInstanceUid || s.pacsReference || s.id}` : null,
+        patient: resolvedPatient,
+        priority: resolvedPriority,
+        orderedAt,
+        orderedAtIST: formatIst(orderedAt),
+        report: s.report
+          ? {
+              ...s.report,
+              reportedAt: s.report.createdAt,
+              verifiedAt: s.report.status === 'VERIFIED' ? s.report.updatedAt : null,
+              reportedByName: s.report.reportedBy
+                ? `${s.report.reportedBy.firstName} ${s.report.reportedBy.lastName}`.trim()
+                : null,
+              reportedByRole: s.report.reportedBy ? 'Radiographer / Reporter' : null,
+              verifiedByName: s.report.verifiedBy
+                ? `Dr. ${s.report.verifiedBy.firstName} ${s.report.verifiedBy.lastName}`.trim()
+                : null,
+              verifiedByRole: s.report.verifiedBy ? 'Radiologist' : null,
+            }
+          : null,
+        images: (s.images || []).map((img: any) => ({
+          ...img,
+          fileUrl: `/api/v1/platform/files/download/${encodeURIComponent(img.fileKey)}`,
+        })),
+        pacsUrl: pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${s.pacsReference || s.studyNumber || s.id}` : null,
         attachmentUrl,
       };
     });
 
-    res.json({ success: true, data: enriched, pacsConfigured: !!pacs.baseUrl });
+    res.json({
+      success: true,
+      data: enriched,
+      pacsConfigured: !!pacs.baseUrl,
+      pagination: buildPaginationMeta(page, limit, total),
+    });
   } catch (error) {
     next(error);
   }
@@ -207,31 +334,62 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
       throw AppError.badRequest('Invalid scheduledTime');
     }
 
-    const { order, studies, charge } = await req.prismaTenant.$transaction(async (tx: any) => {
-      let doctorId = body.doctorId;
-      if (!doctorId) {
-        let doctor = await tx.doctor.findFirst({ where: { isActive: true } });
-        if (!doctor) {
-          let dept = await tx.department.findFirst({ where: { branchId } });
-          if (!dept) {
-            dept = await tx.department.create({
-              data: { branchId: branchId!, name: 'Radiology & Imaging', code: 'RAD-DEPT' },
-            });
-          }
-          doctor = await tx.doctor.create({
-            data: {
-              userId,
-              branchId: branchId!,
-              departmentId: dept.id,
-              specialization: 'Radiologist',
-              licenseNumber: `RAD-LIC-${Date.now().toString().slice(-6)}`,
-            },
+    const idempotencyKey =
+      body.idempotencyKey ||
+      (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
+
+    const { order, studies, charge, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const replayOrderId = await findOrderIdempotencyReplay(tx, {
+        tenantId,
+        action: 'RADIOLOGY_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+      });
+      if (replayOrderId) {
+        const existingOrder = await tx.investigationOrder.findFirst({
+          where: { id: replayOrderId, tenantId },
+          include: { items: true, patient: true },
+        });
+        if (existingOrder) {
+          const existingStudies = await tx.radiologyStudy.findMany({
+            where: { tenantId, orderItem: { orderId: existingOrder.id } },
           });
+          const existingBillItem = await tx.billItem.findFirst({
+            where: { sourceModule: 'RADIOLOGY', sourceRefId: existingOrder.id, bill: { tenantId } },
+            select: { id: true, billId: true, lineTotal: true },
+          });
+          return {
+            order: existingOrder,
+            studies: existingStudies,
+            charge: existingBillItem
+              ? {
+                  success: true,
+                  receiptMode: 'INVOICE',
+                  billId: existingBillItem.billId,
+                  billItemId: existingBillItem.id,
+                  amount: existingBillItem.lineTotal,
+                  isBilled: true,
+                  deduplicated: true,
+                }
+              : null,
+            idempotentReplay: true,
+          };
         }
-        doctorId = doctor.id;
+      }
+      let doctorId: string | null = body.doctorId || null;
+      if (!doctorId) {
+        const doctor = await tx.doctor.findFirst({
+          where: {
+            isActive: true,
+            user: {
+              isActive: true,
+              roles: { some: { role: { name: 'Doctor' } } },
+            },
+          },
+        });
+        doctorId = doctor?.id || null;
       }
 
-      const docRecord = await tx.doctor.findFirst({ where: { id: doctorId } });
+      const docRecord = doctorId ? await tx.doctor.findFirst({ where: { id: doctorId } }) : null;
       let departmentId = docRecord?.departmentId;
       if (!departmentId) {
         const dept = await tx.department.findFirst({ where: { branchId } });
@@ -257,7 +415,7 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
               hospitalId: hospitalId!,
               branchId: branchId!,
               departmentId: departmentId!,
-              doctorId: doctorId!,
+              doctorId: doctorId || null,
               patientId: body.patientId,
               type: 'OPD',
               status: 'IN_PROGRESS',
@@ -268,16 +426,61 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         encounterId = enc.id;
       }
 
+      const targetModality = itemList[0]?.modality || body.modality || 'X-RAY';
+      const targetBodyPart = body.bodyPart || 'Diagnostic Field';
+      const targetTestName = itemList[0]?.testName;
+      const duplicateStudy = await tx.radiologyStudy.findFirst({
+        where: {
+          tenantId,
+          patientId: body.patientId,
+          status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
+          OR: [
+            {
+              modality: { equals: targetModality, mode: 'insensitive' },
+              bodyPart: { equals: targetBodyPart, mode: 'insensitive' },
+            },
+            ...(targetTestName
+              ? [{ orderItem: { is: { testName: { equals: targetTestName, mode: 'insensitive' as const } } } }]
+              : []),
+          ],
+          orderItem: {
+            order: {
+              tenantId,
+              patientId: body.patientId,
+              status: { notIn: ['CANCELLED', 'COMPLETED'] },
+              createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+            },
+          },
+        },
+        select: {
+          orderItem: { select: { orderId: true, testName: true } },
+        },
+      });
+      assertRepeatAllowedOrReject(
+        body.allowRepeat,
+        body.repeatReason,
+        duplicateStudy?.orderItem
+          ? {
+              orderId: duplicateStudy.orderItem.orderId,
+              itemLabel: duplicateStudy.orderItem.testName || `${targetModality} ${targetBodyPart}`,
+            }
+          : null
+      );
+
       const createdOrder = await tx.investigationOrder.create({
         data: {
           tenantId,
           patientId: body.patientId,
           encounterId,
-          doctorId: doctorId!,
+          doctorId: doctorId || null,
           departmentId,
           priority: body.priority,
           status: 'ORDERED',
-          notes: body.clinicalNotes || body.clinicalIndication || 'Radiology diagnostic evaluation',
+          notes: appendRepeatReasonNote(
+            body.clinicalNotes || body.clinicalIndication || 'Radiology diagnostic evaluation',
+            body.allowRepeat,
+            body.repeatReason
+          ),
           items: {
             create: itemList.map((item) => ({
               category: 'RADIOLOGY',
@@ -340,16 +543,27 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         );
       }
 
-      return { order: createdOrder, studies: createdStudies, charge: chargeResult };
+      await recordOrderIdempotencyKey(tx, {
+        tenantId,
+        userId,
+        action: 'RADIOLOGY_ORDER_IDEMPOTENCY',
+        idempotencyKey,
+        orderId: createdOrder.id,
+      });
+
+      return { order: createdOrder, studies: createdStudies, charge: chargeResult, idempotentReplay: false };
     });
 
-    res.status(201).json({
+    res.status(idempotentReplay ? 200 : 201).json({
       success: true,
-      message: 'Radiology imaging order placed and study scheduled',
+      message: idempotentReplay
+        ? 'Duplicate request detected; returning existing radiology order'
+        : 'Radiology imaging order placed and study scheduled',
       data: {
         ...order,
         studies,
         charge,
+        idempotentReplay,
       },
     });
   } catch (error) {
@@ -450,7 +664,7 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
     const result = await req.prismaTenant.$transaction(async (tx: any) => {
       const study = await tx.radiologyStudy.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { report: true },
+        include: { report: true, images: { select: { id: true } } },
       });
 
       if (!study) {
@@ -461,6 +675,18 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
         throw AppError.badRequest(
           `Cannot modify diagnostic report for study in status "${study.status}"`,
           'INVALID_STATUS_TRANSITION'
+        );
+      }
+
+      const hasImages =
+        (study.images?.length || 0) > 0 ||
+        Boolean(study.pacsReference) ||
+        Boolean((study as any).attachmentUrl) ||
+        req.body?.noImageAttestation === true;
+      if (!hasImages) {
+        throw AppError.badRequest(
+          'At least one imaging file/PACS study (or explicit clinician attestation) is required before submitting a radiology report.',
+          'IMAGES_OR_ATTESTATION_REQUIRED'
         );
       }
 
@@ -504,6 +730,22 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
         data: { status: 'REPORTED' },
       });
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'RADIOLOGY_REPORT_SUBMITTED',
+          entity: 'RadiologyReport',
+          entityId: report.id,
+          after: {
+            studyId: study.id,
+            studyNumber: study.studyNumber,
+            reportedById: userId,
+            imageCount: study.images?.length || 0,
+          },
+        },
+      });
+
       return { updatedStudy, report };
     });
 
@@ -525,11 +767,25 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
   try {
     const tenantId = req.tenantId!;
     const userId = req.user!.userId;
+    const callerRoles: string[] = Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : [];
+    const isRadiologistOrAdmin = callerRoles.some((r) =>
+      ['Radiologist', 'Doctor', 'Hospital Admin', 'Super Admin', 'System Administrator'].includes(r)
+    );
+    if (callerRoles.length > 0 && !isRadiologistOrAdmin) {
+      throw AppError.forbidden(
+        'Only a credentialed Radiologist (or Super Admin) may verify and sign off radiology reports.',
+        'RADIOLOGIST_SIGN_OFF_REQUIRED'
+      );
+    }
 
     const updatedStudy = await req.prismaTenant.$transaction(async (tx: any) => {
       const study = await tx.radiologyStudy.findFirst({
         where: { id: req.params.id, tenantId },
-        include: { report: true, orderItem: { include: { order: { include: { items: true } } } } },
+        include: {
+          report: true,
+          images: { select: { id: true } },
+          orderItem: { include: { order: { include: { items: true } } } },
+        },
       });
 
       if (!study) {
@@ -546,6 +802,23 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
         throw AppError.badRequest(
           'Cannot verify radiology study before a diagnostic report is submitted',
           'REPORT_REQUIRED'
+        );
+      }
+      const hasImages =
+        (study.images?.length || 0) > 0 ||
+        Boolean(study.pacsReference) ||
+        Boolean((study as any).attachmentUrl) ||
+        req.body?.noImageAttestation === true;
+      if (!hasImages) {
+        throw AppError.badRequest(
+          'Cannot verify radiology report without at least one uploaded image or clinician attestation.',
+          'IMAGES_OR_ATTESTATION_REQUIRED'
+        );
+      }
+      if (study.report.reportedById && study.report.reportedById === userId) {
+        throw AppError.forbidden(
+          'Reporter cannot verify their own radiology report; independent radiologist sign-off is required.',
+          'SELF_VERIFICATION_FORBIDDEN'
         );
       }
 
@@ -579,8 +852,48 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
         });
       }
 
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId,
+          action: 'RADIOLOGY_REPORT_VERIFIED',
+          entity: 'RadiologyReport',
+          entityId: study.report.id,
+          before: { status: 'REPORTED', reportedById: study.report.reportedById },
+          after: {
+            studyId: study.id,
+            studyNumber: study.studyNumber,
+            status: 'VERIFIED',
+            verifiedById: userId,
+          },
+        },
+      });
+
       return verifiedStudy;
     });
+
+    // Notify ordering doctor / requester in-app
+    try {
+      const ordDoc = await req.prismaTenant.radiologyStudy.findFirst({
+        where: { id: updatedStudy.id },
+        select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+      });
+      const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: targetUserId,
+        channel: 'IN_APP',
+        title: 'Radiology Report Verified',
+        message: `${ordDoc?.orderItem?.testName || 'Radiology study'} (${updatedStudy.studyNumber}) has been verified.`,
+        priority: 'NORMAL',
+        metadata: { link: '/radiology/worklist', studyId: updatedStudy.id },
+      });
+    } catch {
+      // Non-blocking notification
+    }
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
@@ -678,7 +991,7 @@ router.get('/studies/:id/pacs-url', requirePermission('radiology.worklist.read')
     }
 
     const pacs = await getPacsConfig(req.prismaTenant, req.tenantId!);
-    const pacsUrl = pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${study.studyInstanceUid || study.pacsReference || study.id}` : null;
+    const pacsUrl = pacs.isReachable && pacs.baseUrl ? `${pacs.baseUrl}?studyInstanceUIDs=${study.pacsReference || study.studyNumber || study.id}` : null;
 
     let attachmentUrl = null;
     if (study.pacsReference && (study.pacsReference.endsWith('.jpg') || study.pacsReference.endsWith('.png'))) {
@@ -788,14 +1101,14 @@ router.get('/stats', requirePermission('radiology.worklist.read'), async (req, r
   try {
     const tenantId = req.tenantId!;
     const studies = await req.prismaTenant.radiologyStudy.findMany({
-      where: { tenantId },
+      where: { tenantId, status: { not: 'CANCELLED' } },
       select: { status: true },
     });
     const counts = {
       total: studies.length,
       ordered: studies.filter((s: any) => s.status === 'ORDERED').length,
       scheduled: studies.filter((s: any) => s.status === 'SCHEDULED').length,
-      inProgress: studies.filter((s: any) => s.status === 'IN_PROGRESS' || s.status === 'PERFORMED').length,
+      inProgress: studies.filter((s: any) => ['IN_PROGRESS', 'PERFORMED', 'COMPLETED'].includes(s.status)).length,
       reported: studies.filter((s: any) => s.status === 'REPORTED').length,
       verified: studies.filter((s: any) => s.status === 'VERIFIED').length,
     };

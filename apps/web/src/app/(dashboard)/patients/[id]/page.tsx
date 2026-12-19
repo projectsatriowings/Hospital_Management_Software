@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import React, { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
@@ -9,6 +10,7 @@ import {
   Badge,
   Tabs,
   Dialog,
+  DateInput,
   Input,
   Select,
   Textarea,
@@ -43,10 +45,12 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { patientsApi, opdApi, schedulingApi, ipdApi, authApi } from '@/lib/api';
+import { patientsApi, opdApi, schedulingApi, ipdApi, authApi, billingApi } from '@/lib/api';
+import { formatDateIN, formatStatusLabel, maskPhoneIN } from '@/lib/dateFormat';
 import PatientEmrPanel from '@/components/PatientEmrPanel';
 import {
   BLOOD_GROUPS,
+  formatBloodGroup,
   calculateAgeFromDob,
   validatePersonName,
   validateIndianMobile,
@@ -84,15 +88,23 @@ export default function PatientDetailPage({
   const [emr, setEmr] = useState<any>(null);
   const [emrLoading, setEmrLoading] = useState(false);
   const [emrError, setEmrError] = useState<string | null>(null);
+  const emrAttemptedForRef = React.useRef<string | null>(null);
   useEffect(() => {
-    if (!['history', 'reports', 'treatment'].includes(activeTab) || emr || emrLoading) return;
+    emrAttemptedForRef.current = null;
+  }, [patientId]);
+  useEffect(() => {
+    if (!['history', 'reports', 'treatment'].includes(activeTab) || emr || emrAttemptedForRef.current === patientId) {
+      return;
+    }
+    emrAttemptedForRef.current = patientId;
     setEmrLoading(true);
+    setEmrError(null);
     patientsApi
       .getEmr(patientId)
       .then((res: any) => setEmr(res?.data || null))
       .catch((err: any) => setEmrError(err?.message || 'Could not load the medical record'))
       .finally(() => setEmrLoading(false));
-  }, [activeTab, emr, emrLoading, patientId]);
+  }, [activeTab, emr, patientId]);
 
   // Modals state
   const [isAddAllergyOpen, setIsAddAllergyOpen] = useState(false);
@@ -126,6 +138,7 @@ export default function PatientDetailPage({
     canReadReports: boolean;
     canReadClinicalHistory: boolean;
     canReadAppointments: boolean;
+    canReadBilling: boolean;
     userId?: string;
   }>({
     loaded: false,
@@ -139,7 +152,11 @@ export default function PatientDetailPage({
     canReadReports: false,
     canReadClinicalHistory: false,
     canReadAppointments: false,
+    canReadBilling: false,
   });
+  const [patientBills, setPatientBills] = useState<any[]>([]);
+  const [billsLoading, setBillsLoading] = useState(false);
+  const [billsLoaded, setBillsLoaded] = useState(false);
 
   useEffect(() => {
     Promise.all([authApi.getMe().catch(() => null), authApi.getCapabilities().catch(() => null)]).then(
@@ -151,7 +168,6 @@ export default function PatientDetailPage({
           perms.includes('*') ||
           roles.includes('Super Admin') ||
           roles.includes('System Administrator') ||
-          roles.includes('Hospital Admin') ||
           perms.includes(p);
         const canReadOpd = modules.includes('opd') && has('opd.consultation.read');
         const canReadIpd = modules.includes('ipd') && has('ipd.admissions.read');
@@ -170,12 +186,35 @@ export default function PatientDetailPage({
           canReadReports,
           canReadClinicalHistory: canReadOpd || canReadIpd || canReadReports || has('*'),
           canReadAppointments: modules.includes('scheduling') && has('scheduling.appointments.read'),
+          canReadBilling: modules.includes('billing') && has('billing.invoices.read'),
           userId: me?.data?.id,
         });
       }
     );
   }, []);
   const ipdEnabled = access.canReadIpd;
+
+  useEffect(() => {
+    if (activeTab !== 'billing' || !access.canReadBilling || billsLoaded || !patientId) return;
+    let cancelled = false;
+    setBillsLoading(true);
+    billingApi
+      .getBills({ patientId, limit: 50 })
+      .then((res: any) => {
+        if (cancelled) return;
+        setPatientBills(Array.isArray(res?.data) ? res.data : []);
+        setBillsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setBillsLoaded(true);
+      })
+      .finally(() => {
+        if (!cancelled) setBillsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, access.canReadBilling, billsLoaded, patientId]);
 
   useEffect(() => {
     schedulingApi.getDoctors().then((res) => {
@@ -275,14 +314,14 @@ export default function PatientDetailPage({
     setEditForm({
       firstName: patient.firstName || '',
       lastName: patient.lastName || '',
-      gender: patient.gender || 'MALE',
+      gender: patient.gender || 'UNKNOWN',
       dateOfBirth: patient.dateOfBirth
         ? new Date(patient.dateOfBirth).toISOString().slice(0, 10)
         : '',
-      bloodGroup: patient.bloodGroup || '',
+      bloodGroup: formatBloodGroup(patient.bloodGroup),
       maritalStatus: patient.maritalStatus || '',
       preferredLanguage: patient.preferredLanguage || '',
-      mobile: patient.mobile || '',
+      mobile: patient.mobile && patient.mobile !== '0000000000' ? patient.mobile : '',
       alternatePhone: patient.alternatePhone || '',
       email: patient.email || '',
       address: patient.address || '',
@@ -384,7 +423,7 @@ export default function PatientDetailPage({
         lastName: editForm.lastName.trim(),
         gender: editForm.gender,
         dateOfBirth: editForm.dateOfBirth || undefined,
-        bloodGroup: editForm.bloodGroup || undefined,
+        bloodGroup: editForm.bloodGroup || null,
         maritalStatus: editForm.maritalStatus.trim() || undefined,
         preferredLanguage: editForm.preferredLanguage.trim() || undefined,
         mobile: editForm.mobile.trim(),
@@ -789,8 +828,8 @@ export default function PatientDetailPage({
     name: `${patient.firstName} ${patient.lastName}`,
     gender: patient.gender,
     ageYears: age,
-    bloodGroup: patient.bloodGroup || undefined,
-    mobile: patient.mobile,
+    bloodGroup: formatBloodGroup(patient.bloodGroup) || undefined,
+    mobile: maskPhoneIN(patient.mobile),
     allergyStatus: patient.allergyStatus,
     allergies: (patient.allergies || [])
       .filter((a: any) => a.status === 'ACTIVE')
@@ -859,6 +898,11 @@ export default function PatientDetailPage({
                 Schedule Appointment
               </Button>
             </Link>
+          )}
+          {access.loaded && !access.canConsult && !access.canBook && !access.canUpdatePatient && (
+            <span className="text-xs text-text-muted">
+              Supervisory view — Doctors start consultations; Receptionists register or update demographics.
+            </span>
           )}
         </div>
 
@@ -936,6 +980,7 @@ export default function PatientDetailPage({
             ...(access.canReadOpd ? [{ id: 'treatment', label: 'Treatment & Follow-ups' }] : []),
             ...(access.canReadClinicalHistory ? [{ id: 'timeline', label: 'Clinical Timeline', count: timeline.length }] : []),
             ...(access.canReadAppointments ? [{ id: 'appointments', label: 'Appointments', count: patient.appointments?.length }] : []),
+            ...(access.canReadBilling ? [{ id: 'billing', label: 'Bills & Invoices', count: billsLoaded ? patientBills.length : undefined }] : []),
             { id: 'safety', label: 'Allergies & Clinical Alerts', count: activeAllergies.length + activeAlerts.length },
             { id: 'documents', label: 'Documents & Consent', count: (patient.documents?.length || 0) + (patient.consents?.length || 0) },
           ]}
@@ -945,6 +990,58 @@ export default function PatientDetailPage({
 
         {(activeTab === 'history' || activeTab === 'reports' || activeTab === 'treatment') && (
           <PatientEmrPanel emr={emr} view={activeTab as 'history' | 'reports' | 'treatment'} loading={emrLoading} error={emrError} />
+        )}
+
+        {activeTab === 'billing' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="font-semibold text-sm text-text">Patient Bills &amp; Invoices</h4>
+              <Link href={`/billing/invoices?patientId=${patientId}`}>
+                <Button variant="outline" size="sm">Open in Billing</Button>
+              </Link>
+            </div>
+            {billsLoading ? (
+              <div className="space-y-2">
+                <Skeleton className="h-10 w-full" />
+                <Skeleton className="h-10 w-full" />
+              </div>
+            ) : patientBills.length === 0 ? (
+              <EmptyState title="No invoices found" description="No billing invoices have been generated for this patient yet." />
+            ) : (
+              <div className="overflow-x-auto border border-border rounded-lg">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-subtle text-text-muted uppercase">
+                    <tr>
+                      <th className="px-4 py-2.5">Invoice #</th>
+                      <th className="px-4 py-2.5">Date</th>
+                      <th className="px-4 py-2.5 text-right">Total</th>
+                      <th className="px-4 py-2.5 text-right">Paid</th>
+                      <th className="px-4 py-2.5 text-right">Balance Due</th>
+                      <th className="px-4 py-2.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {patientBills.map((b: any) => (
+                      <tr key={b.id} className="hover:bg-surface-subtle/50">
+                        <td className="px-4 py-2.5 font-mono font-semibold text-text">
+                          {b.invoiceNumber || b.billNumber || 'Invoice'}
+                        </td>
+                        <td className="px-4 py-2.5 text-text-muted">{formatDateIN(b.billDate || b.createdAt)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">₹{Number(b.netAmount ?? b.grossTotal ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-stable-text">₹{Number(b.paidAmount ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-critical-text">₹{Number(b.balanceDue ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5">
+                          <Badge variant={b.status === 'PAID' ? 'stable' : b.status === 'PARTIALLY_PAID' ? 'warning' : 'info'} size="sm">
+                            {formatStatusLabel(b.status)}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Tab 0: Demographics & Identifiers */}
@@ -969,14 +1066,21 @@ export default function PatientDetailPage({
                 <div>
                   <dt className="text-text-muted">Date of Birth</dt>
                   <dd className="font-medium text-text mt-0.5">
-                    {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
-                    {patient.isApproximateDob ? ' (Approx.)' : ''}
+                    {!patient.dateOfBirth ? (
+                      <span className="text-warning-text">Unknown / Not recorded</span>
+                    ) : patient.isApproximateDob ? (
+                      <span>
+                        Estimated (~{calculateAgeFromDob(patient.dateOfBirth) ?? '?'} yrs)
+                      </span>
+                    ) : (
+                      formatDateIN(patient.dateOfBirth)
+                    )}
                   </dd>
                 </div>
                 <div>
                   <dt className="text-text-muted">Gender / Blood Group</dt>
                   <dd className="font-medium text-text mt-0.5">
-                    {patient.gender} &bull; {patient.bloodGroup || 'Unknown'}
+                    {patient.gender === 'UNKNOWN' ? 'Unknown' : patient.gender} &bull; {formatBloodGroup(patient.bloodGroup, 'Unknown')}
                   </dd>
                 </div>
                 <div>
@@ -1020,7 +1124,13 @@ export default function PatientDetailPage({
                 <dl className="grid grid-cols-2 gap-3 text-xs">
                   <div>
                     <dt className="text-text-muted">Primary Mobile</dt>
-                    <dd className="font-semibold text-text mt-0.5">{patient.mobile}</dd>
+                    <dd className="font-semibold text-text mt-0.5">
+                      {patient.mobile && patient.mobile !== '0000000000' ? (
+                        maskPhoneIN(patient.mobile)
+                      ) : (
+                        <span className="text-warning-text font-normal">Not provided (Unknown)</span>
+                      )}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-text-muted">Alternate Phone</dt>
@@ -1063,6 +1173,37 @@ export default function PatientDetailPage({
                 )}
               </div>
             </div>
+            {(() => {
+              const latestVitalEvent = timeline.find((e: any) => e.details?.vitals);
+              const latestV =
+                latestVitalEvent?.details?.vitals ||
+                patient.encounters?.find((e: any) => e.vitals?.length > 0)?.vitals?.[0] ||
+                null;
+              return (
+                <div className="md:col-span-2 p-4 rounded-xl border border-border bg-surface-subtle space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-sm text-text">Latest Vitals Summary</h4>
+                    {latestVitalEvent?.date && (
+                      <span className="text-xs text-text-muted tabular-nums">
+                        {formatDateIN(latestVitalEvent.date)}
+                      </span>
+                    )}
+                  </div>
+                  {latestV ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
+                      <div><span className="text-text-muted block">BP</span><strong>{latestV.bpSystolic ?? '—'}/{latestV.bpDiastolic ?? '—'} mmHg</strong></div>
+                      <div><span className="text-text-muted block">Pulse</span><strong>{latestV.pulse ?? latestV.heartRate ?? '—'} bpm</strong></div>
+                      <div><span className="text-text-muted block">Temp</span><strong>{latestV.temperature ?? '—'} °C</strong></div>
+                      <div><span className="text-text-muted block">SpO2</span><strong>{latestV.spo2 ?? '—'}%</strong></div>
+                      <div><span className="text-text-muted block">Resp. Rate</span><strong>{latestV.respiratoryRate ?? latestV.respRate ?? '—'} /min</strong></div>
+                      <div><span className="text-text-muted block">NEWS2</span><strong>{latestV.news2Score != null ? `${latestV.news2Score} (${formatStatusLabel(latestV.news2Risk || 'LOW')})` : '—'}</strong></div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-text-muted">No vitals recorded yet for this patient.</p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1102,7 +1243,7 @@ export default function PatientDetailPage({
                         </Badge>
                       </div>
                       <p className="text-xs text-text-muted mt-1">
-                        Doctor: Dr. {enc.doctor?.user?.firstName} {enc.doctor?.user?.lastName} • Date: {new Date(enc.startTime).toLocaleDateString()}
+                        Doctor: Dr. {enc.doctor?.user?.firstName} {enc.doctor?.user?.lastName} • Date: {formatDateIN(enc.startTime)}
                       </p>
                       {enc.diagnoses?.length > 0 && (
                         <div className="flex items-center gap-1.5 mt-2">
@@ -1166,8 +1307,8 @@ export default function PatientDetailPage({
                         </Badge>
                       </div>
                       <p className="text-xs text-text-muted mt-1">
-                        Admitted: {new Date(adm.admissionDate || adm.createdAt).toLocaleDateString()}
-                        {adm.dischargeDate ? ` • Discharged: ${new Date(adm.dischargeDate).toLocaleDateString()}` : ''}
+                        Admitted: {formatDateIN(adm.admissionDate || adm.createdAt)}
+                        {adm.dischargeDate ? ` • Discharged: ${formatDateIN(adm.dischargeDate)}` : ''}
                         {adm.reason ? ` • ${adm.reason}` : ''}
                       </p>
                     </div>
@@ -1195,18 +1336,38 @@ export default function PatientDetailPage({
             ) : (
               <div className="divide-y divide-border">
                 {patientPrescriptions.map((rx: any) => (
-                  <div key={rx.id} className="py-3 flex items-center justify-between gap-4">
-                    <div>
+                  <div key={rx.id} className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-1.5 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-text text-sm">
                           {rx.doctorName}
                         </span>
-                        <Badge variant="neutral">{rx.status || 'ISSUED'}</Badge>
+                        <Badge variant={rx.status === 'DISPENSED' ? 'stable' : rx.status === 'PARTIALLY_DISPENSED' ? 'warning' : 'neutral'}>
+                          {rx.status || 'ISSUED'}
+                        </Badge>
                       </div>
-                      <p className="text-xs text-text-muted mt-1">
-                        Date: {new Date(rx.createdAt || rx.encounterDate).toLocaleDateString()}
+                      <p className="text-xs text-text-muted">
+                        Date: {formatDateIN(rx.createdAt || rx.encounterDate)}
                         {rx.notes ? ` • ${rx.notes}` : ''}
                       </p>
+                      {(rx.items || []).length > 0 && (
+                        <ul className="mt-1.5 space-y-1 text-xs text-text bg-surface-subtle/60 border border-border rounded-lg p-2.5">
+                          {(rx.items || []).map((it: any) => (
+                            <li key={it.id} className="flex flex-wrap items-center gap-x-2">
+                              <span className="font-medium text-text">
+                                {it.medicationName}
+                                {it.strength && !String(it.medicationName || '').toLowerCase().includes(String(it.strength).toLowerCase())
+                                  ? ` ${it.strength}`
+                                  : ''}
+                              </span>
+                              <span className="text-text-muted">
+                                {[it.dosage, it.route, it.frequency, it.duration].filter(Boolean).join(' · ')}
+                                {it.quantity ? ` (Qty ${it.quantity})` : ''}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                     <Link href={`/opd/consultation/${rx.encounterId}`}>
                       <Button variant="outline" size="sm">
@@ -1238,8 +1399,10 @@ export default function PatientDetailPage({
                     <div className="absolute -left-[31px] top-1 w-3.5 h-3.5 rounded-full bg-brand border-2 border-border shadow-sm" />
                     <div className="bg-surface-subtle p-3.5 rounded-lg border border-border">
                       <div className="flex items-center justify-between text-xs text-text-muted mb-1">
-                        <span className="font-semibold text-text">{event.title}</span>
-                        <span className="tabular-nums">{new Date(event.date).toLocaleDateString()}</span>
+                        <span className="font-semibold text-text">
+                          {String(event.title || '').replace(/_/g, ' ')}
+                        </span>
+                        <span className="tabular-nums">{formatDateIN(event.date)}</span>
                       </div>
                       {event.details?.diagnoses?.length > 0 && (
                         <p className="text-xs text-text-muted">
@@ -1279,7 +1442,7 @@ export default function PatientDetailPage({
                         Dr. {apt.doctor?.user?.firstName} {apt.doctor?.user?.lastName}
                       </span>
                       <p className="text-xs text-text-muted">
-                        {new Date(apt.appointmentDate).toLocaleDateString()} • {apt.type} • Status: {apt.status}
+                        {formatDateIN(apt.appointmentDate)} • {apt.type} • Status: {apt.status}
                       </p>
                     </div>
                     <Badge variant={apt.status === 'ARRIVED' ? 'stable' : 'neutral'}>
@@ -1441,7 +1604,7 @@ export default function PatientDetailPage({
                               <span>{formatBytes(doc.fileSize)}</span>
                             </div>
                             <p className="text-[11px] text-text-muted mt-1">
-                              Uploaded {new Date(doc.uploadedAt).toLocaleDateString()}
+                              Uploaded {formatDateIN(doc.uploadedAt)}
                               {doc.uploadedBy && ` by ${doc.uploadedBy.firstName || ''} ${doc.uploadedBy.lastName || ''}`.trim()}
                             </p>
                           </div>
@@ -1513,7 +1676,7 @@ export default function PatientDetailPage({
                         {c.notes && <p className="text-text-muted mt-0.5">{c.notes}</p>}
                       </div>
                       <span className="text-text-muted tabular-nums">
-                        {new Date(c.signedAt || c.createdAt).toLocaleDateString()}
+                        {formatDateIN(c.signedAt || c.createdAt)}
                       </span>
                     </div>
                   ))}
@@ -1908,7 +2071,7 @@ export default function PatientDetailPage({
                         <span className="text-text">{cand.firstName} {cand.lastName}</span>
                         <span className="ml-2 font-mono text-info-text">{cand.mrn}</span>
                       </div>
-                      <span className="text-text-muted">{cand.mobile}</span>
+                      <span className="text-text-muted">{maskPhoneIN(cand.mobile)}</span>
                     </button>
                   ))}
                 </div>
@@ -1924,10 +2087,10 @@ export default function PatientDetailPage({
                 <p className="font-bold text-text">{patient.firstName} {patient.lastName}</p>
                 <p className="font-mono text-text-muted">{patient.mrn}</p>
                 <p className="text-text-muted">
-                  {patient.gender} &bull; {patient.mobile}
+                  {patient.gender} &bull; {maskPhoneIN(patient.mobile)}
                 </p>
                 <p className="text-text-muted">
-                  DOB: {patient.dateOfBirth ? new Date(patient.dateOfBirth).toLocaleDateString() : '-'}
+                  DOB: {formatDateIN(patient.dateOfBirth, '-')}
                 </p>
               </div>
               <div className="p-3 rounded-lg border border-stable-border bg-stable-bg/30 text-xs space-y-1">
@@ -1939,10 +2102,10 @@ export default function PatientDetailPage({
                     <p className="font-bold text-text">{mergeTargetPatient.firstName} {mergeTargetPatient.lastName}</p>
                     <p className="font-mono text-info-text">{mergeTargetPatient.mrn}</p>
                     <p className="text-text-muted">
-                      {mergeTargetPatient.gender} &bull; {mergeTargetPatient.mobile}
+                      {mergeTargetPatient.gender} &bull; {maskPhoneIN(mergeTargetPatient.mobile)}
                     </p>
                     <p className="text-text-muted">
-                      DOB: {mergeTargetPatient.dateOfBirth ? new Date(mergeTargetPatient.dateOfBirth).toLocaleDateString() : '-'}
+                      DOB: {formatDateIN(mergeTargetPatient.dateOfBirth, '-')}
                     </p>
                   </>
                 ) : (
@@ -2009,7 +2172,11 @@ export default function PatientDetailPage({
               <Input
                 label="First Name *"
                 value={editForm.firstName}
-                onChange={(e) => setEditForm({ ...editForm, firstName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setEditForm({ ...editForm, firstName: val });
+                  setEditFieldErrors((prev) => ({ ...prev, firstName: validatePersonName(val, 'First name') }));
+                }}
               />
               {editFieldErrors.firstName && <p className="text-xs text-critical mt-1">{editFieldErrors.firstName}</p>}
             </div>
@@ -2017,16 +2184,19 @@ export default function PatientDetailPage({
               <Input
                 label="Last Name *"
                 value={editForm.lastName}
-                onChange={(e) => setEditForm({ ...editForm, lastName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setEditForm({ ...editForm, lastName: val });
+                  setEditFieldErrors((prev) => ({ ...prev, lastName: validatePersonName(val, 'Last name') }));
+                }}
               />
               {editFieldErrors.lastName && <p className="text-xs text-critical mt-1">{editFieldErrors.lastName}</p>}
             </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div>
-              <Input
+              <DateInput
                 label="Date of Birth *"
-                type="date"
                 max={new Date().toISOString().slice(0, 10)}
                 value={editForm.dateOfBirth}
                 onChange={(e) => setEditForm({ ...editForm, dateOfBirth: e.target.value })}
@@ -2039,6 +2209,7 @@ export default function PatientDetailPage({
                 { value: 'MALE', label: 'Male' },
                 { value: 'FEMALE', label: 'Female' },
                 { value: 'OTHER', label: 'Other' },
+                { value: 'UNKNOWN', label: 'Unknown' },
               ]}
               value={editForm.gender}
               onChange={(e) => setEditForm({ ...editForm, gender: e.target.value })}
@@ -2403,6 +2574,12 @@ export default function PatientDetailPage({
           </div>
         </div>
       </Dialog>
+
+      {patient?.id && (
+        <div className="mt-6">
+          <VitalsWorkflowPanel mode="DOCTOR" patientId={patient.id} />
+        </div>
+      )}
 
       {toasts.length > 0 && (
         <ToastContainer

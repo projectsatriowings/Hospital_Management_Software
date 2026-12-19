@@ -23,6 +23,9 @@ const DEFAULT_COA = [
   { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
   { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
   { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
+  { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
+  { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },
   { accountCode: '3000', accountName: 'Hospital Retained Earnings & Equity', accountType: 'EQUITY' },
   { accountCode: '4010', accountName: 'Inpatient Clinical & Bed Revenue', accountType: 'REVENUE' },
   { accountCode: '4020', accountName: 'Outpatient Consultation & Clinic Revenue', accountType: 'REVENUE' },
@@ -67,6 +70,19 @@ const CreateJournalSchema = z.object({
     }, 'Unbalanced journal: total debits must equal total credits'),
 });
 
+async function ensureDefaultCoa(db: any, tenantId: string) {
+  await db.chartOfAccount.createMany({
+    data: DEFAULT_COA.map((item) => ({
+      tenantId,
+      accountCode: item.accountCode,
+      accountName: item.accountName,
+      accountType: item.accountType,
+      isActive: true,
+    })),
+    skipDuplicates: true,
+  });
+}
+
 // =========================================================================
 // 1. CHART OF ACCOUNTS (COA)
 // =========================================================================
@@ -77,32 +93,37 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
     const tenantId = req.tenantId!;
     let accounts = await req.prismaTenant.chartOfAccount.findMany({
       where: { tenantId },
-      include: { children: true, parent: true, journalLines: { select: { debit: true, credit: true } } },
+      include: { children: true, parent: true },
       orderBy: { accountCode: 'asc' },
     });
 
-    if (accounts.length === 0) {
-      for (const item of DEFAULT_COA) {
-        await req.prismaTenant.chartOfAccount.create({
-          data: {
-            tenantId,
-            accountCode: item.accountCode,
-            accountName: item.accountName,
-            accountType: item.accountType,
-            isActive: true,
-          },
-        });
-      }
+    if (accounts.length === 0 || !accounts.some((a: any) => a.accountCode === '2210')) {
+      await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId },
-        include: { children: true, parent: true, journalLines: { select: { debit: true, credit: true } } },
+        include: { children: true, parent: true },
         orderBy: { accountCode: 'asc' },
       });
     }
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    void reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId).catch(() => {});
+
+    const lineSums = await req.prismaTenant.journalLine.groupBy({
+      by: ['accountId'],
+      where: { journal: { tenantId } },
+      _sum: { debit: true, credit: true },
+    });
+    const sumByAccount = new Map<string, { debit: number; credit: number }>(
+      lineSums.map((row: any) => [
+        row.accountId,
+        { debit: Number(row._sum?.debit || 0), credit: Number(row._sum?.credit || 0) },
+      ])
+    );
 
     const mapped = accounts.map((acc: any) => {
-      const debitSum = roundMoney((acc.journalLines || []).reduce((s: number, l: any) => s + l.debit, 0));
-      const creditSum = roundMoney((acc.journalLines || []).reduce((s: number, l: any) => s + l.credit, 0));
+      const sums = sumByAccount.get(acc.id) || { debit: 0, credit: 0 };
+      const debitSum = roundMoney(sums.debit);
+      const creditSum = roundMoney(sums.credit);
       const isDebitNormal = acc.accountType === 'ASSET' || acc.accountType === 'EXPENSE';
       const currentBalance = roundMoney(isDebitNormal ? debitSum - creditSum : creditSum - debitSum);
       return {
@@ -178,6 +199,8 @@ router.post('/accounts', requirePermission('finance.journals.post'), async (req,
 router.get('/journals', requirePermission('finance.ledger.view'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    const { reconcileBillingJournals } = await import('../services/glPostingService');
+    void reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId).catch(() => {});
     const journals = await req.prismaTenant.journal.findMany({
       where: { tenantId },
       include: {
@@ -279,35 +302,36 @@ router.get('/trial-balance', requirePermission('finance.ledger.view'), async (re
 
     let accounts = await req.prismaTenant.chartOfAccount.findMany({
       where: { tenantId, isActive: true },
-      include: { journalLines: true },
       orderBy: { accountCode: 'asc' },
     });
 
     if (accounts.length === 0) {
-      for (const item of DEFAULT_COA) {
-        await req.prismaTenant.chartOfAccount.create({
-          data: {
-            tenantId,
-            accountCode: item.accountCode,
-            accountName: item.accountName,
-            accountType: item.accountType,
-            isActive: true,
-          },
-        });
-      }
+      await ensureDefaultCoa(req.prismaTenant, tenantId);
       accounts = await req.prismaTenant.chartOfAccount.findMany({
         where: { tenantId, isActive: true },
-        include: { journalLines: true },
         orderBy: { accountCode: 'asc' },
       });
     }
+
+    const lineSums = await req.prismaTenant.journalLine.groupBy({
+      by: ['accountId'],
+      where: { journal: { tenantId } },
+      _sum: { debit: true, credit: true },
+    });
+    const sumByAccount = new Map<string, { debit: number; credit: number }>(
+      lineSums.map((row: any) => [
+        row.accountId,
+        { debit: Number(row._sum?.debit || 0), credit: Number(row._sum?.credit || 0) },
+      ])
+    );
 
     let grandTotalDebit = 0;
     let grandTotalCredit = 0;
 
     const rows = accounts.map((acc: any) => {
-      const debitSum = roundMoney(acc.journalLines.reduce((s: number, l: any) => s + l.debit, 0));
-      const creditSum = roundMoney(acc.journalLines.reduce((s: number, l: any) => s + l.credit, 0));
+      const sums = sumByAccount.get(acc.id) || { debit: 0, credit: 0 };
+      const debitSum = roundMoney(sums.debit);
+      const creditSum = roundMoney(sums.credit);
 
       grandTotalDebit = roundMoney(grandTotalDebit + debitSum);
       grandTotalCredit = roundMoney(grandTotalCredit + creditSum);
@@ -376,7 +400,7 @@ router.get(['/ap-ar-summary', '/aging-summary'], requirePermission('finance.ledg
     const pendingBills = await req.prismaTenant.bill.findMany({
       where: {
         tenantId,
-        status: { in: ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
+        status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'] },
       },
       select: { grossTotal: true, paidAmount: true, outstandingAmount: true, billDate: true },
     });
@@ -435,7 +459,7 @@ router.get('/reconciliation', requirePermission('finance.ledger.view'), async (r
       req.prismaTenant.bill.findMany({
         where: {
           tenantId,
-          status: { not: 'CANCELLED' },
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           ...(hasDate ? { billDate: dateFilter } : {}),
         },
         select: { grossTotal: true, paidAmount: true, outstandingAmount: true, status: true, billType: true },
@@ -555,7 +579,7 @@ router.get('/reports/summary', requirePermission('finance.ledger.view'), async (
       req.prismaTenant.bill.findMany({
         where: {
           tenantId,
-          status: { not: 'CANCELLED' },
+          status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] },
           ...(hasDate ? { billDate: dateFilter } : {}),
           ...(validBranchId ? { branchId: validBranchId } : {}),
           ...(validCategory ? { billType: validCategory } : {}),
@@ -702,6 +726,80 @@ router.get('/reports/summary', requirePermission('finance.ledger.view'), async (
         ageing,
         insuranceSummary,
         pendingOnlinePayments,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/finance/ar-reconciliation (Diagnostic table naming every journal causing AR/Cash variance)
+router.get('/ar-reconciliation', requirePermission('finance.ledger.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const [bills, arLines, cashLines] = await Promise.all([
+      req.prismaTenant.bill.findMany({
+        where: { tenantId, status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] } },
+        select: { id: true, billNumber: true, billType: true, status: true, grossTotal: true, paidAmount: true },
+      }),
+      req.prismaTenant.journalLine.findMany({
+        where: {
+          journal: { tenantId },
+          account: { accountCode: '1100' },
+        },
+        include: {
+          journal: { select: { id: true, journalNumber: true, date: true, reference: true, description: true } },
+        },
+      }),
+      req.prismaTenant.journalLine.findMany({
+        where: {
+          journal: { tenantId },
+          account: { accountCode: { in: ['1000', '1010'] } },
+        },
+        include: {
+          account: { select: { accountCode: true, accountName: true } },
+          journal: { select: { id: true, journalNumber: true, date: true, reference: true, description: true } },
+        },
+      }),
+    ]);
+
+    const finalizedUnpaidSum = roundMoney(
+      bills.reduce((s: number, b: any) => s + Math.max(0, roundMoney((b.grossTotal || 0) - (b.paidAmount || 0))), 0)
+    );
+    const gl1100Net = roundMoney(
+      arLines.reduce((s: number, l: any) => s + Number(l.debit || 0) - Number(l.credit || 0), 0)
+    );
+    const billIdSet = new Set(bills.map((b: any) => b.id));
+    const arDiscrepancyJournals = arLines
+      .filter((l: any) => {
+        const ref = String(l.journal?.reference || '');
+        const parts = ref.split(':');
+        const isPos = ref.startsWith('PHARMACY:') || String(l.journal?.description || '').includes('POS');
+        const refBillMatched = parts[0] === 'BILLING' && billIdSet.has(parts[1]);
+        return isPos || !refBillMatched;
+      })
+      .map((l: any) => ({
+        journalNumber: l.journal?.journalNumber,
+        date: l.journal?.date,
+        reference: l.journal?.reference,
+        description: l.journal?.description,
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+        netImpactOn1100: roundMoney(Number(l.debit || 0) - Number(l.credit || 0)),
+      }));
+
+    const cashGlNet = roundMoney(
+      cashLines.reduce((s: number, l: any) => s + Number(l.debit || 0) - Number(l.credit || 0), 0)
+    );
+
+    res.json({
+      success: true,
+      data: {
+        finalizedUnpaidSum,
+        gl1100Net,
+        arGap: roundMoney(gl1100Net - finalizedUnpaidSum),
+        cashGlNet,
+        arDiscrepancyJournals,
       },
     });
   } catch (error) {

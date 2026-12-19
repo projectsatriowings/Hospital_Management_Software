@@ -1,4 +1,5 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
@@ -14,10 +15,12 @@ import {
   ShieldCheck,
   Upload,
   ExternalLink,
+  Clock,
 } from 'lucide-react';
 import { Button, Input, Select, Badge } from '@enterprise-hms/ui';
 import { authApi, settingsApi, enterpriseApi, hospitalsApi } from '@/lib/api';
 import { notifyHospitalProfileChanged } from '@/lib/hospitalProfile';
+import { BUILD_INFO } from '@/lib/buildInfo';
 import {
   validateOrgName,
   validatePersonName,
@@ -114,7 +117,10 @@ export default function HospitalSettingsPage() {
     try {
       const [meRes, settingsRes, modulesRes, hospRes] = await Promise.all([
         authApi.getMe().catch(() => null),
-        settingsApi.getSettings('hospital').catch(() => null),
+        settingsApi.getSettings('hospital').catch((err: any) => {
+          setError(err?.message || 'Failed to load hospital settings');
+          return null;
+        }),
         enterpriseApi.getModules().catch(() => null),
         hospitalsApi.getCurrent().catch(() => null),
       ]);
@@ -167,8 +173,16 @@ export default function HospitalSettingsPage() {
     loadAll();
   }, []);
 
-  const set = (key: string, value: string) =>
+  useEffect(() => {
+    if (!savedSection) return;
+    const timer = setTimeout(() => setSavedSection(null), 4000);
+    return () => clearTimeout(timer);
+  }, [savedSection]);
+
+  const set = (key: string, value: string) => {
+    if (savedSection) setSavedSection(null);
     setValues((prev) => ({ ...prev, [key]: value }));
+  };
 
   const profilePhoneErr = values['hospital.phone']
     ? validateIndianMobile(values['hospital.phone'], 'Hospital phone')
@@ -412,6 +426,12 @@ export default function HospitalSettingsPage() {
           Customize the system for this hospital — name, billing, patient
           experience, tokens and modules. Changes apply immediately.
         </p>
+        <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs font-mono text-text-muted" data-testid="settings-build-version">
+          <span>Release: <strong className="text-text">{BUILD_INFO.displayVersion}</strong></span>
+          {BUILD_INFO.formattedBuildDate && (
+            <span>· Deployed {BUILD_INFO.formattedBuildDate}</span>
+          )}
+        </div>
       </div>
 
       {error && (
@@ -537,6 +557,83 @@ export default function HospitalSettingsPage() {
               placeholder="e.g. Thank you for choosing us. Get well soon!"
               value={values['billing.footerText'] || ''}
               onChange={(e) => set('billing.footerText', e.target.value)}
+            />
+          </div>
+        </div>
+      </SettingsSection>
+
+      {/* OPD & Doctor Schedule Defaults */}
+      <SettingsSection
+        savedSection={savedSection}
+        savingSection={savingSection}
+        onSave={saveSection}
+        id="opd-schedule"
+        title="OPD &amp; Doctor Schedule Settings"
+        description="Default working hours, slot duration, slot capacity, lunch break, and scheduled leave/holiday dates."
+        icon={<Clock className="w-5 h-5 text-info" />}
+        keys={[
+          'opd.startTime',
+          'opd.endTime',
+          'opd.slotMinutes',
+          'opd.maxOverbooking',
+          'opd.breakStart',
+          'opd.breakEnd',
+          'opd.leaveDates',
+        ]}
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+          <Input
+            label="OPD Start Time (HH:MM)"
+            type="time"
+            value={values['opd.startTime'] || '09:00'}
+            onChange={(e) => set('opd.startTime', e.target.value)}
+          />
+          <Input
+            label="OPD End Time (HH:MM)"
+            type="time"
+            value={values['opd.endTime'] || '17:00'}
+            onChange={(e) => set('opd.endTime', e.target.value)}
+          />
+          <Select
+            label="Slot Duration"
+            value={values['opd.slotMinutes'] || '15'}
+            onChange={(e) => set('opd.slotMinutes', e.target.value)}
+            options={[
+              { value: '10', label: '10 minutes' },
+              { value: '15', label: '15 minutes' },
+              { value: '20', label: '20 minutes' },
+              { value: '30', label: '30 minutes' },
+              { value: '45', label: '45 minutes' },
+              { value: '60', label: '60 minutes' },
+            ]}
+          />
+          <Input
+            label="Extra Overbooking Capacity / Slot"
+            type="number"
+            min="0"
+            max="10"
+            placeholder="0 = 1 patient per slot"
+            value={values['opd.maxOverbooking'] ?? '0'}
+            onChange={(e) => set('opd.maxOverbooking', e.target.value)}
+          />
+          <Input
+            label="Break Start (Optional)"
+            type="time"
+            value={values['opd.breakStart'] || ''}
+            onChange={(e) => set('opd.breakStart', e.target.value)}
+          />
+          <Input
+            label="Break End (Optional)"
+            type="time"
+            value={values['opd.breakEnd'] || ''}
+            onChange={(e) => set('opd.breakEnd', e.target.value)}
+          />
+          <div className="sm:col-span-2 md:col-span-3">
+            <Input
+              label="OPD Leave / Holiday Dates (YYYY-MM-DD, comma-separated)"
+              placeholder="e.g. 2026-12-25, 2027-01-01"
+              value={values['opd.leaveDates'] || ''}
+              onChange={(e) => set('opd.leaveDates', e.target.value)}
             />
           </div>
         </div>
@@ -985,6 +1082,9 @@ export default function HospitalSettingsPage() {
             )}
           </div>
         </div>
+      </div>
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="ADMIN" />
       </div>
     </div>
   );

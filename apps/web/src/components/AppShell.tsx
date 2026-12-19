@@ -1,9 +1,11 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'motion/react';
+import { BUILD_INFO } from '@/lib/buildInfo';
 import {
   Activity,
   LayoutDashboard,
@@ -69,7 +71,7 @@ import {
   MOTION_EASINGS,
   MOTION_SPRING,
 } from '@enterprise-hms/ui';
-import { authApi, platformServiceApi, branchesApi, licensingApi } from '@/lib/api';
+import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, laboratoryApi, clearClientSessionState, invalidateClientGetCache } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -140,9 +142,10 @@ export const NAV_SECTIONS: NavSectionDef[] = [
     title: 'Clinical Services',
     items: [
       { id: 'patients', label: 'Patients', route: '/patients', icon: 'Users', moduleId: 'patients', permissions: ['patients.read', 'patients.create'] },
-      { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.read', 'patients.update'] },
+      { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.update', 'opd.consultation.read', 'ipd.admissions.read'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
+      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'opd.consultation.read'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
@@ -155,9 +158,9 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'admissions', label: 'Admissions', route: '/ipd/admissions', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.admissions.create'] },
       { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'] },
       { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
-      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create', 'ipd.admissions.read'] },
+      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create'] },
       { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
-      { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read', 'billing.bills.read'] },
+      { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read'] },
       { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },
     ],
   },
@@ -206,6 +209,8 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'analytics', label: 'Reports & Analytics', route: '/analytics', icon: 'BarChart3', moduleId: 'analytics', permissions: ['analytics.view'] },
       { id: 'import', label: 'Import Data (CSV)', route: '/settings/import', icon: 'FileSpreadsheet', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospital-settings', label: 'Hospital Settings', route: '/settings/hospital', icon: 'Settings', moduleId: 'foundation', permissions: ['settings.update'] },
+      { id: 'integrations', label: 'Integrations', route: '/settings/integrations', icon: 'Activity', moduleId: 'foundation', permissions: ['settings.update', 'audit.read'] },
+      { id: 'audit-logs', label: 'Audit Logs', route: '/settings/audit', icon: 'ClipboardList', moduleId: 'foundation', permissions: ['audit.read', 'settings.update'] },
       { id: 'privacy-dpdp', label: 'Privacy & DPDP Rights', route: '/settings/privacy', icon: 'ShieldCheck', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'hospitals', label: 'Hospital Master', route: '/hospitals', icon: 'Building', moduleId: 'foundation', permissions: ['settings.update'] },
       { id: 'users', label: 'Users & Roles', route: '/users', icon: 'Users', moduleId: 'foundation', permissions: ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'] },
@@ -223,6 +228,7 @@ interface RouteAccessRule {
 const EXTRA_ROUTE_RULES: RouteAccessRule[] = [
   { prefix: '/opd/consultation', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
   { prefix: '/opd', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
+  { prefix: '/ipd/icu', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
   { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'] },
   { prefix: '/queue/display', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'] },
 ];
@@ -248,26 +254,67 @@ function userHasAnyPermission(
   );
 }
 
-// Helper to determine exact best-match active route
-export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
-  if (pathname === '/dashboard') return '/dashboard';
+interface ContentBoundaryState {
+  hasError: boolean;
+  message: string;
+}
 
-  let bestMatch: string | null = null;
-  let maxMatchLength = 0;
+class AppContentErrorBoundary extends React.Component<
+  { pathname: string; children: ReactNode },
+  ContentBoundaryState
+> {
+  constructor(props: { pathname: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
 
-  for (const item of allItems) {
-    if (item.route === pathname) {
-      return item.route;
-    }
-    if (item.route !== '/dashboard' && pathname.startsWith(item.route + '/')) {
-      if (item.route.length > maxMatchLength) {
-        maxMatchLength = item.route.length;
-        bestMatch = item.route;
-      }
+  static getDerivedStateFromError(error: Error): ContentBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected rendering error' };
+  }
+
+  componentDidUpdate(prevProps: { pathname: string }) {
+    if (prevProps.pathname !== this.props.pathname && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
     }
   }
 
-  return bestMatch;
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-[50vh] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-surface border border-border rounded-xl p-6 text-center space-y-4 shadow-sm">
+            <AlertTriangle className="w-8 h-8 text-warning mx-auto" />
+            <h2 className="text-lg font-bold text-text">Screen Recovery</h2>
+            <p className="text-xs text-text-muted break-words">{this.state.message}</p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-hover cursor-pointer"
+              >
+                Retry Screen
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 rounded-lg border border-border bg-surface text-text text-xs font-semibold hover:bg-surface-subtle cursor-pointer"
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// Helper to determine exact current route match only
+export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const exact = allItems.find((item) => item.route === cleanPath);
+  return exact ? exact.route : null;
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -302,6 +349,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCollapsed, setIsCollapsed] = useState(false); // 72px rail on desktop
   const [isDrawerOpen, setIsDrawerOpen] = useState(false); // Mobile / tablet drawer
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [palettePatients, setPalettePatients] = useState<any[]>([]);
+  const [isPaletteSearching, setIsPaletteSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Dropdown States
@@ -319,12 +369,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     lab: number;
     emergency: number;
     criticalAlerts: number;
+    alertItems?: any[];
   }>({
     queue: 0,
     lab: 0,
     emergency: 0,
     criticalAlerts: 0,
+    alertItems: [],
   });
+  const [inAppNotifs, setInAppNotifs] = useState<any[]>([]);
 
   // Active hospital branch state
   const [allowedBranches, setAllowedBranches] = useState<Array<{ id: string; name: string; displayName: string }>>([]);
@@ -332,6 +385,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     id: '',
     displayName: '',
   });
+  const [branchReady, setBranchReady] = useState(false);
 
   // Group Open/Closed states (per user)
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
@@ -382,21 +436,39 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     // Load cached user if available
     let cachedUserId = 'default';
+    let cachedIsPlatform = false;
+    let hasCachedUserAndModules = false;
     try {
       const rawUser = localStorage.getItem('hms_user');
+      let parsedUser: any = null;
       if (rawUser) {
-        const u = JSON.parse(rawUser);
-        setCurrentUser(u);
-        if (u.id) cachedUserId = u.id;
-        if (u.permissions) setUserPermissions(u.permissions);
-        if (typeof u.isPlatformTenant === 'boolean') setIsPlatformTenant(u.isPlatformTenant);
+        parsedUser = JSON.parse(rawUser);
+        setCurrentUser(parsedUser);
+        if (parsedUser.id) cachedUserId = parsedUser.id;
+        if (parsedUser.permissions) setUserPermissions(parsedUser.permissions);
+        if (typeof parsedUser.isPlatformTenant === 'boolean') {
+          cachedIsPlatform = parsedUser.isPlatformTenant;
+          setIsPlatformTenant(parsedUser.isPlatformTenant);
+        }
       }
       const rawModules = localStorage.getItem('hms_enabled_modules');
       if (rawModules) {
         const parsedModules = JSON.parse(rawModules);
-        if (Array.isArray(parsedModules)) setEnabledModules(parsedModules);
+        if (Array.isArray(parsedModules)) {
+          setEnabledModules(parsedModules);
+          if (parsedUser) hasCachedUserAndModules = true;
+        }
+      } else if (Array.isArray(parsedUser?.enabledModules)) {
+        setEnabledModules(parsedUser.enabledModules);
+        hasCachedUserAndModules = true;
       }
     } catch {}
+
+    // If cached user + module list are already available from login/previous load,
+    // render the workspace immediately (with page skeletons) while refreshing in background.
+    if (hasCachedUserAndModules) {
+      setSessionReady(true);
+    }
 
     // Synchronously restore sidebar preferences for cached user to avoid reload race conditions
     try {
@@ -420,20 +492,44 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     } catch {}
 
-    // Load active branch from storage
+    // Load active branch from storage or cached user immediately so header & selector never flash "Loading branch..."
     const savedBranchName = localStorage.getItem('hms_selected_branch');
     const savedBranchId = localStorage.getItem('hms_selected_branch_id') || '';
-    if (savedBranchName) {
+    if (savedBranchId && savedBranchName) {
       setSelectedBranch({ id: savedBranchId, displayName: savedBranchName });
+      setBranchReady(true);
+    } else if (hasCachedUserAndModules) {
+      try {
+        const rawUser = localStorage.getItem('hms_user');
+        const parsed = rawUser ? JSON.parse(rawUser) : null;
+        if (parsed?.branchId) {
+          const bName = parsed.branchName || 'Assigned Branch';
+          setSelectedBranch({ id: parsed.branchId, displayName: bName });
+          setBranchReady(true);
+        } else if (
+          parsed?.roles?.includes('Hospital Admin') ||
+          parsed?.roles?.includes('System Administrator') ||
+          parsed?.roles?.includes('Super Admin')
+        ) {
+          setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+          setBranchReady(true);
+        }
+      } catch {}
     }
 
-    // Fetch user details & capabilities & branches from server
+    // Fetch user details, capabilities, branches & license status in parallel
+    const unlockTimer = setTimeout(() => {
+      setBranchReady(true);
+      setSessionReady(true);
+    }, 5000);
+
     async function initUserSession() {
       try {
-        const [meRes, capRes, branchesRes] = await Promise.all([
+        const [meRes, capRes, branchesRes, licRes] = await Promise.all([
           authApi.getMe().catch(() => null),
           authApi.getCapabilities().catch(() => null),
           branchesApi.getAllowedBranches().catch(() => null),
+          !cachedIsPlatform ? licensingApi.getStatus().catch(() => null) : Promise.resolve(null),
         ]);
 
         const userId = meRes?.data?.id || 'default';
@@ -444,11 +540,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           if (typeof meRes.data.isPlatformTenant === 'boolean') {
             setIsPlatformTenant(meRes.data.isPlatformTenant);
           }
+          try {
+            localStorage.setItem('hms_user', JSON.stringify(meRes.data));
+          } catch {}
         }
 
         if (Array.isArray(capRes?.data?.enabledModules)) {
           setEnabledModules(capRes.data.enabledModules);
           localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
+        } else if (!capRes) {
+          // Allow next navigation/focus to retry capabilities fetch if this transient call failed.
+          lastSessionSyncRef.current = 0;
         }
         if (typeof capRes?.data?.isPlatformTenant === 'boolean') {
           setIsPlatformTenant(capRes.data.isPlatformTenant);
@@ -456,27 +558,46 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         const isPlatUser =
           capRes?.data?.isPlatformTenant === true || meRes?.data?.isPlatformTenant === true;
-        if (!isPlatUser) {
-          const licRes = await licensingApi.getStatus().catch(() => null);
-          if (licRes?.data) {
-            setLicenseStatus(licRes.data);
-          }
+        if (!isPlatUser && licRes?.data) {
+          setLicenseStatus(licRes.data);
         }
+
+        const rolesList: string[] = meRes?.data?.roles || [];
+        const isBranchAdminUser =
+          rolesList.includes('Hospital Admin') ||
+          rolesList.includes('System Administrator') ||
+          rolesList.includes('Super Admin');
 
         if (branchesRes?.data && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
           setAllowedBranches(branchesRes.data);
-          // If no saved branch or saved branch not in allowed, default to user's assigned branch or first branch
           const currentSavedId = localStorage.getItem('hms_selected_branch_id');
-          const matched = branchesRes.data.find((b: any) => b.id === currentSavedId);
-          if (matched) {
-            setSelectedBranch(matched);
+          if (currentSavedId === 'all' && isBranchAdminUser) {
+            setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+            localStorage.setItem('hms_selected_branch', 'All Branches');
           } else {
-            const defaultBranch = branchesRes.data.find((b: any) => b.id === meRes?.data?.branchId) || branchesRes.data[0];
-            setSelectedBranch(defaultBranch);
-            localStorage.setItem('hms_selected_branch_id', defaultBranch.id);
-            localStorage.setItem('hms_selected_branch', defaultBranch.displayName);
+            const matched = branchesRes.data.find((b: any) => b.id === currentSavedId);
+            if (matched) {
+              setSelectedBranch(matched);
+              localStorage.setItem('hms_selected_branch', matched.displayName);
+            } else {
+              const defaultBranch =
+                branchesRes.data.find((b: any) => b.id === meRes?.data?.branchId) || branchesRes.data[0];
+              setSelectedBranch(defaultBranch);
+              localStorage.setItem('hms_selected_branch_id', defaultBranch.id);
+              localStorage.setItem('hms_selected_branch', defaultBranch.displayName);
+            }
           }
+        } else if (meRes?.data?.branchId) {
+          const fallbackName = meRes.data.branchName || 'Assigned Branch';
+          setSelectedBranch({ id: meRes.data.branchId, displayName: fallbackName });
+          localStorage.setItem('hms_selected_branch_id', meRes.data.branchId);
+          localStorage.setItem('hms_selected_branch', fallbackName);
+        } else if (isBranchAdminUser) {
+          setSelectedBranch({ id: 'all', displayName: 'All Branches' });
+          localStorage.setItem('hms_selected_branch_id', 'all');
+          localStorage.setItem('hms_selected_branch', 'All Branches');
         }
+        setBranchReady(true);
 
         // Restore collapsed preference
         const savedCollapsed = localStorage.getItem(`hms_sidebar_collapsed_${userId}`);
@@ -502,11 +623,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       } catch {
         // Fallback gracefully to default state
       } finally {
+        clearTimeout(unlockTimer);
+        setBranchReady(true);
         setSessionReady(true);
       }
     }
 
     initUserSession();
+    return () => clearTimeout(unlockTimer);
   }, [pathname, sessionSyncTick]);
 
   // 2. Poll / Fetch Live Badges from API
@@ -514,28 +638,43 @@ export function AppShell({ children }: { children: ReactNode }) {
     let isMounted = true;
     async function fetchBadges() {
       try {
-        const res = await platformServiceApi.getSidebarBadges();
+        const [res, notifRes] = await Promise.all([
+          platformServiceApi.getSidebarBadges(),
+          platformServiceApi.getNotifications().catch(() => null),
+        ]);
         if (res?.data && isMounted) {
           setBadges({
             queue: Number(res.data.queue) || 0,
             lab: Number(res.data.lab) || 0,
             emergency: Number(res.data.emergency) || 0,
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
+            alertItems: Array.isArray(res.data.alertItems) ? res.data.alertItems : [],
           });
+        }
+        if (Array.isArray(notifRes?.data) && isMounted) {
+          setInAppNotifs(notifRes.data);
         }
       } catch {}
     }
 
     fetchBadges();
-    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 30000); // 30s refresh
+    const handleRefreshBadges = () => {
+      void fetchBadges();
+    };
+    window.addEventListener('hms:refresh-badges', handleRefreshBadges);
+    window.addEventListener('focus', handleRefreshBadges);
+    const interval = setInterval(() => document.visibilityState === 'visible' && fetchBadges(), 15000); // 15s refresh
     return () => {
       isMounted = false;
+      window.removeEventListener('hms:refresh-badges', handleRefreshBadges);
+      window.removeEventListener('focus', handleRefreshBadges);
       clearInterval(interval);
     };
   }, []);
 
-  // 3. Filter Nav Sections by Enabled Modules & Permissions
+  // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
+    if (!sessionReady) return [];
     return NAV_SECTIONS.map((section) => {
       const filteredItems = section.items.filter((item) => {
         if (item.platformOnly && !isPlatformTenant) {
@@ -555,12 +694,24 @@ export function AppShell({ children }: { children: ReactNode }) {
         return true;
       });
 
+      const userRoles = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
+      const isDoctorOnly =
+        userRoles.some((r: string) => r.includes('DOCTOR')) &&
+        !userRoles.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION'));
+
       return {
         ...section,
-        items: filteredItems,
+        items: filteredItems.map((item) =>
+          item.id === 'doctor-schedule'
+            ? {
+                ...item,
+                label: isDoctorOnly ? 'My Schedule & Leave' : 'Doctor Schedules & Leave',
+              }
+            : item
+        ),
       };
     }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
-  }, [enabledModules, userPermissions, currentUser, isPlatformTenant]);
+  }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant]);
 
   // Platform super admins work in the platform portal only: never show them a hospital's
   // patient, billing or clinical screens (the API refuses those calls too).
@@ -614,10 +765,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     return visibleNavSections.flatMap((s) => s.items);
   }, [visibleNavSections]);
 
-  // Active route
+  // Active route (no highlight during loading; exact route match only)
   const activeRoute = useMemo(() => {
+    if (!sessionReady) return null;
     return getActiveRoute(pathname, allVisibleItems);
-  }, [pathname, allVisibleItems]);
+  }, [sessionReady, pathname, allVisibleItems]);
+
+  const isBranchAdmin =
+    Boolean(currentUser?.roles?.includes('Hospital Admin')) ||
+    Boolean(currentUser?.roles?.includes('System Administrator')) ||
+    Boolean(currentUser?.roles?.includes('Super Admin'));
+  const resolvedBranchLabel =
+    selectedBranch.displayName ||
+    (isBranchAdmin ? 'All Branches' : allowedBranches[0]?.displayName || 'Assigned Branch');
 
   // 4. Auto-open the group that contains the current page, and keep only current group open by default
   useEffect(() => {
@@ -707,12 +867,81 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [theme, setTheme]);
 
   // Sign out
-  const handleSignOut = async () => {
+  const performSignOut = useCallback(async (reason?: string) => {
     if (typeof window !== 'undefined') {
+      clearClientSessionState();
       await authApi.logout().catch(() => {});
-      window.location.href = '/login';
+      window.location.replace(reason ? `/login?reason=${encodeURIComponent(reason)}` : '/login');
     }
+  }, []);
+
+  const handleSignOut = () => {
+    void performSignOut();
   };
+
+  // Prevent browser Back button (bfcache) from showing patient data after sign-out,
+  // and end session automatically after 15 minutes of inactivity.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || !localStorage.getItem('hms_user')) {
+        if (!localStorage.getItem('hms_user')) {
+          window.location.replace('/login');
+        }
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+
+    const idleMs = Number(process.env.NEXT_PUBLIC_IDLE_TIMEOUT_MS) || 60 * 60 * 1000;
+    const ACTIVITY_KEY = 'hms_last_activity_at';
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastWrittenAt = 0;
+
+    const scheduleIdleCheck = (delayMs: number) => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        const lastActive = Number(localStorage.getItem(ACTIVITY_KEY) || 0);
+        const elapsed = Date.now() - lastActive;
+        if (lastActive > 0 && elapsed < idleMs) {
+          scheduleIdleCheck(idleMs - elapsed);
+          return;
+        }
+        void performSignOut('inactivity');
+      }, delayMs);
+    };
+
+    const resetIdleTimer = () => {
+      const now = Date.now();
+      if (now - lastWrittenAt > 5000) {
+        lastWrittenAt = now;
+        try {
+          localStorage.setItem(ACTIVITY_KEY, String(now));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      scheduleIdleCheck(idleMs);
+    };
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ACTIVITY_KEY && e.newValue) {
+        scheduleIdleCheck(idleMs);
+      }
+    };
+
+    const activityEvents = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'] as const;
+    activityEvents.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    window.addEventListener('storage', onStorage);
+    resetIdleTimer();
+
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('storage', onStorage);
+      activityEvents.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
+      if (idleTimer) clearTimeout(idleTimer);
+    };
+  }, [performSignOut]);
 
   // Keyboard navigation & Ctrl+K
   useEffect(() => {
@@ -747,7 +976,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       .filter((item): item is NavItemDef => Boolean(item));
   }, [pinnedRoutes, allVisibleItems]);
 
-  // Filtered navigation items based on search query (matches label, route, id, or section title)
+  // Filtered navigation items based on search query (matches label, route, id, moduleId, or section title)
   const searchFilteredItems = useMemo(() => {
     const raw = searchQuery.toLowerCase().trim();
     if (!raw) return null;
@@ -755,7 +984,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     const results: NavItemDef[] = [];
     for (const section of visibleNavSections) {
       for (const item of section.items) {
-        const haystack = `${item.label} ${item.route} ${item.id} ${section.title}`.toLowerCase();
+        const haystack = `${item.label} ${item.route} ${item.id} ${item.moduleId} ${section.title}`.toLowerCase();
         if (tokens.every((t) => haystack.includes(t))) {
           results.push(item);
         }
@@ -764,9 +993,52 @@ export function AppShell({ children }: { children: ReactNode }) {
     return results;
   }, [searchQuery, visibleNavSections]);
 
-  // Command palette items
+  // Command palette items (plus live authorised patient search)
+  const canReadPatients = sessionReady && userHasAnyPermission(userPermissions, currentUser?.roles, ['patients.read']);
+  useEffect(() => {
+    if (!isCommandPaletteOpen || !canReadPatients) {
+      setPalettePatients([]);
+      setIsPaletteSearching(false);
+      return;
+    }
+    const q = paletteQuery.trim();
+    if (q.length < 2) {
+      setPalettePatients([]);
+      setIsPaletteSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setIsPaletteSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await patientsApi.list({ q, limit: 8 });
+        if (!cancelled) setPalettePatients(Array.isArray(res?.data) ? res.data : []);
+      } catch {
+        if (!cancelled) setPalettePatients([]);
+      } finally {
+        if (!cancelled) setIsPaletteSearching(false);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCommandPaletteOpen, canReadPatients, paletteQuery]);
+
   const commandItems: CommandItem[] = useMemo(() => {
     const items: CommandItem[] = [];
+    for (const p of palettePatients) {
+      const mobileStr = String(p.mobile || '').trim();
+      const maskedMobile = mobileStr.length >= 4 ? `${'*'.repeat(Math.max(4, mobileStr.length - 4))}${mobileStr.slice(-4)}` : '';
+      items.push({
+        id: `patient-${p.id}`,
+        title: `${p.firstName || ''} ${p.lastName || ''}`.trim() || p.mrn,
+        subtitle: `MRN: ${p.mrn}${maskedMobile ? ` • ${maskedMobile}` : ''}`,
+        category: 'Patients',
+        keywords: [p.mrn, p.firstName, p.lastName, p.email].filter(Boolean),
+        href: `/patients/${p.id}`,
+      });
+    }
     for (const section of visibleNavSections) {
       for (const item of section.items) {
         items.push({
@@ -808,18 +1080,26 @@ export function AppShell({ children }: { children: ReactNode }) {
       });
     }
     return items;
-  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser]);
+  }, [visibleNavSections, allVisibleItems, userPermissions, currentUser, palettePatients]);
 
-  // Breadcrumbs
+  // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
   const breadcrumbs = useMemo(() => {
     const parts = pathname.split('/').filter(Boolean);
     if (parts.length === 0) return [{ label: 'Dashboard', href: '/dashboard', isCurrent: true }];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     return parts.map((part, index) => {
       const href = '/' + parts.slice(0, index + 1).join('/');
-      const label = part
-        .split('-')
-        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-        .join(' ');
+      const prev = parts[index - 1] || '';
+      const label = uuidRegex.test(part)
+        ? prev === 'consultation'
+          ? 'Consultation Details'
+          : prev === 'patients'
+          ? 'Patient Profile'
+          : 'Record Details'
+        : part
+            .split('-')
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(' ');
       return {
         label,
         href,
@@ -830,6 +1110,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const displayName = currentUser?.firstName
     ? `${currentUser.firstName} ${currentUser.lastName || ''}`.trim()
+    : !sessionReady
+    ? 'Loading...'
     : 'Staff User';
   const displayEmail = currentUser?.email || '';
   const displayRole = currentUser?.roles?.[0] || 'Staff';
@@ -849,7 +1131,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (item.badgeKey === 'queue') {
       tooltip = `${count} patient${count === 1 ? '' : 's'} waiting today`;
     } else if (item.badgeKey === 'emergency') {
-      tooltip = `${count} active patient${count === 1 ? '' : 's'} in ER`;
+      tooltip = `${count} active open ER patient${count === 1 ? '' : 's'} (all dates, unadmitted)`;
     } else if (item.badgeKey === 'lab') {
       tooltip = `${count} pending lab test${count === 1 ? '' : 's'}`;
     }
@@ -972,9 +1254,13 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label="Select hospital branch"
                 className="w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md bg-surface-subtle hover:bg-surface-raised border border-border text-xs text-text transition-colors focus-visible:ring-2 focus-visible:ring-brand"
               >
-                <div className="flex items-center gap-2 truncate">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
-                  <span className="truncate text-[11px] font-medium">{selectedBranch.displayName}</span>
+                  {!branchReady ? (
+                    <span className="h-3.5 w-28 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
+                  ) : (
+                    <span className="truncate text-[11px] font-medium" title={resolvedBranchLabel}>{resolvedBranchLabel}</span>
+                  )}
                 </div>
                 <ChevronDown className="w-3 h-3 text-text-muted shrink-0" aria-hidden="true" />
               </button>
@@ -1016,9 +1302,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                         // Trigger immediate badges update and page refresh
                         window.location.reload();
                       }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs text-text hover:bg-surface-subtle hover:text-brand transition-colors"
+                      title={branch.displayName}
                     >
-                      <span className="truncate text-[11px]">{branch.displayName}</span>
+                      <span className="truncate text-[11px] min-w-0 flex-1">{branch.displayName}</span>
                       {selectedBranch.id === branch.id && (
                         <Check className="w-3 h-3 text-brand" aria-hidden="true" />
                       )}
@@ -1142,48 +1429,34 @@ export function AppShell({ children }: { children: ReactNode }) {
                       </div>
                     )}
                     {pinnedItems.map((item) => {
-                      const isActive = activeRoute === item.route;
                       const IconComponent = ICON_MAP[item.icon] || FileText;
 
                       return (
-                        <div key={'pinned-' + item.id} className="relative group">
+                        <div key={'pinned-' + item.id} className="relative group flex items-center">
                           <Link
                             href={item.route}
                             role="link"
-                            aria-current={isActive ? 'page' : undefined}
-                            className={`relative flex items-center ${
-                              isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-2'
-                            } rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
-                              isActive
-                                ? 'bg-brand/10 text-brand font-semibold shadow-xs'
-                                : 'text-text-muted hover:bg-surface-subtle hover:text-text'
-                            }`}
+                            className={`relative flex-1 min-w-0 flex items-center ${
+                              isCollapsed ? 'justify-center p-2.5' : 'justify-between pl-3 pr-8 py-2'
+                            } rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand text-text-muted hover:bg-surface-subtle hover:text-text`}
                           >
-                            {isActive && (
-                              <motion.div
-                                layoutId="activeNavIndicator"
-                                className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                transition={MOTION_SPRING}
-                              />
-                            )}
                             <div className="flex items-center gap-2.5 truncate">
                               <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                               {!isCollapsed && <span className="truncate">{item.label}</span>}
                             </div>
-                            {!isCollapsed && (
-                              <div className="flex items-center gap-1">
-                                {renderBadge(item)}
-                                <button
-                                  type="button"
-                                  onClick={(e) => togglePin(item.route, e)}
-                                  aria-label={`Unpin ${item.label}`}
-                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-text-muted hover:text-warning transition-opacity"
-                                >
-                                  <PinOff className="w-3 h-3" aria-hidden="true" />
-                                </button>
-                              </div>
-                            )}
+                            {!isCollapsed && renderBadge(item)}
                           </Link>
+                          {!isCollapsed && (
+                            <button
+                              type="button"
+                              onClick={(e) => togglePin(item.route, e)}
+                              aria-label={`Unpin ${item.label}`}
+                              title={`Unpin ${item.label}`}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-text-muted hover:text-warning transition-opacity cursor-pointer"
+                            >
+                              <PinOff className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
 
                           {/* Accessible tooltip when collapsed */}
                           {isCollapsed && (
@@ -1200,10 +1473,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                   </div>
                 )}
 
-                {/* 3. Collapsible Navigation Groups */}
-                {visibleNavSections.map((section) => {
+                {/* 3. Collapsible Navigation Groups (wait for sessionReady so CORE-only never flickers) */}
+                {!sessionReady ? (
+                  <div className="space-y-2 px-2 py-2" aria-busy="true">
+                    {[1, 2, 3, 4, 5].map((i) => (
+                      <div key={i} className="h-7 rounded bg-surface-subtle animate-pulse" />
+                    ))}
+                  </div>
+                ) : visibleNavSections.map((section) => {
                   const isOpen = isCollapsed ? false : Boolean(openGroups[section.title]);
-                  const hasActiveItem = section.items.some((item) => item.route === activeRoute);
 
                   return (
                     <div key={section.title} className="space-y-0.5">
@@ -1214,11 +1492,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                           onClick={() => toggleGroup(section.title)}
                           aria-expanded={isOpen}
                           aria-controls={`group-${section.title.replace(/\s+/g, '-')}`}
-                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[11px] font-semibold uppercase tracking-wider text-left transition-colors focus-visible:ring-2 focus-visible:ring-brand ${
-                            hasActiveItem
-                              ? 'text-brand bg-surface-subtle'
-                              : 'text-text-muted hover:text-text hover:bg-surface-subtle'
-                          }`}
+                          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-[11px] font-semibold uppercase tracking-wider text-left transition-colors focus-visible:ring-2 focus-visible:ring-brand text-text-muted hover:text-text hover:bg-surface-subtle"
                         >
                           <span className="truncate">{section.title}</span>
                           <ChevronDown
@@ -1245,17 +1519,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                                   aria-current={isActive ? 'page' : undefined}
                                   className={`relative flex items-center justify-center p-2.5 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                                     isActive
-                                      ? 'bg-brand/10 text-brand font-semibold shadow-xs'
+                                      ? 'bg-brand/10 border-l-2 border-brand text-brand font-semibold shadow-xs'
                                       : 'text-text-muted hover:bg-surface-subtle hover:text-text'
                                   }`}
                                 >
-                                  {isActive && (
-                                    <motion.div
-                                      layoutId="activeNavIndicator"
-                                      className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                      transition={MOTION_SPRING}
-                                    />
-                                  )}
                                   <IconComponent className="w-5 h-5 shrink-0 group-hover:text-brand" />
                                 </Link>
 
@@ -1291,44 +1558,36 @@ export function AppShell({ children }: { children: ReactNode }) {
                                 const IconComponent = ICON_MAP[item.icon] || FileText;
 
                                 return (
-                                  <div key={item.id} className="relative group">
+                                  <div key={item.id} className="relative group flex items-center">
                                     <Link
                                       href={item.route}
                                       role="link"
                                       aria-current={isActive ? 'page' : undefined}
-                                      className={`relative flex items-center justify-between px-3 py-2 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
+                                      className={`relative flex-1 min-w-0 flex items-center justify-between pl-3 pr-8 py-2 rounded-md transition-colors font-medium focus-visible:ring-2 focus-visible:ring-brand ${
                                         isActive
-                                          ? 'bg-brand/10 text-brand font-semibold shadow-xs'
+                                          ? 'bg-brand/10 border-l-2 border-brand text-brand font-semibold shadow-xs'
                                           : 'text-text-muted hover:bg-surface-subtle hover:text-text'
                                       }`}
                                     >
-                                      {isActive && (
-                                        <motion.div
-                                          layoutId="activeNavIndicator"
-                                          className="absolute inset-0 bg-brand/10 border-l-2 border-brand rounded-md pointer-events-none"
-                                          transition={MOTION_SPRING}
-                                        />
-                                      )}
                                       <div className="flex items-center gap-2.5 truncate">
                                         <IconComponent className="w-4 h-4 shrink-0 text-text-muted group-hover:text-brand" />
                                         <span className="truncate">{item.label}</span>
                                       </div>
-                                      <div className="flex items-center gap-1.5">
-                                        {renderBadge(item)}
-                                        <button
-                                          type="button"
-                                          onClick={(e) => togglePin(item.route, e)}
-                                          aria-label={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
-                                          className={`p-0.5 rounded transition-opacity ${
-                                            isPinned
-                                              ? 'text-brand'
-                                              : 'opacity-0 group-hover:opacity-100 text-text-muted hover:text-brand'
-                                          }`}
-                                        >
-                                          <Pin className="w-3 h-3" aria-hidden="true" />
-                                        </button>
-                                      </div>
+                                      {renderBadge(item)}
                                     </Link>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => togglePin(item.route, e)}
+                                      aria-label={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                                      title={isPinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                                      className={`absolute right-2 top-1/2 -translate-y-1/2 z-10 p-1 rounded transition-opacity cursor-pointer ${
+                                        isPinned
+                                          ? 'text-brand opacity-100'
+                                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-text-muted hover:text-brand'
+                                      }`}
+                                    >
+                                      <Pin className="w-3 h-3" aria-hidden="true" />
+                                    </button>
                                   </div>
                                 );
                               })}
@@ -1362,9 +1621,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
               {!isCollapsed && (
                 <div className="overflow-hidden">
-                  <div className="text-xs font-semibold text-text truncate">{displayName}</div>
+                  <div className="text-xs font-semibold text-text truncate">
+                    {sessionReady ? displayName : 'Loading...'}
+                  </div>
                   <div className="text-[10px] text-text-muted truncate">
-                    {displayRole} • {selectedBranch.displayName || 'All Branches'}
+                    {sessionReady
+                      ? `${displayRole} • ${branchReady ? resolvedBranchLabel : 'Loading branch...'}`
+                      : 'Restoring session...'}
                   </div>
                 </div>
               )}
@@ -1376,7 +1639,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           {/* User popup dropdown */}
           {isUserMenuOpen && (
-            <div className="absolute bottom-16 left-2 right-2 rounded-lg border border-border bg-surface-raised p-1.5 shadow-2xl z-50 space-y-1 text-xs">
+            <div
+              className={`absolute rounded-lg border border-border bg-surface-raised p-1.5 shadow-2xl z-50 space-y-1 text-xs ${
+                isCollapsed ? 'left-full ml-2 bottom-2 w-56' : 'bottom-16 left-2 right-2'
+              }`}
+            >
               <div className="px-2.5 py-2 border-b border-border">
                 <div className="font-semibold text-text">{displayName}</div>
                 <div className="text-[11px] text-text-muted truncate">{displayEmail}</div>
@@ -1456,6 +1723,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
           )}
+
+          <div
+            className={`mt-2 pt-1.5 border-t border-border/60 text-[10px] font-mono text-text-muted ${
+              isCollapsed ? 'text-center' : 'px-1.5 flex items-center justify-between gap-1'
+            }`}
+            title={`Build ${BUILD_INFO.displayVersion}${BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}`}
+            data-testid="sidebar-build-version"
+          >
+            {isCollapsed ? (
+              <span>v{BUILD_INFO.version}</span>
+            ) : (
+              <>
+                <span className="truncate">{BUILD_INFO.displayVersion}</span>
+                {BUILD_INFO.formattedBuildDate && (
+                  <span className="truncate opacity-80">{BUILD_INFO.formattedBuildDate.split(',')[0]}</span>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -1466,7 +1752,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }`}
       >
         {/* Sticky Topbar Header */}
-        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-4 sm:px-6">
+        <header className="h-14 bg-surface border-b border-border sticky top-0 z-30 flex items-center justify-between px-3 sm:px-4 lg:px-6">
           <div className="flex items-center gap-3 min-w-0">
             {/* Mobile / Tablet Drawer Trigger */}
             <button
@@ -1495,7 +1781,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Topbar Hospital Branch Display */}
             <div className="flex items-center gap-1.5 text-xs font-semibold text-text min-w-0">
               <Building className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[200px] sm:max-w-none">{selectedBranch.displayName}</span>
+              {!branchReady ? (
+                <span className="h-3.5 w-32 rounded bg-surface-subtle animate-pulse" aria-hidden="true" />
+              ) : (
+                <span className="truncate max-w-[200px] sm:max-w-none">{resolvedBranchLabel}</span>
+              )}
             </div>
           </div>
 
@@ -1509,7 +1799,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="flex items-center gap-2 text-xs text-text-muted hover:text-text bg-surface-subtle hover:bg-surface-raised border border-border rounded-md px-2.5 py-1.5 transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
-              <span className="hidden sm:inline font-medium">Search records & modules...</span>
+              <span className="hidden sm:inline font-medium">Quick jump to module...</span>
               <kbd className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface text-text-muted border border-border">
                 Ctrl K
               </kbd>
@@ -1517,52 +1807,231 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* Notification Center */}
             <div className="relative">
+              {(() => {
+                const rawAlertItems = Array.isArray(badges.alertItems) ? badges.alertItems : [];
+                const seenAlertKeys = new Set<string>();
+                const alertItems = rawAlertItems.filter((al: any) => {
+                  const key = `${al.sourceType || 'ALERT'}-${al.id}`;
+                  if (seenAlertKeys.has(key)) return false;
+                  seenAlertKeys.add(key);
+                  return true;
+                });
+                const dedupedInApp = inAppNotifs.filter((n) => {
+                  if (alertItems.length > 0 && (n.title?.includes('NEWS2') || n.title?.toLowerCase().includes('critical'))) {
+                    return false;
+                  }
+                  return true;
+                });
+                const unreadNotifs = dedupedInApp.filter((n) => !n.isRead);
+                const queueRowsCount =
+                  (badges.emergency > 0 ? 1 : 0) +
+                  (badges.lab > 0 ? 1 : 0) +
+                  (badges.queue > 0 ? 1 : 0);
+                const criticalDisplayCount =
+                  alertItems.length > 0 ? alertItems.length : badges.criticalAlerts > 0 ? 1 : 0;
+                const bellTotalCount = criticalDisplayCount + queueRowsCount + unreadNotifs.length;
+                const hasAnyItems = bellTotalCount > 0 || dedupedInApp.length > 0;
+                return (
+                  <>
               <button
                 type="button"
-                onClick={() => setIsNotificationsOpen((prev) => !prev)}
+                onClick={() => {
+                  setIsNotificationsOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      platformServiceApi
+                        .getNotifications()
+                        .then((r) => {
+                          if (Array.isArray(r?.data)) setInAppNotifs(r.data);
+                        })
+                        .catch(() => {});
+                    }
+                    return next;
+                  });
+                }}
                 aria-expanded={isNotificationsOpen}
-                aria-label={`View clinical alerts (${badges.criticalAlerts} alerts)`}
+                aria-label={`View clinical alerts (${bellTotalCount} alerts)`}
                 className="relative p-2 rounded-md text-text-muted hover:text-text hover:bg-surface-subtle transition-colors focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
-                {badges.criticalAlerts > 0 && (
-                  <motion.span
-                    variants={clinicalAlertPulseVariants}
-                    initial="initial"
-                    animate="pulse"
-                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-critical ring-2 ring-surface"
-                  />
+                {bellTotalCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                    {bellTotalCount}
+                  </span>
                 )}
               </button>
 
               {isNotificationsOpen && (
-                <div className="absolute right-0 mt-1.5 w-80 rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2">
+                <div className="absolute right-0 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2 max-h-[75vh] overflow-y-auto">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
-                      <span>Clinical Alerts</span>
+                      <span>Notifications &amp; Alerts</span>
                     </span>
-                    <Badge variant="critical" size="sm">
-                      {badges.criticalAlerts} New
+                    <Badge variant={criticalDisplayCount > 0 ? 'critical' : 'info'} size="sm">
+                      {bellTotalCount} Active
                     </Badge>
                   </div>
-                  <div className="space-y-2 text-xs">
-                    {badges.criticalAlerts === 0 ? (
+                  <div className="space-y-1.5 text-xs">
+                    {!hasAnyItems ? (
                       <div className="p-3 text-center text-text-muted text-xs">
-                        No active clinical alerts at this time.
+                        All queues and clinical alerts are clear.
                       </div>
                     ) : (
-                      <div className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text">
-                        <div className="font-semibold flex items-center gap-1">
-                          <AlertTriangle className="w-3 h-3 text-critical" />
-                          <span>{badges.criticalAlerts} Unacknowledged Critical Notifications</span>
-                        </div>
-                        <div className="text-[11px] opacity-90">Review urgent notifications in clinical record.</div>
-                      </div>
+                      <>
+                        {alertItems.length > 0 ? (
+                          alertItems.map((al: any) => (
+                            <div
+                              key={`${al.sourceType}-${al.id}`}
+                              className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text flex items-start justify-between gap-2"
+                            >
+                              <Link
+                                href={al.deepLink || '/dashboard'}
+                                onClick={() => setIsNotificationsOpen(false)}
+                                className="flex-1 min-w-0 hover:opacity-90"
+                              >
+                                <div className="font-semibold flex items-center justify-between gap-1">
+                                  <span className="truncate">{al.patientName} ({al.patientMrn})</span>
+                                  <span className="text-[10px] font-mono shrink-0">{al.severity}</span>
+                                </div>
+                                <div className="text-[11px] opacity-90 truncate">{al.title}</div>
+                                <div className="text-[10px] opacity-75 mt-0.5">
+                                  {al.sourceRecord} &bull; {formatDateTimeIN(al.createdAt)}
+                                </div>
+                              </Link>
+                              {al.sourceType === 'LAB_CRITICAL' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void laboratoryApi
+                                      .acknowledgeCritical(al.id, {
+                                        method: 'PORTAL',
+                                        actionTaken: 'Acknowledged via clinical alert bell',
+                                      })
+                                      .then(() => {
+                                        invalidateClientGetCache('/laboratory');
+                                        invalidateClientGetCache('/platform/sidebar-badges');
+                                        setBadges((prev) => ({
+                                          ...prev,
+                                          criticalAlerts: Math.max(0, prev.criticalAlerts - 1),
+                                          alertItems: (prev.alertItems || []).filter((x: any) => x.id !== al.id),
+                                        }));
+                                        if (typeof window !== 'undefined') {
+                                          window.dispatchEvent(new Event('hms:refresh-badges'));
+                                          window.dispatchEvent(new Event('hms:refresh-lab'));
+                                        }
+                                      })
+                                      .catch(() => {});
+                                  }}
+                                  className="shrink-0 px-2 py-1 rounded bg-critical text-white text-[10px] font-semibold hover:opacity-90 cursor-pointer"
+                                >
+                                  Ack
+                                </button>
+                              )}
+                            </div>
+                          ))
+                        ) : badges.criticalAlerts > 0 ? (
+                          <Link
+                            href="/laboratory"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-critical-bg border border-critical-border text-critical-text hover:opacity-90"
+                          >
+                            <div className="font-semibold flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3 text-critical" />
+                              <span>{badges.criticalAlerts} Critical Clinical Alert{badges.criticalAlerts === 1 ? '' : 's'}</span>
+                            </div>
+                            <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
+                          </Link>
+                        ) : null}
+                        {badges.emergency > 0 && (
+                          <Link
+                            href="/operations/emergency"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-warning-bg border border-warning-border text-warning-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.emergency} Active Emergency Case{badges.emergency === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Emergency / Triage Board</div>
+                          </Link>
+                        )}
+                        {badges.lab > 0 && (
+                          <Link
+                            href="/laboratory/worklist"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-info-bg border border-info-border text-info-text hover:opacity-90"
+                          >
+                            <div className="font-semibold">{badges.lab} Pending Lab Order{badges.lab === 1 ? '' : 's'}</div>
+                            <div className="text-[11px] opacity-90">Open Laboratory Worklist</div>
+                          </Link>
+                        )}
+                        {badges.queue > 0 && (
+                          <Link
+                            href="/queue"
+                            onClick={() => setIsNotificationsOpen(false)}
+                            className="block p-2 rounded bg-surface-subtle border border-border text-text hover:bg-surface"
+                          >
+                            <div className="font-semibold">{badges.queue} Patient{badges.queue === 1 ? '' : 's'} Waiting in OPD Queue</div>
+                            <div className="text-[11px] text-text-muted">Open Live Queue Board</div>
+                          </Link>
+                        )}
+                        {dedupedInApp.slice(0, 6).map((n) => {
+                          const targetHref = n.deepLink || n.metadata?.link || '/dashboard';
+                          return (
+                            <div
+                              key={n.id}
+                              className={`p-2 rounded border ${
+                                n.isRead ? 'bg-surface border-border text-text-muted' : 'bg-info-bg/50 border-info-border text-text'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <Link
+                                  href={targetHref}
+                                  onClick={() => {
+                                    setIsNotificationsOpen(false);
+                                    if (!n.isRead) {
+                                      void platformServiceApi.markNotificationRead(n.id).catch(() => {});
+                                      setInAppNotifs((prev) =>
+                                        prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                      );
+                                    }
+                                  }}
+                                  className="font-semibold hover:underline flex-1"
+                                >
+                                  {n.title}
+                                </Link>
+                                {!n.isRead && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await platformServiceApi.markNotificationRead(n.id);
+                                        setInAppNotifs((prev) =>
+                                          prev.map((item) => (item.id === n.id ? { ...item, isRead: true } : item))
+                                        );
+                                      } catch {}
+                                    }}
+                                    className="text-[10px] text-brand hover:underline shrink-0"
+                                  >
+                                    Mark read
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-[11px] opacity-90 mt-0.5">{n.message}</div>
+                              <div className="text-[10px] opacity-75 mt-0.5">
+                                {formatDateTimeIN(n.createdAt)}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </>
                     )}
                   </div>
                 </div>
               )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* Theme Toggle in Topbar: Icon + Text label, Keyboard accessible */}
@@ -1673,13 +2142,14 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
           <motion.div
             key={pathname}
-            initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            initial={false}
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
             transition={{
               duration: prefersReducedMotion ? 0.01 : MOTION_DURATIONS.normal,
               ease: MOTION_EASINGS.decelerate,
             }}
           >
+            <AppContentErrorBoundary pathname={pathname}>
             {sessionReady && isPlatformTenant ? null : routeBlockReason ? (
               <div className="max-w-lg mx-auto mt-12 bg-surface border border-border rounded-xl p-6 text-center space-y-3 shadow-xs">
                 <ShieldCheck className="w-8 h-8 text-text-muted mx-auto" />
@@ -1715,8 +2185,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             ) : (
               children
             )}
+            </AppContentErrorBoundary>
           </motion.div>
         </main>
+        <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+          <span>Atriowings Enterprise HMS</span>
+          <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+        </footer>
       </div>
 
       {/* Global Command Palette (Ctrl+K) */}
@@ -1724,6 +2199,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         isOpen={isCommandPaletteOpen}
         onClose={() => setIsCommandPaletteOpen(false)}
         items={commandItems}
+        onQueryChange={setPaletteQuery}
+        isSearching={isPaletteSearching}
+        placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
     </div>
   );

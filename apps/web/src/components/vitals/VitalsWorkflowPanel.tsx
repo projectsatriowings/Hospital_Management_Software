@@ -1,0 +1,934 @@
+'use client';
+
+import React, { useEffect, useState, useCallback } from 'react';
+async function apiFetch<T = any>(path: string, options?: RequestInit): Promise<T> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
+  const res = await fetch(`/api/v1${path}`, {
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options?.headers || {}),
+    },
+    ...options,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg =
+      (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
+      json?.message ||
+      `Request failed (${res.status})`;
+    throw new Error(errMsg);
+  }
+  return json as T;
+}
+
+type Mode = 'RECEPTIONIST' | 'NURSE' | 'DOCTOR' | 'ADMIN';
+
+interface VitalsWorkflowPanelProps {
+  mode: Mode;
+  branchId?: string;
+  departmentId?: string;
+  patientId?: string;
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  UNASSIGNED: 'bg-amber-100 text-amber-800 border-amber-200',
+  NURSE_ASSIGNED: 'bg-blue-100 text-blue-800 border-blue-200',
+  VITALS_PENDING: 'bg-yellow-100 text-yellow-800 border-yellow-200',
+  VITALS_IN_PROGRESS: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+  HANDOVER_PENDING: 'bg-orange-100 text-orange-800 border-orange-200',
+  VITALS_COMPLETED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  DOCTOR_REVIEWED: 'bg-teal-100 text-teal-800 border-teal-200',
+};
+
+export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }: VitalsWorkflowPanelProps) {
+  const [assessments, setAssessments] = useState<any[]>([]);
+  const [nurses, setNurses] = useState<any[]>([]);
+  const [customFields, setCustomFields] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState('');
+  const [monthFilter, setMonthFilter] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Modals
+  const [assignTarget, setAssignTarget] = useState<any | null>(null);
+  const [selectedNurseId, setSelectedNurseId] = useState('');
+  const [assignReason, setAssignReason] = useState('');
+
+  const [vitalsTarget, setVitalsTarget] = useState<any | null>(null);
+  const [vitalsMode, setVitalsMode] = useState<'PAPER' | 'DIGITAL'>('DIGITAL');
+  const [vitalsForm, setVitalsForm] = useState<any>({
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulseRate: '',
+    heartRate: '',
+    temperature: '',
+    temperatureUnit: 'C',
+    spo2: '',
+    respiratoryRate: '',
+    heightCm: '',
+    weightKg: '',
+    chiefComplaints: '',
+    nurseNotes: '',
+    collectedByName: '',
+    collectionAt: '',
+    customVitalsJson: {},
+  });
+
+  const [handoverTarget, setHandoverTarget] = useState<any | null>(null);
+  const [handoverNurseId, setHandoverNurseId] = useState('');
+  const [handoverReason, setHandoverReason] = useState('');
+
+  const [auditTarget, setAuditTarget] = useState<any | null>(null);
+
+  // Admin config state
+  const [newField, setNewField] = useState({
+    key: '',
+    label: '',
+    fieldType: 'NUMBER',
+    unit: '',
+    minValue: '',
+    maxValue: '',
+    referenceRange: '',
+    optionsText: '',
+    isRequired: false,
+    sortOrder: 0,
+  });
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const fieldsRes = await apiFetch<any>('/vitals-assessments/config/fields?includeInactive=' + (mode === 'ADMIN' ? 'true' : 'false'));
+      setCustomFields(fieldsRes.data || []);
+
+      if (mode !== 'ADMIN') {
+        const params = new URLSearchParams();
+        if (branchId) params.set('branchId', branchId);
+        if (departmentId) params.set('departmentId', departmentId);
+        if (patientId) params.set('patientId', patientId);
+        if (search.trim()) params.set('search', search.trim());
+
+        const [assRes, nurseRes] = await Promise.all([
+          apiFetch<any>(`/vitals-assessments?${params.toString()}`),
+          apiFetch<any>(`/vitals-assessments/nurses/eligible?${params.toString()}`),
+        ]);
+        setAssessments(assRes.data || []);
+        setNurses(nurseRes.data || []);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Failed to load vitals workflow data');
+    } finally {
+      setLoading(false);
+    }
+  }, [mode, branchId, departmentId, patientId, search]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openVitalsModal = (item: any, entryType: 'PAPER' | 'DIGITAL') => {
+    setVitalsTarget(item);
+    setVitalsMode(entryType);
+    setVitalsForm({
+      bpSystolic: item.bpSystolic ?? '',
+      bpDiastolic: item.bpDiastolic ?? '',
+      pulseRate: item.pulseRate ?? '',
+      heartRate: item.heartRate ?? '',
+      temperature: item.temperature ?? '',
+      temperatureUnit: item.temperatureUnit || 'C',
+      spo2: item.spo2 ?? '',
+      respiratoryRate: item.respiratoryRate ?? '',
+      heightCm: item.heightCm ?? '',
+      weightKg: item.weightKg ?? '',
+      chiefComplaints: item.chiefComplaints ?? '',
+      nurseNotes: item.nurseNotes ?? '',
+      collectedByName: item.collectedByName ?? '',
+      collectionAt: item.collectionAt ? new Date(item.collectionAt).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 16),
+      customVitalsJson: item.customVitalsJson || {},
+    });
+  };
+
+  const handleAssignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assignTarget || !selectedNurseId) return;
+    try {
+      await apiFetch('/vitals-assessments/assign', {
+        method: 'POST',
+        body: JSON.stringify({
+          assessmentId: assignTarget.id,
+          nurseId: selectedNurseId,
+          reason: assignReason || undefined,
+        }),
+      });
+      setSuccessMsg('Nurse assigned successfully.');
+      setAssignTarget(null);
+      setAssignReason('');
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to assign nurse');
+    }
+  };
+
+  const handleVitalsSubmit = async (submit: boolean) => {
+    if (!vitalsTarget) return;
+    try {
+      const payload: any = {
+        assessmentId: vitalsTarget.id,
+        bpSystolic: vitalsForm.bpSystolic !== '' ? Number(vitalsForm.bpSystolic) : null,
+        bpDiastolic: vitalsForm.bpDiastolic !== '' ? Number(vitalsForm.bpDiastolic) : null,
+        pulseRate: vitalsForm.pulseRate !== '' ? Number(vitalsForm.pulseRate) : null,
+        heartRate: vitalsForm.heartRate !== '' ? Number(vitalsForm.heartRate) : null,
+        temperature: vitalsForm.temperature !== '' ? Number(vitalsForm.temperature) : null,
+        temperatureUnit: vitalsForm.temperatureUnit,
+        spo2: vitalsForm.spo2 !== '' ? Number(vitalsForm.spo2) : null,
+        respiratoryRate: vitalsForm.respiratoryRate !== '' ? Number(vitalsForm.respiratoryRate) : null,
+        heightCm: vitalsForm.heightCm !== '' ? Number(vitalsForm.heightCm) : null,
+        weightKg: vitalsForm.weightKg !== '' ? Number(vitalsForm.weightKg) : null,
+        chiefComplaints: vitalsForm.chiefComplaints || null,
+        nurseNotes: vitalsForm.nurseNotes || null,
+        customVitalsJson: vitalsForm.customVitalsJson,
+        submit,
+      };
+
+      if (vitalsMode === 'PAPER') {
+        payload.collectedByName = vitalsForm.collectedByName;
+        payload.collectionAt = vitalsForm.collectionAt ? new Date(vitalsForm.collectionAt).toISOString() : undefined;
+        await apiFetch('/vitals-assessments/paper-entry', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch('/vitals-assessments/digital-entry', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+
+      setSuccessMsg(submit ? 'Assessment submitted.' : 'Draft saved.');
+      setVitalsTarget(null);
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to save vitals');
+    }
+  };
+
+  const handleHandoverSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!handoverTarget || !handoverNurseId || !handoverReason.trim()) return;
+    try {
+      await apiFetch(`/vitals-assessments/${handoverTarget.id}/handover`, {
+        method: 'POST',
+        body: JSON.stringify({ toNurseId: handoverNurseId, reason: handoverReason }),
+      });
+      setSuccessMsg('Handover initiated.');
+      setHandoverTarget(null);
+      setHandoverReason('');
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to initiate handover');
+    }
+  };
+
+  const handleAcceptHandover = async (id: string) => {
+    try {
+      await apiFetch(`/vitals-assessments/${id}/handover/accept`, { method: 'POST' });
+      setSuccessMsg('Handover accepted.');
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to accept handover');
+    }
+  };
+
+  const handleDoctorReview = async (id: string) => {
+    try {
+      await apiFetch(`/vitals-assessments/${id}/doctor-review`, { method: 'POST' });
+      setSuccessMsg('Assessment marked as reviewed.');
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to mark reviewed');
+    }
+  };
+
+  const handleCreateField = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/vitals-assessments/config/fields', {
+        method: 'POST',
+        body: JSON.stringify({
+          key: newField.key.trim(),
+          label: newField.label.trim(),
+          fieldType: newField.fieldType,
+          unit: newField.unit || null,
+          minValue: newField.minValue !== '' ? Number(newField.minValue) : null,
+          maxValue: newField.maxValue !== '' ? Number(newField.maxValue) : null,
+          referenceRange: newField.referenceRange || null,
+          optionsJson:
+            newField.fieldType === 'DROPDOWN' && newField.optionsText
+              ? newField.optionsText.split(',').map((s) => s.trim()).filter(Boolean)
+              : null,
+          isRequired: newField.isRequired,
+          sortOrder: Number(newField.sortOrder) || 0,
+        }),
+      });
+      setSuccessMsg('Custom vital field added.');
+      setNewField({
+        key: '',
+        label: '',
+        fieldType: 'NUMBER',
+        unit: '',
+        minValue: '',
+        maxValue: '',
+        referenceRange: '',
+        optionsText: '',
+        isRequired: false,
+        sortOrder: 0,
+      });
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to add custom vital field');
+    }
+  };
+
+  const handleToggleField = async (field: any) => {
+    try {
+      await apiFetch(`/vitals-assessments/config/fields/${field.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ isActive: !field.isActive }),
+      });
+      loadData();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to update field');
+    }
+  };
+
+  if (mode === 'ADMIN') {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Dynamic Custom Vitals Configuration</h3>
+            <p className="text-xs text-slate-500">
+              Active fields appear automatically in Nurse Digital Entry and Receptionist Paper Entry. Reference ranges are informational only.
+            </p>
+          </div>
+        </div>
+
+        {error && <div className="rounded-md bg-red-50 p-3 text-xs text-red-700">{error}</div>}
+        {successMsg && <div className="rounded-md bg-emerald-50 p-3 text-xs text-emerald-700">{successMsg}</div>}
+
+        <form onSubmit={handleCreateField} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-lg border border-slate-200">
+          <input
+            required
+            placeholder="Key (e.g. blood_sugar)"
+            value={newField.key}
+            onChange={(e) => setNewField({ ...newField, key: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <input
+            required
+            placeholder="Label (e.g. Blood Sugar)"
+            value={newField.label}
+            onChange={(e) => setNewField({ ...newField, label: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <select
+            value={newField.fieldType}
+            onChange={(e) => setNewField({ ...newField, fieldType: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          >
+            <option value="NUMBER">Number</option>
+            <option value="TEXT">Text</option>
+            <option value="DROPDOWN">Dropdown</option>
+            <option value="BOOLEAN">Boolean</option>
+            <option value="DATE">Date</option>
+          </select>
+          <input
+            placeholder="Unit (e.g. mg/dL)"
+            value={newField.unit}
+            onChange={(e) => setNewField({ ...newField, unit: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <input
+            placeholder="Min value"
+            type="number"
+            value={newField.minValue}
+            onChange={(e) => setNewField({ ...newField, minValue: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <input
+            placeholder="Max value"
+            type="number"
+            value={newField.maxValue}
+            onChange={(e) => setNewField({ ...newField, maxValue: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          <input
+            placeholder="Reference range (e.g. 70-110)"
+            value={newField.referenceRange}
+            onChange={(e) => setNewField({ ...newField, referenceRange: e.target.value })}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+          />
+          {newField.fieldType === 'DROPDOWN' && (
+            <input
+              placeholder="Options (comma-separated)"
+              value={newField.optionsText}
+              onChange={(e) => setNewField({ ...newField, optionsText: e.target.value })}
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          )}
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={newField.isRequired}
+                onChange={(e) => setNewField({ ...newField, isRequired: e.target.checked })}
+              />
+              Required
+            </label>
+            <button
+              type="submit"
+              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              Add Vital Field
+            </button>
+          </div>
+        </form>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 text-slate-600">
+              <tr>
+                <th className="p-2.5">Label</th>
+                <th className="p-2.5">Key</th>
+                <th className="p-2.5">Type</th>
+                <th className="p-2.5">Unit / Range</th>
+                <th className="p-2.5">Status</th>
+                <th className="p-2.5">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {customFields.map((f) => (
+                <tr key={f.id}>
+                  <td className="p-2.5 font-medium text-slate-900">{f.label}</td>
+                  <td className="p-2.5 text-slate-500">{f.key}</td>
+                  <td className="p-2.5">{f.fieldType}</td>
+                  <td className="p-2.5">{[f.unit, f.referenceRange].filter(Boolean).join(' · ') || '—'}</td>
+                  <td className="p-2.5">
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] ${f.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                      {f.isActive ? 'Active' : 'Disabled'}
+                    </span>
+                  </td>
+                  <td className="p-2.5">
+                    <button
+                      onClick={() => handleToggleField(f)}
+                      className="text-blue-600 hover:underline"
+                    >
+                      {f.isActive ? 'Disable' : 'Enable'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {customFields.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-4 text-center text-slate-400">
+                    No custom vital fields configured yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold text-slate-900">
+            {mode === 'RECEPTIONIST' && 'Patient Assessment Tracking'}
+            {mode === 'NURSE' && 'Nurse Vitals & Handover Queue'}
+            {mode === 'DOCTOR' && 'Patient Vitals & Nurse Assessments'}
+          </h3>
+          <p className="text-xs text-slate-500">
+            {mode === 'RECEPTIONIST' && 'Track nurse assignments, paper/digital vitals, and handover status.'}
+            {mode === 'NURSE' && 'Record digital vitals, save drafts, submit assessments, or hand over to another nurse.'}
+            {mode === 'DOCTOR' && 'Review nurse-collected vitals, custom fields, and handover history.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="month"
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            title="Filter by month"
+            className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+          />
+          {monthFilter && (
+            <button
+              onClick={() => setMonthFilter('')}
+              className="rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+            >
+              All Months
+            </button>
+          )}
+          <input
+            type="text"
+            placeholder="Search patient, ID, or token..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs w-56"
+          />
+          <button
+            onClick={loadData}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="rounded-md bg-red-50 p-2.5 text-xs text-red-700">{error}</div>}
+      {successMsg && <div className="rounded-md bg-emerald-50 p-2.5 text-xs text-emerald-700">{successMsg}</div>}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-slate-50 text-slate-600">
+            <tr>
+              <th className="p-2.5">Patient / ID</th>
+              <th className="p-2.5">Token / Dept</th>
+              <th className="p-2.5">Doctor</th>
+              <th className="p-2.5">Assigned Nurse</th>
+              <th className="p-2.5">Method</th>
+              <th className="p-2.5">Status</th>
+              <th className="p-2.5">Vitals Summary</th>
+              <th className="p-2.5 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading && (
+              <tr>
+                <td colSpan={8} className="p-4 text-center text-slate-400">Loading assessments...</td>
+              </tr>
+            )}
+            {!loading && assessments.length === 0 && (
+              <tr>
+                <td colSpan={8} className="p-4 text-center text-slate-400">No assessments found.</td>
+              </tr>
+            )}
+            {!loading &&
+              assessments
+                .filter((item) => {
+                  if (!monthFilter) return true;
+                  const dt = item.collectionAt || item.createdAt;
+                  return dt ? new Date(dt).toISOString().slice(0, 7) === monthFilter : false;
+                })
+                .map((item) => (
+                <tr key={item.id} className={item.isEmergency ? 'bg-red-50/40' : ''}>
+                  <td className="p-2.5">
+                    <div className="font-medium text-slate-900">
+                      {item.patient ? `${item.patient.firstName} ${item.patient.lastName}` : item.patientId}
+                      {item.isEmergency && (
+                        <span className="ml-1.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          ER {item.emergencyPriority}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500">{item.patient?.mrn || item.patient?.uhid || '—'}</div>
+                  </td>
+                  <td className="p-2.5">
+                    <div className="font-medium text-slate-800">{item.tokenNumber || '—'}</div>
+                    <div className="text-[11px] text-slate-500">{item.department?.name || '—'}</div>
+                  </td>
+                  <td className="p-2.5 text-slate-700">{item.assignedDoctor?.name || '—'}</td>
+                  <td className="p-2.5 text-slate-700">
+                    {item.assignedNurse?.name || <span className="text-amber-600">Unassigned</span>}
+                  </td>
+                  <td className="p-2.5">{item.entryMethod || '—'}</td>
+                  <td className="p-2.5">
+                    <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE[item.status] || 'bg-slate-100 text-slate-700'}`}>
+                      {item.status}
+                    </span>
+                  </td>
+                  <td className="p-2.5 text-[11px] text-slate-600">
+                    {item.bpSystolic ? `BP ${item.bpSystolic}/${item.bpDiastolic} · ` : ''}
+                    {item.pulseRate ? `PR ${item.pulseRate} · ` : ''}
+                    {item.temperature ? `T ${item.temperature}°${item.temperatureUnit || 'C'} · ` : ''}
+                    {item.spo2 ? `SpO2 ${item.spo2}%` : ''}
+                    {!item.bpSystolic && !item.pulseRate && !item.temperature && !item.spo2 && '—'}
+                  </td>
+                  <td className="p-2.5 text-right space-x-2 whitespace-nowrap">
+                    {mode === 'RECEPTIONIST' && (
+                      <>
+                        <button
+                          onClick={() => {
+                            setAssignTarget(item);
+                            setSelectedNurseId(item.assignedNurseId || '');
+                          }}
+                          className="rounded bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                        >
+                          {item.assignedNurseId ? 'Reassign' : 'Assign Nurse'}
+                        </button>
+                        <button
+                          onClick={() => openVitalsModal(item, 'PAPER')}
+                          className="rounded bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                        >
+                          Paper Vitals
+                        </button>
+                      </>
+                    )}
+                    {mode === 'NURSE' && (
+                      <>
+                        {item.status === 'HANDOVER_PENDING' && (
+                          <button
+                            onClick={() => handleAcceptHandover(item.id)}
+                            className="rounded bg-orange-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-orange-700"
+                          >
+                            Accept Handover
+                          </button>
+                        )}
+                        <button
+                          onClick={() => openVitalsModal(item, 'DIGITAL')}
+                          className="rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
+                        >
+                          Record Vitals
+                        </button>
+                        {item.status !== 'VITALS_COMPLETED' && item.status !== 'DOCTOR_REVIEWED' && (
+                          <button
+                            onClick={() => setHandoverTarget(item)}
+                            className="rounded bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
+                          >
+                            Handover
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {mode === 'DOCTOR' && item.status === 'VITALS_COMPLETED' && (
+                      <button
+                        onClick={() => handleDoctorReview(item.id)}
+                        className="rounded bg-teal-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-teal-700"
+                      >
+                        Mark Reviewed
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setAuditTarget(item)}
+                      className="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                    >
+                      History
+                    </button>
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Assign / Reassign Nurse Modal */}
+      {assignTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4">
+            <h4 className="text-sm font-semibold text-slate-900">
+              {assignTarget.assignedNurseId ? 'Reassign Nurse' : 'Assign Nurse'}
+            </h4>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Eligible Nurses</label>
+              <select
+                required
+                value={selectedNurseId}
+                onChange={(e) => setSelectedNurseId(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Select a nurse...</option>
+                {nurses.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.fullName} (Active: {n.activeWorkload})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Reason (optional for initial, recommended for reassign)</label>
+              <input
+                value={assignReason}
+                onChange={(e) => setAssignReason(e.target.value)}
+                placeholder="Reason..."
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setAssignTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
+                Cancel
+              </button>
+              <button type="submit" className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white">
+                Save Assignment
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Paper / Digital Vitals Entry Modal */}
+      {vitalsTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8">
+            <h4 className="text-sm font-semibold text-slate-900">
+              {vitalsMode === 'PAPER' ? 'Paper-Based Vitals Entry' : 'Digital Nurse Vitals Entry'} —{' '}
+              {vitalsTarget.patient ? `${vitalsTarget.patient.firstName} ${vitalsTarget.patient.lastName}` : ''}
+            </h4>
+
+            {vitalsMode === 'PAPER' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-amber-50 p-3 rounded-lg border border-amber-200">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Collected By (Actual Nurse Name) *</label>
+                  <input
+                    required
+                    value={vitalsForm.collectedByName}
+                    onChange={(e) => setVitalsForm({ ...vitalsForm, collectedByName: e.target.value })}
+                    placeholder="e.g. Nurse Priya"
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Collection Date & Time</label>
+                  <input
+                    type="datetime-local"
+                    value={vitalsForm.collectionAt}
+                    onChange={(e) => setVitalsForm({ ...vitalsForm, collectionAt: e.target.value })}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-600">BP Systolic (mmHg)</label>
+                <input type="number" value={vitalsForm.bpSystolic} onChange={(e) => setVitalsForm({ ...vitalsForm, bpSystolic: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">BP Diastolic (mmHg)</label>
+                <input type="number" value={vitalsForm.bpDiastolic} onChange={(e) => setVitalsForm({ ...vitalsForm, bpDiastolic: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Pulse Rate (bpm)</label>
+                <input type="number" value={vitalsForm.pulseRate} onChange={(e) => setVitalsForm({ ...vitalsForm, pulseRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Heart Rate (bpm)</label>
+                <input type="number" value={vitalsForm.heartRate} onChange={(e) => setVitalsForm({ ...vitalsForm, heartRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Temperature (°{vitalsForm.temperatureUnit})</label>
+                <div className="flex gap-1">
+                  <input type="number" step="0.1" value={vitalsForm.temperature} onChange={(e) => setVitalsForm({ ...vitalsForm, temperature: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                  <select value={vitalsForm.temperatureUnit} onChange={(e) => setVitalsForm({ ...vitalsForm, temperatureUnit: e.target.value })} className="rounded border px-1.5 text-xs">
+                    <option value="C">°C</option>
+                    <option value="F">°F</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">SpO2 (%)</label>
+                <input type="number" step="0.1" value={vitalsForm.spo2} onChange={(e) => setVitalsForm({ ...vitalsForm, spo2: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Respiratory Rate</label>
+                <input type="number" value={vitalsForm.respiratoryRate} onChange={(e) => setVitalsForm({ ...vitalsForm, respiratoryRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Height (cm) / Weight (kg)</label>
+                <div className="flex gap-1">
+                  <input type="number" step="0.1" placeholder="cm" value={vitalsForm.heightCm} onChange={(e) => setVitalsForm({ ...vitalsForm, heightCm: e.target.value })} className="w-1/2 rounded border px-2 py-1.5 text-sm" />
+                  <input type="number" step="0.1" placeholder="kg" value={vitalsForm.weightKg} onChange={(e) => setVitalsForm({ ...vitalsForm, weightKg: e.target.value })} className="w-1/2 rounded border px-2 py-1.5 text-sm" />
+                </div>
+              </div>
+            </div>
+
+            {customFields.length > 0 && (
+              <div className="border-t pt-3">
+                <div className="text-xs font-semibold text-slate-700 mb-2">Custom Vitals</div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {customFields.map((cf) => (
+                    <div key={cf.id}>
+                      <label className="block text-[11px] text-slate-600">
+                        {cf.label} {cf.unit ? `(${cf.unit})` : ''} {cf.isRequired ? '*' : ''}
+                      </label>
+                      {cf.fieldType === 'DROPDOWN' ? (
+                        <select
+                          value={vitalsForm.customVitalsJson?.[cf.key] ?? ''}
+                          onChange={(e) =>
+                            setVitalsForm({
+                              ...vitalsForm,
+                              customVitalsJson: { ...vitalsForm.customVitalsJson, [cf.key]: e.target.value },
+                            })
+                          }
+                          className="w-full rounded border px-2.5 py-1.5 text-sm"
+                        >
+                          <option value="">Select...</option>
+                          {(cf.optionsJson || []).map((opt: string) => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      ) : cf.fieldType === 'BOOLEAN' ? (
+                        <input
+                          type="checkbox"
+                          checked={Boolean(vitalsForm.customVitalsJson?.[cf.key])}
+                          onChange={(e) =>
+                            setVitalsForm({
+                              ...vitalsForm,
+                              customVitalsJson: { ...vitalsForm.customVitalsJson, [cf.key]: e.target.checked },
+                            })
+                          }
+                        />
+                      ) : (
+                        <input
+                          type={cf.fieldType === 'NUMBER' ? 'number' : cf.fieldType === 'DATE' ? 'date' : 'text'}
+                          value={vitalsForm.customVitalsJson?.[cf.key] ?? ''}
+                          onChange={(e) =>
+                            setVitalsForm({
+                              ...vitalsForm,
+                              customVitalsJson: { ...vitalsForm.customVitalsJson, [cf.key]: e.target.value },
+                            })
+                          }
+                          className="w-full rounded border px-2.5 py-1.5 text-sm"
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-600">Chief Complaints / Symptoms</label>
+                <textarea rows={2} value={vitalsForm.chiefComplaints} onChange={(e) => setVitalsForm({ ...vitalsForm, chiefComplaints: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Nurse Notes</label>
+                <textarea rows={2} value={vitalsForm.nurseNotes} onChange={(e) => setVitalsForm({ ...vitalsForm, nurseNotes: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setVitalsTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
+                Cancel
+              </button>
+              <button type="button" onClick={() => handleVitalsSubmit(false)} className="rounded-md border border-blue-600 px-3 py-1.5 text-xs font-medium text-blue-600">
+                Save Draft
+              </button>
+              <button type="button" onClick={() => handleVitalsSubmit(true)} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white">
+                Submit Assessment
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Handover Modal */}
+      {handoverTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form onSubmit={handleHandoverSubmit} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4">
+            <h4 className="text-sm font-semibold text-slate-900">Initiate Nurse-to-Nurse Handover</h4>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Handover To Nurse</label>
+              <select
+                required
+                value={handoverNurseId}
+                onChange={(e) => setHandoverNurseId(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              >
+                <option value="">Select eligible nurse...</option>
+                {nurses.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.fullName} (Active: {n.activeWorkload})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Handover Reason *</label>
+              <textarea
+                required
+                rows={2}
+                value={handoverReason}
+                onChange={(e) => setHandoverReason(e.target.value)}
+                placeholder="Shift change, emergency, etc."
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setHandoverTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
+                Cancel
+              </button>
+              <button type="submit" className="rounded-md bg-orange-600 px-3 py-1.5 text-xs font-medium text-white">
+                Send Handover
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Audit History Modal */}
+      {auditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl space-y-3 max-h-[80vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-semibold text-slate-900">Assessment Audit & Handover History</h4>
+              <button onClick={() => setAuditTarget(null)} className="text-xs text-slate-500 hover:text-slate-800">Close</button>
+            </div>
+            <div className="text-xs text-slate-600 space-y-1 bg-slate-50 p-3 rounded">
+              <div><strong>Method:</strong> {auditTarget.entryMethod || '—'} · <strong>Status:</strong> {auditTarget.status}</div>
+              <div><strong>Collected By:</strong> {auditTarget.collectedByName || '—'} {auditTarget.collectionAt ? `(${new Date(auditTarget.collectionAt).toLocaleString()})` : ''}</div>
+              <div><strong>Entered By:</strong> {auditTarget.enteredByName || '—'} {auditTarget.entryAt ? `(${new Date(auditTarget.entryAt).toLocaleString()})` : ''}</div>
+              <div><strong>Submitted By:</strong> {auditTarget.submittedByName || '—'}</div>
+            </div>
+            <div className="rounded border border-slate-200 p-3 text-xs space-y-2 bg-white">
+              <div className="font-semibold text-slate-800">Recorded Vitals & Notes</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-slate-700">
+                <div><strong>BP:</strong> {auditTarget.bpSystolic ?? '—'}/{auditTarget.bpDiastolic ?? '—'} mmHg</div>
+                <div><strong>Pulse:</strong> {auditTarget.pulseRate ?? '—'} bpm</div>
+                <div><strong>Heart Rate:</strong> {auditTarget.heartRate ?? '—'} bpm</div>
+                <div><strong>Temp:</strong> {auditTarget.temperature ?? '—'} °{auditTarget.temperatureUnit || 'C'}</div>
+                <div><strong>SpO2:</strong> {auditTarget.spo2 ?? '—'} %</div>
+                <div><strong>Resp. Rate:</strong> {auditTarget.respiratoryRate ?? '—'} /min</div>
+                <div><strong>Height:</strong> {auditTarget.heightCm ?? '—'} cm</div>
+                <div><strong>Weight:</strong> {auditTarget.weightKg ?? '—'} kg</div>
+              </div>
+              {auditTarget.customVitalsJson && Object.keys(auditTarget.customVitalsJson).length > 0 && (
+                <div className="pt-1 border-t border-slate-100">
+                  <strong>Custom Vitals:</strong>{' '}
+                  {Object.entries(auditTarget.customVitalsJson).map(([k, v]) => `${k}: ${String(v)}`).join(' · ')}
+                </div>
+              )}
+              {auditTarget.chiefComplaints && (
+                <div className="pt-1 border-t border-slate-100"><strong>Symptoms / Complaints:</strong> {auditTarget.chiefComplaints}</div>
+              )}
+              {auditTarget.nurseNotes && (
+                <div className="pt-1 border-t border-slate-100"><strong>Nurse Notes:</strong> {auditTarget.nurseNotes}</div>
+              )}
+            </div>
+            <div className="space-y-2">
+              {(auditTarget.auditLogs || []).map((log: any) => (
+                <div key={log.id} className="rounded border border-slate-200 p-2.5 text-xs">
+                  <div className="flex justify-between font-medium text-slate-800">
+                    <span>{log.action} ({log.actorRole || 'Staff'})</span>
+                    <span className="text-slate-400">{new Date(log.createdAt).toLocaleString()}</span>
+                  </div>
+                  {log.reason && <div className="text-slate-600 mt-1">{log.reason}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

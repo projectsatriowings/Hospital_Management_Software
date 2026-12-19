@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Button,
   Badge,
+  DateInput,
   Dialog,
   Input,
   Select,
@@ -24,6 +25,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { inventoryApi } from '@/lib/api';
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 
 export default function InventoryDashboard() {
   const [items, setItems] = useState<any[]>([]);
@@ -40,6 +42,14 @@ export default function InventoryDashboard() {
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<'products' | 'batches' | 'ledger'>('products');
+
+  // New Storage Location Modal State
+  const [isLocationOpen, setIsLocationOpen] = useState(false);
+  const [isSubmittingLocation, setIsSubmittingLocation] = useState(false);
+  const [locationForm, setLocationForm] = useState({
+    name: '',
+    type: 'PHARMACY' as 'PHARMACY' | 'MAIN_STORE' | 'WARD_STORE',
+  });
 
   // New Product Modal State
   const [isProductOpen, setIsProductOpen] = useState(false);
@@ -72,12 +82,13 @@ export default function InventoryDashboard() {
     locationId: '',
     batchNumber: '',
     expiryDate: '',
-    quantity: '100',
-    purchaseRate: '10.00',
-    mrp: '15.00',
-    sellingRate: '15.00',
-    supplierName: 'MediCorp Supplies',
+    quantity: '',
+    purchaseRate: '',
+    mrp: '',
+    sellingRate: '',
+    supplierName: '',
   });
+  const [receiveModalError, setReceiveModalError] = useState<string | null>(null);
 
   // Stock Adjustment Modal State
   const [isAdjustOpen, setIsAdjustOpen] = useState(false);
@@ -114,30 +125,35 @@ export default function InventoryDashboard() {
       setAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
       setValuation(valRes?.data || null);
 
-      if (itemList.length > 0 && !batchForm.productId) {
-        setBatchForm((prev) => ({ ...prev, productId: itemList[0].id }));
-        setAdjustForm((prev) => ({ ...prev, productId: itemList[0].id }));
+      if (itemList.length > 0) {
+        setBatchForm((prev) => (prev.productId ? prev : { ...prev, productId: itemList[0].id }));
+        setAdjustForm((prev) => (prev.productId ? prev : { ...prev, productId: itemList[0].id }));
       }
-      if (locList.length > 0 && !batchForm.locationId) {
-        setBatchForm((prev) => ({ ...prev, locationId: locList[0].id }));
-        setAdjustForm((prev) => ({ ...prev, locationId: locList[0].id }));
+      if (locList.length > 0) {
+        const preferredLoc = locList.find((l: any) => l.type === 'PHARMACY') || locList[0];
+        setBatchForm((prev) => (prev.locationId ? prev : { ...prev, locationId: preferredLoc.id }));
+        setAdjustForm((prev) => (prev.locationId ? prev : { ...prev, locationId: preferredLoc.id }));
       }
-      if (batchList.length > 0 && !adjustForm.batchId) {
-        setAdjustForm((prev) => ({ ...prev, batchId: batchList[0].id }));
-        setTransferForm((prev) => ({
-          ...prev,
-          batchId: batchList[0].id,
-          productId: batchList[0].productId,
-          fromLocationId: batchList[0].locationId,
-          toLocationId: locList.find((l: any) => l.id !== batchList[0].locationId)?.id || '',
-        }));
+      if (batchList.length > 0) {
+        setAdjustForm((prev) => (prev.batchId ? prev : { ...prev, batchId: batchList[0].id }));
+        setTransferForm((prev) =>
+          prev.batchId
+            ? prev
+            : {
+                ...prev,
+                batchId: batchList[0].id,
+                productId: batchList[0].productId,
+                fromLocationId: batchList[0].locationId,
+                toLocationId: locList.find((l: any) => l.id !== batchList[0].locationId)?.id || '',
+              }
+        );
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load inventory data');
     } finally {
       setLoading(false);
     }
-  }, [batchForm.productId, batchForm.locationId, adjustForm.batchId]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -165,11 +181,23 @@ export default function InventoryDashboard() {
         supplierName: batchForm.supplierName,
       });
       setIsReceiveOpen(false);
-      setBatchForm((prev) => ({ ...prev, batchNumber: '' }));
+      setReceiveModalError(null);
+      setBatchForm((prev) => ({
+        ...prev,
+        batchNumber: '',
+        expiryDate: '',
+        quantity: '',
+        purchaseRate: '',
+        mrp: '',
+        sellingRate: '',
+        supplierName: '',
+      }));
       setNotice({ type: 'success', text: 'Stock batch received and recorded in ledger' });
       await loadData();
     } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Failed to receive batch' });
+      const msg = err?.message || 'Failed to receive batch';
+      setReceiveModalError(msg);
+      setNotice({ type: 'error', text: msg });
     } finally {
       setIsSubmittingBatch(false);
     }
@@ -196,6 +224,30 @@ export default function InventoryDashboard() {
       setNotice({ type: 'error', text: err?.message || 'Failed to adjust stock' });
     } finally {
       setIsSubmittingAdjust(false);
+    }
+  };
+
+  const handleCreateLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!locationForm.name.trim()) return;
+    try {
+      setNotice(null);
+      setIsSubmittingLocation(true);
+      const res = await inventoryApi.createLocation({
+        name: locationForm.name.trim(),
+        type: locationForm.type,
+      });
+      setIsLocationOpen(false);
+      setLocationForm({ name: '', type: 'PHARMACY' });
+      if (res?.data?.id) {
+        setBatchForm((prev) => ({ ...prev, locationId: res.data.id }));
+      }
+      setNotice({ type: 'success', text: `Storage location "${res?.data?.name || locationForm.name}" created` });
+      await loadData();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to create storage location' });
+    } finally {
+      setIsSubmittingLocation(false);
     }
   };
 
@@ -270,6 +322,10 @@ export default function InventoryDashboard() {
             <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
             Refresh
           </Button>
+          <Button variant="secondary" onClick={() => setIsLocationOpen(true)}>
+            <Plus className="w-4 h-4 mr-1.5" />
+            Add Storage Location
+          </Button>
           <Button variant="secondary" onClick={() => setIsProductOpen(true)}>
             <Plus className="w-4 h-4 mr-1.5" />
             New Item
@@ -305,14 +361,24 @@ export default function InventoryDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Item Master Catalog</span>
-          <div className="text-3xl font-bold text-text mt-1 tabular-nums">{items.length}</div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-text mt-1 tabular-nums">{items.length}</div>
+          )}
           <span className="text-xs text-text-muted">Active SKUs registered</span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Available Units</span>
-          <div className="text-3xl font-bold text-info mt-1 tabular-nums">{totalStockCount}</div>
-          <span className="text-xs text-text-muted">Across {locations.length} store locations</span>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-20 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-info mt-1 tabular-nums">{totalStockCount}</div>
+          )}
+          <span className="text-xs text-text-muted">
+            {loading && locations.length === 0 ? 'Loading locations...' : `Across ${locations.length} store locations`}
+          </span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/30">
@@ -320,9 +386,13 @@ export default function InventoryDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Low Stock Alerts</span>
             <AlertTriangle className="w-4 h-4 text-warning" />
           </div>
-          <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
-            {alerts.lowStock.length}
-          </div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
+              {alerts.lowStock.length}
+            </div>
+          )}
           <span className="text-xs text-warning">Items below reorder point</span>
         </div>
 
@@ -331,9 +401,13 @@ export default function InventoryDashboard() {
             <span className="text-xs font-semibold text-critical-text uppercase">Near Expiry Batches</span>
             <AlertOctagon className="w-4 h-4 text-critical" />
           </div>
-          <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
-            {alerts.expiringBatches.length}
-          </div>
+          {loading && items.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
+              {alerts.expiringBatches.length}
+            </div>
+          )}
           <span className="text-xs text-critical">Expiring within 90 days</span>
         </div>
       </div>
@@ -474,7 +548,7 @@ export default function InventoryDashboard() {
                     <td className="px-5 py-3 font-mono">₹{(b.sellingRate || 0).toFixed(2)}</td>
                     <td className="px-5 py-3">
                       <span className={`font-mono text-xs font-semibold ${isExpired ?'text-critical' : 'text-text'}`}>
-                        {new Date(b.expiryDate).toLocaleDateString()}
+                        {formatDateIN(b.expiryDate)}
                       </span>
                       {isExpired && <Badge variant="critical" size="sm" className="ml-2">Expired</Badge>}
                     </td>
@@ -537,7 +611,7 @@ export default function InventoryDashboard() {
             <tbody className="divide-y divide-border">
               {ledgers.map((l) => (
                 <tr key={l.id} className="hover:bg-surface-subtle/60 transition-colors">
-                  <td className="px-5 py-3 text-xs font-mono">{new Date(l.createdAt).toLocaleString()}</td>
+                  <td className="px-5 py-3 text-xs font-mono">{formatDateTimeIN(l.createdAt)}</td>
                   <td className="px-5 py-3">
                     <Badge variant={l.quantity > 0 ? 'stable' : 'warning'} size="sm">{l.transactionType}</Badge>
                   </td>
@@ -561,6 +635,35 @@ export default function InventoryDashboard() {
           </div>
         </div>
       )}
+
+      {/* New Storage Location Modal */}
+      <Dialog isOpen={isLocationOpen} onClose={() => setIsLocationOpen(false)} title="Create Storage Location">
+        <form onSubmit={handleCreateLocation} className="space-y-4">
+          <Input
+            label="Location Name *"
+            placeholder="e.g. Main Pharmacy Store"
+            value={locationForm.name}
+            onChange={(e) => setLocationForm({ ...locationForm, name: e.target.value })}
+            required
+          />
+          <Select
+            label="Store Type *"
+            value={locationForm.type}
+            onChange={(e) => setLocationForm({ ...locationForm, type: e.target.value as any })}
+            options={[
+              { value: 'PHARMACY', label: 'Pharmacy Store' },
+              { value: 'MAIN_STORE', label: 'Central / Main Store' },
+              { value: 'WARD_STORE', label: 'Ward Sub-Store' },
+            ]}
+          />
+          <div className="flex justify-end space-x-3 pt-3 border-t border-border">
+            <Button variant="secondary" type="button" onClick={() => setIsLocationOpen(false)}>Cancel</Button>
+            <Button variant="primary" type="submit" disabled={isSubmittingLocation || !locationForm.name.trim()}>
+              {isSubmittingLocation ? 'Creating...' : 'Create Location'}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* New Product Modal */}
       <Dialog isOpen={isProductOpen} onClose={() => setIsProductOpen(false)} title="Register New Inventory Item">
@@ -632,10 +735,15 @@ export default function InventoryDashboard() {
       {/* Receive Stock Batch Modal */}
       <Dialog
         isOpen={isReceiveOpen}
-        onClose={() => setIsReceiveOpen(false)}
+        onClose={() => { setIsReceiveOpen(false); setReceiveModalError(null); }}
         title="Receive New Inventory Stock Batch"
       >
         <form onSubmit={handleReceiveBatch} className="space-y-4">
+          {receiveModalError && (
+            <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+              {receiveModalError}
+            </div>
+          )}
           <Select
             label="Product / SKU"
             value={batchForm.productId}
@@ -643,12 +751,33 @@ export default function InventoryDashboard() {
             options={items.map((i) => ({ value: i.id, label: `${i.name} (${i.code})` }))}
           />
 
-          <Select
-            label="Storage Location"
-            value={batchForm.locationId}
-            onChange={(e) => setBatchForm({ ...batchForm, locationId: e.target.value })}
-            options={locations.map((loc) => ({ value: loc.id, label: loc.name }))}
-          />
+          <div className="space-y-1.5">
+            <Select
+              label="Storage Location"
+              value={batchForm.locationId}
+              onChange={(e) => setBatchForm({ ...batchForm, locationId: e.target.value })}
+              options={
+                locations.length > 0
+                  ? locations.map((loc) => ({ value: loc.id, label: `${loc.name} (${loc.type})` }))
+                  : [{ value: '', label: 'No storage locations configured' }]
+              }
+            />
+            {locations.length === 0 && (
+              <div className="flex items-center justify-between text-xs bg-warning-bg text-warning-text border border-warning-border px-2.5 py-1.5 rounded-md">
+                <span>Create a Pharmacy or Main Store location before receiving stock.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsReceiveOpen(false);
+                    setIsLocationOpen(true);
+                  }}
+                  className="font-semibold underline ml-2 shrink-0"
+                >
+                  + Create Location
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <Input
@@ -658,9 +787,8 @@ export default function InventoryDashboard() {
               onChange={(e) => setBatchForm({ ...batchForm, batchNumber: e.target.value })}
               required
             />
-            <Input
-              label="Expiry Date"
-              type="date"
+            <DateInput
+              label="Expiry Date *"
               value={batchForm.expiryDate}
               onChange={(e) => setBatchForm({ ...batchForm, expiryDate: e.target.value })}
               required

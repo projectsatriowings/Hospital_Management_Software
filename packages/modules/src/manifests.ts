@@ -2,9 +2,11 @@ import { ModuleManifest } from './types';
 
 export const FOUNDATION_MODULE: ModuleManifest = {
   id: 'foundation',
-  name: 'Core (always on)',
-  description: 'Sign-in, staff and roles, hospital settings, approvals, privacy (DPDP) and audit log.',
+  name: 'Core Foundation (Always On)',
+  description: 'Sign-in, staff and roles, hospital settings, approvals, privacy (DPDP), integrations, and audit log.',
   kind: 'foundation',
+  status: 'ENABLED',
+  statusReason: 'Always active on every hospital organization',
   requires: [],
   integratesWith: [],
   permissions: [
@@ -476,6 +478,64 @@ export const MODULE_CATALOG: Record<string, ModuleManifest> = {
     web: { routes: ['/analytics'] },
     events: { emits: ['report.generated'] },
   },
-
-
 };
+
+export const COMPANION_MODULES: ModuleManifest[] = [
+  {
+    id: 'patient_portal',
+    name: 'Patient Self-Service Portal',
+    description: 'Patient activation (MRN/self-service), appointments, verified reports, bills, public feedback link, and support requests at /portal.',
+    kind: 'platform',
+    status: 'ENABLED',
+    statusReason: 'In Handover Scope: Live at /portal and /feedback/[patientId] (credentialed test run awaits hospital/patient test credentials)',
+    requires: ['foundation'],
+    integratesWith: ['patients', 'scheduling', 'billing'],
+    permissions: [],
+    nav: [],
+    web: { routes: ['/portal', '/feedback/[patientId]'] },
+    events: { emits: [] },
+  },
+  {
+    id: 'communications',
+    name: 'Communications (WhatsApp / Email / SMS)',
+    description: 'Manual WhatsApp share links (active) plus optional automated EMAIL_WEBHOOK_URL / SMS_WEBHOOK_URL dispatchers (out-of-scope unless configured).',
+    kind: 'support',
+    status: 'DEFERRED',
+    statusReason: 'Out of automated handover scope unless SMTP/SMS gateway credentials are supplied; manual WhatsApp links remain active',
+    requires: ['foundation'],
+    integratesWith: ['patients', 'billing'],
+    permissions: [],
+    nav: [],
+    web: { routes: [] },
+    events: { emits: [] },
+  },
+  {
+    id: 'ai_assistant',
+    name: 'AI Voice Prescription Draft',
+    description: 'Dictated prescription structuring in OPD consultation (excluded from default clinical handover unless ANTHROPIC_API_KEY is configured).',
+    kind: 'clinical',
+    status: 'DEFERRED',
+    statusReason: 'Optional / Deferred: Requires ANTHROPIC_API_KEY on server; standard manual/typed SOAP & Rx workflows are in scope',
+    requires: ['opd'],
+    integratesWith: ['opd'],
+    permissions: [],
+    nav: [],
+    web: { routes: [] },
+    events: { emits: [] },
+  },
+];
+
+/**
+ * Single authoritative catalog source of truth for Platform + Tenant dashboards.
+ * Every module carries an explicit catalog status ('ENABLED' | 'DEFERRED' | 'COMING_SOON').
+ */
+export function getCanonicalCatalog(): ModuleManifest[] {
+  return [
+    { ...FOUNDATION_MODULE, status: FOUNDATION_MODULE.status || 'ENABLED' },
+    ...Object.values(MODULE_CATALOG).map((m) => ({
+      ...m,
+      status: m.status || ('ENABLED' as const),
+    })),
+    ...COMPANION_MODULES,
+  ];
+}

@@ -44,20 +44,25 @@ router.get('/diet-types', requirePermission('dietary.orders.read'), async (req, 
       orderBy: { name: 'asc' },
     });
 
-    // Auto-seed defaults for this tenant if empty
+    // Auto-seed defaults for this tenant if empty (DietType.code is globally unique, so suffix with tenant prefix if taken)
     if (types.length === 0) {
+      const tenantSuffix = tenantId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
       for (const d of DEFAULT_DIET_TYPES) {
-        await req.prismaTenant.dietType.upsert({
-          where: { code: d.code },
-          update: {},
-          create: {
-            tenantId,
-            code: d.code,
-            name: d.name,
-            description: d.description,
-            isActive: true,
-          },
+        const scopedCode = `${d.code}_${tenantSuffix}`;
+        const existing = await req.prismaTenant.dietType.findFirst({
+          where: { tenantId, OR: [{ code: d.code }, { code: scopedCode }] },
         });
+        if (!existing) {
+          await req.prismaTenant.dietType.create({
+            data: {
+              tenantId,
+              code: scopedCode,
+              name: d.name,
+              description: d.description,
+              isActive: true,
+            },
+          }).catch(() => null);
+        }
       }
       types = await req.prismaTenant.dietType.findMany({
         where: { tenantId },

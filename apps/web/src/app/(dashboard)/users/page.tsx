@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Search,
@@ -57,6 +58,15 @@ export default function UsersPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [branchFilter, setBranchFilter] = useState<string>('all');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<{ total: number; totalPages: number; page: number; limit: number }>({
+    total: 0,
+    totalPages: 1,
+    page: 1,
+    limit: 20,
+  });
+  const [sortBy, setSortBy] = useState<'createdAt' | 'name' | 'email' | 'lastLoginAt'>('createdAt');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   // Edit user roles modal
   const [editingUser, setEditingUser] = useState<any | null>(null);
@@ -109,20 +119,39 @@ export default function UsersPage() {
   }>({ name: '', description: '', permissionIds: [] });
   const [roleModalError, setRoleModalError] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
+  const [permSearch, setPermSearch] = useState('');
+  const [loadingPerms, setLoadingPerms] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
+      const storedUserRaw = typeof window !== 'undefined' ? localStorage.getItem('hms_user') : null;
+      const storedPerms: string[] = storedUserRaw ? JSON.parse(storedUserRaw)?.permissions || [] : [];
+      const storedRoles: string[] = storedUserRaw ? JSON.parse(storedUserRaw)?.roles || [] : [];
+      const isAdminRole =
+        storedRoles.includes('Super Admin') ||
+        storedRoles.includes('System Administrator') ||
+        storedRoles.includes('Hospital Admin') ||
+        storedPerms.includes('*');
+      const canReadPerms =
+        isAdminRole ||
+        storedPerms.some((p) =>
+          ['roles.read', 'roles.manage', 'roles.create', 'roles.update', 'roles.assign', 'permissions.read', 'roles.*'].includes(p)
+        );
+
       const [usersRes, rolesRes, permsRes, branchesRes, capRes, tplRes] = await Promise.all([
-        userApi.getUsers(branchFilter),
+        userApi.getUsers(branchFilter, { search: searchTerm.trim() || undefined, page, limit: 20, sortBy, sortOrder }),
         rolesApi.getRoles(),
-        permissionsApi.getPermissions().catch(() => ({ data: [] })),
+        canReadPerms ? permissionsApi.getPermissions().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
         branchesApi.getBranches().catch(() => ({ data: [] })),
         authApi.getCapabilities().catch(() => null),
         rolesApi.getTemplates().catch(() => ({ data: [] })),
       ]);
       setUsers(Array.isArray(usersRes?.data) ? usersRes.data : []);
+      if (usersRes?.pagination) {
+        setPagination(usersRes.pagination);
+      }
       setRoles(Array.isArray(rolesRes?.data) ? rolesRes.data : []);
       setTemplates(Array.isArray(tplRes?.data) ? tplRes.data : []);
       setPermissions(Array.isArray(permsRes?.data) ? permsRes.data : []);
@@ -135,7 +164,7 @@ export default function UsersPage() {
     } finally {
       setLoading(false);
     }
-  }, [branchFilter]);
+  }, [branchFilter, searchTerm, page, sortBy, sortOrder]);
 
   useEffect(() => {
     loadData();
@@ -160,24 +189,17 @@ export default function UsersPage() {
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
   }, [allowedPermissions]);
 
-  const handleToggleRole = async (role: RoleDef, currentlyAssigned: boolean) => {
-    if (!editingUser) return;
+  const handleSelectRole = async (role: RoleDef, currentlyAssigned: boolean) => {
+    if (!editingUser || currentlyAssigned) return;
     setRoleError(null);
     setTogglingRoleId(role.id);
     try {
-      if (currentlyAssigned) {
-        await rolesApi.unassignRole(role.id, editingUser.id);
-      } else {
-        await rolesApi.assignRole(role.id, editingUser.id);
-      }
+      await userApi.updateUser(editingUser.id, { roleIds: [role.id] });
 
-      const nextRoles = currentlyAssigned
-        ? (editingUser.roles || []).filter((r: string) => r !== role.name)
-        : [...(editingUser.roles || []), role.name];
-
-      setEditingUser({ ...editingUser, roles: nextRoles });
+      const nextRoles = [role.name];
+      setEditingUser({ ...editingUser, roles: nextRoles, roleIds: [role.id] });
       setUsers((prev) =>
-        prev.map((u) => (u.id === editingUser.id ? { ...u, roles: nextRoles } : u))
+        prev.map((u) => (u.id === editingUser.id ? { ...u, roles: nextRoles, roleIds: [role.id] } : u))
       );
     } catch (err: any) {
       setRoleError(err?.message || 'Failed to update role assignment');
@@ -242,9 +264,20 @@ export default function UsersPage() {
     if (!showCreateUser) return;
     departmentsApi
       .getDepartments(newUser.branchId ? { branchId: newUser.branchId } : undefined)
-      .then((res: any) => setDepartments(Array.isArray(res?.data) ? res.data : []))
+      .then((res: any) => {
+        const list = Array.isArray(res?.data) ? res.data : [];
+        setDepartments(list);
+        if (isDoctorSelected && !newUser.departmentId && list.length > 0) {
+          const genMed =
+            list.find((d: any) => String(d.code || '').toUpperCase() === 'GEN') ||
+            list.find((d: any) => String(d.name || '').toLowerCase().includes('general medicine'));
+          if (genMed) {
+            setNewUser((prev) => (prev.departmentId ? prev : { ...prev, departmentId: genMed.id }));
+          }
+        }
+      })
       .catch(() => setDepartments([]));
-  }, [showCreateUser, newUser.branchId]);
+  }, [showCreateUser, newUser.branchId, isDoctorSelected, newUser.departmentId]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -253,6 +286,10 @@ export default function UsersPage() {
     try {
       if (newUser.roleIds.length === 0) {
         setCreateUserError('Select at least one role so the user can sign in to something useful.');
+        return;
+      }
+      if (isDoctorSelected && !newUser.departmentId) {
+        setCreateUserError('Department is required when creating a Doctor.');
         return;
       }
       await userApi.createUser({
@@ -276,11 +313,26 @@ export default function UsersPage() {
     }
   };
 
+  const ensurePermissionsLoaded = async () => {
+    if (permissions.length > 0 || loadingPerms) return;
+    setLoadingPerms(true);
+    try {
+      const res = await permissionsApi.getPermissions();
+      if (Array.isArray(res?.data)) setPermissions(res.data);
+    } catch (err: any) {
+      setRoleModalError(err?.message || 'Could not load permissions list.');
+    } finally {
+      setLoadingPerms(false);
+    }
+  };
+
   const openCreateRole = () => {
     setEditingRole(null);
     setRoleForm({ name: '', description: '', permissionIds: [] });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
   const openEditRole = (role: RoleDef) => {
@@ -291,7 +343,9 @@ export default function UsersPage() {
       permissionIds: (role.permissions || []).map((p) => p.id),
     });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
   const openCloneRole = (role: RoleDef) => {
@@ -302,18 +356,27 @@ export default function UsersPage() {
       permissionIds: (role.permissions || []).map((p) => p.id),
     });
     setRoleModalError(null);
+    setPermSearch('');
     setRoleModalOpen(true);
+    void ensurePermissionsLoaded();
   };
 
-  const handleApplyTemplate = async (templateKey: string) => {
+  const handleApplyTemplate = (templateKey: string) => {
     if (!templateKey) return;
-    try {
-      setError(null);
-      await rolesApi.createFromTemplate(templateKey);
-      await loadData();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to create role from template');
-    }
+    const tpl = templates.find((t) => t.key === templateKey);
+    if (!tpl) return;
+    const tplCodes = new Set(tpl.permissions);
+    const matchedPermIds = permissions
+      .filter((p) => tplCodes.has(`${p.category}.${p.action}`) || tplCodes.has(p.code))
+      .map((p) => p.id);
+    setEditingRole(null);
+    setRoleForm({
+      name: tpl.name,
+      description: tpl.description,
+      permissionIds: matchedPermIds,
+    });
+    setRoleModalError(null);
+    setRoleModalOpen(true);
   };
 
   const handleSaveRole = async (e: React.FormEvent) => {
@@ -471,13 +534,19 @@ export default function UsersPage() {
                   type="text"
                   placeholder="Search users by name, email..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setPage(1);
+                  }}
                   className="w-full pl-9 pr-3 py-1.5 border border-border rounded-lg text-xs bg-surface focus:outline-hidden focus:ring-2 focus:ring-brand"
                 />
               </div>
               <select
                 value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
+                onChange={(e) => {
+                  setBranchFilter(e.target.value);
+                  setPage(1);
+                }}
                 aria-label="Filter users by branch"
                 className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
               >
@@ -488,9 +557,26 @@ export default function UsersPage() {
                   </option>
                 ))}
               </select>
+              <select
+                value={`${sortBy}:${sortOrder}`}
+                onChange={(e) => {
+                  const [sb, so] = e.target.value.split(':') as any;
+                  setSortBy(sb);
+                  setSortOrder(so);
+                  setPage(1);
+                }}
+                aria-label="Sort users"
+                className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
+              >
+                <option value="createdAt:desc">Newest first</option>
+                <option value="name:asc">Name (A-Z)</option>
+                <option value="name:desc">Name (Z-A)</option>
+                <option value="email:asc">Email (A-Z)</option>
+                <option value="lastLoginAt:desc">Recently active</option>
+              </select>
             </div>
             <span className="text-xs text-text-muted font-medium">
-              {filteredUsers.length} users listed
+              {pagination.total || filteredUsers.length} {(pagination.total || filteredUsers.length) === 1 ? 'user' : 'users'} total
             </span>
           </div>
 
@@ -565,12 +651,7 @@ export default function UsersPage() {
                       </td>
                       <td className="px-6 py-3.5 text-text-muted font-mono text-[11px]">
                         {user.lastLoginAt
-                          ? new Date(user.lastLoginAt).toLocaleDateString([], {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
+                          ? formatDateIN(user.lastLoginAt)
                           : 'Never'}
                       </td>
                       <td className="px-6 py-3.5 text-right space-x-3">
@@ -609,6 +690,31 @@ export default function UsersPage() {
               </tbody>
             </table>
           </div>
+          {pagination.totalPages > 1 && (
+            <div className="px-6 py-3 border-t border-border bg-surface-subtle/30 flex items-center justify-between text-xs text-text-muted">
+              <span>
+                Page {pagination.page} of {pagination.totalPages} ({pagination.total} {pagination.total === 1 ? 'user' : 'users'})
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= pagination.totalPages || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -633,10 +739,10 @@ export default function UsersPage() {
                 </div>
                 {role.description && <p className="text-xs text-text-muted">{role.description}</p>}
                 <div className="text-[11px] text-text-muted pt-1">
-                  {role.userCount ?? 0} users · {role.permissions?.length ?? 0} permissions
+                  {role.userCount ?? 0} {(role.userCount ?? 0) === 1 ? 'user' : 'users'} · {role.permissions?.length ?? 0} permissions
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border">
                 <Button
                   variant="ghost"
                   size="sm"
@@ -691,6 +797,7 @@ export default function UsersPage() {
             )}
 
             <div className="space-y-2 max-h-72 overflow-y-auto">
+              <p className="text-[11px] text-text-muted">Select one role for this user.</p>
               {roles.map((role) => {
                 const assigned = (editingUser.roles || []).includes(role.name);
                 const busy = togglingRoleId === role.id;
@@ -700,11 +807,12 @@ export default function UsersPage() {
                     className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-surface-subtle/50"
                   >
                     <input
-                      type="checkbox"
+                      type="radio"
+                      name="edit-user-role"
                       checked={assigned}
-                      disabled={busy}
-                      onChange={() => handleToggleRole(role, assigned)}
-                      className="mt-0.5 h-4 w-4 rounded border-border"
+                      disabled={busy || Boolean(togglingRoleId)}
+                      onChange={() => handleSelectRole(role, assigned)}
+                      className="mt-0.5 h-4 w-4 border-border"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold text-text flex items-center justify-between">
@@ -734,7 +842,7 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <form
             onSubmit={handleResetPassword}
-            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-text">Reset Password</h2>
@@ -837,7 +945,7 @@ export default function UsersPage() {
           <form
             onSubmit={handleCreateUser}
             autoComplete="off"
-            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+            className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-text">Create Hospital User</h2>
@@ -922,13 +1030,16 @@ export default function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Department</label>
+              <label className="block text-xs font-medium text-text mb-1">
+                Department {isDoctorSelected && <span className="text-critical">*</span>}
+              </label>
               <select
+                required={isDoctorSelected}
                 value={newUser.departmentId}
                 onChange={(e) => setNewUser({ ...newUser, departmentId: e.target.value })}
                 className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
               >
-                <option value="">Not assigned</option>
+                <option value="">{isDoctorSelected ? 'Select department...' : 'Not assigned'}</option>
                 {departments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}
@@ -937,19 +1048,17 @@ export default function UsersPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-text mb-1">Roles</label>
-              <div className="max-h-32 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
+              <label className="block text-xs font-medium text-text mb-1">
+                Role <span className="text-[11px] font-normal text-text-muted">(single role per user)</span>
+              </label>
+              <div className="max-h-36 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
                 {roles.map((r) => (
                   <label key={r.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={newUser.roleIds.includes(r.id)}
-                      onChange={(e) => {
-                        const next = e.target.checked
-                          ? [...newUser.roleIds, r.id]
-                          : newUser.roleIds.filter((id) => id !== r.id);
-                        setNewUser({ ...newUser, roleIds: next });
-                      }}
+                      type="radio"
+                      name="create-user-role"
+                      checked={newUser.roleIds[0] === r.id}
+                      onChange={() => setNewUser({ ...newUser, roleIds: [r.id] })}
                     />
                     <span>{r.name}</span>
                   </label>
@@ -1037,31 +1146,57 @@ export default function UsersPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto border border-border rounded-lg p-3 space-y-3">
-              <div className="text-xs font-semibold text-text">
-                Granular Permissions (filtered to your organization&apos;s approved modules)
-              </div>
-              {permissionsByCategory.map(([category, perms]) => (
-                <div key={category} className="space-y-1.5 pb-2 border-b border-border last:border-b-0">
-                  <div className="text-[11px] font-bold uppercase text-text-muted">{category}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {perms.map((p) => (
-                      <label key={p.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={roleForm.permissionIds.includes(p.id)}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? [...roleForm.permissionIds, p.id]
-                              : roleForm.permissionIds.filter((id) => id !== p.id);
-                            setRoleForm({ ...roleForm, permissionIds: next });
-                          }}
-                        />
-                        <span className="font-mono text-[11px]">{p.code}</span>
-                      </label>
-                    ))}
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-text">
+                  Granular Permissions (filtered to your organization&apos;s approved modules)
                 </div>
-              ))}
+                <input
+                  type="text"
+                  value={permSearch}
+                  onChange={(e) => setPermSearch(e.target.value)}
+                  placeholder="Filter permissions..."
+                  className="px-2.5 py-1 border border-border rounded-md text-xs bg-surface w-48"
+                />
+              </div>
+              {loadingPerms ? (
+                <div className="py-6 text-center text-xs text-text-muted">Loading permissions catalog...</div>
+              ) : permissionsByCategory.length === 0 ? (
+                <div className="py-6 text-center text-xs text-text-muted">
+                  No permissions available for this role or module scope.
+                </div>
+              ) : (
+                permissionsByCategory
+                  .map(([category, perms]) => {
+                    const q = permSearch.trim().toLowerCase();
+                    const filteredPerms = q
+                      ? perms.filter((p) => p.code.toLowerCase().includes(q) || category.toLowerCase().includes(q))
+                      : perms;
+                    return [category, filteredPerms] as const;
+                  })
+                  .filter(([, perms]) => perms.length > 0)
+                  .map(([category, perms]) => (
+                    <div key={category} className="space-y-1.5 pb-2 border-b border-border last:border-b-0">
+                      <div className="text-[11px] font-bold uppercase text-text-muted">{category}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {perms.map((p) => (
+                          <label key={p.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={roleForm.permissionIds.includes(p.id)}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...roleForm.permissionIds, p.id]
+                                  : roleForm.permissionIds.filter((id) => id !== p.id);
+                                setRoleForm({ ...roleForm, permissionIds: next });
+                              }}
+                            />
+                            <span className="font-mono text-[11px]">{p.code}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

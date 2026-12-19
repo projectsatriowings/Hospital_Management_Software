@@ -1,18 +1,38 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi } from '@/lib/api';
-import { Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
+import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
+import { usePermissions } from '@/lib/permissions';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
+import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 
 export default function IpdChartPage() {
+  const { can } = usePermissions();
+  const canPrescribeMar = can('ipd.medication.create');
+  const canAdministerMar = can('ipd.nursing.administer');
+  const canManageDischarge = can('ipd.admissions.edit');
+  const canRecordRounds = can('ipd.rounds.create');
+  const canRecordNursing = can('ipd.nursing.create');
   const params = useParams();
   const id = (params?.id as string) || '';
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [admission, setAdmission] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>('mar');
+  const [activeTab, setActiveTab] = useState<'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge'>(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('tab');
+      if (t && ['mar', 'nursing', 'intakeOutput', 'rounds', 'carePlans', 'discharge'].includes(t)) {
+        return t as 'mar' | 'nursing' | 'intakeOutput' | 'rounds' | 'carePlans' | 'discharge';
+      }
+    }
+    return 'mar';
+  });
   
   // Data lists
   const [assessments, setAssessments] = useState<any[]>([]);
@@ -23,6 +43,9 @@ export default function IpdChartPage() {
   const [marRecords, setMarRecords] = useState<any[]>([]);
   const [dischargeSummary, setDischargeSummary] = useState<any>(null);
   const [billingClearance, setBillingClearance] = useState<any>(null);
+  const isSummarySavedAndValid = Boolean(
+    dischargeSummary?.finalDiagnosis?.trim() && dischargeSummary?.hospitalCourse?.trim()
+  );
 
   // Forms / Action States
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -46,6 +69,8 @@ export default function IpdChartPage() {
     timeVerificationChecked: false,
   });
   const [marNotes, setMarNotes] = useState('');
+  const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'DELAYED' | 'WITHHELD'>('GIVEN');
+  const [marReason, setMarReason] = useState('');
   const [marSubmitting, setMarSubmitting] = useState(false);
 
   // New Assessment Form
@@ -59,6 +84,15 @@ export default function IpdChartPage() {
     skinCondition: 'Intact',
     mentalStatus: 'Alert and Oriented',
     notes: '',
+    respiratoryRate: '',
+    spo2: '',
+    spo2Scale: 'SCALE_1' as 'SCALE_1' | 'SCALE_2',
+    bpSystolic: '',
+    bpDiastolic: '',
+    pulse: '',
+    temperature: '',
+    consciousness: 'ALERT' as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
+    onOxygen: false,
   });
 
   // New Intake / Output Form
@@ -82,6 +116,8 @@ export default function IpdChartPage() {
 
   // New Medication Order Form
   const [showMedModal, setShowMedModal] = useState(false);
+  const [opdRxPreview, setOpdRxPreview] = useState<any[] | null>(null);
+  const [importingOpdRx, setImportingOpdRx] = useState(false);
   const [medForm, setMedForm] = useState({
     medicationName: '',
     dose: '500 mg',
@@ -99,6 +135,8 @@ export default function IpdChartPage() {
     followUpPlan: '',
   });
   const [discharging, setDischarging] = useState(false);
+  const [confirmDischargeOpen, setConfirmDischargeOpen] = useState(false);
+  const dischargeLockRef = useRef(false);
 
   // Care Plans state
   const [canManageCarePlans, setCanManageCarePlans] = useState(true);
@@ -112,19 +150,31 @@ export default function IpdChartPage() {
     items: [{ intervention: '', frequency: 'Q4H' }],
   });
 
-  const loadAllData = async () => {
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = Boolean(
+    administerOrder ||
+      showAssessmentModal ||
+      showIoModal ||
+      showRoundModal ||
+      showMedModal ||
+      showCarePlanModal ||
+      confirmDischargeOpen
+  );
+
+  const loadAllData = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
+      else setRefreshing(true);
       const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
         ipdApi.getAdmission(id),
-        ipdApi.getNursingAssessments(id),
-        ipdApi.getIntakeOutput(id),
-        ipdApi.getRounds(id),
+        ipdApi.getNursingAssessments(id).catch(() => ({ data: [] })),
+        ipdApi.getIntakeOutput(id).catch(() => ({ data: [] })),
+        ipdApi.getRounds(id).catch(() => ({ data: [] })),
         ipdApi.getCarePlans(id).catch(() => ({ data: [] })),
-        ipdApi.getMedicationOrders(id),
-        ipdApi.getMar(id),
-        ipdApi.getDischargeSummary(id),
-        ipdApi.getBillingClearance(id),
+        ipdApi.getMedicationOrders(id).catch(() => ({ data: [] })),
+        ipdApi.getMar(id).catch(() => ({ data: [] })),
+        ipdApi.getDischargeSummary(id).catch(() => ({ data: null })),
+        ipdApi.getBillingClearance(id).catch(() => ({ data: null })),
       ]);
 
       setAdmission(admRes.data);
@@ -161,42 +211,83 @@ export default function IpdChartPage() {
         });
       }
       setBillingClearance(clearRes.data || null);
+      setLastUpdated(new Date());
     } catch (err: any) {
       console.error('Error loading chart data', err);
-      setMsg({ type: 'error', text: err.message || 'Failed to load inpatient clinical chart' });
+      if (!silent) setMsg({ type: 'error', text: err.message || 'Failed to load inpatient clinical chart' });
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
-    loadAllData();
-  }, [params.id]);
+    void loadAllData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        void loadAllData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadAllData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadAllData]);
 
-  // Handle MAR 5-Rights Administration
+  // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!marChecks.patientVerificationChecked ||
-        !marChecks.medicationVerificationChecked ||
-        !marChecks.doseVerificationChecked ||
-        !marChecks.routeVerificationChecked ||
-        !marChecks.timeVerificationChecked) {
-      const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+    if (marStatus === 'GIVEN') {
+      const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+      if (marConflicts.length > 0 && (!marAllergyOverride || marAllergyRationale.trim().length < 5)) {
+        const errorMsg = `${marConflicts[0].warning} Confirm clinical override and enter rationale (min 5 characters) before administering.`;
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Allergy Stop', errorMsg, 'error');
+        return;
+      }
+      if (!marChecks.patientVerificationChecked ||
+          !marChecks.medicationVerificationChecked ||
+          !marChecks.doseVerificationChecked ||
+          !marChecks.routeVerificationChecked ||
+          !marChecks.timeVerificationChecked) {
+        const errorMsg = 'All 5 Rights of Medication Administration must be checked and verified';
+        setMsg({ type: 'error', text: errorMsg });
+        showToast('Verification Incomplete', errorMsg, 'error');
+        return;
+      }
+    } else if (marReason.trim().length < 3) {
+      const errorMsg = `Please provide a clinical reason (at least 3 characters) when marking a dose as ${marStatus}`;
       setMsg({ type: 'error', text: errorMsg });
-      showToast('Verification Incomplete', errorMsg, 'error');
+      showToast('Reason Required', errorMsg, 'error');
       return;
     }
 
     try {
       setMarSubmitting(true);
-      await ipdApi.administerMar(administerOrder.id, {
-        ...marChecks,
+      await ipdApi.administerMar(administerOrder.targetAdministrationId || administerOrder.id, {
+        status: marStatus,
+        ...(marStatus === 'GIVEN' ? marChecks : { reason: marReason.trim() }),
+        ...(administerOrder.isFreshDose ? { allowFreshDose: true } : {}),
+        ...(marStatus === 'GIVEN' && marAllergyOverride && marAllergyRationale.trim()
+          ? { overrideAllergyRationale: marAllergyRationale.trim() }
+          : {}),
         notes: marNotes,
       });
-      const successMsg = `Dose administered and signed for ${administerOrder.medicationName}`;
+      setMarAllergyOverride(false);
+      setMarAllergyRationale('');
+      const successMsg =
+        marStatus === 'GIVEN'
+          ? `Dose administered and signed for ${administerOrder.medicationName}`
+          : `Dose marked ${marStatus} for ${administerOrder.medicationName}`;
       setMsg({ type: 'success', text: successMsg });
-      showToast('Medication Administered', successMsg, 'success');
+      showToast(marStatus === 'GIVEN' ? 'Medication Administered' : `Dose ${marStatus}`, successMsg, 'success');
       setAdministerOrder(null);
+      setMarStatus('GIVEN');
+      setMarReason('');
       setMarChecks({
         patientVerificationChecked: false,
         medicationVerificationChecked: false,
@@ -205,7 +296,9 @@ export default function IpdChartPage() {
         timeVerificationChecked: false,
       });
       setMarNotes('');
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadAllData(true);
     } catch (err: any) {
       const errText = err.message || 'Administration check failed';
       setMsg({ type: 'error', text: errText });
@@ -216,13 +309,64 @@ export default function IpdChartPage() {
   };
 
   // Add Nursing Assessment
+  const [assessmentError, setAssessmentError] = useState<string | null>(null);
   const handleSaveAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAssessmentError(null);
+    if (
+      !assessmentForm.respiratoryRate.trim() ||
+      !assessmentForm.spo2.trim() ||
+      !assessmentForm.bpSystolic.trim() ||
+      !assessmentForm.bpDiastolic.trim() ||
+      !assessmentForm.pulse.trim() ||
+      !assessmentForm.temperature.trim()
+    ) {
+      setAssessmentError('All structured vitals (RR, SpO2, Pulse, BP Systolic, BP Diastolic, and Temperature) are required before saving.');
+      return;
+    }
+    if (Number(assessmentForm.bpSystolic) <= Number(assessmentForm.bpDiastolic)) {
+      setAssessmentError('Systolic BP must be greater than Diastolic BP.');
+      return;
+    }
     try {
-      await ipdApi.createNursingAssessment(id, assessmentForm);
-      setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+      const vitalsPayload: Record<string, any> = {};
+      if (assessmentForm.respiratoryRate) vitalsPayload.respRate = Number(assessmentForm.respiratoryRate);
+      if (assessmentForm.spo2) vitalsPayload.spo2 = Number(assessmentForm.spo2);
+      if (assessmentForm.bpSystolic) vitalsPayload.bpSystolic = Number(assessmentForm.bpSystolic);
+      if (assessmentForm.bpDiastolic) vitalsPayload.bpDiastolic = Number(assessmentForm.bpDiastolic);
+      if (assessmentForm.pulse) vitalsPayload.pulse = Number(assessmentForm.pulse);
+      if (assessmentForm.temperature) vitalsPayload.temperature = Number(assessmentForm.temperature);
+      if (Object.keys(vitalsPayload).length > 0) {
+        vitalsPayload.spo2Scale = assessmentForm.spo2Scale;
+        vitalsPayload.consciousness = assessmentForm.consciousness;
+        vitalsPayload.onOxygen = assessmentForm.onOxygen;
+      }
+
+      const res: any = await ipdApi.createNursingAssessment(id, {
+        generalCondition: assessmentForm.generalCondition,
+        painScore: Number(assessmentForm.painScore),
+        mobility: assessmentForm.mobility,
+        fallRisk: assessmentForm.fallRisk,
+        nutrition: assessmentForm.nutrition,
+        skinCondition: assessmentForm.skinCondition,
+        mentalStatus: assessmentForm.mentalStatus,
+        notes: assessmentForm.notes,
+        ...(Object.keys(vitalsPayload).length > 0 ? { vitals: vitalsPayload } : {}),
+      });
+      const savedNews2 = res?.data?.news2;
+      if (savedNews2 && (savedNews2.score >= 5 || savedNews2.redFlag)) {
+        const alertMsg = `NEWS2 ${savedNews2.score} (${savedNews2.risk}${savedNews2.redFlag ? ' • RED FLAG' : ''}) — Clinical escalation alert triggered.`;
+        setMsg({ type: 'error', text: alertMsg });
+        showToast('NEWS2 Escalation Alert', savedNews2.escalationAlert || alertMsg, 'error');
+      } else {
+        setMsg({ type: 'success', text: 'Nursing assessment recorded' });
+        showToast('Saved', 'Nursing assessment recorded', 'success');
+      }
       setShowAssessmentModal(false);
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/platform/sidebar-badges');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to save assessment' });
     }
@@ -263,7 +407,8 @@ export default function IpdChartPage() {
       setMsg({ type: 'success', text: 'Doctor round progress note recorded' });
       setShowRoundModal(false);
       setRoundForm({ clinicalStatus: 'IMPROVING', progressNote: '', assessment: '', plan: '' });
-      await loadAllData();
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to save round note' });
     } finally {
@@ -330,21 +475,53 @@ export default function IpdChartPage() {
   };
 
   const [isSubmittingMed, setIsSubmittingMed] = useState(false);
+  const [medAllergyOverride, setMedAllergyOverride] = useState(false);
+  const [medAllergyRationale, setMedAllergyRationale] = useState('');
+  const [medModalError, setMedModalError] = useState<string | null>(null);
+  const [marAllergyOverride, setMarAllergyOverride] = useState(false);
+  const [marAllergyRationale, setMarAllergyRationale] = useState('');
+  const [showAllergyModal, setShowAllergyModal] = useState(false);
+  const [savingAllergy, setSavingAllergy] = useState(false);
+  const [allergyForm, setAllergyForm] = useState({
+    allergen: '',
+    severity: 'HIGH',
+    reaction: '',
+    notes: '',
+  });
+  const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
+  const liveMedAllergyConflicts = medForm.medicationName.trim()
+    ? findAllergyConflicts([medForm.medicationName], patientAllergies)
+    : [];
 
   // Add Medication Order
   const handleSaveMed = async (e: React.FormEvent) => {
     e.preventDefault();
+    setMedModalError(null);
     if (!medForm.medicationName || isSubmittingMed) {
-      setMsg({ type: 'error', text: 'Medication name is required' });
+      setMedModalError('Medication name is required');
+      return;
+    }
+    if (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)) {
+      setMedModalError(
+        `${liveMedAllergyConflicts[0].warning} Confirm clinical override and enter rationale (min 5 characters) to proceed.`
+      );
       return;
     }
     try {
       setIsSubmittingMed(true);
-      await ipdApi.createMedicationOrder(id, medForm);
+      await ipdApi.createMedicationOrder(id, {
+        ...medForm,
+        ...(liveMedAllergyConflicts.length > 0 && medAllergyOverride
+          ? { overrideAllergyRationale: medAllergyRationale.trim() }
+          : {}),
+      });
       setMsg({ type: 'success', text: 'Medication order placed on MAR' });
       setShowMedModal(false);
       setMedForm({ medicationName: '', dose: '500 mg', route: 'ORAL', frequency: 'TID', instructions: 'Post meals' });
-      await loadAllData();
+      setMedAllergyOverride(false);
+      setMedAllergyRationale('');
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
     } catch (err: any) {
       setMsg({ type: 'error', text: err.message || 'Failed to place order' });
     } finally {
@@ -356,7 +533,7 @@ export default function IpdChartPage() {
   // Save Discharge Summary
   const handleSaveSummary = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmittingSummary) return;
+    if (!canManageDischarge || isSubmittingSummary) return;
     try {
       setIsSubmittingSummary(true);
       await ipdApi.saveDischargeSummary(id, summaryForm);
@@ -371,17 +548,22 @@ export default function IpdChartPage() {
 
   // Final Discharge Action
   const handleFinalDischarge = async () => {
-    if (!confirm('Are you sure you want to discharge this patient? This will release the bed and schedule housekeeping terminal cleaning.')) {
-      return;
-    }
+    if (!canManageDischarge || !isSummarySavedAndValid || discharging || dischargeLockRef.current) return;
+    dischargeLockRef.current = true;
     try {
       setDischarging(true);
       const res = await ipdApi.dischargePatient(id);
-      setMsg({ type: 'success', text: res.message || 'Patient discharged successfully' });
+      setConfirmDischargeOpen(false);
+      const successText = res.message || 'Patient discharged and bed released successfully';
+      setMsg({ type: 'success', text: successText });
+      showToast('Patient Discharged', successText, 'success');
       await loadAllData();
     } catch (err: any) {
-      setMsg({ type: 'error', text: err.message || 'Discharge failed' });
+      const errText = err?.message || 'Discharge failed';
+      setMsg({ type: 'error', text: errText });
+      showToast('Discharge Blocked', errText, 'error');
     } finally {
+      dischargeLockRef.current = false;
       setDischarging(false);
     }
   };
@@ -396,8 +578,17 @@ export default function IpdChartPage() {
 
   if (!admission) {
     return (
-      <div className="p-12 text-center text-critical bg-surface rounded-xl border border-border">
-        Inpatient admission record not found.
+      <div className="p-12 text-center bg-surface rounded-xl border border-border space-y-3">
+        <p className="text-critical font-medium">
+          {msg?.type === 'error' ? msg.text : 'Inpatient admission record not found.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void loadAllData()}
+          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-border text-text hover:bg-surface-subtle"
+        >
+          Retry
+        </button>
       </div>
     );
   }
@@ -418,12 +609,20 @@ export default function IpdChartPage() {
   return (
     <div className="space-y-6">
       {/* Navigation Breadcrumb */}
-      <div className="flex items-center gap-2 text-xs text-text-muted">
-        <Link href="/ipd" className="hover:text-info">IPD Command Center</Link>
-        <span>/</span>
-        <Link href="/ipd/admissions" className="hover:text-info">Admissions</Link>
-        <span>/</span>
-        <span className="text-text font-semibold">{admission.admissionNumber}</span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-text-muted">
+          <Link href="/ipd" className="hover:text-info">IPD Command Center</Link>
+          <span>/</span>
+          <Link href="/ipd/admissions" className="hover:text-info">Admissions</Link>
+          <span>/</span>
+          <span className="text-text font-semibold">{admission.admissionNumber}</span>
+        </div>
+        <AutoSyncBadge
+          lastUpdated={lastUpdated}
+          refreshing={loading || refreshing}
+          onRefresh={() => void loadAllData()}
+          intervalSeconds={10}
+        />
       </div>
 
       {/* Alert Notification */}
@@ -461,7 +660,7 @@ export default function IpdChartPage() {
                 </span>
               </div>
               <p className="text-xs text-text-muted mt-1">
-                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{patient.bloodGroup || 'Unspecified'}</strong> • Mobile: <strong className="text-text">{patient.mobile || 'N/A'}</strong>
+                MRN: <strong className="text-text">{patient.mrn}</strong> • Sex: <strong className="text-text">{patient.gender}</strong> • Blood Group: <strong className="text-text">{formatBloodGroup(patient.bloodGroup, 'Unspecified')}</strong> • Mobile: <strong className="text-text">{maskPhoneIN(patient.mobile, 'N/A')}</strong>
               </p>
             </div>
           </div>
@@ -480,21 +679,52 @@ export default function IpdChartPage() {
             <div>
               <p className="text-text-muted font-medium">Admitted Date</p>
               <p className="font-semibold text-text mt-0.5">
-                {new Date(admission.admissionDate).toLocaleDateString()}
+                {formatDateIN(admission.admissionDate)}
               </p>
             </div>
             <div>
               <p className="text-text-muted font-medium">Clearance</p>
-              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ?'text-stable' : 'text-warning'}`}>
-                {billingClearance?.cleared ? 'Cleared' : 'Pending'}
+              <p className={`font-bold mt-0.5 ${billingClearance?.cleared ? 'text-stable' : 'text-warning'}`}>
+                {billingClearance?.cleared
+                  ? 'Cleared'
+                  : billingClearance?.outstandingAmount > 0
+                    ? `Pending (Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)})`
+                    : 'Pending'}
               </p>
             </div>
           </div>
         </div>
+        <div className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          patientAllergies.length > 0
+            ? 'bg-critical-bg border-critical-border text-critical-text'
+            : 'bg-surface border-border text-text-muted'
+        }`}>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">Allergies:</span>
+            {patientAllergies.length > 0 ? (
+              patientAllergies.map((a: any) => (
+                <span key={a.id || a.allergen} className="inline-flex items-center px-2 py-0.5 rounded-full bg-surface/70 border border-critical-border font-medium">
+                  {a.allergen}{a.severity ? ` (${a.severity})` : ''}{a.reaction ? ` — ${a.reaction}` : ''}
+                </span>
+              ))
+            ) : (
+              <span>No recorded active allergies (NKDA)</span>
+            )}
+          </div>
+          {admission?.patientId && (
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(true)}
+              className="px-2.5 py-1 rounded border border-border bg-surface text-text font-semibold hover:bg-surface-subtle cursor-pointer"
+            >
+              + Record Allergy
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Clinical Tab Bar */}
-      <div className="flex border-b border-border gap-1 overflow-x-auto text-sm font-medium">
+      <div className="flex flex-wrap border-b border-border gap-1 text-sm font-medium">
         <button
           onClick={() => setActiveTab('mar')}
           className={`px-4 py-2.5 border-b-2 whitespace-nowrap transition-colors ${ activeTab ==='mar'
@@ -563,15 +793,74 @@ export default function IpdChartPage() {
                 Five Rights Check: Right Patient, Right Drug, Right Dose, Right Route, Right Time.
               </p>
             </div>
-            <button
-              onClick={() => setShowMedModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-            >
-              + Prescribe Medication Order
-            </button>
+            {(canPrescribeMar || canAdministerMar) && admission.status !== 'REQUESTED' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      setImportingOpdRx(true);
+                      const prev = await ipdApi.previewOpdPrescriptions(id);
+                      const items = Array.isArray(prev?.data) ? prev.data : [];
+                      if (items.length === 0) {
+                        const msgText = 'No signed or dispensed OPD prescriptions found for this patient in the last 14 days.';
+                        setMsg({ type: 'error', text: msgText });
+                        showToast('Nothing to Import', msgText, 'warning');
+                        return;
+                      }
+                      setOpdRxPreview(items);
+                    } catch (err: any) {
+                      const errText = err?.message || 'Failed to preview OPD prescriptions';
+                      setMsg({ type: 'error', text: errText });
+                      showToast('Import Failed', errText, 'error');
+                    } finally {
+                      setImportingOpdRx(false);
+                    }
+                  }}
+                  disabled={importingOpdRx}
+                  className="px-3 py-1.5 bg-surface border border-border hover:bg-surface-subtle text-text rounded-lg text-xs font-semibold disabled:opacity-50"
+                >
+                  {importingOpdRx ? 'Checking OPD Rx...' : 'Import Signed OPD Rx'}
+                </button>
+                {canPrescribeMar && (
+                <button
+                  onClick={() => setShowMedModal(true)}
+                  className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                >
+                  + Prescribe Medication Order
+                </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            {(() => {
+              const coreOf = (s: string) =>
+                String(s || '')
+                  .toLowerCase()
+                  .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim();
+              const activeOrders = medOrders.filter((o: any) => o.status === 'ACTIVE');
+              const byCore = new Map<string, any[]>();
+              for (const o of activeOrders) {
+                const c = coreOf(o.medicationName);
+                if (!c) continue;
+                byCore.set(c, [...(byCore.get(c) || []), o]);
+              }
+              const dupGroups = Array.from(byCore.values()).filter((g) => g.length > 1);
+              if (dupGroups.length === 0) return null;
+              return (
+                <div className="px-5 py-3 bg-warning-bg border-b border-warning-border text-warning-text text-xs font-medium">
+                  <strong>Duplicate Therapy Warning:</strong> Concurrent active orders detected for{' '}
+                  {dupGroups
+                    .map((g) => g.map((o) => `${o.medicationName} (${o.dose} ${o.frequency})`).join(' & '))
+                    .join('; ')}
+                  . Verify before administering.
+                </div>
+              );
+            })()}
             <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
@@ -594,6 +883,40 @@ export default function IpdChartPage() {
                   medOrders.map((order) => {
                     const admins = order.administrations || [];
                     const givenCount = admins.filter((a: any) => a.status === 'GIVEN').length;
+                    const missedOrWithheldCount = admins.filter(
+                      (a: any) => a.status === 'MISSED' || a.status === 'WITHHELD'
+                    ).length;
+                    const isPrnOrder = /\b(PRN|SOS|AS\s*NEEDED)\b/i.test(order.frequency || '');
+                    const pendingAdmins = admins.filter(
+                      (a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED' || a.status === 'PENDING'
+                    );
+                    const nowMs = Date.now();
+                    const dueNowAdmins = pendingAdmins.filter(
+                      (a: any) => !a.scheduledTime || new Date(a.scheduledTime).getTime() <= nowMs + 30 * 60 * 1000 || a.status === 'DELAYED'
+                    );
+                    const nextPending = dueNowAdmins[0] || pendingAdmins[0];
+                    const recordedAdmins = admins
+                      .filter((a: any) => a.actualTime || ['GIVEN', 'MISSED', 'WITHHELD'].includes(a.status))
+                      .sort(
+                        (a: any, b: any) =>
+                          new Date(b.actualTime || b.scheduledTime || 0).getTime() -
+                          new Date(a.actualTime || a.scheduledTime || 0).getTime()
+                      );
+                    const lastRecorded = recordedAdmins[0];
+                    const lastNurseName = lastRecorded?.nurse
+                      ? `${lastRecorded.nurse.firstName || ''} ${lastRecorded.nurse.lastName || ''}`.trim()
+                      : '';
+                    const has5RightsProof = Boolean(
+                      lastRecorded?.status === 'GIVEN' &&
+                        (String(lastRecorded?.notes || '').includes('5-Rights') || lastRecorded?.actualTime)
+                    );
+                    const canAdministerSlot =
+                      canAdministerMar &&
+                      order.status !== 'DISCONTINUED' &&
+                      order.status !== 'CANCELLED' &&
+                      admission?.status !== 'DISCHARGED' &&
+                      admission?.status !== 'CANCELLED' &&
+                      (Boolean(nextPending) || isPrnOrder || admins.length === 0);
 
                     return (
                       <tr key={order.id} className="hover:bg-surface-subtle/50">
@@ -608,31 +931,87 @@ export default function IpdChartPage() {
                           {order.frequency}
                         </td>
                         <td className="px-5 py-4 text-xs">
-                          <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
-                            {givenCount} doses given
-                          </span>
-                          {admins.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-stable-text bg-stable-bg px-2 py-0.5 rounded border border-stable-border">
+                              {givenCount} doses given
+                            </span>
+                            {dueNowAdmins.length > 0 && (
+                              <span className="font-semibold text-critical-text bg-critical-bg px-2 py-0.5 rounded border border-critical-border">
+                                {dueNowAdmins.length} due now
+                              </span>
+                            )}
+                            {missedOrWithheldCount > 0 && (
+                              <span className="font-semibold text-warning-text bg-warning-bg px-2 py-0.5 rounded border border-warning-border">
+                                {missedOrWithheldCount} missed/held
+                              </span>
+                            )}
+                            {has5RightsProof && (
+                              <span className="font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded border border-info-border">
+                                5-Rights Verified
+                              </span>
+                            )}
+                          </div>
+                          {lastRecorded && (
                             <span className="text-text-muted block mt-1">
-                              Last: {new Date(admins[admins.length - 1].actualTime || admins[admins.length - 1].scheduledTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              Last ({lastRecorded.status}): {formatTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)}
+                              {lastNurseName ? ` • By ${lastNurseName}` : ''}
+                            </span>
+                          )}
+                          {nextPending?.scheduledTime && (
+                            <span className="text-text-muted block mt-0.5">
+                              Next ({nextPending.status}): {formatDateTimeIN(nextPending.scheduledTime)}
                             </span>
                           )}
                         </td>
                         <td className="px-5 py-4 text-right">
-                          <button
-                            onClick={() => {
-                              setAdministerOrder(order);
-                              setMarChecks({
-                                patientVerificationChecked: false,
-                                medicationVerificationChecked: false,
-                                doseVerificationChecked: false,
-                                routeVerificationChecked: false,
-                                timeVerificationChecked: false,
-                              });
-                            }}
-                            className="px-3 py-1.5 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-                          >
-                            Administer Dose
-                          </button>
+                          {canAdministerSlot && !isAdmissionClosed ? (
+                            <button
+                              onClick={() => {
+                                setAdministerOrder({ ...order, targetAdministrationId: nextPending?.id || order.id });
+                                setMarStatus('GIVEN');
+                                setMarReason('');
+                                setMarNotes('');
+                                setMarChecks({
+                                  patientVerificationChecked: false,
+                                  medicationVerificationChecked: false,
+                                  doseVerificationChecked: false,
+                                  routeVerificationChecked: false,
+                                  timeVerificationChecked: false,
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+                            >
+                              {dueNowAdmins.length > 0 ? 'Administer Due Dose' : 'Administer Dose'}
+                            </button>
+                          ) : canAdministerMar &&
+                            order.status !== 'DISCONTINUED' &&
+                            order.status !== 'CANCELLED' &&
+                            !isAdmissionClosed ? (
+                            <button
+                              onClick={() => {
+                                setAdministerOrder({ ...order, targetAdministrationId: order.id, isFreshDose: true });
+                                setMarStatus('GIVEN');
+                                setMarReason('');
+                                setMarNotes('');
+                                setMarChecks({
+                                  patientVerificationChecked: false,
+                                  medicationVerificationChecked: false,
+                                  doseVerificationChecked: false,
+                                  routeVerificationChecked: false,
+                                  timeVerificationChecked: false,
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-surface-subtle hover:bg-surface border border-border text-text rounded-lg text-xs font-semibold"
+                            >
+                              Administer Fresh Dose
+                            </button>
+                          ) : canAdministerMar ? (
+                            <span className="text-xs font-medium text-text-muted bg-surface-subtle border border-border px-2.5 py-1 rounded-lg">
+                              Admission Closed
+                            </span>
+                          ) : (
+                            <span className="text-xs text-text-muted">Nursing MAR</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -675,20 +1054,80 @@ export default function IpdChartPage() {
                         Shift Assessment
                       </span>
                       <span className="text-xs text-text-muted block">
-                        {new Date(a.recordedAt || a.createdAt).toLocaleString()}
+                        {formatDateTimeIN(a.recordedAt || a.createdAt)}
                       </span>
                     </div>
-                    <span className="text-xs font-bold text-info-text bg-info-bg px-2 py-0.5 rounded">
-                      Pain: {a.painScore ?? 0} / 10
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(() => {
+                        const fallbackNews2 =
+                          (a.news2Score === null || a.news2Score === undefined) &&
+                          a.vitalSigns &&
+                          typeof a.vitalSigns === 'object'
+                            ? calculateNews2(a.vitalSigns)
+                            : null;
+                        const score = a.news2Score ?? fallbackNews2?.score ?? null;
+                        const risk = a.news2Risk || fallbackNews2?.risk || 'LOW';
+                        if (score === null || score === undefined) return null;
+                        return (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded ${
+                            risk === 'HIGH' ? 'bg-critical-bg text-critical-text' :
+                            risk === 'MEDIUM' ? 'bg-warning-bg text-warning-text' :
+                            'bg-stable-bg text-stable-text'
+                          }`}>
+                            NEWS2: {score} ({risk})
+                          </span>
+                        );
+                      })()}
+                      <span className="text-xs font-bold text-info-text bg-info-bg px-2 py-0.5 rounded">
+                        Pain: {a.painScore ?? 0} / 10
+                      </span>
+                    </div>
                   </div>
 
+                  {(() => {
+                    const effectiveRisk = a.news2Risk || (a.news2Score >= 7 ? 'HIGH' : a.news2Score >= 5 ? 'MEDIUM' : 'LOW');
+                    const displayCondition =
+                      effectiveRisk === 'HIGH' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                        ? 'Critical (High NEWS2)'
+                        : effectiveRisk === 'MEDIUM' && (!a.generalCondition || a.generalCondition === 'STABLE')
+                          ? 'Guarded (Medium NEWS2)'
+                          : a.generalCondition || 'Stable';
+                    return (
                   <div className="grid grid-cols-2 gap-2 text-xs text-text-muted">
-                    <div><span className="text-text-muted">Condition:</span> {a.generalCondition || 'Stable'}</div>
+                    <div><span className="text-text-muted">Condition:</span> {displayCondition}</div>
                     <div><span className="text-text-muted">Mobility:</span> {a.mobility || 'Independent'}</div>
                     <div><span className="text-text-muted">Fall Risk:</span> {a.fallRisk || 'Low'}</div>
                     <div><span className="text-text-muted">Mental:</span> {a.mentalStatus || 'Alert'}</div>
                   </div>
+                    );
+                  })()}
+                  {a.news2Components && typeof a.news2Components === 'object' && (() => {
+                    const NEWS2_LABELS: Record<string, string> = {
+                      respRate: 'Resp. Rate',
+                      spo2: 'SpO2',
+                      onOxygen: 'Supplemental O2',
+                      bpSystolic: 'Systolic BP',
+                      pulse: 'Heart Rate',
+                      temperature: 'Temperature',
+                      consciousness: 'Consciousness',
+                    };
+                    return (
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                      {Object.entries(a.news2Components).map(([k, v]: [string, any]) => (
+                        <span
+                          key={k}
+                          className={`px-1.5 py-0.5 rounded border font-medium ${
+                            Number(v) === 3
+                              ? 'bg-critical-bg border-critical-border text-critical-text font-bold'
+                              : 'bg-surface-subtle border-border text-text-muted'
+                          }`}
+                        >
+                          {NEWS2_LABELS[k] || k}: {v}
+                        </span>
+                      ))}
+                    </div>
+                    );
+                  })()}
 
                   {a.notes && (
                     <p className="text-xs text-text-muted pt-2 border-t border-border italic">
@@ -711,14 +1150,42 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Total Intake: {totalIntake} ml • Total Output: {totalOutput} ml • Net: {netFluid} ml</p>
             </div>
             <button
-              onClick={() => setShowIoModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordNursing && setShowIoModal(true)}
+              disabled={!canRecordNursing}
+              title={!canRecordNursing ? 'Restricted: Nursing or clinical role required to log intake/output' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Log Intake / Output
             </button>
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            {(() => {
+              const coreOf = (s: string) =>
+                String(s || '')
+                  .toLowerCase()
+                  .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim();
+              const activeOrders = medOrders.filter((o: any) => o.status === 'ACTIVE');
+              const byCore = new Map<string, any[]>();
+              for (const o of activeOrders) {
+                const c = coreOf(o.medicationName);
+                if (!c) continue;
+                byCore.set(c, [...(byCore.get(c) || []), o]);
+              }
+              const dupGroups = Array.from(byCore.values()).filter((g) => g.length > 1);
+              if (dupGroups.length === 0) return null;
+              return (
+                <div className="px-5 py-3 bg-warning-bg border-b border-warning-border text-warning-text text-xs font-medium">
+                  <strong>Duplicate Therapy Warning:</strong> Concurrent active orders detected for{' '}
+                  {dupGroups
+                    .map((g) => g.map((o) => `${o.medicationName} (${o.dose} ${o.frequency})`).join(' & '))
+                    .join('; ')}
+                  . Verify before administering.
+                </div>
+              );
+            })()}
             <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
@@ -741,7 +1208,7 @@ export default function IpdChartPage() {
                   intakeOutput.map((io) => (
                     <tr key={io.id} className="hover:bg-surface-subtle/50">
                       <td className="px-5 py-3 text-text-muted font-mono">
-                        {new Date(io.recordTime || io.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatTimeIN(io.recordTime || io.createdAt)}
                       </td>
                       <td className="px-5 py-3 font-semibold">
                         <span className={io.type === 'INTAKE' ? 'text-stable-text' : 'text-info-text'}>
@@ -770,8 +1237,10 @@ export default function IpdChartPage() {
               <p className="text-xs text-text-muted">Clinical progress notes, assessments, and daily care plans.</p>
             </div>
             <button
-              onClick={() => setShowRoundModal(true)}
-              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
+              onClick={() => canRecordRounds && setShowRoundModal(true)}
+              disabled={!canRecordRounds}
+              title={!canRecordRounds ? 'Restricted: Only attending Doctors can document clinical round notes' : undefined}
+              className="px-3.5 py-1.5 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               + Document Round Note
             </button>
@@ -791,7 +1260,7 @@ export default function IpdChartPage() {
                         Daily Inpatient Round
                       </span>
                       <span className="text-xs text-text-muted block">
-                        Documented: {new Date(r.roundDate || r.createdAt).toLocaleString()}
+                        Documented: {formatDateTimeIN(r.roundDate || r.createdAt)}
                       </span>
                     </div>
                     <span className="text-xs font-semibold text-info-text bg-info-bg px-2 py-0.5 rounded">
@@ -835,15 +1304,23 @@ export default function IpdChartPage() {
                 <p className="text-xs text-text-muted">Document final diagnosis, hospital course, and discharge instructions.</p>
               </div>
 
+              {!canManageDischarge && (
+                <div className="p-3 rounded-lg border border-info-border bg-info-bg/40 text-info-text text-xs">
+                  View-only mode: Only the attending Doctor can save the clinical discharge summary or
+                  confirm patient discharge. Nurses can document shifts in Nursing &amp; MAR.
+                </div>
+              )}
+
               <form onSubmit={handleSaveSummary} className="space-y-4">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Final Diagnosis *</label>
                   <input
                     type="text"
                     value={summaryForm.finalDiagnosis}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, finalDiagnosis: e.target.value })}
                     placeholder="e.g. Acute appendicitis post laparoscopic appendectomy"
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -853,9 +1330,10 @@ export default function IpdChartPage() {
                   <textarea
                     rows={4}
                     value={summaryForm.hospitalCourse}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, hospitalCourse: e.target.value })}
                     placeholder="Brief summary of inpatient stay, procedures performed, response to therapy..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs focus:ring-1 focus:ring-brand disabled:opacity-60 disabled:bg-surface-subtle"
                     required
                   />
                 </div>
@@ -865,8 +1343,9 @@ export default function IpdChartPage() {
                     <label className="block text-xs font-medium text-text mb-1">Condition on Discharge</label>
                     <Select
                       value={summaryForm.dischargeCondition}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, dischargeCondition: e.target.value })}
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface disabled:opacity-60"
                     >
                       <option value="STABLE">Stable / Improved</option>
                       <option value="RECOVERED">Fully Recovered</option>
@@ -879,9 +1358,10 @@ export default function IpdChartPage() {
                     <input
                       type="text"
                       value={summaryForm.followUpPlan}
+                      disabled={!canManageDischarge}
                       onChange={(e) => setSummaryForm({ ...summaryForm, followUpPlan: e.target.value })}
                       placeholder="e.g. OPD review in 7 days for suture removal"
-                      className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                      className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                     />
                   </div>
                 </div>
@@ -891,18 +1371,29 @@ export default function IpdChartPage() {
                   <textarea
                     rows={2}
                     value={summaryForm.medications}
+                    disabled={!canManageDischarge}
                     onChange={(e) => setSummaryForm({ ...summaryForm, medications: e.target.value })}
                     placeholder="Prescription on discharge..."
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+                    className="w-full px-3 py-2 border border-border rounded-lg text-xs disabled:opacity-60 disabled:bg-surface-subtle"
                   />
                 </div>
 
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm"
-                >
-                  Save Discharge Summary
-                </button>
+                {canManageDischarge ? (
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSummary}
+                    className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold shadow-sm disabled:opacity-50"
+                  >
+                    {isSubmittingSummary ? 'Saving...' : 'Save Discharge Summary'}
+                  </button>
+                ) : (
+                  <span
+                    title="Only the attending Doctor (ipd.admissions.edit) can save the clinical discharge summary"
+                    className="inline-block text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg"
+                  >
+                    Doctor signature required to save discharge summary
+                  </span>
+                )}
               </form>
             </div>
 
@@ -925,7 +1416,11 @@ export default function IpdChartPage() {
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Billing Clearance:</span>
                     <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
-                      {billingClearance?.cleared ? 'Clearance Granted' : 'Pending Settlement'}
+                      {billingClearance?.cleared
+                        ? 'Clearance Granted'
+                        : billingClearance?.outstandingAmount > 0
+                          ? `Pending Settlement — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => b.billNumber).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
+                          : 'Pending Settlement'}
                     </span>
                   </div>
 
@@ -935,14 +1430,35 @@ export default function IpdChartPage() {
                   </div>
                 </div>
 
-                {admission.status === 'ADMITTED' ? (
-                  <button
-                    onClick={handleFinalDischarge}
-                    disabled={discharging}
-                    className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
-                  >
-                    {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
-                  </button>
+                {admission.status !== 'DISCHARGED' && admission.status !== 'CANCELLED' ? (
+                  canManageDischarge ? (
+                    <div className="space-y-1.5">
+                      <button
+                        onClick={() => setConfirmDischargeOpen(true)}
+                        disabled={discharging || !isSummarySavedAndValid}
+                        title={
+                          !isSummarySavedAndValid
+                            ? 'Save a valid Discharge Summary (Final Diagnosis and Hospital Course) before confirming discharge'
+                            : undefined
+                        }
+                        className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
+                      >
+                        {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
+                      </button>
+                      {!isSummarySavedAndValid && (
+                        <p className="text-[11px] text-warning-text text-center">
+                          Save a valid Discharge Summary (Final Diagnosis &amp; Hospital Course) to enable confirmation.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      title="Only a Doctor (ipd.admissions.edit) can confirm patient discharge"
+                      className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center border border-border"
+                    >
+                      Discharge confirmation restricted to attending Doctor.
+                    </div>
+                  )
                 ) : (
                   <div className="p-3 bg-surface-subtle text-text-muted text-xs rounded-lg text-center font-medium">
                     Patient has been discharged from inpatient care.
@@ -1004,7 +1520,7 @@ export default function IpdChartPage() {
                       </span>
                       {plan.targetDate && (
                         <p className="text-text-muted">
-                          Target: {new Date(plan.targetDate).toLocaleDateString()}
+                          Target: {formatDateIN(plan.targetDate)}
                         </p>
                       )}
                     </div>
@@ -1089,11 +1605,10 @@ export default function IpdChartPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-text mb-1">Target Date (Optional)</label>
-            <input
-              type="date"
+            <DateInput
               value={carePlanForm.targetDate}
               onChange={(e) => setCarePlanForm({ ...carePlanForm, targetDate: e.target.value })}
-              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              className="text-xs"
             />
           </div>
           <div className="space-y-2 border-t border-border pt-2">
@@ -1178,7 +1693,53 @@ export default function IpdChartPage() {
               <p className="text-info-text">Patient: <strong>{patient.firstName} {patient.lastName}</strong> (MRN: {patient.mrn})</p>
             </div>
 
+            {(() => {
+              const marConflicts = findAllergyConflicts([administerOrder.medicationName], patientAllergies);
+              if (marConflicts.length === 0) return null;
+              return (
+                <div className="p-3 bg-critical-bg border border-critical-border rounded-lg text-xs text-critical-text space-y-2">
+                  <p className="font-semibold">{marConflicts[0].warning}</p>
+                  {marStatus === 'GIVEN' && (
+                    <>
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={marAllergyOverride}
+                          onChange={(e) => setMarAllergyOverride(e.target.checked)}
+                        />
+                        <span>Override allergy stop for MAR administration (requires clinical rationale)</span>
+                      </label>
+                      {marAllergyOverride && (
+                        <input
+                          type="text"
+                          value={marAllergyRationale}
+                          onChange={(e) => setMarAllergyRationale(e.target.value)}
+                          placeholder="Clinical override rationale (min 5 chars)..."
+                          className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+
             <form onSubmit={handleAdministerMed} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">MAR Action</label>
+                <Select
+                  value={marStatus}
+                  onChange={(e) => setMarStatus(e.target.value as 'GIVEN' | 'MISSED' | 'DELAYED' | 'WITHHELD')}
+                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                >
+                  <option value="GIVEN">Administer Dose (GIVEN)</option>
+                  <option value="DELAYED">Delayed Dose (DELAYED)</option>
+                  <option value="MISSED">Skipped / Patient Refused (MISSED)</option>
+                  <option value="WITHHELD">Clinically Held (WITHHELD)</option>
+                </Select>
+              </div>
+
+              {marStatus === 'GIVEN' ? (
               <div className="space-y-2 border border-border rounded-lg p-3 bg-surface-subtle">
                 <label className="flex items-center gap-2.5 text-xs font-medium text-text cursor-pointer">
                   <input
@@ -1230,34 +1791,84 @@ export default function IpdChartPage() {
                   <span>5. <strong>Right Time:</strong> Scheduled interval verified ({administerOrder.frequency})</span>
                 </label>
               </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-text mb-1">Reason for {marStatus} *</label>
+                  <input
+                    type="text"
+                    value={marReason}
+                    onChange={(e) => setMarReason(e.target.value)}
+                    placeholder="e.g. Patient NPO / Refused / BP low..."
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                    required
+                  />
+                </div>
+              )}
 
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Administration Notes (Optional)</label>
-                <input
-                  type="text"
-                  value={marNotes}
-                  onChange={(e) => setMarNotes(e.target.value)}
-                  placeholder="e.g. Tolerated well, taken with water..."
-                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
-                />
-              </div>
+              {(() => {
+                const coreOf = (s: string) =>
+                  String(s || '')
+                    .toLowerCase()
+                    .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                    .replace(/[^a-z0-9]+/g, ' ')
+                    .trim();
+                const curCore = coreOf(administerOrder.medicationName);
+                const otherConcurrent = medOrders.filter(
+                  (o: any) => o.id !== administerOrder.id && o.status === 'ACTIVE' && coreOf(o.medicationName) === curCore
+                );
+                const needsDupOverride = marStatus === 'GIVEN' && otherConcurrent.length > 0;
+                const dupNoteMissing = needsDupOverride && marNotes.trim().length < 5;
+                return (
+                  <>
+                    {needsDupOverride && (
+                      <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-warning-text text-xs">
+                        <strong>Duplicate Therapy Warning:</strong> Concurrent active order ({otherConcurrent.map((o: any) => `${o.medicationName} ${o.dose} ${o.frequency}`).join(', ')}) exists. Enter override rationale (min 5 chars) in Notes below to administer.
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium text-text mb-1">
+                        {needsDupOverride ? 'Override Rationale / Administration Notes *' : 'Administration Notes (Optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={marNotes}
+                        onChange={(e) => setMarNotes(e.target.value)}
+                        placeholder={needsDupOverride ? 'Enter duplicate-therapy override rationale (min 5 chars)...' : 'e.g. Tolerated well, taken with water...'}
+                        className="w-full px-3 py-1.5 border border-border rounded-lg text-xs"
+                        required={needsDupOverride}
+                      />
+                    </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-border">
-                <button
-                  type="button"
-                  onClick={() => setAdministerOrder(null)}
-                  className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={marSubmitting}
-                  className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
-                >
-                  {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}
-                </button>
-              </div>
+                    <div className="flex justify-end gap-3 pt-3 border-t border-border">
+                      <button
+                        type="button"
+                        onClick={() => setAdministerOrder(null)}
+                        className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          marSubmitting ||
+                          dupNoteMissing ||
+                          (marStatus === 'GIVEN' &&
+                            !(
+                              marChecks.patientVerificationChecked &&
+                              marChecks.medicationVerificationChecked &&
+                              marChecks.doseVerificationChecked &&
+                              marChecks.routeVerificationChecked &&
+                              marChecks.timeVerificationChecked
+                            ))
+                        }
+                        className="px-4 py-2 bg-stable hover:bg-stable text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50 shadow-sm"
+                      >
+                        {marSubmitting ? 'Signing...' : 'Sign & Complete Administration'}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </form>
           </div>
         )}
@@ -1272,6 +1883,39 @@ export default function IpdChartPage() {
               <button onClick={() => setShowMedModal(false)} className="text-text-muted font-bold">x</button>
             </div>
             <form onSubmit={handleSaveMed} className="space-y-3">
+              {patientAllergies.length > 0 && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  <strong>Known Allergies:</strong>{' '}
+                  {patientAllergies.map((a: any) => `${a.allergen}${a.severity ? ` (${a.severity})` : ''}`).join(', ')}
+                </div>
+              )}
+              {liveMedAllergyConflicts.length > 0 && (
+                <div role="alert" className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs space-y-2">
+                  <p className="font-semibold">{liveMedAllergyConflicts[0].warning}</p>
+                  <label className="flex items-center gap-2 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={medAllergyOverride}
+                      onChange={(e) => setMedAllergyOverride(e.target.checked)}
+                    />
+                    <span>Override allergy stop (requires clinical rationale)</span>
+                  </label>
+                  {medAllergyOverride && (
+                    <input
+                      type="text"
+                      value={medAllergyRationale}
+                      onChange={(e) => setMedAllergyRationale(e.target.value)}
+                      placeholder="Clinical override rationale (min 5 chars)..."
+                      className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                    />
+                  )}
+                </div>
+              )}
+              {medModalError && (
+                <div role="alert" className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {medModalError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Medication Name *</label>
                 <input
@@ -1342,7 +1986,10 @@ export default function IpdChartPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingMed}
+                  disabled={
+                    isSubmittingMed ||
+                    (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5))
+                  }
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
                   {isSubmittingMed ? 'Saving...' : 'Save Medication Order'}
@@ -1353,6 +2000,104 @@ export default function IpdChartPage() {
         </div>
       )}
 
+      {/* Record Structured Allergy Modal */}
+      <Dialog
+        isOpen={showAllergyModal}
+        onClose={() => setShowAllergyModal(false)}
+        title="Record Structured Patient Allergy"
+        maxWidth="md"
+        zIndex={60}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!admission?.patientId || !allergyForm.allergen.trim() || savingAllergy) return;
+            try {
+              setSavingAllergy(true);
+              await patientsApi.addAllergy(admission.patientId, {
+                allergen: allergyForm.allergen.trim(),
+                severity: allergyForm.severity,
+                reaction: allergyForm.reaction.trim() || undefined,
+                notes: allergyForm.notes.trim() || undefined,
+              });
+              setShowAllergyModal(false);
+              setAllergyForm({ allergen: '', severity: 'HIGH', reaction: '', notes: '' });
+              showToast('Allergy Recorded', 'Structured allergy added to patient chart.', 'success');
+              invalidateClientGetCache('/ipd');
+              await loadAllData(true);
+            } catch (err: any) {
+              showToast('Error', err?.message || 'Failed to record allergy', 'error');
+            } finally {
+              setSavingAllergy(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Allergen *</label>
+            <input
+              type="text"
+              required
+              value={allergyForm.allergen}
+              onChange={(e) => setAllergyForm({ ...allergyForm, allergen: e.target.value })}
+              placeholder="e.g. Penicillin, Sulfa, NSAIDs"
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Severity *</label>
+              <Select
+                value={allergyForm.severity}
+                onChange={(e) => setAllergyForm({ ...allergyForm, severity: e.target.value })}
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+              >
+                <option value="MILD">Mild</option>
+                <option value="MODERATE">Moderate</option>
+                <option value="HIGH">High / Severe</option>
+                <option value="LIFE_THREATENING">Life-Threatening</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">Reaction</label>
+              <input
+                type="text"
+                value={allergyForm.reaction}
+                onChange={(e) => setAllergyForm({ ...allergyForm, reaction: e.target.value })}
+                placeholder="e.g. Anaphylaxis, Rash"
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>
+            <input
+              type="text"
+              value={allergyForm.notes}
+              onChange={(e) => setAllergyForm({ ...allergyForm, notes: e.target.value })}
+              placeholder="Additional context..."
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setShowAllergyModal(false)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={savingAllergy}
+              className="px-4 py-2 bg-brand text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {savingAllergy ? 'Saving...' : 'Save Allergy'}
+            </button>
+          </div>
+        </form>
+      </Dialog>
+
       {/* New Nursing Assessment Modal */}
       {showAssessmentModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
@@ -1362,6 +2107,11 @@ export default function IpdChartPage() {
               <button onClick={() => setShowAssessmentModal(false)} className="text-text-muted font-bold">x</button>
             </div>
             <form onSubmit={handleSaveAssessment} className="space-y-3">
+              {assessmentError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium">
+                  {assessmentError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">General Condition</label>
@@ -1409,6 +2159,113 @@ export default function IpdChartPage() {
                     <option value="High">High Risk</option>
                   </Select>
                 </div>
+              </div>
+              <div className="border-t border-border pt-3 space-y-2">
+                <p className="text-xs font-semibold text-text">Structured Vitals &amp; NEWS2</p>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">RR (/min) *</label>
+                    <input type="number" required min="4" max="60" placeholder="Enter RR" value={assessmentForm.respiratoryRate} onChange={(e) => setAssessmentForm({ ...assessmentForm, respiratoryRate: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">SpO2 (%) *</label>
+                    <input type="number" required min="50" max="100" placeholder="Enter SpO2" value={assessmentForm.spo2} onChange={(e) => setAssessmentForm({ ...assessmentForm, spo2: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Pulse (bpm) *</label>
+                    <input type="number" required min="20" max="250" placeholder="Enter Pulse" value={assessmentForm.pulse} onChange={(e) => setAssessmentForm({ ...assessmentForm, pulse: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Systolic *</label>
+                    <input type="number" required min="40" max="300" placeholder="Enter SBP" value={assessmentForm.bpSystolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpSystolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">BP Diastolic *</label>
+                    <input type="number" required min="20" max="180" placeholder="Enter DBP" value={assessmentForm.bpDiastolic} onChange={(e) => setAssessmentForm({ ...assessmentForm, bpDiastolic: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Temp (°C) *</label>
+                    <input type="number" required step="0.1" min="25" max="45" placeholder="Enter Temp" value={assessmentForm.temperature} onChange={(e) => setAssessmentForm({ ...assessmentForm, temperature: e.target.value })} className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 items-center pt-1">
+                  <div>
+                    <label className="block text-[11px] text-text-muted mb-0.5">Consciousness (AVPU)</label>
+                    <Select
+                      value={assessmentForm.consciousness}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          consciousness: e.target.value as 'ALERT' | 'CONFUSION' | 'VOICE' | 'PAIN' | 'UNRESPONSIVE',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    >
+                      <option value="ALERT">Alert (A)</option>
+                      <option value="CONFUSION">New Confusion (C)</option>
+                      <option value="VOICE">Responds to Voice (V)</option>
+                      <option value="PAIN">Responds to Pain (P)</option>
+                      <option value="UNRESPONSIVE">Unresponsive (U)</option>
+                    </Select>
+                    <Select
+                      value={assessmentForm.spo2Scale}
+                      onChange={(e) =>
+                        setAssessmentForm({
+                          ...assessmentForm,
+                          spo2Scale: e.target.value as 'SCALE_1' | 'SCALE_2',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface mt-1.5"
+                    >
+                      <option value="SCALE_1">SpO2 Scale 1 (Standard)</option>
+                      <option value="SCALE_2">SpO2 Scale 2 (Hypercapnic)</option>
+                    </Select>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-text pt-4 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={assessmentForm.onOxygen}
+                      onChange={(e) => setAssessmentForm({ ...assessmentForm, onOxygen: e.target.checked })}
+                    />
+                    On Supplemental O2 (+2)
+                  </label>
+                </div>
+                {(() => {
+                  const hasAny =
+                    assessmentForm.respiratoryRate ||
+                    assessmentForm.spo2 ||
+                    assessmentForm.bpSystolic ||
+                    assessmentForm.pulse ||
+                    assessmentForm.temperature;
+                  if (!hasAny) return null;
+                  const preview = calculateNews2({
+                    respRate: assessmentForm.respiratoryRate ? Number(assessmentForm.respiratoryRate) : undefined,
+                    spo2: assessmentForm.spo2 ? Number(assessmentForm.spo2) : undefined,
+                    spo2Scale: assessmentForm.spo2Scale,
+                    onOxygen: assessmentForm.onOxygen,
+                    bpSystolic: assessmentForm.bpSystolic ? Number(assessmentForm.bpSystolic) : undefined,
+                    pulse: assessmentForm.pulse ? Number(assessmentForm.pulse) : undefined,
+                    temperature: assessmentForm.temperature ? Number(assessmentForm.temperature) : undefined,
+                    consciousness: assessmentForm.consciousness,
+                  });
+                  return (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs ${
+                        preview.risk === 'HIGH'
+                          ? 'bg-critical-bg border-critical-border text-critical-text'
+                          : preview.risk === 'MEDIUM'
+                            ? 'bg-warning-bg border-warning-border text-warning-text'
+                            : 'bg-stable-bg border-stable-border text-stable-text'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        Live NEWS2 Preview: {preview.score} ({preview.risk}
+                        {preview.redFlag ? ' • RED FLAG' : ''})
+                      </div>
+                      <div className="text-[11px] mt-0.5">{preview.escalationAlert}</div>
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Clinical Notes</label>
@@ -1561,6 +2418,131 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Confirm Discharge Dialog */}
+      <Dialog
+        isOpen={confirmDischargeOpen}
+        onClose={() => !discharging && setConfirmDischargeOpen(false)}
+        title="Confirm Patient Discharge"
+        description="This will finalize the admission as DISCHARGED, release the assigned bed, and create a terminal cleaning task."
+      >
+        <div className="space-y-4">
+          {!billingClearance?.cleared && (
+            <div className="p-3 rounded-lg border border-warning-border bg-warning-bg text-warning-text text-xs">
+              Note: Billing clearance is currently pending. Discharge will be blocked if unpaid inpatient invoices exist.
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setConfirmDischargeOpen(false)}
+              disabled={discharging}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleFinalDischarge}
+              disabled={discharging}
+              className="px-4 py-2 bg-critical text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {discharging ? 'Discharging...' : 'Confirm Discharge & Release Bed'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* OPD Prescription Import Preview Modal */}
+      <Dialog
+        isOpen={Boolean(opdRxPreview)}
+        onClose={() => setOpdRxPreview(null)}
+        title="Import Signed OPD Prescriptions to IPD MAR"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-text-muted">
+            Review signed/dispensed outpatient medications before adding them to the Inpatient MAR. Duplicates and allergy conflicts are flagged automatically.
+          </p>
+          <div className="max-h-72 overflow-y-auto divide-y divide-border border border-border rounded-lg">
+            {(opdRxPreview || []).map((item: any, idx: number) => (
+              <div key={idx} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-text">
+                    {item.drugName} — {item.dose} ({item.frequency}, {item.route})
+                  </div>
+                  <div className="text-text-muted mt-0.5">
+                    Rx #{item.prescriptionNumber} • {item.prescriberName}
+                    {item.duration ? ` • ${item.duration}` : ''}
+                  </div>
+                  {item.allergyConflict && (
+                    <div className="text-critical-text font-semibold mt-1">
+                      Blocked: Active allergy to {item.allergyConflict}
+                    </div>
+                  )}
+                  {item.duplicateTherapyWith && (
+                    <div className="text-warning-text font-semibold mt-1">
+                      Duplicate therapy warning: {item.duplicateTherapyWith} already active on MAR
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold ${
+                    item.allergyConflict
+                      ? 'bg-critical-bg text-critical-text'
+                      : item.exactExists
+                        ? 'bg-surface-subtle text-text-muted'
+                        : item.duplicateTherapyWith
+                          ? 'bg-warning-bg text-warning-text'
+                          : 'bg-stable-bg text-stable-text'
+                  }`}
+                >
+                  {item.allergyConflict
+                    ? 'Allergy Block'
+                    : item.exactExists
+                      ? 'Already on MAR'
+                      : item.duplicateTherapyWith
+                        ? 'Duplicate Therapy'
+                        : 'Ready to Import'}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setOpdRxPreview(null)}
+              className="px-4 py-2 border border-border rounded-lg text-xs text-text"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={importingOpdRx || !(opdRxPreview || []).some((i: any) => i.eligible)}
+              onClick={async () => {
+                try {
+                  setImportingOpdRx(true);
+                  const res = await ipdApi.importOpdPrescriptions(id);
+                  setOpdRxPreview(null);
+                  const msgText = res.message || 'Imported signed OPD prescriptions to MAR.';
+                  setMsg({ type: 'success', text: msgText });
+                  showToast('OPD Rx Import', msgText, 'success');
+                  invalidateClientGetCache('/ipd');
+                  await loadAllData(true);
+                } catch (err: any) {
+                  const errText = err?.message || 'Failed to import OPD prescriptions';
+                  setMsg({ type: 'error', text: errText });
+                  showToast('Import Failed', errText, 'error');
+                } finally {
+                  setImportingOpdRx(false);
+                }
+              }}
+              className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+            >
+              {importingOpdRx ? 'Importing...' : 'Confirm Import to MAR'}
+            </button>
+          </div>
+        </div>
+      </Dialog>
 
       {/* Toast Notification Container (Top-Right) */}
       <ToastContainer

@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   BookOpen,
@@ -18,7 +19,7 @@ import {
   ArrowDownLeft,
 } from 'lucide-react';
 import { financeApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { DateInput, ErrorState, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function GeneralLedgerPage() {
   const [activeTab, setActiveTab] = useState<'journals' | 'accounts' | 'trialBalance' | 'aging'>('journals');
@@ -143,7 +144,7 @@ export default function GeneralLedgerPage() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error posting journal entry');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error posting journal entry');
     }
   };
 
@@ -160,7 +161,7 @@ export default function GeneralLedgerPage() {
       });
       loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error creating account');
+      alert(err?.message || err?.response?.data?.error?.message || 'Error creating account');
     }
   };
 
@@ -195,7 +196,7 @@ export default function GeneralLedgerPage() {
           </button>
           <button
             onClick={() => setIsNewJournalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-surface rounded-lg hover:bg-surface-raised shadow-sm"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-brand rounded-lg hover:bg-brand-hover shadow-sm"
           >
             <Plus className="w-4 h-4" />
             New Journal Entry
@@ -208,13 +209,21 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Trial Balance Total</p>
-            <p className="text-2xl font-bold text-text mt-1">
-              ₹{Number(trialBalance?.totalDebits || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-text mt-1">
+                ₹{Number(trialBalance?.totalDebits || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <div className="flex items-center gap-1.5 mt-1">
-              <span className={`inline-flex items-center text-xs font-semibold ${trialBalance?.isBalanced ?'text-stable-text' : 'text-critical'}`}>
-                {trialBalance?.isBalanced ? 'Strictly Balanced' : 'Imbalance Detected'}
-              </span>
+              {loading ? (
+                <Skeleton className="h-3.5 w-24" />
+              ) : (
+                <span className={`inline-flex items-center text-xs font-semibold ${trialBalance?.isBalanced ?'text-stable-text' : 'text-critical'}`}>
+                  {trialBalance?.isBalanced ? 'Strictly Balanced' : 'Imbalance Detected'}
+                </span>
+              )}
             </div>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -225,9 +234,13 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Accounts Receivable (AR)</p>
-            <p className="text-2xl font-bold text-info mt-1">
-              ₹{Number(agingSummary?.totalOutstandingAR || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-info mt-1">
+                ₹{Number(agingSummary?.totalOutstandingAR || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Patient & Payer receivables</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">
@@ -238,9 +251,13 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Accounts Payable (AP)</p>
-            <p className="text-2xl font-bold text-warning mt-1">
-              ₹{Number(agingSummary?.totalOutstandingAP || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-28 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-warning mt-1">
+                ₹{Number(agingSummary?.totalOutstandingAP || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Vendor & Supplier liabilities</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -251,7 +268,11 @@ export default function GeneralLedgerPage() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Chart of Accounts</p>
-            <p className="text-2xl font-bold text-text mt-1">{accounts.length}</p>
+            {loading ? (
+              <Skeleton className="h-8 w-14 mt-1.5" />
+            ) : (
+              <p className="text-2xl font-bold text-text mt-1">{accounts.length}</p>
+            )}
             <p className="text-xs text-text-muted mt-1">Configured general ledger codes</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">
@@ -271,7 +292,7 @@ export default function GeneralLedgerPage() {
             }`}
           >
             <FileText className="w-4 h-4" />
-            General Ledger Journals ({journals.length})
+            General Ledger Journals ({loading ? '…' : journals.length})
           </button>
           <button
             onClick={() => setActiveTab('accounts')}
@@ -281,7 +302,7 @@ export default function GeneralLedgerPage() {
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            Chart of Accounts ({accounts.length})
+            Chart of Accounts ({loading ? '…' : accounts.length})
           </button>
           <button
             onClick={() => setActiveTab('trialBalance')}
@@ -306,8 +327,11 @@ export default function GeneralLedgerPage() {
         </div>
       </div>
 
-      {/* Error Banner */}
-      {error && (
+      {/* Error Banner or Full Error State */}
+      {error && accounts.length === 0 && !loading ? (
+        <ErrorState title="Failed to load General Ledger" message={error} onRetry={loadData} />
+      ) : null}
+      {error && accounts.length > 0 && (
         <div className="p-4 bg-critical-bg border border-critical-border rounded-xl text-critical-text flex items-center justify-between">
           <div className="flex items-center gap-3">
             <AlertTriangle className="w-5 h-5 text-critical" />
@@ -330,7 +354,7 @@ export default function GeneralLedgerPage() {
               </div>
               <button
                 onClick={() => setIsNewJournalOpen(true)}
-                className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg"
+                className="px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
               >
                 + Post Entry
               </button>
@@ -348,7 +372,17 @@ export default function GeneralLedgerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {journals.length === 0 ? (
+                {loading && journals.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-8">
+                      <div className="space-y-3">
+                        <Skeleton className="h-5 w-full" />
+                        <Skeleton className="h-5 w-5/6" />
+                        <Skeleton className="h-5 w-4/6" />
+                      </div>
+                    </td>
+                  </tr>
+                ) : journals.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
                       No journals posted yet. Click &quot;New Journal Entry&quot; to record the first ledger entry.
@@ -358,7 +392,7 @@ export default function GeneralLedgerPage() {
                   journals.map((jrn) => (
                     <tr key={jrn.id} className="hover:bg-surface-subtle/80 align-top">
                       <td className="px-6 py-4 font-mono font-bold text-text">{jrn.referenceNumber}</td>
-                      <td className="px-6 py-4">{new Date(jrn.entryDate).toLocaleDateString()}</td>
+                      <td className="px-6 py-4">{formatDateIN(jrn.entryDate)}</td>
                       <td className="px-6 py-4 font-medium text-text max-w-xs">{jrn.description}</td>
                       <td className="px-6 py-4">
                         <div className="space-y-1 font-mono text-xs">
@@ -409,7 +443,7 @@ export default function GeneralLedgerPage() {
             </div>
             <button
               onClick={() => setIsNewAccountOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg"
             >
               <Plus className="w-3.5 h-3.5" />
               Add GL Account
@@ -647,12 +681,10 @@ export default function GeneralLedgerPage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="text-xs font-semibold text-text">Entry Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={journalForm.entryDate}
                     onChange={(e) => setJournalForm({ ...journalForm, entryDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-ring"
                   />
                 </div>
                 <div>
@@ -777,7 +809,7 @@ export default function GeneralLedgerPage() {
                 <button
                   type="submit"
                   disabled={!isJournalBalanced}
-                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-surface hover:bg-surface-raised rounded-lg shadow disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow disabled:opacity-50"
                 >
                   Post to Ledger
                 </button>

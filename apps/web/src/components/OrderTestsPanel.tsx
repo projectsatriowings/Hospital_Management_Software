@@ -3,7 +3,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FlaskConical, ScanLine, X } from 'lucide-react';
 import { Button, Select, Textarea, Input } from '@enterprise-hms/ui';
-import { authApi, laboratoryApi, radiologyApi } from '@/lib/api';
+import { authApi, laboratoryApi, radiologyApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 
 type Priority = 'ROUTINE' | 'URGENT' | 'STAT';
 
@@ -18,14 +19,21 @@ export default function OrderTestsPanel({
   encounterId,
   doctorId,
   disabled,
+  onOrderPlaced,
 }: {
   patientId: string;
   encounterId: string;
   doctorId?: string;
   disabled?: boolean;
+  onOrderPlaced?: () => void | Promise<void>;
 }) {
+  const { can } = usePermissions();
+  const canOrderLab = can('opd.orders.create') || can('laboratory.orders.create');
+  const canOrderScan = can('opd.orders.create') || can('radiology.orders.create');
   const [modules, setModules] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<any[]>([]);
   const [priority, setPriority] = useState<Priority>('ROUTINE');
@@ -33,28 +41,55 @@ export default function OrderTestsPanel({
   const [scan, setScan] = useState({ modality: 'X-RAY', bodyPart: '', indication: '' });
   const [busy, setBusy] = useState<'lab' | 'scan' | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [repeatPrompt, setRepeatPrompt] = useState<{
+    kind: 'lab' | 'scan';
+    warning: string;
+    reason: string;
+  } | null>(null);
+
+  const buildOrderIdempotencyKey = (kind: 'lab' | 'scan', testSignature: string, repeatReason?: string) => {
+    const windowBucket = Math.floor(Date.now() / 30_000);
+    const base = `${kind}:${encounterId || patientId}:${testSignature}:${windowBucket}`;
+    return repeatReason ? `${base}:repeat:${repeatReason.trim().slice(0, 40)}` : base;
+  };
+
+  const loadCatalog = React.useCallback(() => {
+    setCatalogLoading(true);
+    setCatalogError(null);
+    laboratoryApi
+      .getCatalogServices()
+      .then((r: any) => setCatalog(Array.isArray(r?.data) ? r.data : []))
+      .catch((err: any) => setCatalogError(err?.message || 'Could not load lab test catalog.'))
+      .finally(() => setCatalogLoading(false));
+  }, []);
 
   useEffect(() => {
+    let active = true;
     authApi
       .getCapabilities()
       .then((res: any) => {
+        if (!active) return;
         const m: string[] = res?.data?.enabledModules || [];
         setModules(m);
         if (m.includes('laboratory')) {
-          laboratoryApi
-            .getCatalogServices()
-            .then((r: any) => setCatalog(Array.isArray(r?.data) ? r.data : []))
-            .catch(() => setCatalog([]));
+          loadCatalog();
+        } else {
+          setCatalogLoading(false);
         }
       })
-      .catch(() => null);
-  }, []);
+      .catch(() => {
+        if (active) setCatalogLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadCatalog]);
 
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return [];
-    return catalog
-      .filter((s) => !selected.some((x) => x.id === s.id))
+    const unselected = catalog.filter((s) => !selected.some((x) => x.id === s.id));
+    if (!q) return unselected.slice(0, 8);
+    return unselected
       .filter((s) => `${s.name} ${s.code}`.toLowerCase().includes(q))
       .slice(0, 8);
   }, [search, catalog, selected]);
@@ -63,17 +98,31 @@ export default function OrderTestsPanel({
   const hasScan = modules.includes('radiology');
   if (!hasLab && !hasScan) return null;
 
-  const orderLab = async () => {
-    if (!selected.length) return;
+  if (!canOrderLab && !canOrderScan) {
+    return (
+      <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-2">
+        <h3 className="text-sm font-semibold text-text">Order Tests &amp; Scans</h3>
+        <p className="text-xs text-text-muted">
+          Ordering laboratory investigations and radiology scans requires a clinician (Doctor role).
+        </p>
+      </div>
+    );
+  }
+
+  const orderLab = async (allowRepeat = false, repeatReason?: string) => {
+    if (!selected.length || busy) return;
     setBusy('lab');
     setMessage(null);
     try {
-      await laboratoryApi.createOrder({
+      const testSig = selected.map((s) => s.code || s.name).sort().join('|').slice(0, 80);
+      const res = await laboratoryApi.createOrder({
         patientId,
         encounterId,
         doctorId,
         priority,
         clinicalNotes: notes || undefined,
+        idempotencyKey: buildOrderIdempotencyKey('lab', testSig, repeatReason),
+        ...(allowRepeat ? { allowRepeat: true, repeatReason } : {}),
         items: selected.map((s) => ({
           testCode: s.code,
           testName: s.name,
@@ -82,17 +131,36 @@ export default function OrderTestsPanel({
           specimenType: s.specimenType?.name || 'Blood',
         })),
       });
-      setMessage({ ok: true, text: `${selected.length} lab test(s) ordered. The lab will see them in its worklist.` });
+      const orderId = res?.data?.id || 'Created';
+      const replayNote = res?.data?.idempotentReplay ? ' (duplicate click prevented — existing order returned)' : '';
+      setMessage({
+        ok: true,
+        text: `Lab order placed (Order ID: ${orderId})${replayNote}. ${selected.length} test(s) sent to the lab worklist.`,
+      });
       setSelected([]);
       setNotes('');
+      setRepeatPrompt(null);
+      invalidateClientGetCache('/opd');
+      invalidateClientGetCache('/laboratory');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void onOrderPlaced?.();
     } catch (err: any) {
-      setMessage({ ok: false, text: err?.message || 'Could not place the lab order.' });
+      if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
+        setRepeatPrompt({
+          kind: 'lab',
+          warning: err?.message || 'A pending lab order already exists for this encounter.',
+          reason: '',
+        });
+      } else {
+        setMessage({ ok: false, text: err?.message || 'Could not place the lab order.' });
+      }
     } finally {
       setBusy(null);
     }
   };
 
-  const orderScan = async () => {
+  const orderScan = async (allowRepeat = false, repeatReason?: string) => {
+    if (busy) return;
     if (!scan.bodyPart.trim()) {
       setMessage({ ok: false, text: 'Enter the body part for the scan.' });
       return;
@@ -100,19 +168,40 @@ export default function OrderTestsPanel({
     setBusy('scan');
     setMessage(null);
     try {
-      await radiologyApi.createOrder({
+      const cleanBodyPart = scan.bodyPart.trim();
+      const res = await radiologyApi.createOrder({
         patientId,
         encounterId,
         doctorId,
         priority,
         modality: scan.modality,
-        bodyPart: scan.bodyPart.trim(),
+        bodyPart: cleanBodyPart,
         clinicalIndication: scan.indication || undefined,
+        idempotencyKey: buildOrderIdempotencyKey('scan', `${scan.modality}:${cleanBodyPart}`, repeatReason),
+        ...(allowRepeat ? { allowRepeat: true, repeatReason } : {}),
       });
-      setMessage({ ok: true, text: `${scan.modality} ${scan.bodyPart} ordered. Radiology will schedule it.` });
+      const orderId = res?.data?.id || 'Created';
+      const replayNote = res?.data?.idempotentReplay ? ' (duplicate click prevented — existing order returned)' : '';
+      setMessage({
+        ok: true,
+        text: `${scan.modality} ${cleanBodyPart} ordered (Order ID: ${orderId})${replayNote}. Radiology will schedule it.`,
+      });
       setScan({ modality: scan.modality, bodyPart: '', indication: '' });
+      setRepeatPrompt(null);
+      invalidateClientGetCache('/opd');
+      invalidateClientGetCache('/radiology');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void onOrderPlaced?.();
     } catch (err: any) {
-      setMessage({ ok: false, text: err?.message || 'Could not place the scan order.' });
+      if (err?.code === 'DUPLICATE_PENDING_ORDER' || err?.status === 409) {
+        setRepeatPrompt({
+          kind: 'scan',
+          warning: err?.message || 'A pending scan order already exists for this encounter.',
+          reason: '',
+        });
+      } else {
+        setMessage({ ok: false, text: err?.message || 'Could not place the scan order.' });
+      }
     } finally {
       setBusy(null);
     }
@@ -137,9 +226,54 @@ export default function OrderTestsPanel({
       </div>
 
       {message && (
-        <p role="status" className={`text-xs ${message.ok ? 'text-stable-text' : 'text-critical-text'}`}>
+        <div
+          role="status"
+          className={`p-2.5 rounded-lg border text-xs ${
+            message.ok
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
+          }`}
+        >
           {message.text}
-        </p>
+        </div>
+      )}
+
+      {repeatPrompt && (
+        <div className="p-3 rounded-lg border border-warning-border bg-warning-bg space-y-2 text-xs">
+          <p className="font-semibold text-warning-text">Pending Duplicate Order Detected</p>
+          <p className="text-warning-text">{repeatPrompt.warning}</p>
+          <Input
+            placeholder="Enter clinical reason for intentional repeat (min 3 chars)..."
+            value={repeatPrompt.reason}
+            onChange={(e) => setRepeatPrompt((p) => (p ? { ...p, reason: e.target.value } : p))}
+            disabled={busy !== null}
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              isLoading={busy === repeatPrompt.kind}
+              disabled={busy !== null || repeatPrompt.reason.trim().length < 3}
+              onClick={() => {
+                if (repeatPrompt.kind === 'lab') {
+                  void orderLab(true, repeatPrompt.reason.trim());
+                } else {
+                  void orderScan(true, repeatPrompt.reason.trim());
+                }
+              }}
+            >
+              Confirm Repeat Order
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() => setRepeatPrompt(null)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
       )}
 
       {hasLab && (
@@ -147,7 +281,19 @@ export default function OrderTestsPanel({
           <p className="flex items-center gap-1.5 text-xs font-semibold text-text">
             <FlaskConical className="w-4 h-4 text-info" /> Lab tests
           </p>
-          {catalog.length === 0 ? (
+          {catalogLoading ? (
+            <div className="space-y-2 py-1" aria-busy="true" aria-label="Loading lab test catalog">
+              <div className="h-9 rounded-lg bg-surface-subtle animate-pulse" />
+              <div className="h-4 w-48 rounded bg-surface-subtle animate-pulse" />
+            </div>
+          ) : catalogError ? (
+            <div className="flex items-center justify-between gap-2 text-xs text-critical-text">
+              <span>{catalogError}</span>
+              <button type="button" onClick={loadCatalog} className="underline font-medium">
+                Retry
+              </button>
+            </div>
+          ) : catalog.length === 0 ? (
             <p className="text-xs text-text-muted">
               No lab tests are set up yet. Ask the lab or admin to add tests in Laboratory &gt; Test Catalog.
             </p>
@@ -201,7 +347,7 @@ export default function OrderTestsPanel({
                 rows={2}
                 disabled={disabled}
               />
-              <Button size="sm" onClick={orderLab} isLoading={busy === 'lab'} disabled={disabled || !selected.length}>
+              <Button size="sm" onClick={() => void orderLab(false)} isLoading={busy === 'lab'} disabled={disabled || busy !== null || !selected.length}>
                 Order {selected.length || ''} lab test{selected.length === 1 ? '' : 's'}
               </Button>
             </>
@@ -235,7 +381,7 @@ export default function OrderTestsPanel({
             onChange={(e) => setScan((p) => ({ ...p, indication: e.target.value }))}
             disabled={disabled}
           />
-          <Button size="sm" variant="outline" onClick={orderScan} isLoading={busy === 'scan'} disabled={disabled}>
+          <Button size="sm" variant="outline" onClick={() => void orderScan(false)} isLoading={busy === 'scan'} disabled={disabled || busy !== null}>
             Order scan
           </Button>
         </div>

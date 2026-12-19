@@ -3,20 +3,30 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { getCacheBackendStatus, invalidateTenantCache } from '../services/cacheService';
+import { getBuildInfo, checkRedisStatus } from '../utils/buildInfo';
+import { getSystemHealthSnapshot } from '../utils/systemHealth';
+import { workerQueue } from '../services/worker';
 import {
   dispatchIncidentNotification,
   retryIncidentNotification,
+  getDpdpWebhookStatus,
+  sendDpdpWebhookTestPing,
+  saveDpdpWebhookConfig,
 } from '../services/notificationDeliveryService';
 import {
   ModuleResolver,
   MODULE_CATALOG,
+  COMPANION_MODULES,
   EDITION_PRESETS,
+  getCanonicalCatalog,
   generateEd25519KeyPair,
   issueLicense,
   verifyLicense,
   SignedLicense,
   LicensePayload,
 } from '@enterprise-hms/modules';
+import { entitlementService } from '../services/entitlementService';
 import {
   personNameSchema,
   orgNameSchema,
@@ -26,14 +36,36 @@ import {
   freeTextSchema,
   sanitizeText,
 } from '@enterprise-hms/types';
-import { authenticateToken, clearEntitlementsCache } from '../middleware/auth';
+import { authenticateToken, clearEntitlementsCache, invalidateAuthCaches } from '../middleware/auth';
+import { invalidateLicenseCache } from '../utils/licenseQuota';
 import { requirePlatformTenant, PLATFORM_TENANT_CODE } from '../utils/platformTenant';
 import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
+import { seedHospitalStarterMasters } from '../utils/starterMasters';
 
 const router = Router();
 const resolver = new ModuleResolver();
+
+const CANONICAL_STATUS_BY_ID = new Map(
+  getCanonicalCatalog().map((m) => [m.id, m.status || 'ENABLED'])
+);
+
+/**
+ * Single authoritative active-module resolver across Platform Overview,
+ * Hospitals, and Module Management so all screens display identical module counts.
+ */
+function resolveTenantActiveModules(rawModuleIds: string[]): string[] {
+  const activeInputs = rawModuleIds.filter((id) => {
+    const status = CANONICAL_STATUS_BY_ID.get(id);
+    return status !== undefined && status !== 'DEFERRED' && status !== 'COMING_SOON';
+  });
+  const resolved = resolver.resolveDependencies(activeInputs);
+  return Array.from(new Set(['foundation', ...resolved.enabled])).filter((id) => {
+    const status = CANONICAL_STATUS_BY_ID.get(id);
+    return status !== undefined && status !== 'DEFERRED' && status !== 'COMING_SOON';
+  });
+}
 
 router.use(authenticateToken);
 router.use(requirePlatformTenant);
@@ -114,14 +146,26 @@ function evaluateTenantLicense(licenseJson?: string | null) {
     } else if (v.daysRemaining <= 30) {
       status = 'EXPIRING_SOON';
     }
+    const expMs = parsed.payload?.expiresAt ? new Date(parsed.payload.expiresAt).getTime() : NaN;
+    const computedDaysRemaining =
+      Number.isFinite(expMs) && expMs > Date.now()
+        ? Math.max(1, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)))
+        : 0;
+    const resolvedDaysRemaining =
+      typeof v.daysRemaining === 'number' && v.daysRemaining > 0
+        ? v.daysRemaining
+        : v.isExpired
+        ? 0
+        : computedDaysRemaining;
+
     return {
       status,
       isValid: v.isValid,
       isExpired: v.isExpired,
       inGracePeriod: v.inGracePeriod,
       isReadOnly: v.isReadOnly,
-      daysRemaining: v.daysRemaining,
-      graceDaysRemaining: v.graceDaysRemaining ?? null,
+      daysRemaining: resolvedDaysRemaining,
+      graceDaysRemaining: (v as any).graceDaysRemaining ?? null,
       expiresAt: parsed.payload?.expiresAt || null,
       issuedAt: parsed.payload?.issuedAt || null,
       gracePeriodDays: parsed.payload?.gracePeriodDays ?? 14,
@@ -196,17 +240,44 @@ router.get('/overview', async (req, res, next) => {
       tenantWhere.status = statusFilter;
     }
 
-    const [tenants, branchesCount, totalUsers, activeUsers, licenseSettings, recentLogs] = await Promise.all([
+    const [
+      totalCustomers,
+      byOrgType,
+      byStatus,
+      recentTenants,
+      branchesCount,
+      totalUsers,
+      activeUsers,
+      entitlementGroups,
+      licenseSettings,
+      recentLogs,
+    ] = await Promise.all([
+      prisma.tenant.count({ where: tenantWhere }),
+      prisma.tenant.groupBy({
+        by: ['organizationType'],
+        where: tenantWhere,
+        _count: { _all: true },
+      }),
+      prisma.tenant.groupBy({
+        by: ['status', 'isActive'],
+        where: tenantWhere,
+        _count: { _all: true },
+      }),
       prisma.tenant.findMany({
         where: tenantWhere,
-        include: {
-          hospitals: {
-            select: { id: true, name: true, city: true, state: true, verificationStatus: true },
-          },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          organizationType: true,
+          status: true,
+          isActive: true,
+          createdAt: true,
+          hospitals: { take: 1, select: { name: true, city: true } },
           entitlements: { where: { enabled: true }, select: { moduleId: true } },
-          _count: { select: { users: true } },
         },
         orderBy: { createdAt: 'desc' },
+        take: 5,
       }),
       prisma.branch.count({
         where: { hospital: { tenant: { code: { not: PLATFORM_TENANT_CODE } } } },
@@ -217,11 +288,17 @@ router.get('/overview', async (req, res, next) => {
       prisma.user.count({
         where: { isActive: true, tenant: { code: { not: PLATFORM_TENANT_CODE } } },
       }),
+      prisma.tenantEntitlement.groupBy({
+        by: ['moduleId'],
+        where: { enabled: true, tenant: tenantWhere },
+        _count: { _all: true },
+      }),
       prisma.systemSetting.findMany({
         where: {
           key: 'license_signed_json',
-          tenant: { code: { not: PLATFORM_TENANT_CODE } },
+          tenant: tenantWhere,
         },
+        select: { tenantId: true, value: true },
       }),
       prisma.auditLog.findMany({
         where: { tenantId: platformTenantId },
@@ -235,64 +312,67 @@ router.get('/overview', async (req, res, next) => {
     let totalHospitals = 0;
     let totalClinics = 0;
     let totalDiagnosticCentres = 0;
+    for (const row of byOrgType as any[]) {
+      const ot = row.organizationType || 'HOSPITAL';
+      if (ot === 'CLINIC') totalClinics += row._count._all;
+      else if (ot === 'DIAGNOSTIC_CENTRE') totalDiagnosticCentres += row._count._all;
+      else totalHospitals += row._count._all;
+    }
+
     let activeCustomers = 0;
     let suspendedCustomers = 0;
     let inactiveCustomers = 0;
-    let enabledModulesAcrossCustomers = 0;
+    for (const row of byStatus as any[]) {
+      const st = row.status || (row.isActive ? 'ACTIVE' : 'INACTIVE');
+      if (st === 'SUSPENDED') suspendedCustomers += row._count._all;
+      else if (st === 'INACTIVE' || !row.isActive) inactiveCustomers += row._count._all;
+      else activeCustomers += row._count._all;
+    }
+
     let licensesExpiringSoon = 0;
-    const moduleCounts = new Map<string, number>();
-
-    const recentlyOnboarded = tenants.slice(0, 5).map((t) => {
-      const lic = evaluateTenantLicense(licenseMap.get(t.id));
-      return {
-        tenantId: t.id,
-        name: t.name,
-        code: t.code,
-        organizationType: (t as any).organizationType || 'HOSPITAL',
-        status: (t as any).status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
-        hospitalName: t.hospitals[0]?.name || t.name,
-        city: t.hospitals[0]?.city || null,
-        enabledModulesCount: t.entitlements.length,
-        licenseStatus: lic.status,
-        createdAt: t.createdAt,
-      };
-    });
-
-    for (const t of tenants) {
-      const orgType = (t as any).organizationType || 'HOSPITAL';
-      if (orgType === 'CLINIC') totalClinics++;
-      else if (orgType === 'DIAGNOSTIC_CENTRE') totalDiagnosticCentres++;
-      else totalHospitals++;
-
-      const st = (t as any).status || (t.isActive ? 'ACTIVE' : 'INACTIVE');
-      if (st === 'SUSPENDED') suspendedCustomers++;
-      else if (st === 'INACTIVE' || !t.isActive) inactiveCustomers++;
-      else activeCustomers++;
-
-      enabledModulesAcrossCustomers += t.entitlements.length;
-      for (const e of t.entitlements) {
-        moduleCounts.set(e.moduleId, (moduleCounts.get(e.moduleId) || 0) + 1);
-      }
-
-      const lic = evaluateTenantLicense(licenseMap.get(t.id));
+    for (const s of licenseSettings) {
+      const lic = evaluateTenantLicense(s.value);
       if (lic.status === 'EXPIRING_SOON' || lic.status === 'GRACE_PERIOD') {
         licensesExpiringSoon++;
       }
     }
 
-    const moduleAdoption = Array.from(moduleCounts.entries())
-      .map(([moduleId, count]) => ({
-        moduleId,
-        name: MODULE_CATALOG[moduleId]?.name || moduleId,
-        enabledCount: count,
-      }))
+    const canonicalCatalog = getCanonicalCatalog();
+    const catalogById = new Map(canonicalCatalog.map((m) => [m.id, m]));
+    let enabledModulesAcrossCustomers = 0;
+    const moduleAdoption = (entitlementGroups as any[])
+      .map((g) => {
+        enabledModulesAcrossCustomers += g._count._all;
+        return {
+          moduleId: g.moduleId,
+          name: catalogById.get(g.moduleId)?.name || MODULE_CATALOG[g.moduleId]?.name || g.moduleId,
+          enabledCount: g._count._all,
+        };
+      })
       .sort((a, b) => b.enabledCount - a.enabledCount);
+
+    const recentlyOnboarded = recentTenants.map((t: any) => {
+      const lic = evaluateTenantLicense(licenseMap.get(t.id));
+      const activeModules = resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId));
+      return {
+        tenantId: t.id,
+        name: t.name,
+        code: t.code,
+        organizationType: t.organizationType || 'HOSPITAL',
+        status: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
+        hospitalName: t.hospitals?.[0]?.name || t.name,
+        city: t.hospitals?.[0]?.city || null,
+        enabledModulesCount: activeModules.length,
+        licenseStatus: lic.status,
+        createdAt: t.createdAt,
+      };
+    });
 
     res.json({
       success: true,
       data: {
         lastUpdated: new Date().toISOString(),
-        totalCustomers: tenants.length,
+        totalCustomers,
         totalHospitals,
         totalClinics,
         totalDiagnosticCentres,
@@ -302,7 +382,9 @@ router.get('/overview', async (req, res, next) => {
         totalBranches: branchesCount,
         totalRegisteredUsers: totalUsers,
         activeUsers,
-        totalCatalogModules: Object.keys(MODULE_CATALOG).length,
+        totalCatalogModules: canonicalCatalog.length,
+        activeCatalogModules: Object.keys(MODULE_CATALOG).length + 1,
+        companionCatalogModules: COMPANION_MODULES.length,
         enabledModulesAcrossCustomers,
         licensesExpiringSoon,
         moduleAdoption,
@@ -315,88 +397,70 @@ router.get('/overview', async (req, res, next) => {
   }
 });
 
-// GET /api/v1/platform-admin/health — Real database, Redis, storage & background job health
+// GET /api/v1/platform-admin/health — Real database, Redis, queue, disk, uptime & background job health
 router.get('/health', async (_req, res, next) => {
   try {
-    const dbStart = Date.now();
-    let dbStatus: 'OPERATIONAL' | 'UNAVAILABLE' = 'UNAVAILABLE';
-    let dbLatencyMs = 0;
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-      dbStatus = 'OPERATIONAL';
-      dbLatencyMs = Date.now() - dbStart;
-    } catch {
-      dbStatus = 'UNAVAILABLE';
-    }
-
-    // Check real Redis TCP connectivity if REDIS_URL is set
-    let redisStatus: 'CONNECTED' | 'UNAVAILABLE' | 'NOT_CONFIGURED' = 'NOT_CONFIGURED';
-    if (process.env.REDIS_URL) {
-      redisStatus = await new Promise<'CONNECTED' | 'UNAVAILABLE'>((resolve) => {
-        try {
-          const parsed = new URL(process.env.REDIS_URL!);
-          const host = parsed.hostname || '127.0.0.1';
-          const port = Number(parsed.port || 6379);
-          const net = require('net');
-          const socket = net.createConnection({ host, port });
-          const timer = setTimeout(() => {
-            socket.destroy();
-            resolve('UNAVAILABLE');
-          }, 1000);
-          socket.on('connect', () => {
-            clearTimeout(timer);
-            socket.end();
-            resolve('CONNECTED');
-          });
-          socket.on('error', () => {
-            clearTimeout(timer);
-            resolve('UNAVAILABLE');
-          });
-        } catch {
-          resolve('UNAVAILABLE');
-        }
-      });
-    }
-
-    // Check real storage availability
-    const storageProvider = process.env.S3_BUCKET ? 'S3' : 'LOCAL';
-    let storageStatus: 'OPERATIONAL' | 'DEGRADED' | 'CONFIGURED' = 'DEGRADED';
-    if (storageProvider === 'S3') {
-      storageStatus = process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY ? 'CONFIGURED' : 'DEGRADED';
-    } else {
-      try {
-        const fs = require('fs');
-        const path = require('path');
-        const uploadDir = process.env.LOCAL_STORAGE_DIR || path.join(process.cwd(), 'uploads');
-        await fs.promises.mkdir(uploadDir, { recursive: true });
-        await fs.promises.access(uploadDir, fs.constants.R_OK | fs.constants.W_OK);
-        storageStatus = 'OPERATIONAL';
-      } catch {
-        storageStatus = 'DEGRADED';
-      }
-    }
-
-    const last24h = new Date(Date.now() - 24 * 3600_000);
-    const [failedScheduledReports, failedIntegrations] = await Promise.all([
-      prisma.scheduledReportRun.count({
-        where: { status: 'FAILED', startedAt: { gte: last24h } },
-      }).catch(() => 0),
-      prisma.integration.count({
-        where: { status: 'ERROR', createdAt: { gte: last24h } },
-      }).catch(() => 0),
-    ]);
+    const snapshot = await getSystemHealthSnapshot();
 
     res.json({
       success: true,
       data: {
-        checkedAt: new Date().toISOString(),
-        database: { status: dbStatus, latencyMs: dbLatencyMs },
-        redis: { configured: Boolean(process.env.REDIS_URL), status: redisStatus },
-        storage: { provider: storageProvider, status: storageStatus },
-        redisConfigured: Boolean(process.env.REDIS_URL),
-        storageProvider,
-        failedScheduledReports24h: failedScheduledReports,
-        failedIntegrations24h: failedIntegrations,
+        checkedAt: snapshot.checkedAt,
+        status: snapshot.status,
+        build: snapshot.build,
+        uptime: snapshot.uptime,
+        database: {
+          status: snapshot.database.operational,
+          operational: snapshot.database.operational,
+          connected: snapshot.database.status === 'connected',
+          latencyMs: snapshot.database.latencyMs,
+          slowQueriesLast15m: snapshot.database.slowQueriesLast15m,
+          slowQueryAlert: snapshot.database.slowQueryAlert,
+        },
+        redis: {
+          configured: snapshot.redis.configured,
+          status: snapshot.redis.status,
+          rawStatus: snapshot.redis.rawStatus,
+        },
+        cache: snapshot.cache,
+        queue: snapshot.queue,
+        disk: snapshot.disk,
+        storage: snapshot.storage,
+        redisConfigured: snapshot.redis.configured,
+        storageProvider: snapshot.storage.provider,
+        failedScheduledReports24h: snapshot.queue.failedScheduledReports24h,
+        failedIntegrations24h: snapshot.queue.failedIntegrations24h,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/platform-admin/health/test-job — Enqueue & verify a live background worker job
+router.post('/health/test-job', async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const job = await workerQueue.enqueue('report_generation', tenantId, {
+      reportType: 'QUEUE_HEALTH_PROBE',
+      initiatedBy: (req.user as any)?.email || 'platform-admin',
+      requestedAt: new Date().toISOString(),
+    });
+
+    let latest = await workerQueue.getJobStatus(job.id);
+    const deadline = Date.now() + 3000;
+    while (latest && (latest.status === 'waiting' || latest.status === 'active') && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+      latest = await workerQueue.getJobStatus(job.id);
+    }
+
+    const metrics = await workerQueue.getMetrics();
+    res.json({
+      success: true,
+      data: {
+        job: latest || job,
+        metrics,
+        isSimulator: workerQueue.isSimulator(),
       },
     });
   } catch (err) {
@@ -412,7 +476,7 @@ router.get('/modules', async (_req, res) => {
   res.json({
     success: true,
     data: {
-      modules: Object.values(MODULE_CATALOG),
+      modules: getCanonicalCatalog(),
       presets: Object.values(EDITION_PRESETS),
     },
   });
@@ -424,43 +488,96 @@ router.get('/modules', async (_req, res) => {
 
 router.get('/customers', async (req, res, next) => {
   try {
-    const search = ((req.query.search as string) || '').trim().toLowerCase();
+    const search = ((req.query.search as string) || '').trim();
+    const searchLower = search.toLowerCase();
     const orgTypeFilter = (req.query.organizationType as string) || '';
     const statusFilter = (req.query.status as string) || '';
     const licenseFilter = (req.query.licenseStatus as string) || '';
+    const compact = String(req.query.compact || '').toLowerCase() === 'true' || req.query.compact === '1';
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
+    const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
 
-    const tenants = await prisma.tenant.findMany({
-      where: { code: { not: PLATFORM_TENANT_CODE } },
-      include: {
-        hospitals: {
-          include: {
-            branches: { select: { id: true, name: true, code: true, isActive: true } },
-          },
-        },
-        entitlements: { where: { enabled: true }, select: { moduleId: true } },
-        roles: {
-          where: { name: 'Hospital Admin' },
-          include: {
-            users: {
-              include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+    const whereClause: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (orgTypeFilter) whereClause.organizationType = orgTypeFilter;
+    if (statusFilter) whereClause.status = statusFilter;
+    if (search) {
+      whereClause.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { code: { contains: search, mode: 'insensitive' } },
+        { contactEmail: { contains: search, mode: 'insensitive' } },
+        { hospitals: { some: { name: { contains: search, mode: 'insensitive' } } } },
+        { hospitals: { some: { city: { contains: search, mode: 'insensitive' } } } },
+        {
+          hospitals: {
+            some: {
+              branches: {
+                some: {
+                  OR: [
+                    { code: { contains: search, mode: 'insensitive' } },
+                    { name: { contains: search, mode: 'insensitive' } },
+                    { address: { contains: search, mode: 'insensitive' } },
+                  ],
+                },
+              },
             },
           },
         },
-        systemSettings: {
-          where: { key: 'license_signed_json' },
-          select: { value: true },
-        },
-        _count: { select: { users: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+      ];
+    }
+
+    const [totalCount, tenants] = await Promise.all([
+      licenseFilter ? Promise.resolve(0) : prisma.tenant.count({ where: whereClause }),
+      compact && !licenseFilter
+        ? prisma.tenant.findMany({
+            where: whereClause,
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              organizationType: true,
+              status: true,
+              isActive: true,
+              createdAt: true,
+              updatedAt: true,
+              hospitals: { take: 1, select: { id: true, name: true, city: true } },
+              entitlements: { where: { enabled: true }, select: { moduleId: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: limit,
+            skip: (page - 1) * limit,
+          })
+        : prisma.tenant.findMany({
+            where: whereClause,
+            include: {
+              hospitals: {
+                include: {
+                  branches: { select: { id: true, name: true, code: true, isActive: true } },
+                },
+              },
+              entitlements: { where: { enabled: true }, select: { moduleId: true } },
+              roles: {
+                where: { name: 'Hospital Admin' },
+                include: {
+                  users: {
+                    include: { user: { select: { id: true, email: true, firstName: true, lastName: true, isActive: true } } },
+                  },
+                },
+              },
+              systemSettings: {
+                where: { key: 'license_signed_json' },
+                select: { value: true },
+              },
+              _count: { select: { users: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            ...(licenseFilter ? {} : { take: limit, skip: (page - 1) * limit }),
+          }),
+    ]);
 
     let mapped = tenants.map((t: any) => {
-      const hospital = t.hospitals[0] || null;
-      const adminUser = t.roles[0]?.users[0]?.user || null;
-      const lic = evaluateTenantLicense(t.systemSettings?.[0]?.value);
+      const hospital = t.hospitals?.[0] || null;
+      const adminUser = t.roles?.[0]?.users?.[0]?.user || null;
+      const lic = compact ? null : evaluateTenantLicense(t.systemSettings?.[0]?.value);
       const accountStatus = t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE');
       const orgType = t.organizationType || 'HOSPITAL';
 
@@ -487,42 +604,31 @@ router.get('/customers', async (req, res, next) => {
         verificationStatus: hospital?.verificationStatus || 'PENDING',
         branchCount: hospital?.branches?.length || 0,
         branches: hospital?.branches || [],
-        enabledModules: t.entitlements.map((e: any) => e.moduleId),
+        enabledModules: resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId)),
         adminUser,
-        userCount: t._count.users,
+        userCount: t._count?.users ?? 0,
         license: lic,
         createdAt: t.createdAt,
         updatedAt: t.updatedAt,
       };
     });
 
-    if (search) {
-      mapped = mapped.filter(
-        (c) =>
-          c.organizationName.toLowerCase().includes(search) ||
-          c.hospitalName.toLowerCase().includes(search) ||
-          c.tenantCode.toLowerCase().includes(search) ||
-          (c.contactEmail && c.contactEmail.toLowerCase().includes(search)) ||
-          (c.city && c.city.toLowerCase().includes(search))
-      );
-    }
-    if (orgTypeFilter) {
-      mapped = mapped.filter((c) => c.organizationType === orgTypeFilter);
-    }
-    if (statusFilter) {
-      mapped = mapped.filter((c) => c.status === statusFilter);
-    }
     if (licenseFilter) {
-      mapped = mapped.filter((c) => c.license.status === licenseFilter);
+      mapped = mapped.filter((c) => c.license?.status === licenseFilter);
+      const total = mapped.length;
+      const paged = mapped.slice((page - 1) * limit, page * limit);
+      return res.json({
+        success: true,
+        data: paged,
+        meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      });
     }
-
-    const total = mapped.length;
-    const paged = mapped.slice((page - 1) * limit, page * limit);
+    void searchLower;
 
     res.json({
       success: true,
-      data: paged,
-      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      data: mapped,
+      meta: { page, limit, total: totalCount, totalPages: Math.ceil(totalCount / limit) },
     });
   } catch (err) {
     next(err);
@@ -959,8 +1065,27 @@ router.post('/customers/onboard', async (req, res, next) => {
         ],
       });
 
+      await seedHospitalStarterMasters(tx, {
+        tenantId: tenant.id,
+        hospitalId: hospital.id,
+        branchId: primaryBranch.id,
+        enabledModules: enabledSet,
+        maxBeds: input.maxBeds,
+      });
+
+      await tx.dataProcessingAgreement.create({
+        data: {
+          tenantId: tenant.id,
+          dpaVersion: '1.0',
+          status: 'DRAFT',
+          permittedPurposes:
+            'Hospital HMS hosting, clinical workflow processing, backups, and security monitoring strictly on Hospital Data Fiduciary instructions.',
+          subprocessorsApproved: true,
+        },
+      });
+
       return { tenant, hospital, branches: createdBranches, adminUser };
-    });
+    }, { maxWait: 15000, timeout: 60000 });
 
     await recordPlatformAudit(
       req.tenantId!,
@@ -1011,8 +1136,62 @@ router.post('/customers/onboard', async (req, res, next) => {
         },
       },
     });
-  } catch (err) {
-    next(err);
+  } catch (err: any) {
+    if (err instanceof AppError || err instanceof z.ZodError) {
+      return next(err);
+    }
+    const failureRefId = `PROV-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100, 999)}`;
+    console.error(`[ONBOARD_FAILURE] ref=${failureRefId}`, {
+      code: err?.code,
+      message: err?.message,
+      meta: err?.meta,
+      customerCode: req.body?.customerCode,
+      adminEmail: req.body?.adminEmail,
+    });
+
+    if (req.tenantId) {
+      recordPlatformAudit(
+        req.tenantId,
+        req.user?.userId,
+        'PLATFORM_ONBOARD_FAILED',
+        'CustomerTenant',
+        failureRefId,
+        {
+          failureRefId,
+          customerCode: req.body?.customerCode,
+          organizationName: req.body?.organizationName,
+          adminEmail: req.body?.adminEmail,
+          errorCode: err?.code || 'INTERNAL_ERROR',
+          errorMessage: err?.message || 'Provisioning transaction failed',
+        },
+        undefined,
+        req.ip,
+        req.headers['user-agent'] as string
+      ).catch(() => {});
+    }
+
+    if (err?.code === 'P2002') {
+      const target = Array.isArray(err?.meta?.target) ? err.meta.target.join(', ') : String(err?.meta?.target || 'record');
+      return next(
+        AppError.conflict(
+          `Duplicate record conflict on ${target} (Ref: ${failureRefId}). Check Hospitals & Clinics to see if the customer was already created.`
+        )
+      );
+    }
+
+    return next(
+      new AppError(
+        500,
+        `Provisioning failed (Ref: ${failureRefId}). Your data was rolled back safely — check Hospitals & Clinics before retrying.`,
+        'PROVISIONING_FAILED',
+        [
+          {
+            field: 'referenceId',
+            message: `Reference ID: ${failureRefId} (Retry-safe: check Hospitals & Clinics before retrying)`,
+          },
+        ]
+      )
+    );
   }
 });
 
@@ -1130,6 +1309,8 @@ async function transitionCustomerStatus(
     return t;
   });
 
+  invalidateAuthCaches({ tenantId });
+
   await recordPlatformAudit(
     platformTenantId,
     actorUserId,
@@ -1193,6 +1374,63 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
       req.headers['user-agent'] as string
     );
     res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.params;
+    const { password } = z
+      .object({
+        password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+      })
+      .parse(req.body);
+
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, code: true },
+    });
+    if (!tenant || tenant.code === PLATFORM_TENANT_CODE) {
+      throw AppError.notFound('Customer tenant not found');
+    }
+
+    const existing = await prisma.user.findFirst({
+      where: { id: userId, tenantId },
+      select: { id: true, email: true, firstName: true, lastName: true },
+    });
+    if (!existing) {
+      throw AppError.notFound('User not found in this hospital organization');
+    }
+
+    const passwordHash = await authService.hashPassword(password);
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: existing.id },
+        data: { passwordHash },
+      });
+      await tx.session.deleteMany({ where: { userId: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user?.userId || null,
+          action: 'PLATFORM_RESET_USER_PASSWORD',
+          entity: 'User',
+          entityId: existing.id,
+          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
+          ipAddress: req.ip || null,
+          userAgent: (req.headers['user-agent'] as string) || null,
+        },
+      });
+    });
+
+    await authService.revokeUserTokensPersistent(existing.id);
+
+    res.json({
+      success: true,
+      message: `Password reset for ${existing.email}. Active sessions were signed out.`,
+    });
   } catch (err) {
     next(err);
   }
@@ -1276,6 +1514,9 @@ router.put('/customers/:tenantId/modules', async (req, res, next) => {
     });
 
     clearEntitlementsCache(tenantId);
+    entitlementService.invalidateCache(tenantId);
+    invalidateLicenseCache(tenantId);
+    void invalidateTenantCache(tenantId);
 
     await recordPlatformAudit(
       req.tenantId!,
@@ -1333,6 +1574,9 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     const expDate = input.expiresAt ? new Date(input.expiresAt) : new Date();
     if (Number.isNaN(expDate.getTime())) {
       throw AppError.badRequest('Invalid license expiry date');
+    }
+    if (!input.revoke && expDate.getTime() <= Date.now()) {
+      throw AppError.badRequest('License expiry date must be in the future');
     }
 
     const useEnvPlatformKeys = hasConfiguredPlatformKeys();
@@ -1445,6 +1689,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
       req.headers['user-agent'] as string
     );
 
+    invalidateLicenseCache(tenantId);
     res.json({
       success: true,
       data: evaluateTenantLicense(storedValue),
@@ -1510,7 +1755,9 @@ router.get('/licenses', async (req, res, next) => {
 
 router.get('/branches', async (req, res, next) => {
   try {
-    const tenantId = req.query.tenantId as string | undefined;
+    const tenantId = (req.query.tenantId as string | undefined)?.trim();
+    const search = (req.query.search as string | undefined)?.trim();
+
     const branches = await prisma.branch.findMany({
       where: {
         hospital: {
@@ -1519,6 +1766,19 @@ router.get('/branches', async (req, res, next) => {
             ...(tenantId ? { id: tenantId } : {}),
           },
         },
+        ...(search
+          ? {
+              OR: [
+                { code: { contains: search, mode: 'insensitive' } },
+                { name: { contains: search, mode: 'insensitive' } },
+                { address: { contains: search, mode: 'insensitive' } },
+                { hospital: { name: { contains: search, mode: 'insensitive' } } },
+                { hospital: { city: { contains: search, mode: 'insensitive' } } },
+                { hospital: { tenant: { name: { contains: search, mode: 'insensitive' } } } },
+                { hospital: { tenant: { code: { contains: search, mode: 'insensitive' } } } },
+              ],
+            }
+          : {}),
       },
       include: {
         hospital: {
@@ -1697,10 +1957,19 @@ router.get('/activity', async (req, res, next) => {
   try {
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt((req.query.limit as string) || '30', 10) || 30));
-    const action = (req.query.action as string) || '';
+    const action = ((req.query.action as string) || '').trim();
+    const entityFilter = ((req.query.entity as string) || (req.query.type as string) || '').trim();
 
     const where: any = { tenantId: req.tenantId! };
-    if (action) where.action = { contains: action, mode: 'insensitive' };
+    if (action) {
+      where.OR = [
+        { action: { contains: action, mode: 'insensitive' } },
+        { entity: { contains: action, mode: 'insensitive' } },
+      ];
+    }
+    if (entityFilter) {
+      where.entity = { contains: entityFilter, mode: 'insensitive' };
+    }
 
     const [total, logs] = await Promise.all([
       prisma.auditLog.count({ where }),
@@ -1740,15 +2009,30 @@ router.get('/activity', async (req, res, next) => {
 
 router.get('/privacy/overview', async (_req, res, next) => {
   try {
-    const [consentCount, withdrawnCount, openRequestsCount, openIncidentsCount, activeDpaCount, subprocessorsCount] =
-      await Promise.all([
-        prisma.patientConsent.count({ where: { status: 'GRANTED' } }),
-        prisma.patientConsent.count({ where: { status: 'REVOKED' } }),
-        prisma.dataPrincipalRequest.count({ where: { status: { in: ['SUBMITTED', 'IN_REVIEW', 'ESCALATED'] } } }),
-        prisma.securityIncident.count({ where: { status: { notIn: ['REMEDIATED', 'CLOSED'] } } }),
-        prisma.dataProcessingAgreement.count({ where: { status: 'ACTIVE' } }),
-        prisma.subprocessor.count({ where: { isActive: true } }),
-      ]);
+    const now = new Date();
+    const [
+      consentCount,
+      withdrawnCount,
+      openRequestsCount,
+      openIncidentsCount,
+      overdueIncidentsCount,
+      activeDpaCount,
+      totalCustomersCount,
+      subprocessorsCount,
+      webhookStatus,
+    ] = await Promise.all([
+      prisma.patientConsent.count({ where: { status: 'GRANTED' } }),
+      prisma.patientConsent.count({ where: { status: 'REVOKED' } }),
+      prisma.dataPrincipalRequest.count({ where: { status: { in: ['SUBMITTED', 'IN_REVIEW', 'ESCALATED'] } } }),
+      prisma.securityIncident.count({ where: { status: { notIn: ['REMEDIATED', 'CLOSED'] } } }),
+      prisma.securityIncident.count({
+        where: { status: { notIn: ['REMEDIATED', 'CLOSED'] }, dpbNotificationDueAt: { lt: now } },
+      }),
+      prisma.dataProcessingAgreement.count({ where: { status: { in: ['ACTIVE', 'EXECUTED'] } } }),
+      prisma.tenant.count({ where: { code: { not: PLATFORM_TENANT_CODE } } }),
+      prisma.subprocessor.count({ where: { isActive: true } }),
+      getDpdpWebhookStatus(),
+    ]);
 
     res.json({
       success: true,
@@ -1757,10 +2041,83 @@ router.get('/privacy/overview', async (_req, res, next) => {
         withdrawnCount,
         openRequestsCount,
         openIncidentsCount,
+        overdueIncidentsCount,
         activeDpaCount,
+        totalCustomersCount,
+        pendingDpaCount: Math.max(0, totalCustomersCount - activeDpaCount),
         subprocessorsCount,
+        webhookStatus,
+        deliveryChannels: {
+          webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
+          emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
+          smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
+        },
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/privacy/webhook-status', async (_req, res, next) => {
+  try {
+    const status = await getDpdpWebhookStatus();
+    res.json({ success: true, data: status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/privacy/webhook-test-ping', async (req, res, next) => {
+  try {
+    const entry = await sendDpdpWebhookTestPing(req.tenantId!, req.user?.userId);
+    res.json({ success: entry.status === 'SENT', data: entry });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/privacy/webhook-config', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        webhookUrl: z.string().trim(),
+        secret: z.string().optional(),
+      })
+      .parse(req.body);
+
+    if (body.webhookUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(body.webhookUrl);
+      } catch {
+        return next(AppError.badRequest('Invalid DPDP webhook URL'));
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol)) {
+        return next(AppError.badRequest('DPDP webhook URL must use http:// or https://'));
+      }
+    }
+
+    await saveDpdpWebhookConfig(req.tenantId!, body);
+
+    await prisma.auditLog
+      .create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'DPDP_WEBHOOK_CONFIG_UPDATED',
+          entity: 'SystemSetting',
+          entityId: 'dpdp_webhook_config',
+          after: {
+            configured: Boolean(body.webhookUrl),
+            secretUpdated: body.secret !== undefined,
+          },
+        },
+      })
+      .catch(() => {});
+
+    const status = await getDpdpWebhookStatus();
+    res.json({ success: true, data: status });
   } catch (err) {
     next(err);
   }
@@ -1856,6 +2213,43 @@ const UpdateIncidentSchema = z.object({
   investigationNotes: z.string().optional(),
   containmentActions: z.string().optional(),
   remediationNotes: z.string().optional(),
+});
+
+const BulkUpdateIncidentsSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  status: z.enum(['INVESTIGATING', 'CONTAINED', 'NOTIFIED', 'REMEDIATED', 'CLOSED']),
+  remediationNotes: z.string().optional(),
+});
+
+router.put('/privacy/incidents/bulk-status', async (req, res, next) => {
+  try {
+    const input = BulkUpdateIncidentsSchema.parse(req.body);
+    const result = await prisma.securityIncident.updateMany({
+      where: { id: { in: input.ids } },
+      data: {
+        status: input.status,
+        ...(input.remediationNotes !== undefined
+          ? { remediationNotes: sanitizeText(input.remediationNotes) }
+          : {}),
+      },
+    });
+
+    await recordPlatformAudit(
+      req.tenantId!,
+      req.user?.userId,
+      'DPDP_SECURITY_INCIDENT_BULK_UPDATED',
+      'SecurityIncident',
+      input.ids.join(',').slice(0, 120),
+      { count: result.count, status: input.status },
+      undefined,
+      req.ip,
+      req.headers['user-agent'] as string
+    );
+
+    res.json({ success: true, data: { updatedCount: result.count, status: input.status } });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.put('/privacy/incidents/:id', async (req, res, next) => {

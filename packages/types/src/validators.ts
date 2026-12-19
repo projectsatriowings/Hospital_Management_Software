@@ -5,7 +5,7 @@ import { z } from 'zod';
 // ==========================================
 
 export const PERSON_NAME_REGEX = /^[A-Za-z .'-]{2,80}$/;
-export const ORG_NAME_REGEX = /^[A-Za-z .'-]{2,80}$/;
+export const ORG_NAME_REGEX = /^[A-Za-z0-9 .,'&()/-]{2,120}$/;
 export const INDIAN_MOBILE_REGEX = /^[6-9]\d{9}$/;
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const PIN_CODE_REGEX = /^\d{6}$/;
@@ -17,6 +17,54 @@ export const BANK_ACCOUNT_REGEX = /^\d{9,18}$/;
 
 export const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as const;
 export type BloodGroup = (typeof BLOOD_GROUPS)[number];
+
+const LEGACY_BLOOD_GROUP_MAP: Record<string, BloodGroup> = {
+  A_POSITIVE: 'A+',
+  A_POS: 'A+',
+  'A POSITIVE': 'A+',
+  'A+': 'A+',
+  A_NEGATIVE: 'A-',
+  A_NEG: 'A-',
+  'A NEGATIVE': 'A-',
+  'A-': 'A-',
+  B_POSITIVE: 'B+',
+  B_POS: 'B+',
+  'B POSITIVE': 'B+',
+  'B+': 'B+',
+  B_NEGATIVE: 'B-',
+  B_NEG: 'B-',
+  'B NEGATIVE': 'B-',
+  'B-': 'B-',
+  AB_POSITIVE: 'AB+',
+  AB_POS: 'AB+',
+  'AB POSITIVE': 'AB+',
+  'AB+': 'AB+',
+  AB_NEGATIVE: 'AB-',
+  AB_NEG: 'AB-',
+  'AB NEGATIVE': 'AB-',
+  'AB-': 'AB-',
+  O_POSITIVE: 'O+',
+  O_POS: 'O+',
+  'O POSITIVE': 'O+',
+  'O+': 'O+',
+  O_NEGATIVE: 'O-',
+  O_NEG: 'O-',
+  'O NEGATIVE': 'O-',
+  'O-': 'O-',
+};
+
+/**
+ * Normalizes legacy enum-style blood groups (e.g. `B_POSITIVE` -> `B+`).
+ * Returns `fallback` (default `''`) for empty/unknown values.
+ */
+export function formatBloodGroup(value: unknown, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const upper = trimmed.toUpperCase().replace(/\s*([+-])$/, '$1');
+  if (upper === 'UNKNOWN' || upper === 'UNSPECIFIED' || upper === 'N/A') return fallback;
+  return LEGACY_BLOOD_GROUP_MAP[upper] || trimmed;
+}
 
 // ==========================================
 // SANITIZATION & NORMALIZATION HELPERS
@@ -99,9 +147,8 @@ export function validatePersonName(value: string, label = 'Name'): string | null
 export function validateOrgName(value: string, label = 'Organization name'): string | null {
   const v = sanitizeText(value);
   if (!v) return `${label} is required`;
-  if (/\d/.test(v)) return `${label} cannot contain numbers`;
   if (!ORG_NAME_REGEX.test(v)) {
-    return `${label} must be 2-80 letters (spaces, dots, apostrophes, hyphens only)`;
+    return `${label} must be 2-120 characters (letters, numbers, spaces, ., -, &, /, parentheses)`;
   }
   return null;
 }
@@ -282,9 +329,8 @@ export const orgNameSchema = (label = 'Organization name') =>
     .string({ required_error: `${label} is required` })
     .transform((v) => sanitizeText(v))
     .refine((v) => v.length > 0, { message: `${label} is required` })
-    .refine((v) => !/\d/.test(v), { message: `${label} cannot contain numbers` })
     .refine((v) => ORG_NAME_REGEX.test(v), {
-      message: `${label} must be 2-80 letters (spaces, dots, apostrophes, hyphens only)`,
+      message: `${label} must be 2-120 characters (letters, numbers, spaces, ., -, &, /, parentheses)`,
     });
 
 export const indianMobileSchema = (label = 'Phone number') =>
@@ -357,7 +403,7 @@ export const moneySchema = (label = 'Amount') =>
   z.coerce
     .number({ invalid_type_error: `${label} must be a valid number` })
     .refine((v) => Number.isFinite(v) && v >= 0, { message: `${label} must be 0 or greater` })
-    .refine((v) => Math.round(v * 100) === v * 100, {
+    .refine((v) => Math.abs(Math.round((v + Number.EPSILON) * 100) - v * 100) < 1e-6, {
       message: `${label} can have at most 2 decimal places`,
     });
 
@@ -398,3 +444,69 @@ export const freeTextSchema = (min = 0, max = 500, label = 'Text') =>
     .refine((v) => v.length <= max, {
       message: `${label} must be at most ${max} characters`,
     });
+
+const ALLERGY_CROSS_REACTIVITY: Record<string, string[]> = {
+  penicillin: ['amoxicillin', 'amox', 'ampicillin', 'augmentin', 'penicillin', 'piperacillin', 'tazobactam', 'cloxacillin', 'dicloxacillin', 'nafcillin', 'oxacillin'],
+  sulfa: ['sulfamethoxazole', 'cotrimoxazole', 'bactrim', 'septran', 'septra', 'sulfadiazine', 'sulfasalazine'],
+  nsaid: ['ibuprofen', 'aspirin', 'naproxen', 'diclofenac', 'ketorolac', 'aceclofenac', 'piroxicam'],
+  cephalosporin: ['cephalexin', 'cefixime', 'cefuroxime', 'ceftriaxone', 'cefotaxime', 'cefepime', 'cefdinir', 'cefazolin'],
+  fluoroquinolone: ['ciprofloxacin', 'levofloxacin', 'ofloxacin', 'moxifloxacin'],
+};
+
+export interface AllergyConflictMatch {
+  medicationName: string;
+  allergen: string;
+  severity: string;
+  reaction: string;
+  warning: string;
+}
+
+export function findAllergyConflicts(
+  medications: Array<string | { medicationName?: string | null; medicineName?: string | null; drugName?: string | null }>,
+  allergies: Array<string | { allergen?: string | null; severity?: string | null; reaction?: string | null; status?: string | null }>
+): AllergyConflictMatch[] {
+  const conflicts: AllergyConflictMatch[] = [];
+  const activeAllergies = (allergies || []).filter((a) => {
+    if (typeof a === 'string') return a.trim().length > 0;
+    return Boolean(a?.allergen?.trim()) && (!a.status || a.status === 'ACTIVE');
+  });
+
+  for (const med of medications || []) {
+    const medName = (
+      typeof med === 'string' ? med : med?.medicationName || med?.medicineName || med?.drugName || ''
+    ).trim();
+    if (!medName) continue;
+    const medLower = medName.toLowerCase();
+
+    for (const allergy of activeAllergies) {
+      const allergen = typeof allergy === 'string' ? allergy.trim() : (allergy.allergen || '').trim();
+      if (!allergen) continue;
+      const allergenLower = allergen.toLowerCase();
+      const severity = typeof allergy === 'string' ? 'MODERATE' : allergy.severity || 'MODERATE';
+      const reaction = typeof allergy === 'string' ? 'Hypersensitivity' : allergy.reaction || 'Hypersensitivity';
+
+      const directMatch = medLower.includes(allergenLower) || allergenLower.includes(medLower);
+      let crossMatch = false;
+      for (const [classKey, drugs] of Object.entries(ALLERGY_CROSS_REACTIVITY)) {
+        if (allergenLower.includes(classKey) || drugs.some((d) => allergenLower.includes(d))) {
+          if (drugs.some((d) => medLower.includes(d))) {
+            crossMatch = true;
+            break;
+          }
+        }
+      }
+
+      if (directMatch || crossMatch) {
+        conflicts.push({
+          medicationName: medName,
+          allergen,
+          severity,
+          reaction,
+          warning: `ALLERGY ALERT: Patient has documented ${severity} allergy to "${allergen}" which conflicts with "${medName}".`,
+        });
+      }
+    }
+  }
+
+  return conflicts;
+}

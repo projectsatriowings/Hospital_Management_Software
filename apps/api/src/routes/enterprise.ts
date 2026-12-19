@@ -9,7 +9,7 @@ import { authService } from '../services/authService';
 import { storageService } from '../services/storage';
 import { AppError } from '../utils/errors';
 import { prisma } from '@enterprise-hms/database';
-import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { enforceLicenseQuota, invalidateLicenseCache } from '../utils/licenseQuota';
 import {
   ModuleResolver,
   MODULE_CATALOG,
@@ -171,6 +171,7 @@ router.put('/modules/:id', requirePlatformTenant, requirePermission('enterprise.
 
     // Explicit cache invalidation
     clearEntitlementsCache(tenantId);
+    invalidateLicenseCache(tenantId);
 
     // Audit Log
     try {
@@ -233,6 +234,7 @@ router.post('/modules/apply-preset', requirePlatformTenant, requirePermission('e
     );
 
     clearEntitlementsCache(tenantId);
+    invalidateLicenseCache(tenantId);
 
     // Audit
     try {

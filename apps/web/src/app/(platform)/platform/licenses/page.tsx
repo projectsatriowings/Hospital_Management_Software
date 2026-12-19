@@ -1,7 +1,8 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { KeyRound, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
+import { KeyRound, RefreshCw, Search, ShieldAlert, X, ChevronDown } from 'lucide-react';
 import { Button, Badge, Input, ErrorState } from '@enterprise-hms/ui';
 import { platformAdminApi } from '@/lib/api';
 
@@ -43,17 +44,17 @@ export default function PlatformLicensesPage() {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
 
-  const loadLicenses = useCallback(async () => {
+  const loadLicenses = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const res = (await platformAdminApi.getLicenses()) as any;
       setLicenses(res.data || []);
       setSummary(res.summary || null);
     } catch (err: any) {
-      setError(err.message || 'Failed to load licenses');
+      if (!silent) setError(err.message || 'Failed to load licenses');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -105,6 +106,10 @@ export default function PlatformLicensesPage() {
     if (!activeLic) return;
     if (!expiresAt) {
       setModalError('Expiry date is required.');
+      return;
+    }
+    if (new Date(expiresAt).getTime() <= Date.now()) {
+      setModalError('Expiry date must be in the future.');
       return;
     }
 
@@ -196,15 +201,15 @@ export default function PlatformLicensesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Licenses &amp; Subscriptions</h1>
           <p className="text-sm text-text-muted mt-0.5">
             Ed25519 signed customer licenses, validity, grace periods, and usage limits.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadLicenses} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
+        <Button variant="outline" size="sm" onClick={() => void loadLicenses()} disabled={loading} className="h-8 whitespace-nowrap self-start sm:self-auto">
+          <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
       </div>
@@ -219,7 +224,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Total Customers</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.total}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.total}</div>
         </button>
         <button
           type="button"
@@ -229,7 +234,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Active / Valid</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.valid}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.valid}</div>
         </button>
         <button
           type="button"
@@ -241,7 +246,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Expiring / Grace</div>
-          <div className="text-xl font-bold text-text mt-1">{attentionCount}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : attentionCount}</div>
         </button>
         <button
           type="button"
@@ -253,7 +258,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Expired / Revoked</div>
-          <div className="text-xl font-bold text-text mt-1">{blockedCount}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : blockedCount}</div>
         </button>
         <button
           type="button"
@@ -263,7 +268,7 @@ export default function PlatformLicensesPage() {
           }`}
         >
           <div className="text-[11px] font-semibold uppercase text-text-muted">Missing License</div>
-          <div className="text-xl font-bold text-text mt-1">{counts.missing}</div>
+          <div className="text-xl font-bold text-text mt-1">{loading && licenses.length === 0 ? '—' : counts.missing}</div>
         </button>
       </div>
 
@@ -276,22 +281,25 @@ export default function PlatformLicensesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by customer name or code..."
-            className="w-full pl-9 pr-3 py-2 text-xs bg-surface border border-border rounded-lg text-text placeholder:text-text-muted focus:outline-none focus:border-primary"
+            className="w-full h-9 pl-9 pr-3 text-xs bg-surface border border-border rounded-md text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
           />
         </div>
         <div className="flex items-center gap-2">
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter by license status"
-            className="px-3 py-2 text-xs bg-surface border border-border rounded-lg text-text focus:outline-none focus:border-primary"
-          >
-            {STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by license status"
+              className="h-9 pl-3 pr-8 text-xs font-medium bg-surface border border-border rounded-md text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              {STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
           {(search || statusFilter) && (
             <Button
               variant="ghost"
@@ -382,10 +390,10 @@ export default function PlatformLicensesPage() {
                         {l.enabledModulesCount ?? l.modules?.length ?? 0} enabled
                       </td>
                       <td className="px-4 py-3">
-                        <div>{l.expiresAt ? new Date(l.expiresAt).toLocaleDateString() : '—'}</div>
+                        <div>{l.expiresAt ? formatDateIN(l.expiresAt) : '—'}</div>
                         {l.issuedAt && (
                           <div className="text-[11px] text-text-muted">
-                            Issued {new Date(l.issuedAt).toLocaleDateString()}
+                            Issued {formatDateIN(l.issuedAt)}
                           </div>
                         )}
                       </td>
@@ -453,7 +461,7 @@ export default function PlatformLicensesPage() {
 
       {activeLic && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold text-text">
@@ -563,7 +571,7 @@ export default function PlatformLicensesPage() {
 
       {revokeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-surface border border-border rounded-xl p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-text">
                 Revoke License: {revokeTarget.organizationName}

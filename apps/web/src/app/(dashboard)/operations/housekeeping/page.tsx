@@ -1,8 +1,9 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { housekeepingApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HousekeepingDashboard() {
   const [loading, setLoading] = useState(true);
@@ -141,23 +142,23 @@ export default function HousekeepingDashboard() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Total Tasks</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.total ?? tasks.length}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.total ?? tasks.length}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Requested</p>
-          <p className="text-xl font-bold text-warning mt-1">{stats?.requested ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{stats?.requested ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">In Progress</p>
-          <p className="text-xl font-bold text-info mt-1">{stats?.inProgress ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{stats?.inProgress ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Completed</p>
-          <p className="text-xl font-bold text-stable mt-1">{stats?.completed ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{stats?.completed ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase">Verified QA</p>
-          <p className="text-xl font-bold text-text mt-1">{stats?.verified ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{stats?.verified ?? 0}</p>}
         </div>
       </div>
 
@@ -238,8 +239,16 @@ export default function HousekeepingDashboard() {
                 filtered.map((t) => (
                   <tr key={t.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-4">
-                      <strong className="text-text block font-mono">{t.locationRef}</strong>
-                      <span className="text-text-muted text-[11px]">{t.locationType}</span>
+                      {t.bedNumber ? (
+                        <a href="/ipd/bed-board" className="font-bold text-brand hover:underline block">
+                          {t.locationLabel}
+                        </a>
+                      ) : (
+                        <strong className="text-text block">
+                          {t.locationLabel || (/^[0-9a-f-]{36}$/i.test(String(t.locationRef || '')) ? 'Ward / Bed Unit' : t.locationRef)}
+                        </strong>
+                      )}
+                      <span className="text-text-muted text-[11px]">{String(t.locationType || '').replace(/_/g, ' ')}</span>
                     </td>
                     <td className="px-5 py-4">
                       <span className={`font-semibold ${ t.taskType ==='TERMINAL' ? 'text-warning-text' : t.taskType === 'SPILL' ? 'text-critical-text' : 'text-text'
@@ -258,10 +267,14 @@ export default function HousekeepingDashboard() {
                       </span>
                     </td>
                     <td className="px-5 py-4 text-text font-medium">
-                      {t.assignedTo?.name || 'Unassigned'}
+                      {t.assignedTo
+                        ? `${t.assignedTo.firstName || ''} ${t.assignedTo.lastName || ''}`.trim() ||
+                          t.assignedTo.email ||
+                          'Assigned'
+                        : 'Unassigned'}
                     </td>
                     <td className="px-5 py-4 text-text-muted font-mono">
-                      {new Date(t.requestedTime).toLocaleString()}
+                      {formatDateTimeIN(t.requestedTime)}
                     </td>
                     <td className="px-5 py-4">
                       <span
@@ -274,7 +287,7 @@ export default function HousekeepingDashboard() {
                             : 'bg-warning-bg text-warning-text'
                         }`}
                       >
-                        {t.status}
+                        {String(t.status || '').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
                       </span>
                     </td>
                     <td className="px-5 py-4 text-right space-x-1.5">
@@ -291,7 +304,9 @@ export default function HousekeepingDashboard() {
                           onClick={() => handleCompleteTask(t.id)}
                           className="px-2.5 py-1 bg-stable hover:bg-stable text-brand-foreground rounded text-[11px] font-bold"
                         >
-                          Complete & Release Bed
+                          {t.taskType === 'TERMINAL' && t.bedStatus === 'CLEANING'
+                            ? 'Complete & Release Bed'
+                            : 'Complete Task'}
                         </button>
                       )}
                       {t.status === 'COMPLETED' && (

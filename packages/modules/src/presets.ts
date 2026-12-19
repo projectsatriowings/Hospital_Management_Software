@@ -18,7 +18,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
     id: 'opd-clinic',
     name: 'OPD Clinic',
     description: 'Doctor consultations, appointments, queue, video visits and billing',
-    modules: ['opd', 'scheduling', 'telemedicine', 'billing', 'hr', 'analytics'],
+    modules: ['opd', 'scheduling', 'telemedicine', 'billing', 'hr', 'analytics', 'patient_portal'],
   },
   'diagnostic-centre': {
     id: 'diagnostic-centre',
@@ -43,6 +43,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
       'billing',
       'insurance',
       'housekeeping',
+      'patient_portal',
     ],
   },
   'full-enterprise': {
@@ -75,6 +76,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
       'assets',
       'crm',
       'analytics',
+      'patient_portal',
     ],
   },
 };

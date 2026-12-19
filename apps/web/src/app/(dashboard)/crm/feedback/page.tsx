@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   MessageSquare,
@@ -17,7 +18,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { crmApi, patientsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function PatientCrmDashboard() {
   const [activeTab, setActiveTab] = useState<'feed' | 'escalations' | 'analytics'>('feed');
@@ -43,7 +44,7 @@ export default function PatientCrmDashboard() {
   const [feedbackForm, setFeedbackForm] = useState({
     patientId: '',
     rating: 5,
-    category: 'NURSING_CARE',
+    category: 'NURSING',
     comments: '',
   });
 
@@ -80,12 +81,21 @@ export default function PatientCrmDashboard() {
     loadData();
   }, [loadData]);
 
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
   // Handle submit feedback
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFeedbackError(null);
+    if (!feedbackForm.patientId) {
+      setFeedbackError('Please select a patient before submitting feedback.');
+      return;
+    }
     try {
+      setSubmittingFeedback(true);
       await crmApi.submitFeedback({
-        patientId: feedbackForm.patientId || undefined,
+        patientId: feedbackForm.patientId,
         rating: Number(feedbackForm.rating),
         category: feedbackForm.category,
         comments: feedbackForm.comments,
@@ -94,12 +104,14 @@ export default function PatientCrmDashboard() {
       setFeedbackForm({
         patientId: '',
         rating: 5,
-        category: 'NURSING_CARE',
+        category: 'NURSING',
         comments: '',
       });
-      loadData();
+      await loadData();
     } catch (err: any) {
-      alert(err?.response?.data?.error?.message || 'Error recording patient feedback');
+      setFeedbackError(err?.message || 'Error recording patient feedback');
+    } finally {
+      setSubmittingFeedback(false);
     }
   };
 
@@ -125,10 +137,11 @@ export default function PatientCrmDashboard() {
 
   const filteredFeed = feedbackList.filter((f) => {
     const q = searchQuery.toLowerCase();
+    const fullName = `${f.patient?.firstName || ''} ${f.patient?.lastName || ''}`.trim().toLowerCase();
     const matchesQuery =
       f.comments?.toLowerCase().includes(q) ||
       f.category?.toLowerCase().includes(q) ||
-      f.patient?.fullName?.toLowerCase().includes(q) ||
+      fullName.includes(q) ||
       f.patient?.mrn?.toLowerCase().includes(q);
 
     if (categoryFilter === 'ALL') return matchesQuery;
@@ -171,9 +184,13 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Net Promoter Score</p>
-            <p className={`text-2xl font-bold mt-1 ${npsScore >= 50 ?'text-stable' : npsScore >= 0 ? 'text-info' : 'text-critical'}`}>
-              {npsScore > 0 ? `+${npsScore}` : npsScore}
-            </p>
+            {loading ? (
+              <Skeleton className="h-8 w-16 mt-1.5" />
+            ) : (
+              <p className={`text-2xl font-bold mt-1 ${npsScore >= 50 ?'text-stable' : npsScore >= 0 ? 'text-info' : 'text-critical'}`}>
+                {npsScore > 0 ? `+${npsScore}` : npsScore}
+              </p>
+            )}
             <p className="text-xs text-text-muted mt-1">Based on patient promoter %</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -184,17 +201,21 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Average Patient Rating</p>
-            <div className="flex items-center gap-1.5 mt-1">
-              <span className="text-2xl font-bold text-text">{averageRating.toFixed(1)}</span>
-              <div className="flex text-warning">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <Star
-                    key={star}
-                    className={`w-4 h-4 ${star <= Math.round(averageRating) ?'fill-current' : 'text-text-muted'}`}
-                  />
-                ))}
+            {loading ? (
+              <Skeleton className="h-8 w-24 mt-1.5" />
+            ) : (
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="text-2xl font-bold text-text">{averageRating.toFixed(1)}</span>
+                <div className="flex text-warning">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <Star
+                      key={star}
+                      className={`w-4 h-4 ${star <= Math.round(averageRating) ?'fill-current' : 'text-text-muted'}`}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
             <p className="text-xs text-text-muted mt-1">Out of 5.0 stars</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -205,7 +226,7 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Open Inquiries / Grievances</p>
-            <p className="text-2xl font-bold text-text mt-1">{openComplaints}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{openComplaints}</p>}
             <p className="text-xs text-text-muted mt-1">Active resolution queue</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">
@@ -216,7 +237,7 @@ export default function PatientCrmDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">48h SLA Escalations</p>
-            <p className="text-2xl font-bold text-critical mt-1">{slaBreaches}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-critical mt-1">{slaBreaches}</p>}
             <p className="text-xs text-critical mt-1">Unresolved &gt; 48 hours</p>
           </div>
           <div className="p-3 bg-critical-bg text-critical rounded-lg">
@@ -342,7 +363,7 @@ export default function PatientCrmDashboard() {
                           <div className="text-xs font-mono text-text-muted">{item.patient.mrn}</div>
                         )}
                         <div className="text-xs text-text-muted mt-1">
-                          {new Date(item.createdAt).toLocaleDateString()}
+                          {formatDateIN(item.createdAt)}
                         </div>
                       </td>
                       <td className="px-6 py-4">
@@ -441,7 +462,7 @@ export default function PatientCrmDashboard() {
                             {item.patient?.mrn || 'WALK-IN'}
                           </span>
                         </td>
-                        <td className="px-6 py-4">{new Date(item.createdAt).toLocaleString()}</td>
+                        <td className="px-6 py-4">{formatDateTimeIN(item.createdAt)}</td>
                         <td className="px-6 py-4 font-mono font-bold text-critical">
                           {hoursAgo}h (Overdue)
                         </td>
@@ -527,15 +548,21 @@ export default function PatientCrmDashboard() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
           <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
             <h2 className="text-lg font-bold text-text">Log Patient Experience / Feedback</h2>
+            {feedbackError && (
+              <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {feedbackError}
+              </div>
+            )}
             <form onSubmit={handleSubmitFeedback} className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-text">Patient (Optional for anonymous)</label>
+                <label className="text-xs font-semibold text-text">Patient *</label>
                 <Select
                   value={feedbackForm.patientId}
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, patientId: e.target.value })}
+                  required
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="">Anonymous Patient</option>
+                  <option value="">-- Select Patient --</option>
                   {patients.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.firstName} {p.lastName} ({p.mrn})
@@ -570,12 +597,12 @@ export default function PatientCrmDashboard() {
                   onChange={(e) => setFeedbackForm({ ...feedbackForm, category: e.target.value })}
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
-                  <option value="NURSING_CARE">Nursing Care</option>
-                  <option value="DOCTOR_CONSULTATION">Doctor Consultation</option>
-                  <option value="BILLING_TRANSPARENCY">Billing Transparency</option>
-                  <option value="DIETARY_FOOD">Dietary & Food Quality</option>
-                  <option value="CLEANLINESS_FACILITIES">Cleanliness & Facilities</option>
-                  <option value="WAIT_TIMES">Wait Times & Flow</option>
+                  <option value="NURSING">Nursing Care</option>
+                  <option value="CLINICAL">Doctor Consultation</option>
+                  <option value="BILLING">Billing Transparency</option>
+                  <option value="FOOD">Dietary & Food Quality</option>
+                  <option value="CLEANLINESS">Cleanliness & Facilities</option>
+                  <option value="FACILITY">Wait Times & Facilities</option>
                 </Select>
               </div>
 
@@ -629,8 +656,8 @@ export default function PatientCrmDashboard() {
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 >
                   <option value="RESOLVED">RESOLVED</option>
-                  <option value="CLOSED">CLOSED</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="REVIEWED">REVIEWED</option>
+                  <option value="NEW">NEW</option>
                 </Select>
               </div>
 

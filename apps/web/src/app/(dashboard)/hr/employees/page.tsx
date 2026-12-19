@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Users,
@@ -19,17 +20,26 @@ import {
   FileCheck,
   ShieldAlert,
 } from 'lucide-react';
-import { hrApi } from '@/lib/api';
+import { hrApi, departmentsApi } from '@/lib/api';
 import { validatePersonName, validateEmail } from '@/lib/validation';
-import { Select } from '@enterprise-hms/ui';
+import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HumanResourcesDashboard() {
   const [activeTab, setActiveTab] = useState<'employees' | 'credentials' | 'attendance' | 'leave' | 'payroll'>('employees');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isSubmittingModal, setIsSubmittingModal] = useState(false);
 
   // Data states
   const [employees, setEmployees] = useState<any[]>([]);
+  const [staffMeta, setStaffMeta] = useState<{ activeStaffCount: number; unlinkedStaffCount: number }>({
+    activeStaffCount: 0,
+    unlinkedStaffCount: 0,
+  });
+  const [syncingStaff, setSyncingStaff] = useState(false);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [credentials, setCredentials] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<any[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<any[]>([]);
@@ -53,7 +63,7 @@ export default function HumanResourcesDashboard() {
     lastName: '',
     email: '',
     employeeCode: '',
-    department: 'Cardiology',
+    departmentId: '',
     designation: 'Staff Physician',
     dateOfJoining: new Date().toISOString().split('T')[0],
   });
@@ -93,19 +103,25 @@ export default function HumanResourcesDashboard() {
       setLoading(true);
       setError(null);
 
-      const [empRes, credRes, attRes, leaveRes, payPerRes] = await Promise.all([
+      const [empRes, credRes, attRes, leaveRes, payPerRes, deptRes] = await Promise.all([
         hrApi.getEmployees(),
         hrApi.getCredentials(),
         hrApi.getAttendance(),
         hrApi.getLeaveRequests(),
         hrApi.getPayrollPeriods(),
+        departmentsApi.getDepartments().catch(() => ({ data: [] })),
       ]);
 
       setEmployees(empRes.data || []);
+      setStaffMeta({
+        activeStaffCount: Number(empRes?.meta?.activeStaffCount || 0),
+        unlinkedStaffCount: Number(empRes?.meta?.unlinkedStaffCount || 0),
+      });
       setCredentials(credRes.data || []);
       setAttendance(attRes.data || []);
       setLeaveRequests(leaveRes.data || []);
       setPayrollPeriods(payPerRes.data || []);
+      setDepartments(deptRes.data || []);
 
       if (payPerRes.data && payPerRes.data.length > 0) {
         const slipRes = await hrApi.getPayslips({ periodId: payPerRes.data[0].id });
@@ -123,20 +139,46 @@ export default function HumanResourcesDashboard() {
     loadData();
   }, [loadData]);
 
+  const handleSyncStaff = async () => {
+    if (syncingStaff) return;
+    try {
+      setSyncingStaff(true);
+      const res = await hrApi.syncEmployeesFromStaff();
+      await loadData();
+      setNotice({
+        type: 'success',
+        text: res?.message || 'Active hospital staff synced into HR Employee profiles.',
+      });
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Failed to sync staff into HR' });
+    } finally {
+      setSyncingStaff(false);
+    }
+  };
+
   // Handle Add Employee
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
+    setNotice(null);
     const err =
       validatePersonName(employeeForm.firstName, 'First name') ||
       validatePersonName(employeeForm.lastName, 'Last name') ||
       (employeeForm.email ? validateEmail(employeeForm.email, false, 'Email') : null);
     if (err) {
-      alert(err);
+      setModalError(err);
       return;
     }
     try {
-      await hrApi.createEmployee({
-        ...employeeForm,
+      setIsSubmittingModal(true);
+      const res = await hrApi.createEmployee({
+        firstName: employeeForm.firstName.trim(),
+        lastName: employeeForm.lastName.trim(),
+        email: employeeForm.email.trim(),
+        employeeCode: employeeForm.employeeCode.trim() || undefined,
+        departmentId: employeeForm.departmentId || undefined,
+        designation: employeeForm.designation.trim(),
         joiningDate: employeeForm.dateOfJoining,
       });
       setIsAddEmployeeOpen(false);
@@ -145,24 +187,34 @@ export default function HumanResourcesDashboard() {
         lastName: '',
         email: '',
         employeeCode: '',
-        department: 'Cardiology',
+        departmentId: '',
         designation: 'Staff Physician',
         dateOfJoining: new Date().toISOString().split('T')[0],
       });
-      loadData();
+      await loadData();
+      setNotice({
+        type: 'success',
+        text: res?.message || 'Employee profile created and added to directory.',
+      });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error creating employee profile');
+      const msg = err?.message || err?.response?.data?.error?.message || 'Error creating employee profile';
+      setModalError(msg);
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Add Credential
   const handleAddCredential = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!credentialForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       await hrApi.addCredential(credentialForm.employeeId, {
         credentialType: credentialForm.credentialType,
         registrationNumber: credentialForm.credentialNumber,
@@ -171,20 +223,26 @@ export default function HumanResourcesDashboard() {
         expiryDate: credentialForm.validTo,
       });
       setIsAddCredentialOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Credential recorded successfully.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error recording credential');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error recording credential');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Log Attendance
   const handleLogAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!attendanceForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       const checkInDateTime = `${attendanceForm.date}T${attendanceForm.checkInTime}:00Z`;
       const checkOutDateTime = attendanceForm.checkOutTime ? `${attendanceForm.date}T${attendanceForm.checkOutTime}:00Z` : undefined;
       await hrApi.logAttendance({
@@ -195,47 +253,64 @@ export default function HumanResourcesDashboard() {
         status: attendanceForm.status,
       });
       setIsLogAttendanceOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Attendance log saved.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error logging biometric attendance');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error logging biometric attendance');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Submit Leave
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     if (!leaveForm.employeeId) {
-      alert('Please select an employee');
+      setModalError('Please select an employee');
       return;
     }
     try {
+      setIsSubmittingModal(true);
       await hrApi.submitLeave(leaveForm);
       setIsRequestLeaveOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: 'Leave request submitted.' });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error submitting leave request');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error submitting leave request');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
   // Handle Review Leave
   const handleReviewLeave = async (id: string, status: 'APPROVED' | 'REJECTED') => {
     try {
+      setNotice(null);
       await hrApi.reviewLeave(id, { status, reviewNotes: `Reviewed and ${status.toLowerCase()} by HR Desk` });
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: `Leave request ${status.toLowerCase()}.` });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error updating leave status');
+      setNotice({ type: 'error', text: err?.message || err?.response?.data?.error?.message || 'Error updating leave status' });
     }
   };
 
   // Handle Run Payroll
   const handleRunPayroll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingModal) return;
+    setModalError(null);
     try {
+      setIsSubmittingModal(true);
       await hrApi.runPayroll(payrollForm);
       setIsRunPayrollOpen(false);
-      loadData();
+      await loadData();
+      setNotice({ type: 'success', text: `Payroll processed for ${payrollForm.month}/${payrollForm.year}.` });
     } catch (err: any) {
-      alert(err?.message || err?.response?.data?.error?.message || 'Error processing payroll cycle');
+      setModalError(err?.message || err?.response?.data?.error?.message || 'Error processing payroll cycle');
+    } finally {
+      setIsSubmittingModal(false);
     }
   };
 
@@ -280,7 +355,10 @@ export default function HumanResourcesDashboard() {
             Refresh
           </button>
           <button
-            onClick={() => setIsAddEmployeeOpen(true)}
+            onClick={() => {
+              setModalError(null);
+              setIsAddEmployeeOpen(true);
+            }}
             className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-brand-foreground bg-brand rounded-lg hover:bg-brand-hover shadow-sm"
           >
             <Plus className="w-4 h-4" />
@@ -289,12 +367,28 @@ export default function HumanResourcesDashboard() {
         </div>
       </div>
 
+      {notice && (
+        <div
+          role="status"
+          className={`p-3 rounded-xl border text-sm flex items-center justify-between gap-3 ${
+            notice.type === 'error'
+              ? 'bg-critical-bg border-critical-border text-critical-text'
+              : 'bg-stable-bg border-stable-border text-stable-text'
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="text-xs font-semibold underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Active Workforce</p>
-            <p className="text-2xl font-bold text-text mt-1">{totalEmployees}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{totalEmployees}</p>}
             <p className="text-xs text-text-muted mt-1">Registered hospital personnel</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">
@@ -305,7 +399,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">License Expiry Alerts</p>
-            <p className="text-2xl font-bold text-warning mt-1">{criticalCredentials}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-warning mt-1">{criticalCredentials}</p>}
             <p className="text-xs text-warning mt-1">Expiring within 90 days / Expired</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -316,7 +410,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Present Today</p>
-            <p className="text-2xl font-bold text-stable mt-1">{presentToday}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-stable mt-1">{presentToday}</p>}
             <p className="text-xs text-text-muted mt-1">Biometric clock-ins verified</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -327,7 +421,7 @@ export default function HumanResourcesDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Pending Leave Requests</p>
-            <p className="text-2xl font-bold text-info mt-1">{pendingLeaves}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-info mt-1">{pendingLeaves}</p>}
             <p className="text-xs text-text-muted mt-1">Awaiting department approval</p>
           </div>
           <div className="p-3 bg-info-bg text-info rounded-lg">
@@ -429,8 +523,21 @@ export default function HumanResourcesDashboard() {
                 className="w-full pl-9 pr-3 py-1.5 text-sm border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-brand"
               />
             </div>
-            <div className="text-xs text-text-muted">
-              Showing {filteredEmployees.length} of {employees.length} employees
+            <div className="text-xs text-text-muted flex items-center gap-3">
+              <span>
+                Showing {filteredEmployees.length} of {employees.length} HR profiles
+                {staffMeta.activeStaffCount > 0 ? ` · ${staffMeta.activeStaffCount} active hospital staff` : ''}
+              </span>
+              {staffMeta.unlinkedStaffCount > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingStaff}
+                  onClick={handleSyncStaff}
+                  className="px-2.5 py-1 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg font-semibold text-xs disabled:opacity-50"
+                >
+                  {syncingStaff ? 'Syncing...' : `Sync Active Staff (${staffMeta.unlinkedStaffCount})`}
+                </button>
+              )}
             </div>
           </div>
 
@@ -573,7 +680,7 @@ export default function HumanResourcesDashboard() {
                       <td className="px-6 py-4 font-mono text-text">{cred.registrationNumber || cred.credentialNumber || '—'}</td>
                       <td className="px-6 py-4">{cred.authority || cred.issuingAuthority || '—'}</td>
                       <td className="px-6 py-4 font-medium">
-                        {cred.expiryDate || cred.validTo ? new Date(cred.expiryDate || cred.validTo).toLocaleDateString() : '—'}
+                        {cred.expiryDate || cred.validTo ? formatDateIN(cred.expiryDate || cred.validTo) : '—'}
                         {cred.daysUntilExpiry !== undefined && (
                           <span className="block text-xs text-text-muted font-normal">
                             {cred.daysUntilExpiry > 0 ? `${cred.daysUntilExpiry} days left` : 'Expired'}
@@ -649,12 +756,12 @@ export default function HumanResourcesDashboard() {
                           {att.employee?.employeeCode}
                         </span>
                       </td>
-                      <td className="px-6 py-4">{new Date(att.date).toLocaleDateString()}</td>
+                      <td className="px-6 py-4">{formatDateIN(att.date)}</td>
                       <td className="px-6 py-4 font-mono text-stable-text">
-                        {att.checkIn || att.checkInTime ? new Date(att.checkIn || att.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                        {att.checkIn || att.checkInTime ? formatTimeIN(att.checkIn || att.checkInTime) : '—'}
                       </td>
                       <td className="px-6 py-4 font-mono text-text">
-                        {att.checkOut || att.checkOutTime ? new Date(att.checkOut || att.checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active'}
+                        {att.checkOut || att.checkOutTime ? formatTimeIN(att.checkOut || att.checkOutTime) : 'Active'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ att.status ==='PRESENT' ? 'bg-stable-bg text-stable-text' :
@@ -722,7 +829,7 @@ export default function HumanResourcesDashboard() {
                       </td>
                       <td className="px-6 py-4 font-semibold text-text">{req.leaveType}</td>
                       <td className="px-6 py-4 text-xs font-medium">
-                        {new Date(req.startDate).toLocaleDateString()} &rarr; {new Date(req.endDate).toLocaleDateString()}
+                        {formatDateIN(req.startDate)} &rarr; {formatDateIN(req.endDate)}
                       </td>
                       <td className="px-6 py-4 text-text-muted max-w-xs truncate">{req.reason || '—'}</td>
                       <td className="px-6 py-4">
@@ -893,9 +1000,14 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 1: ADD EMPLOYEE */}
       {isAddEmployeeOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Register Staff Member</h2>
             <form onSubmit={handleCreateEmployee} className="space-y-3">
+              {modalError && (
+                <div className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                  {modalError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">First Name</label>
@@ -933,17 +1045,24 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Department</label>
-                  <input
-                    type="text"
-                    value={employeeForm.department}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, department: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
-                  />
+                  <select
+                    value={employeeForm.departmentId}
+                    onChange={(e) => setEmployeeForm({ ...employeeForm, departmentId: e.target.value })}
+                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand bg-surface text-text"
+                  >
+                    <option value="">General / Unassigned</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">Designation</label>
                   <input
                     type="text"
+                    required
                     value={employeeForm.designation}
                     onChange={(e) => setEmployeeForm({ ...employeeForm, designation: e.target.value })}
                     className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
@@ -954,6 +1073,7 @@ export default function HumanResourcesDashboard() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isSubmittingModal}
                   onClick={() => setIsAddEmployeeOpen(false)}
                   className="px-4 py-2 text-sm text-text-muted hover:bg-surface-subtle rounded-lg"
                 >
@@ -961,9 +1081,10 @@ export default function HumanResourcesDashboard() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow"
+                  disabled={isSubmittingModal}
+                  className="px-4 py-2 text-sm font-semibold text-brand-foreground bg-brand hover:bg-brand-hover rounded-lg shadow disabled:opacity-50"
                 >
-                  Save Profile
+                  {isSubmittingModal ? 'Saving...' : 'Save Profile'}
                 </button>
               </div>
             </form>
@@ -974,7 +1095,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 2: ADD CREDENTIAL */}
       {isAddCredentialOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Record Professional Credential</h2>
             <form onSubmit={handleAddCredential} className="space-y-3">
               <div>
@@ -1035,22 +1156,18 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Valid From</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={credentialForm.validFrom}
                     onChange={(e) => setCredentialForm({ ...credentialForm, validFrom: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">Valid Until (Expiry)</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={credentialForm.validTo}
                     onChange={(e) => setCredentialForm({ ...credentialForm, validTo: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg focus:ring-2 focus:ring-brand"
                   />
                 </div>
               </div>
@@ -1078,7 +1195,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 3: LOG ATTENDANCE */}
       {isLogAttendanceOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Biometric Clock-in Manual Entry</h2>
             <form onSubmit={handleLogAttendance} className="space-y-3">
               <div>
@@ -1100,12 +1217,10 @@ export default function HumanResourcesDashboard() {
 
               <div>
                 <label className="text-xs font-semibold text-text">Date</label>
-                <input
-                  type="date"
+                <DateInput
                   required
                   value={attendanceForm.date}
                   onChange={(e) => setAttendanceForm({ ...attendanceForm, date: e.target.value })}
-                  className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 />
               </div>
 
@@ -1168,7 +1283,7 @@ export default function HumanResourcesDashboard() {
       {/* MODAL 4: REQUEST LEAVE */}
       {isRequestLeaveOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
-          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-text">Submit Leave Application</h2>
             <form onSubmit={handleSubmitLeave} className="space-y-3">
               <div>
@@ -1206,22 +1321,18 @@ export default function HumanResourcesDashboard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-text">Start Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={leaveForm.startDate}
                     onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-text">End Date</label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={leaveForm.endDate}
                     onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })}
-                    className="w-full px-3 py-1.5 text-sm border rounded-lg"
                   />
                 </div>
               </div>

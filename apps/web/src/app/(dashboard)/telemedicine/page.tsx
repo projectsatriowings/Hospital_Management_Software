@@ -6,6 +6,7 @@ import {
   Button,
   Badge,
   Skeleton,
+  DateInput,
   ErrorState,
   EmptyState,
 } from '@enterprise-hms/ui';
@@ -20,8 +21,11 @@ import {
   UserX,
   Stethoscope,
   Clock,
+  ChevronDown,
 } from 'lucide-react';
 import { telemedicineApi, schedulingApi } from '@/lib/api';
+import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
+import { usePermissions } from '@/lib/permissions';
 
 const STATUS_VARIANT: Record<string, string> = {
   SCHEDULED: 'info',
@@ -33,46 +37,59 @@ const STATUS_VARIANT: Record<string, string> = {
 };
 
 function formatDateTime(value?: string) {
-  if (!value) return '-';
-  const d = new Date(value);
-  return d.toLocaleString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatDateTimeIN(value, '-');
 }
 
 export default function TelemedicinePage() {
+  const { can } = usePermissions();
+  const canCreate = can('telemedicine.create');
+  const canConsult = can('telemedicine.consult');
+  const canUpdate = can('telemedicine.update');
   const [sessions, setSessions] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selectedAppointment, setSelectedAppointment] = useState('');
   const [activeSession, setActiveSession] = useState<any>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [videoConfigured, setVideoConfigured] = useState<boolean>(true);
+  const [rescheduleTarget, setRescheduleTarget] = useState<any | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleStart, setRescheduleStart] = useState('10:00');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (background = false) => {
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       setError(null);
       const [sRes, aRes] = await Promise.all([
         telemedicineApi.listSessions(),
-        schedulingApi.getAppointments({ status: 'SCHEDULED' }),
+        schedulingApi.getAppointments({ type: 'VIDEO', limit: 30 }).catch(() => ({ data: [] })),
       ]);
-      setSessions(sRes.data || []);
-      setAppointments(aRes.data || []);
+      const sessionList = sRes.data || [];
+      const existingAppointmentIds = new Set(sessionList.map((s: any) => s.appointmentId).filter(Boolean));
+      const eligibleAppointments = (aRes.data || []).filter(
+        (a: any) =>
+          a.type === 'VIDEO' &&
+          !['CANCELLED', 'COMPLETED', 'NO_SHOW', 'REJECTED'].includes(a.status) &&
+          !a.telemedicineSession &&
+          !existingAppointmentIds.has(a.id)
+      );
+      setSessions(sessionList);
+      setAppointments(eligibleAppointments);
+      if (typeof sRes?.meta?.videoConfigured === 'boolean') {
+        setVideoConfigured(sRes.meta.videoConfigured);
+      }
     } catch (err: any) {
-      setError(err.message || 'Failed to load telemedicine sessions');
+      if (!background) setError(err.message || 'Failed to load telemedicine sessions');
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(() => document.visibilityState === 'visible' && loadData(), 20000);
+    loadData(false);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadData(true), 20000);
     return () => clearInterval(interval);
   }, [loadData]);
 
@@ -120,18 +137,8 @@ export default function TelemedicinePage() {
     }
   };
 
-  if (loading && sessions.length === 0) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-10 w-64" />
-        <Skeleton className="h-40 w-full" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    );
-  }
-
-  if (error) {
-    return <ErrorState title="Could not load telemedicine" message={error} onRetry={loadData} />;
+  if (error && sessions.length === 0) {
+    return <ErrorState title="Could not load telemedicine" message={error} onRetry={() => loadData(false)} />;
   }
 
   return (
@@ -157,15 +164,29 @@ export default function TelemedicinePage() {
             <span className="text-stable font-medium">Prescribe &amp; end</span>
           </div>
         </div>
-        <Button variant="outline" size="sm" onClick={loadData}>
+        <Button variant="outline" size="sm" onClick={() => loadData(false)}>
           <RotateCcw className="w-3.5 h-3.5 mr-1" />
           Refresh
         </Button>
       </div>
 
+      {loading && sessions.length === 0 ? (
+        <div className="space-y-4">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-36 w-full" />
+        </div>
+      ) : (
+        <>
+
       {actionError && (
         <div className="p-3 rounded-xl bg-critical-bg text-critical-text border border-critical-border text-sm">
           {actionError}
+        </div>
+      )}
+
+      {!videoConfigured && (
+        <div className="p-3 rounded-xl bg-warning-bg text-warning-text border border-warning-border text-xs">
+          Dedicated video gateway keys are <strong>Not Configured</strong> (<code className="font-mono">TELEMEDICINE_VIDEO_BASE_URL</code> unset). Sessions use built-in Jitsi Meet fallback links.
         </div>
       )}
 
@@ -210,25 +231,44 @@ export default function TelemedicinePage() {
           New Video Consultation
         </h3>
         <div className="flex flex-col sm:flex-row gap-3">
-          <select
-            className="flex-1 px-3 py-2 rounded-lg border border-border bg-surface text-text text-sm"
-            value={selectedAppointment}
-            onChange={(e) => setSelectedAppointment(e.target.value)}
-          >
-            <option value="">Select a scheduled appointment…</option>
-            {appointments.map((a: any) => (
-              <option key={a.id} value={a.id}>
-                {a.patientName || a.patient?.firstName || 'Patient'} —{' '}
-                {a.doctorName || a.doctor?.user?.firstName || 'Doctor'} —{' '}
-                {formatDateTime(a.startTime)}
+          <div className="relative flex-1 flex items-center">
+            <select
+              className="w-full h-[38px] pl-3 pr-9 rounded-md border border-border bg-surface text-text text-sm cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+              value={selectedAppointment}
+              onChange={(e) => setSelectedAppointment(e.target.value)}
+            >
+              <option value="">
+                {appointments.length > 0
+                  ? 'Select a scheduled video appointment…'
+                  : 'No unlinked video appointments available'}
               </option>
-            ))}
-          </select>
-          <Button variant="primary" onClick={handleCreate}>
-            <Video className="w-4 h-4 mr-2" />
-            Create Session
-          </Button>
+              {appointments.map((a: any) => {
+                const pName = a.patientName || (a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : 'Patient');
+                const dName = a.doctorName || (a.doctor?.user ? `${a.doctor.user.firstName || ''} ${a.doctor.user.lastName || ''}`.trim() : 'Doctor');
+                return (
+                  <option key={a.id} value={a.id}>
+                    {pName} — {dName} — {formatDateTime(a.startTime)}
+                  </option>
+                );
+              })}
+            </select>
+            <ChevronDown className="w-4 h-4 text-text-muted pointer-events-none absolute right-3" aria-hidden="true" />
+          </div>
+          {canCreate && (
+            <Button variant="primary" onClick={handleCreate} disabled={!selectedAppointment} className="whitespace-nowrap shrink-0">
+              <Video className="w-4 h-4 shrink-0" />
+              Create Session
+            </Button>
+          )}
         </div>
+        {appointments.length === 0 && (
+          <p className="text-xs text-warning-text bg-warning-bg border border-warning-border rounded-lg px-3 py-2">
+            No unlinked Video Consultation appointments found.{' '}
+            <Link href="/appointments" className="font-semibold underline">
+              Book a Video Consultation in Appointments &rarr;
+            </Link>
+          </p>
+        )}
         <p className="text-xs text-text-muted">
           After creating, copy the patient link and send it to the patient (WhatsApp /
           SMS). The patient opens the link, gives consent, and joins the video call —
@@ -255,7 +295,7 @@ export default function TelemedicinePage() {
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-text">{s.patientName}</span>
                     <Badge variant={(STATUS_VARIANT[s.status] as any) || 'neutral'}>
-                      {s.status.replace('_', ' ')}
+                      {formatStatusLabel(s.status)}
                     </Badge>
                     {s.consentGiven ? (
                       <Badge variant="stable">Consent given</Badge>
@@ -265,15 +305,23 @@ export default function TelemedicinePage() {
                   </div>
                   <p className="text-xs text-text-muted mt-1 flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    {formatDateTime(s.appointment?.startTime)} • Dr. {s.doctorName}
+                    {formatDateTime(s.appointment?.startTime)} • Dr. {String(s.doctorName || '').replace(/^Dr\.?\s+/i, '')}
                     {s.specialization ? ` (${s.specialization})` : ''}
                     {s.durationSeconds
                       ? ` • Duration: ${Math.round(s.durationSeconds / 60)} min`
                       : ''}
+                    {s.joinExpiresAt
+                      ? ` • Link ${s.isExpired ? 'Expired' : 'Expires'}: ${formatDateTime(s.joinExpiresAt)}`
+                      : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => copyPatientLink(s)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={Boolean(s.isExpired) || ['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(s.status)}
+                    onClick={() => copyPatientLink(s)}
+                  >
                     {copiedId === s.id ? (
                       <Check className="w-3.5 h-3.5 mr-1" />
                     ) : (
@@ -282,7 +330,7 @@ export default function TelemedicinePage() {
                     {copiedId === s.id ? 'Copied!' : 'Copy Patient Link'}
                   </Button>
 
-                  {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                  {canConsult && (s.status === 'SCHEDULED' || s.status === 'WAITING') && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -296,10 +344,12 @@ export default function TelemedicinePage() {
 
                   {s.status === 'IN_PROGRESS' && (
                     <>
-                      <Button variant="primary" size="sm" onClick={() => setActiveSession(s)}>
-                        <Video className="w-3.5 h-3.5 mr-1" />
-                        Open Video
-                      </Button>
+                      {canConsult && (
+                        <Button variant="primary" size="sm" onClick={() => setActiveSession(s)}>
+                          <Video className="w-3.5 h-3.5 mr-1" />
+                          Open Video
+                        </Button>
+                      )}
                       {s.encounterId && (
                         <Link href={`/opd/consultation/${s.encounterId}`}>
                           <Button variant="outline" size="sm">
@@ -308,31 +358,53 @@ export default function TelemedicinePage() {
                           </Button>
                         </Link>
                       )}
-                      <Button variant="destructive" size="sm" onClick={() => handleEnd(s)}>
-                        <PhoneOff className="w-3.5 h-3.5 mr-1" />
-                        End
-                      </Button>
+                      {canConsult && (
+                        <Button variant="destructive" size="sm" onClick={() => handleEnd(s)}>
+                          <PhoneOff className="w-3.5 h-3.5 mr-1" />
+                          End
+                        </Button>
+                      )}
                     </>
                   )}
 
-                  {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                  {canUpdate && (s.status === 'SCHEDULED' || s.status === 'WAITING') && !s.isExpired && (
                     <>
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => runAction(() => telemedicineApi.markNoShow(s.id))}
+                        onClick={() => {
+                          setRescheduleTarget(s);
+                          setRescheduleDate(
+                            s.appointment?.appointmentDate
+                              ? String(s.appointment.appointmentDate).slice(0, 10)
+                              : new Date().toISOString().slice(0, 10)
+                          );
+                          setRescheduleStart('10:00');
+                        }}
                       >
-                        <UserX className="w-3.5 h-3.5 mr-1" />
-                        No-show
+                        <Clock className="w-3.5 h-3.5 mr-1" />
+                        Reschedule
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => runAction(() => telemedicineApi.cancelSession(s.id))}
-                      >
-                        <VideoOff className="w-3.5 h-3.5 mr-1" />
-                        Cancel
-                      </Button>
+                      {(s.status === 'SCHEDULED' || s.status === 'WAITING') && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => runAction(() => telemedicineApi.markNoShow(s.id))}
+                          >
+                            <UserX className="w-3.5 h-3.5 mr-1" />
+                            No-show
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => runAction(() => telemedicineApi.cancelSession(s.id))}
+                          >
+                            <VideoOff className="w-3.5 h-3.5 mr-1" />
+                            Cancel
+                          </Button>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -343,10 +415,59 @@ export default function TelemedicinePage() {
                   button enables automatically after consent.
                 </p>
               )}
+              {rescheduleTarget?.id === s.id && (
+                <div className="pt-3 border-t border-border flex flex-wrap items-end gap-2 text-xs">
+                  <div>
+                    <label className="block text-text-muted mb-1">New Date</label>
+                    <DateInput
+                      value={rescheduleDate}
+                      onChange={(e) => setRescheduleDate(e.target.value)}
+                      className="px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-text-muted mb-1">Start Time (IST)</label>
+                    <input
+                      type="time"
+                      value={rescheduleStart}
+                      onChange={(e) => setRescheduleStart(e.target.value)}
+                      className="px-2.5 py-1.5 rounded border border-border bg-surface text-text"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !rescheduleStart) {
+                        setError('Enter a valid reschedule date (dd/mm/yyyy) and start time (IST).');
+                        return;
+                      }
+                      const startIso = `${rescheduleDate}T${rescheduleStart}:00+05:30`;
+                      const endMs = new Date(startIso).getTime() + 30 * 60 * 1000;
+                      const endIso = new Date(endMs).toISOString();
+                      void runAction(async () => {
+                        await telemedicineApi.rescheduleSession(s.id, {
+                          appointmentDate: `${rescheduleDate}T00:00:00.000Z`,
+                          startTime: new Date(startIso).toISOString(),
+                          endTime: endIso,
+                        });
+                        setRescheduleTarget(null);
+                      });
+                    }}
+                  >
+                    Confirm Reschedule
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRescheduleTarget(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              )}
             </div>
           ))
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

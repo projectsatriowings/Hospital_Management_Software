@@ -1,9 +1,47 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { authApi } from '@/lib/api';
+import { authApi } from './api';
 
 type Me = { roles: string[]; permissions: string[] };
+
+let cachedMePromise: Promise<Me | null> | null = null;
+let cachedMeValue: { data: Me; fetchedAt: number } | null = null;
+const ME_CACHE_TTL_MS = 30_000;
+
+export function clearCachedMe() {
+  cachedMePromise = null;
+  cachedMeValue = null;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('hms:session-cleared', clearCachedMe);
+}
+
+export async function fetchSharedMe(): Promise<Me | null> {
+  if (cachedMeValue && Date.now() - cachedMeValue.fetchedAt < ME_CACHE_TTL_MS) {
+    return cachedMeValue.data;
+  }
+  if (!cachedMePromise) {
+    cachedMePromise = authApi
+      .getMe()
+      .then((res: any) => {
+        const d = res?.data;
+        if (!d) return null;
+        const me: Me = {
+          roles: Array.isArray(d.roles) ? d.roles : [],
+          permissions: Array.isArray(d.permissions) ? d.permissions : [],
+        };
+        cachedMeValue = { data: me, fetchedAt: Date.now() };
+        return me;
+      })
+      .catch(() => null)
+      .finally(() => {
+        cachedMePromise = null;
+      });
+  }
+  return cachedMePromise;
+}
 
 function readCachedUser(): Me {
   try {
@@ -17,7 +55,7 @@ function readCachedUser(): Me {
 
 /** True when the user holds the permission (or `*`, or `prefix.*`). Matches the API's check. */
 export function hasPermission(me: Me, key: string): boolean {
-  if (me.permissions.includes('*')) return true;
+  if (me.permissions.includes('*') || me.permissions.includes('superadmin')) return true;
   if (me.roles.includes('Super Admin') || me.roles.includes('System Administrator')) return true;
   if (me.permissions.includes(key)) return true;
   const parts = key.split('.');
@@ -29,20 +67,26 @@ export function hasPermission(me: Me, key: string): boolean {
 
 /**
  * Returns a `can(key)` function for hiding buttons the user is not allowed to use.
- * Starts from the cached login and refreshes from the server once.
+ * Starts from the cached login and refreshes from the server once (shared across widgets).
  */
 export function usePermissions() {
   const [me, setMe] = useState<Me>(() => ({ roles: [], permissions: [] }));
   const [ready, setReady] = useState(false);
+
   useEffect(() => {
+    let cancelled = false;
     setMe(readCachedUser());
-    authApi
-      .getMe()
-      .then((res: any) => {
-        if (res?.data) setMe({ roles: res.data.roles || [], permissions: res.data.permissions || [] });
+    fetchSharedMe()
+      .then((fresh) => {
+        if (!cancelled && fresh) setMe(fresh);
       })
-      .catch(() => null)
-      .finally(() => setReady(true));
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
-  return { can: (key: string) => hasPermission(me, key), roles: me.roles, ready };
+
+  return { can: (key: string) => hasPermission(me, key), roles: me.roles, permissions: me.permissions, ready };
 }

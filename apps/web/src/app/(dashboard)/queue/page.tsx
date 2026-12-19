@@ -1,17 +1,22 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
+import { formatTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Button,
   Badge,
+  DateInput,
   Input,
   Select,
   TableSkeletonRows,
   ErrorState,
   EmptyState,
+  ToastContainer,
 } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   Clock,
   Volume2,
@@ -25,7 +30,7 @@ import {
   AlertTriangle,
   Undo2,
 } from 'lucide-react';
-import { schedulingApi, opdApi, authApi } from '@/lib/api';
+import { schedulingApi, opdApi, authApi, invalidateClientGetCache } from '@/lib/api';
 
 function hasPerm(perms: string[], roles: string[], target: string): boolean {
   if (
@@ -35,13 +40,51 @@ function hasPerm(perms: string[], roles: string[], target: string): boolean {
   ) {
     return true;
   }
-  const prefix = target.split('.')[0];
-  return perms.includes(target) || perms.includes(`${prefix}.*`);
+  if (perms.includes(target)) return true;
+  return perms.some((p) => {
+    if (p.endsWith('.*')) return target.startsWith(p.slice(0, -1));
+    if (p.endsWith('.')) return target.startsWith(p);
+    return false;
+  });
+}
+
+function localDateStr(d = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function buildFallbackBoard(items: any[]) {
+  const calling = items
+    .filter((c: any) => c.status === 'CALLED' || c.status === 'IN_CONSULTATION')
+    .sort((a: any, b: any) => {
+      const aTime = a.calledTime ? new Date(a.calledTime).getTime() : a.consultStartTime ? new Date(a.consultStartTime).getTime() : 0;
+      const bTime = b.calledTime ? new Date(b.calledTime).getTime() : b.consultStartTime ? new Date(b.consultStartTime).getTime() : 0;
+      return bTime - aTime;
+    })
+    .slice(0, 5);
+  const waiting = items.filter((w: any) => w.status === 'WAITING').slice(0, 10);
+  const completed = items.filter((cmp: any) => cmp.status === 'COMPLETED').slice(0, 5);
+  return {
+    nowCalling: calling.map((c: any) => ({
+      token: c.queueNumber,
+      patientName: c.patient ? `${c.patient.firstName} ${c.patient.lastName?.slice(0, 1) || ''}.` : 'Patient',
+      doctorName: c.doctor?.user ? `Dr. ${c.doctor.user.firstName} ${c.doctor.user.lastName}` : 'Doctor',
+      room: c.department?.name || 'OPD',
+      status: c.status,
+      calledAt: c.calledTime,
+    })),
+    nextTokens: waiting.map((w: any) => ({ token: w.queueNumber, priority: w.priority })),
+    recentlyCompleted: completed.map((cmp: any) => cmp.queueNumber),
+  };
 }
 
 function formatTime(iso?: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return formatTimeIN(iso);
 }
 
 export default function QueueBoardPage() {
@@ -54,13 +97,23 @@ export default function QueueBoardPage() {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Filters
-  const [dateFilter, setDateFilter] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dateFilter, setDateFilter] = useState(() => localDateStr());
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
 
   // Permissions & Concurrency Guards
   const [canManageQueue, setCanManageQueue] = useState(true);
   const [canConsult, setCanConsult] = useState(true);
+  const [canRecordVitals, setCanRecordVitals] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -72,6 +125,7 @@ export default function QueueBoardPage() {
         const roles: string[] = res?.data?.roles || [];
         setCanManageQueue(hasPerm(perms, roles, 'scheduling.queue.manage'));
         setCanConsult(hasPerm(perms, roles, 'opd.consultation.create'));
+        setCanRecordVitals(hasPerm(perms, roles, 'opd.vitals.create'));
       })
       .catch(() => {});
 
@@ -83,35 +137,35 @@ export default function QueueBoardPage() {
       .catch(() => {});
   }, []);
 
-  const loadQueue = useCallback(async () => {
+  const loadQueue = useCallback(async (silent = false) => {
     const seq = ++requestSeqRef.current;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
-      const [qRes, dRes] = await Promise.all([
-        schedulingApi.getQueue({
-          date: dateFilter || undefined,
-          status: statusFilter || undefined,
-          doctorId: doctorFilter || undefined,
-        }),
-        schedulingApi.getDisplayBoard(),
-      ]);
+      const qRes = await schedulingApi.getQueue({
+        date: dateFilter || undefined,
+        status: statusFilter || undefined,
+        doctorId: doctorFilter || undefined,
+      });
       if (seq !== requestSeqRef.current) return;
-      setQueueItems(qRes.data || []);
-      setDisplayBoard((dRes as any).displayBoard || (dRes as any).data?.displayBoard || null);
+      const items = qRes.data || [];
+      setQueueItems(items);
+      setDisplayBoard((qRes as any).displayBoard || buildFallbackBoard(items));
     } catch (err: any) {
       if (seq !== requestSeqRef.current) return;
-      setError(err.message || 'Failed to load OPD queue data');
+      const msg = err?.message || 'Failed to load OPD queue data';
+      setError(msg);
+      showToast('Queue sync failed', msg, 'error');
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === requestSeqRef.current && !silent) {
         setLoading(false);
       }
     }
-  }, [dateFilter, statusFilter, doctorFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, showToast]);
 
   useEffect(() => {
     loadQueue();
-    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(), 15000);
+    const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(true), 15000);
     return () => clearInterval(interval);
   }, [loadQueue]);
 
@@ -120,41 +174,107 @@ export default function QueueBoardPage() {
     setFeedback(null);
     try {
       setUpdatingId(id);
-      await schedulingApi.updateQueueStatus(id, status);
-      setFeedback({ type: 'success', message: `Queue token updated to ${status.replace('_', ' ')}.` });
-      await loadQueue();
+      const res = await schedulingApi.updateQueueStatus(id, status);
+      const updatedItem = res?.data;
+      setQueueItems((prev) => {
+        const nextItems = prev.map((q) =>
+          q.id === id
+            ? {
+                ...q,
+                ...(updatedItem || {}),
+                status,
+              }
+            : q
+        );
+        setDisplayBoard(buildFallbackBoard(nextItems));
+        return nextItems;
+      });
+      setUpdatingId(null);
+      const statusLabel = status.replace('_', ' ');
+      setFeedback({ type: 'success', message: `Queue token updated to ${statusLabel}.` });
+      showToast('Queue updated', `Queue token updated to ${statusLabel}.`, 'success');
+      invalidateClientGetCache('/scheduling');
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
+      void loadQueue(true);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Status update failed: ${err.message}` });
+      showToast('Queue update failed', err?.message || 'Please retry.', 'error');
     } finally {
       setUpdatingId(null);
     }
   };
 
   // Start Consult: mark IN_CONSULTATION, open/create the encounter, go to consult screen
+  const startConsultForItem = async (item: any) => {
+    if (item.status !== 'IN_CONSULTATION') {
+      await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+    }
+    const res = await opdApi.startEncounter({
+      patientId: item.patientId,
+      doctorId: item.doctorId,
+      branchId: item.branchId,
+      departmentId: item.departmentId,
+      appointmentId: item.appointmentId || undefined,
+      type: 'OPD',
+    });
+    const encId = res?.data?.id || (res as any)?.data?.encounter?.id;
+    if (encId) {
+      router.push(`/opd/consultation/${encId}`);
+      return;
+    }
+    await loadQueue();
+  };
+
   const handleStartConsult = async (item: any) => {
     if (updatingId) return;
     setFeedback(null);
     try {
       setUpdatingId(item.id);
-      if (item.status !== 'IN_CONSULTATION') {
-        await schedulingApi.updateQueueStatus(item.id, 'IN_CONSULTATION');
+      await startConsultForItem(item);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
+      await loadQueue();
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  // Nurse / triage vitals entry: open or create the encounter without moving the queue status to IN_CONSULTATION
+  const handleRecordVitals = async (item: any) => {
+    if (updatingId) return;
+    setFeedback(null);
+    try {
+      setUpdatingId(item.id);
+      const res = await opdApi.getEncounters({ patientId: item.patientId });
+      const encounters: any[] = res.data || [];
+      const open = encounters.find(
+        (e) =>
+          (item.appointmentId ? e.appointmentId === item.appointmentId : true) &&
+          e.status !== 'COMPLETED' &&
+          e.status !== 'CANCELLED' &&
+          e.status !== 'CLOSED'
+      ) || encounters.find((e) => e.status !== 'COMPLETED' && e.status !== 'CANCELLED' && e.status !== 'CLOSED');
+
+      if (open?.id) {
+        router.push(`/opd/consultation/${open.id}`);
+        return;
       }
-      const res = await opdApi.startEncounter({
+      const created = await opdApi.startEncounter({
         patientId: item.patientId,
         doctorId: item.doctorId,
         branchId: item.branchId,
         departmentId: item.departmentId,
-        appointmentId: item.appointmentId || undefined,
+        appointmentId: item.appointmentId,
         type: 'OPD',
+        triageOnly: true,
       });
-      if (res.data?.id) {
-        router.push(`/opd/consultation/${res.data.id}`);
-        return;
+      if (created?.data?.id) {
+        router.push(`/opd/consultation/${created.data.id}`);
+      } else {
+        throw new Error('Could not open encounter for vitals entry');
       }
-      await loadQueue();
     } catch (err: any) {
-      setFeedback({ type: 'error', message: `Start consultation failed: ${err.message}` });
-      await loadQueue();
+      setFeedback({ type: 'error', message: `Open vitals failed: ${err.message}` });
     } finally {
       setUpdatingId(null);
     }
@@ -180,7 +300,7 @@ export default function QueueBoardPage() {
         router.push(`/opd/consultation/${open.id}`);
         return;
       }
-      await handleStartConsult(item);
+      await startConsultForItem(item);
     } catch (err: any) {
       setFeedback({ type: 'error', message: `Open consultation failed: ${err.message}` });
     } finally {
@@ -211,7 +331,7 @@ export default function QueueBoardPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={loadQueue} isLoading={loading}>
+          <Button variant="outline" size="sm" onClick={() => loadQueue()} isLoading={loading}>
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Refresh Queue
           </Button>
@@ -346,9 +466,8 @@ export default function QueueBoardPage() {
 
       {/* Filter Bar */}
       <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-        <Input
+        <DateInput
           label="Queue Date"
-          type="date"
           value={dateFilter}
           onChange={(e) => setDateFilter(e.target.value)}
         />
@@ -360,6 +479,7 @@ export default function QueueBoardPage() {
             { value: '', label: 'All Statuses' },
             { value: 'WAITING', label: 'Waiting' },
             { value: 'CALLED', label: 'Called' },
+            { value: 'SKIPPED', label: 'Skipped' },
             { value: 'IN_CONSULTATION', label: 'In Consultation' },
             { value: 'COMPLETED', label: 'Completed' },
             { value: 'CANCELLED', label: 'Cancelled' },
@@ -484,18 +604,20 @@ export default function QueueBoardPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {canManageQueue && item.status === 'WAITING' && (
+                          {item.status === 'WAITING' && (
                             <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                isLoading={isRowBusy}
-                                disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
-                              >
-                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
-                                Call
-                              </Button>
+                              {canManageQueue && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                                >
+                                  <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                  Call
+                                </Button>
+                              )}
                               {canConsult && (
                                 <Button
                                   variant="primary"
@@ -508,24 +630,86 @@ export default function QueueBoardPage() {
                                   Start Consult
                                 </Button>
                               )}
+                              {!canConsult && canRecordVitals && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleRecordVitals(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Record Vitals
+                                </Button>
+                              )}
+                              {canManageQueue && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Skip Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                                  >
+                                    Skip
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Cancel Token"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="Mark No Show"
+                                    disabled={anyBusy}
+                                    onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
+                                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" />
+                                  </Button>
+                                </>
+                              )}
+                            </>
+                          )}
+
+                          {!canManageQueue && !canConsult && canRecordVitals && (item.status === 'WAITING' || item.status === 'CALLED') && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              isLoading={isRowBusy}
+                              disabled={anyBusy}
+                              onClick={() => handleRecordVitals(item)}
+                            >
+                              <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                              Record Vitals
+                            </Button>
+                          )}
+
+                          {canManageQueue && item.status === 'SKIPPED' && (
+                            <>
                               <Button
-                                variant="ghost"
+                                variant="outline"
                                 size="sm"
-                                title="Cancel Token"
+                                isLoading={isRowBusy}
                                 disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'CANCELLED')}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
                               >
-                                <XCircle className="w-3.5 h-3.5" />
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
                               </Button>
                               <Button
-                                variant="ghost"
+                                variant="outline"
                                 size="sm"
-                                title="Mark No Show"
                                 disabled={anyBusy}
-                                onClick={() => handleUpdateStatus(item.id, 'NO_SHOW')}
-                                className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                                onClick={() => handleUpdateStatus(item.id, 'WAITING')}
                               >
-                                <UserX className="w-3.5 h-3.5" />
+                                <Undo2 className="w-3.5 h-3.5 mr-1" />
+                                Waiting
                               </Button>
                             </>
                           )}
@@ -544,6 +728,28 @@ export default function QueueBoardPage() {
                                   Start Consult
                                 </Button>
                               )}
+                              {!canConsult && canRecordVitals && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  isLoading={isRowBusy}
+                                  disabled={anyBusy}
+                                  onClick={() => handleRecordVitals(item)}
+                                >
+                                  <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                                  Record Vitals
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                title="Recall Patient"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'CALLED')}
+                              >
+                                <Volume2 className="w-3.5 h-3.5 mr-1 text-info" />
+                                Recall
+                              </Button>
                               <Button
                                 variant="outline"
                                 size="sm"
@@ -553,6 +759,15 @@ export default function QueueBoardPage() {
                               >
                                 <Undo2 className="w-3.5 h-3.5 mr-1" />
                                 Waiting
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title="Skip Token"
+                                disabled={anyBusy}
+                                onClick={() => handleUpdateStatus(item.id, 'SKIPPED')}
+                              >
+                                Skip
                               </Button>
                               <Button
                                 variant="ghost"
@@ -586,7 +801,7 @@ export default function QueueBoardPage() {
                                 onClick={() => handleOpenConsultation(item)}
                               >
                                 <Stethoscope className="w-3.5 h-3.5 mr-1" />
-                                Open Consultation
+                                {!canConsult && canRecordVitals ? 'Record Vitals' : 'Open Consultation'}
                               </Button>
                               {canManageQueue && (
                                 <>
@@ -621,6 +836,16 @@ export default function QueueBoardPage() {
             </table>
           </div>
         )}
+      </div>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="NURSE" />
       </div>
     </div>
   );

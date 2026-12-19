@@ -21,13 +21,108 @@ import {
   AlertOctagon,
   ShoppingCart,
   CheckCircle2,
-  RefreshCw,
   Plus,
   Trash2,
+  Printer,
 } from 'lucide-react';
-import { pharmacyApi, inventoryApi } from '@/lib/api';
+import { pharmacyApi, inventoryApi, settingsApi } from '@/lib/api';
+import { formatDateTimeIN } from '@/lib/dateFormat';
+import { usePermissions } from '@/lib/permissions';
+import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+
+function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPos = false, hospitalGstin?: string | null) {
+  const esc = (v: any) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const patName = isPos
+    ? disp.customerName || 'Walk-in Customer'
+    : `${disp.patient?.firstName || ''} ${disp.patient?.lastName || ''}`.trim() || 'Patient';
+  const rows = (disp.items || [])
+    .map((it: any, idx: number) => {
+      const baseName = it.productName || it.product?.name || 'Medication';
+      const strength = it.strength || it.product?.strength || '';
+      const label =
+        strength && !baseName.toLowerCase().includes(String(strength).toLowerCase())
+          ? `${baseName} ${strength}`
+          : baseName;
+      const route = it.route ? ` (${it.route})` : '';
+      const batchNo = it.batchNumber || it.batch?.batchNumber || 'FEFO';
+      const expRaw = it.expiryDate || it.batch?.expiryDate;
+      const expStr = expRaw ? ` (Exp: ${formatDateTimeIN(expRaw).split(',')[0]})` : '';
+      return `<tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(label)}${esc(route)}</strong></td>
+        <td>${esc(batchNo)}${esc(expStr)}</td>
+        <td style="text-align:right">${esc(it.quantity)}</td>
+        <td style="text-align:right">Rs. ${Number(it.totalPrice ?? (Number(it.unitPrice || 0) * Number(it.quantity || 1))).toFixed(2)}</td>
+      </tr>`;
+    })
+    .join('');
+  const taxAmt = Number(disp.taxAmount ?? disp.totalTax ?? 0);
+  const cgst = Number((taxAmt / 2).toFixed(2));
+  const sgst = Number((taxAmt - cgst).toFixed(2));
+  const pharmacistName = disp.dispensedBy
+    ? `${disp.dispensedBy.firstName || ''} ${disp.dispensedBy.lastName || ''}`.trim()
+    : 'Licensed Pharmacist';
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Pharmacy Receipt - ${esc(disp.receiptNumber || (disp.id ? disp.id.slice(0, 8).toUpperCase() : 'PHM'))}</title>
+  <style>
+    @page { size: A5; margin: 14mm; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 11px; line-height: 1.5; }
+    .hdr { border-bottom: 2px solid black; padding-bottom: 6px; margin-bottom: 10px; }
+    .hdr h1 { margin: 0; font-size: 15px; }
+    .meta { background: whitesmoke; padding: 8px; border-radius: 4px; margin-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+    th, td { border: 1px solid silver; padding: 5px 6px; text-align: left; }
+    th { background: whitesmoke; font-size: 10px; text-transform: uppercase; }
+    .tot { margin-top: 10px; text-align: right; font-weight: bold; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Dispensing Receipt</h1>
+    ${hospitalGstin ? `<div><strong>GSTIN:</strong> ${esc(hospitalGstin)}</div>` : ''}
+    <div>${disp.receiptNumber ? `Receipt: ${esc(disp.receiptNumber)} · ` : ''}Date: ${esc(formatDateTimeIN(disp.createdAt || new Date()))}</div>
+  </div>
+  <div class="meta">
+    <div><strong>Customer / Patient:</strong> ${esc(patName)}${disp.patient?.mrn ? ` (MRN: ${esc(disp.patient.mrn)})` : ''}</div>
+    <div><strong>Dispensed By:</strong> ${esc(pharmacistName)}</div>
+    ${disp.paymentMethod ? `<div><strong>Payment Mode:</strong> ${esc(disp.paymentMethod)}</div>` : ''}
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Item (Strength / Route)</th><th>Batch &amp; Expiry</th><th style="text-align:right">Qty</th><th style="text-align:right">Amount</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5">No items</td></tr>'}</tbody>
+  </table>
+  <div class="tot">
+    ${taxAmt > 0 ? `<div style="font-weight:normal;font-size:10px">CGST: Rs. ${cgst.toFixed(2)} | SGST: Rs. ${sgst.toFixed(2)} (HSN 3004)</div>` : ''}
+    <div>Total: Rs. ${Number(disp.totalAmount || 0).toFixed(2)}</div>
+  </div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`;
+  const w = window.open('', '_blank', 'width=760,height=820');
+  if (w) {
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    return true;
+  }
+  return false;
+}
 
 export default function PharmacyDashboard() {
+  const { can, ready: permsReady } = usePermissions();
+  const hospitalProfile = useHospitalProfile();
+  const hospitalName = hospitalProfile?.name || 'Hospital';
+  const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
+  const canDispense = can('pharmacy.dispense');
+  const canPos = can('pharmacy.pos');
   const [dispensings, setDispensings] = useState<any[]>([]);
   const [queueCount, setQueueCount] = useState<number>(0);
   const [inventoryAlerts, setInventoryAlerts] = useState<{ lowStock: any[]; expiringBatches: any[] }>({
@@ -35,6 +130,8 @@ export default function PharmacyDashboard() {
     expiringBatches: [],
   });
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Walk-in POS Sale Modal State
@@ -51,50 +148,107 @@ export default function PharmacyDashboard() {
   const [posItems, setPosItems] = useState<{ productId: string; quantity: number }[]>([]);
   const [currentItem, setCurrentItem] = useState({ productId: '', quantity: '1' });
   const [posSuccess, setPosSuccess] = useState<any | null>(null);
+  const [posError, setPosError] = useState<string | null>(null);
+  const [gstPercent, setGstPercent] = useState<number>(0);
   const [returnTarget, setReturnTarget] = useState<any | null>(null);
   const [returnReason, setReturnReason] = useState('Patient medication return');
   const [isReturning, setIsReturning] = useState(false);
   
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastSeqRef = React.useRef(0);
   const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
-    const id = `toast-${Date.now()}-${toasts.length + 1}`;
-    setToasts(prev => [...prev, { ...toast, id }]);
+    toastSeqRef.current += 1;
+    const id = `toast-${Date.now()}-${toastSeqRef.current}`;
+    setToasts((prev) => {
+      if (prev.some((t) => t.title === toast.title && t.description === toast.description)) {
+        return prev;
+      }
+      return [...prev, { ...toast, id }];
+    });
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 5000);
-  }, [toasts.length]);
+  }, []);
 
-  const loadData = useCallback(async () => {
+  const canInventoryView = can('inventory.view');
+  const canReadSettings = can('settings.update') || can('settings.read');
+
+  const hasLoadedOnceRef = React.useRef(false);
+  const loadData = useCallback(async (silent = false) => {
+    if (!permsReady) return;
     try {
-      setLoading(true);
+      if (!silent && !hasLoadedOnceRef.current) setLoading(true);
       setError(null);
-      const [dispRes, queueRes, alertsRes, prodsRes, locsRes] = await Promise.all([
+      const [dispRes, queueRes, alertsRes, prodsRes, locsRes, settingsRes, tenantSettingsRes] = await Promise.all([
         pharmacyApi.getDispensings().catch(() => ({ data: [] })),
         pharmacyApi.getQueue().catch(() => ({ data: [] })),
-        inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } })),
-        inventoryApi.listItems().catch(() => ({ data: [] })),
-        inventoryApi.listLocations().catch(() => ({ data: [] })),
+        canInventoryView
+          ? inventoryApi.getAlerts().catch(() => ({ data: { lowStock: [], expiringBatches: [] } }))
+          : Promise.resolve({ data: { lowStock: [], expiringBatches: [] } }),
+        canInventoryView ? inventoryApi.listItems().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canInventoryView ? inventoryApi.listLocations().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadSettings ? settingsApi.getSettings('hospital').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        canReadSettings ? settingsApi.getSettings('system').catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       ]);
 
       setDispensings(dispRes.data || []);
       setQueueCount(queueRes.data ? queueRes.data.length : 0);
       setInventoryAlerts(alertsRes.data || { lowStock: [], expiringBatches: [] });
-      setProducts(prodsRes.data || []);
+      const prodList = prodsRes.data || [];
+      setProducts(prodList);
+      const findGst = (rows: any) =>
+        Array.isArray(rows) ? rows.find((s: any) => s.key === 'billing.gstPercent') : null;
+      const gstRow = findGst(settingsRes?.data) || findGst(tenantSettingsRes?.data);
+      const parsedGst = Number(gstRow?.value || 0);
+      setGstPercent(Number.isFinite(parsedGst) && parsedGst > 0 ? Math.min(100, parsedGst) : 0);
       const locList = locsRes.data || [];
       setLocations(locList);
-      if (locList.length > 0 && !posForm.locationId) {
-        setPosForm((prev) => ({ ...prev, locationId: locList[0].id }));
+      if (locList.length > 0) {
+        const stockedLocId = prodList.find((p: any) => p.recommendedLocationId)?.recommendedLocationId;
+        const pharmacyLocId = locList.find((l: any) => l.type === 'PHARMACY')?.id;
+        const defaultLocId = stockedLocId || pharmacyLocId || locList[0].id;
+        setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: defaultLocId }));
       }
+      hasLoadedOnceRef.current = true;
+      setLastUpdated(new Date());
     } catch (err: any) {
-      setError(err?.message || 'Failed to load pharmacy data');
+      if (!silent) setError(err?.message || 'Failed to load pharmacy data');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
+      setRefreshing(false);
     }
-  }, [posForm.locationId]);
+  }, [permsReady, canInventoryView, canReadSettings]);
+
+  const modalOpenRef = React.useRef(false);
+  modalOpenRef.current = Boolean(isPosOpen || returnTarget);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !modalOpenRef.current) {
+        setRefreshing(true);
+        void loadData(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (!modalOpenRef.current) void loadData(true);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loadData]);
+
+  const getLocationStock = (prod: any, locId: string) => {
+    if (!prod) return 0;
+    if (Array.isArray(prod.batches) && prod.batches.length > 0) {
+      return prod.batches
+        .filter((b: any) => !locId || b.locationId === locId)
+        .reduce((sum: number, b: any) => sum + (b.availableQty || 0), 0);
+    }
+    return prod.totalStock || 0;
+  };
 
   const handleAddItem = () => {
     if (!currentItem.productId) {
@@ -107,8 +261,9 @@ export default function PharmacyDashboard() {
       return;
     }
     const prod = products.find(p => p.id === currentItem.productId);
-    if (prod && qty > prod.totalStock) {
-      addToast({ title: 'Validation Error', description: `Cannot exceed available stock of ${prod.totalStock}`, variant: 'error' });
+    const availableAtLoc = getLocationStock(prod, posForm.locationId);
+    if (prod && qty > availableAtLoc) {
+      addToast({ title: 'Validation Error', description: `Cannot exceed available stock of ${availableAtLoc} at selected location`, variant: 'error' });
       return;
     }
 
@@ -124,34 +279,60 @@ export default function PharmacyDashboard() {
 
   const handlePosSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingPos) return;
+    setPosError(null);
     if (!posForm.locationId) {
-      addToast({ title: 'Validation Error', description: 'Location is required', variant: 'error' });
+      const msg = 'Dispensing location is required.';
+      setPosError(msg);
+      addToast({ title: 'Validation Error', description: msg, variant: 'error' });
       return;
     }
-    if (!posForm.customerName) {
-      addToast({ title: 'Validation Error', description: 'Customer name is required', variant: 'error' });
+    if (!posForm.customerName.trim()) {
+      const msg = 'Customer name is required.';
+      setPosError(msg);
+      addToast({ title: 'Validation Error', description: msg, variant: 'error' });
       return;
     }
-    if (posItems.length === 0) {
-      addToast({ title: 'Validation Error', description: 'Please add at least one item', variant: 'error' });
+
+    let itemsToSubmit = [...posItems];
+    if (itemsToSubmit.length === 0 && currentItem.productId) {
+      const qty = parseInt(currentItem.quantity, 10) || 1;
+      const prod = products.find((p) => p.id === currentItem.productId);
+      const availableAtLoc = getLocationStock(prod, posForm.locationId);
+      if (prod && qty > availableAtLoc) {
+        const msg = `Cannot exceed available stock of ${availableAtLoc} at selected location`;
+        setPosError(msg);
+        addToast({ title: 'Validation Error', description: msg, variant: 'error' });
+        return;
+      }
+      itemsToSubmit = [{ productId: currentItem.productId, quantity: qty }];
+    }
+
+    if (itemsToSubmit.length === 0) {
+      const msg = 'Please select and add at least one medicine item.';
+      setPosError(msg);
+      addToast({ title: 'Validation Error', description: msg, variant: 'error' });
       return;
     }
 
     try {
       setIsSubmittingPos(true);
       const res = await pharmacyApi.posSale({
-        customerName: posForm.customerName,
-        customerPhone: posForm.customerPhone,
+        customerName: posForm.customerName.trim(),
+        customerPhone: posForm.customerPhone.trim() || undefined,
         locationId: posForm.locationId,
         paymentMethod: posForm.paymentMethod,
-        items: posItems,
+        items: itemsToSubmit,
       });
       setPosSuccess(res.data);
       setPosItems([]);
+      setCurrentItem({ productId: '', quantity: '1' });
       addToast({ title: 'Success', description: 'Sale completed successfully', variant: 'success' });
       await loadData();
     } catch (err: any) {
-      addToast({ title: 'POS Sale Failed', description: err?.message || 'Unknown error occurred', variant: 'error' });
+      const msg = err?.message || 'Unknown error occurred';
+      setPosError(msg);
+      addToast({ title: 'POS Sale Failed', description: msg, variant: 'error' });
     } finally {
       setIsSubmittingPos(false);
     }
@@ -197,15 +378,22 @@ export default function PharmacyDashboard() {
             Prescription queue fulfillment, FEFO batch picking, walk-in POS, and stock control.
           </p>
         </div>
-        <div className="flex items-center space-x-3">
-          <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-          <Button variant="secondary" onClick={() => { setPosSuccess(null); setIsPosOpen(true); }}>
-            <ShoppingCart className="w-4 h-4 mr-1.5" />
-            Walk-in POS Sale
-          </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <AutoSyncBadge
+            lastUpdated={lastUpdated}
+            refreshing={loading || refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              void loadData(true);
+            }}
+            intervalSeconds={10}
+          />
+          {canPos && (
+            <Button variant="secondary" onClick={() => { setPosSuccess(null); setPosError(null); setIsPosOpen(true); }}>
+              <ShoppingCart className="w-4 h-4 mr-1.5" />
+              Walk-in POS Sale
+            </Button>
+          )}
           <Link href="/pharmacy/prescriptions">
             <Button variant="primary">
               <FileText className="w-4 h-4 mr-1.5" />
@@ -215,20 +403,41 @@ export default function PharmacyDashboard() {
         </div>
       </div>
 
+      {permsReady && !canDispense && !canPos && (
+        <div className="p-3 bg-info-bg/50 border border-info-border rounded-xl text-xs text-info-text flex items-center justify-between gap-2">
+          <span>
+            Supervisory read-only view: Dispensing prescriptions and OTC POS sales require a <strong>Pharmacist</strong> role.
+          </span>
+          <Link href="/users" className="font-semibold underline shrink-0">
+            Manage Roles &rarr;
+          </Link>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Prescriptions Waiting</span>
-          <div className="text-3xl font-bold text-text mt-1 tabular-nums">{queueCount}</div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-text mt-1 tabular-nums">{queueCount}</div>
+          )}
           <span className="text-xs text-info font-medium">Pending fulfillment</span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <span className="text-xs font-semibold text-text-muted uppercase">Total Dispensed Value</span>
-          <div className="text-3xl font-bold text-stable mt-1 tabular-nums">
-            ₹{revenueTotal.toFixed(2)}
-          </div>
-          <span className="text-xs text-text-muted font-medium">{dispensings.length} completed transactions</span>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-28 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-stable mt-1 tabular-nums">
+              ₹{revenueTotal.toFixed(2)}
+            </div>
+          )}
+          <span className="text-xs text-text-muted font-medium">
+            {loading && dispensings.length === 0 ? 'Loading transactions...' : `${dispensings.length} completed transactions`}
+          </span>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-warning-border shadow-sm bg-warning-bg/30">
@@ -236,9 +445,13 @@ export default function PharmacyDashboard() {
             <span className="text-xs font-semibold text-warning-text uppercase">Low Stock Alerts</span>
             <AlertTriangle className="w-4 h-4 text-warning" />
           </div>
-          <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
-            {inventoryAlerts.lowStock.length}
-          </div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-warning-text mt-1 tabular-nums">
+              {inventoryAlerts.lowStock.length}
+            </div>
+          )}
           <span className="text-xs text-warning font-medium">At or below reorder level</span>
         </div>
 
@@ -247,9 +460,13 @@ export default function PharmacyDashboard() {
             <span className="text-xs font-semibold text-critical-text uppercase">Near Expiry (&lt;90d)</span>
             <AlertOctagon className="w-4 h-4 text-critical" />
           </div>
-          <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
-            {inventoryAlerts.expiringBatches.length}
-          </div>
+          {loading && dispensings.length === 0 ? (
+            <Skeleton className="h-9 w-16 mt-2" />
+          ) : (
+            <div className="text-3xl font-bold text-critical-text mt-1 tabular-nums">
+              {inventoryAlerts.expiringBatches.length}
+            </div>
+          )}
           <span className="text-xs text-critical font-medium">Batches requiring FEFO priority</span>
         </div>
       </div>
@@ -290,12 +507,23 @@ export default function PharmacyDashboard() {
                   <div className="text-xs text-text-muted mt-1">
                     {disp.items?.length || 0} item(s) dispensed by{' '}
                     {disp.dispensedBy ? `${disp.dispensedBy.firstName} ${disp.dispensedBy.lastName}` : 'Pharmacist'}
-                    {' '}&bull; {new Date(disp.createdAt).toLocaleString()}
+                    {' '}&bull; {formatDateTimeIN(disp.createdAt)}
                   </div>
                 </div>
 
                 <div className="text-right flex items-center gap-3">
-                  {disp.status === 'COMPLETED' && disp.items?.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const ok = openPharmacyDispensingPrintWindow(disp, hospitalName, false, hospitalGstin);
+                      if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
+                    }}
+                  >
+                    <Printer className="w-3.5 h-3.5 mr-1" />
+                    Print
+                  </Button>
+                  {canDispense && disp.status === 'COMPLETED' && disp.items?.length > 0 && (
                     <Button size="sm" variant="secondary" onClick={() => setReturnTarget(disp)}>
                       Return
                     </Button>
@@ -351,22 +579,66 @@ export default function PharmacyDashboard() {
         title="Walk-in OTC Pharmacy POS Sale"
       >
         {posSuccess ? (
-          <div className="space-y-4 text-center py-4">
-            <CheckCircle2 className="w-12 h-12 text-stable mx-auto" />
-            <h3 className="text-lg font-bold text-text">Sale Completed Successfully</h3>
-            <p className="text-sm text-text-muted">
-              Receipt <span className="font-mono font-bold">{posSuccess.receiptNumber}</span> generated.
-              Total: <span className="font-bold text-stable">₹{posSuccess.totalAmount.toFixed(2)}</span>
-            </p>
-            <p className="text-xs text-text-muted">
+          <div className="space-y-4 py-2">
+            <div className="text-center space-y-2">
+              <CheckCircle2 className="w-12 h-12 text-stable mx-auto" />
+              <h3 className="text-lg font-bold text-text">Sale Completed Successfully</h3>
+              <p className="text-sm text-text-muted">
+                Receipt <span className="font-mono font-bold text-text">{posSuccess.receiptNumber}</span> &bull; {posSuccess.paymentMethod}
+              </p>
+            </div>
+            <div className="border border-border rounded-lg p-3 bg-surface-subtle text-xs space-y-1.5">
+              {(posSuccess.items || []).map((it: any, i: number) => (
+                <div key={i} className="flex justify-between text-text">
+                  <span>{it.productName} &times; {it.quantity}</span>
+                  <span className="font-medium tabular-nums">₹{Number(it.totalPrice || 0).toFixed(2)}</span>
+                </div>
+              ))}
+              <div className="border-t border-border pt-1.5 flex justify-between text-text-muted">
+                <span>Subtotal</span>
+                <span className="tabular-nums">₹{Number(posSuccess.subtotal ?? posSuccess.totalAmount ?? 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-text-muted">
+                <span>GST ({Number(posSuccess.gstPercent ?? gstPercent).toFixed(1)}%)</span>
+                <span className="tabular-nums">₹{Number(posSuccess.taxAmount ?? 0).toFixed(2)}</span>
+              </div>
+              <div className="border-t border-border pt-1.5 flex justify-between font-bold text-sm text-stable">
+                <span>Grand Total</span>
+                <span className="tabular-nums">₹{Number(posSuccess.totalAmount ?? 0).toFixed(2)}</span>
+              </div>
+            </div>
+            <p className="text-xs text-text-muted text-center">
               Mode: {posSuccess.receiptMode} &bull; Stock ledger updated with FEFO deduction.
             </p>
-            <Button variant="primary" onClick={() => setIsPosOpen(false)}>
-              Done
-            </Button>
+            <div className="flex justify-center gap-2">
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => {
+                  const ok = openPharmacyDispensingPrintWindow(posSuccess, hospitalName, true, hospitalGstin);
+                  if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
+                }}
+              >
+                <Printer className="w-3.5 h-3.5 mr-1.5" />
+                Print Receipt
+              </Button>
+              {posSuccess.billId && (
+                <Link href={`/billing?billId=${posSuccess.billId}`}>
+                  <Button variant="secondary" type="button">View Invoice</Button>
+                </Link>
+              )}
+              <Button variant="primary" onClick={() => setIsPosOpen(false)}>
+                Done
+              </Button>
+            </div>
           </div>
         ) : (
           <form onSubmit={handlePosSubmit} className="space-y-4">
+            {posError && (
+              <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+                {posError}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <Input
                 label="Customer Name"
@@ -412,18 +684,36 @@ export default function PharmacyDashboard() {
                   })}
                 </div>
               )}
+              {products.length === 0 && (
+                <div className="p-2.5 text-xs bg-warning-bg text-warning-text border border-warning-border rounded-lg flex items-center justify-between gap-2">
+                  <span>No medicines in catalog yet. Add items and stock in Inventory before dispensing.</span>
+                  <Link href="/inventory" className="font-semibold underline shrink-0">
+                    Inventory &rarr;
+                  </Link>
+                </div>
+              )}
               <div className="flex space-x-2 items-end">
                 <div className="flex-1">
                   <Select
                     label="Select Medicine / Product"
                     value={currentItem.productId}
-                    onChange={(e) => setCurrentItem({ ...currentItem, productId: e.target.value })}
+                    onChange={(e) => {
+                      const nextProdId = e.target.value;
+                      const prod = products.find((p) => p.id === nextProdId);
+                      if (prod && getLocationStock(prod, posForm.locationId) === 0 && prod.recommendedLocationId) {
+                        setPosForm((prev) => ({ ...prev, locationId: prod.recommendedLocationId }));
+                      }
+                      setCurrentItem({ ...currentItem, productId: nextProdId });
+                    }}
                     options={[
-                      { value: '', label: '-- Select Item --' },
-                      ...products.map((p) => ({
-                        value: p.id,
-                        label: `${p.name} (${p.code}) - Stock: ${p.totalStock}`,
-                      })),
+                      { value: '', label: products.length > 0 ? '-- Select Item --' : 'No medicines in catalog yet' },
+                      ...products.map((p) => {
+                        const locStock = getLocationStock(p, posForm.locationId);
+                        return {
+                          value: p.id,
+                          label: `${p.name} (${p.code}) - Stock: ${locStock}${locStock !== p.totalStock ? ` (Total: ${p.totalStock})` : ''}`,
+                        };
+                      }),
                     ]}
                   />
                 </div>
@@ -453,11 +743,49 @@ export default function PharmacyDashboard() {
               ]}
             />
 
+            {(() => {
+              const previewItems =
+                posItems.length > 0
+                  ? posItems
+                  : currentItem.productId
+                    ? [{ productId: currentItem.productId, quantity: parseInt(currentItem.quantity, 10) || 1 }]
+                    : [];
+              const subtotal = previewItems.reduce((sum, it) => {
+                const prod = products.find((p) => p.id === it.productId);
+                const firstBatch = Array.isArray(prod?.batches)
+                  ? prod.batches.find((b: any) => Number(b?.sellingRate || b?.mrp || 0) > 0) || prod.batches[0]
+                  : null;
+                const firstBatchRate = Number(firstBatch?.sellingRate || firstBatch?.mrp || 0);
+                const price = Number(
+                  prod?.sellingRate || firstBatchRate || prod?.mrp || prod?.sellingPrice || prod?.unitPrice || 0
+                );
+                return sum + price * it.quantity;
+              }, 0);
+              const gstAmount = gstPercent > 0 ? Math.round(((subtotal * gstPercent) / 100) * 100) / 100 : 0;
+              const grandTotal = Math.round((subtotal + gstAmount) * 100) / 100;
+              return previewItems.length > 0 ? (
+                <div className="border border-border rounded-lg p-3 bg-surface-subtle text-xs space-y-1">
+                  <div className="flex justify-between text-text-muted">
+                    <span>Estimated Subtotal</span>
+                    <span className="tabular-nums">₹{subtotal.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-text-muted">
+                    <span>GST ({gstPercent.toFixed(1)}%)</span>
+                    <span className="tabular-nums">₹{gstAmount.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-sm text-text border-t border-border pt-1">
+                    <span>Estimated Total</span>
+                    <span className="tabular-nums">₹{grandTotal.toFixed(2)}</span>
+                  </div>
+                </div>
+              ) : null;
+            })()}
+
             <div className="flex justify-end space-x-3 pt-3 border-t border-border">
               <Button variant="secondary" type="button" onClick={() => setIsPosOpen(false)}>
                 Cancel
               </Button>
-              <Button variant="primary" type="submit" disabled={isSubmittingPos || posItems.length === 0}>
+              <Button variant="primary" type="submit" disabled={isSubmittingPos || (posItems.length === 0 && !currentItem.productId)}>
                 {isSubmittingPos ? 'Processing...' : 'Complete POS Sale'}
               </Button>
             </div>

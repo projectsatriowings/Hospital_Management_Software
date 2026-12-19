@@ -2,10 +2,17 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { ipdApi, patientsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { ipdApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
+import { formatDateTimeIN } from '@/lib/dateFormat';
+import { formatBloodGroup } from '@/lib/validation';
+import { Select, Skeleton } from '@enterprise-hms/ui';
+import { PatientPicker } from '@/components/PatientPicker';
 
 export default function IpdDashboard() {
+  const { can } = usePermissions();
+  const canAdmitPatient = can('ipd.admissions.create');
+  const canAssignBed = can('ipd.admissions.edit') || can('ipd.beds.allocate');
   const [loading, setLoading] = useState(true);
   const [admissions, setAdmissions] = useState<any[]>([]);
   const [bedBoard, setBedBoard] = useState<any>(null);
@@ -14,7 +21,6 @@ export default function IpdDashboard() {
 
   // Quick Admission Modal
   const [showAdmitModal, setShowAdmitModal] = useState(false);
-  const [patients, setPatients] = useState<any[]>([]);
   const [beds, setBeds] = useState<any[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [selectedBedId, setSelectedBedId] = useState('');
@@ -23,16 +29,30 @@ export default function IpdDashboard() {
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [createdBanner, setCreatedBanner] = useState<{
+    id: string;
+    admissionNumber: string;
+    status: string;
+    bedLabel?: string;
+  } | null>(null);
 
-  const loadData = async () => {
+  // Assign Bed Modal (for REQUESTED / Bed Pending admissions)
+  const [assigningAdm, setAssigningAdm] = useState<any | null>(null);
+  const [assignBedId, setAssignBedId] = useState('');
+  const [assigningBed, setAssigningBed] = useState(false);
+  const [assignError, setAssignError] = useState('');
+
+  const loadData = async (statusOverride?: string) => {
     try {
       setLoading(true);
       setErrorMsg('');
+      const activeFilter = statusOverride ?? statusFilter;
+      const admParams = {
+        ...(activeFilter !== 'ALL' ? { status: activeFilter } : {}),
+        limit: 200,
+      };
       const [admRes, boardRes] = await Promise.all([
-        ipdApi.getAdmissions().catch((e) => {
-          console.warn('Admissions fetch warning:', e.message);
-          return { success: false, data: [] };
-        }),
+        ipdApi.getAdmissions(admParams),
         ipdApi.getBedBoard().catch((e) => {
           console.warn('Bed board fetch warning:', e.message);
           return { success: false, data: null };
@@ -50,20 +70,53 @@ export default function IpdDashboard() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [statusFilter]);
 
   const openQuickAdmit = async () => {
     setShowAdmitModal(true);
     setErrorMsg('');
     try {
-      const [ptsRes, bedsRes] = await Promise.all([
-        patientsApi.getAll({ limit: 50 }),
-        ipdApi.getBeds({ status: 'AVAILABLE' }),
-      ]);
-      setPatients(ptsRes.data || []);
+      invalidateClientGetCache('/ipd/beds');
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
       setBeds(bedsRes.data || []);
     } catch (err: any) {
-      console.error(err);
+      setBeds([]);
+      setErrorMsg(err?.message || 'Unable to load available beds.');
+    }
+  };
+
+  const openAssignBedModal = async (adm: any) => {
+    setAssigningAdm(adm);
+    setAssignBedId('');
+    setAssignError('');
+    try {
+      invalidateClientGetCache('/ipd/beds');
+      const bedsRes = await ipdApi.getBeds({ status: 'AVAILABLE' });
+      setBeds(bedsRes.data || []);
+    } catch (err: any) {
+      setBeds([]);
+      setAssignError(err?.message || 'Unable to load available beds.');
+    }
+  };
+
+  const handleAssignBed = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assigningAdm || !assignBedId) {
+      setAssignError('Please select an available bed.');
+      return;
+    }
+    try {
+      setAssigningBed(true);
+      setAssignError('');
+      await ipdApi.allocateBed(assigningAdm.id, { bedId: assignBedId });
+      setAssigningAdm(null);
+      setAssignBedId('');
+      invalidateClientGetCache('/ipd');
+      await loadData();
+    } catch (err: any) {
+      setAssignError(err?.message || 'Failed to assign bed.');
+    } finally {
+      setAssigningBed(false);
     }
   };
 
@@ -76,17 +129,31 @@ export default function IpdDashboard() {
     try {
       setSubmitting(true);
       setErrorMsg('');
-      await ipdApi.createAdmission({
+      const res = await ipdApi.createAdmission({
         patientId: selectedPatientId,
         bedId: selectedBedId || undefined,
         admissionType,
         admissionSource,
         reason: reason || 'Inpatient admission',
       });
+      const created = res.data;
+      const allocatedBed = created?.bedAllocations?.find((a: any) => a.status === 'ACTIVE')?.bed;
+      if (created?.id) {
+        setCreatedBanner({
+          id: created.id,
+          admissionNumber: created.admissionNumber,
+          status: created.status,
+          bedLabel: allocatedBed
+            ? `${allocatedBed.bedNumber} (${allocatedBed.ward?.name || 'Ward'})`
+            : undefined,
+        });
+      }
       setShowAdmitModal(false);
       setSelectedPatientId('');
       setSelectedBedId('');
       setReason('');
+      invalidateClientGetCache('/ipd');
+      invalidateClientGetCache('/analytics');
       await loadData();
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to admit patient');
@@ -101,7 +168,12 @@ export default function IpdDashboard() {
     const num = (adm.admissionNumber || '').toLowerCase();
     const q = searchTerm.toLowerCase();
     const matchesSearch = !q || name.includes(q) || mrn.includes(q) || num.includes(q);
-    const matchesStatus = statusFilter === 'ALL' || adm.status === statusFilter;
+    const matchesStatus =
+      statusFilter === 'ALL'
+        ? true
+        : statusFilter === 'ACTIVE'
+        ? ['ADMITTED', 'REQUESTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(adm.status)
+        : adm.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -122,46 +194,108 @@ export default function IpdDashboard() {
           >
             Bed Board Grid
           </Link>
-          <button
-            onClick={openQuickAdmit}
-            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
-          >
-            Admit Patient
-          </button>
+          {canAdmitPatient && (
+            <button
+              onClick={openQuickAdmit}
+              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+            >
+              Admit Patient
+            </button>
+          )}
         </div>
       </div>
 
       {/* Metric Cards */}
+      {createdBanner && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl border border-stable-border bg-stable-bg text-stable-text flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <span>
+            Admission created: <span className="font-mono font-semibold">{createdBanner.admissionNumber}</span>{' '}
+            (ID: <span className="font-mono text-xs">{createdBanner.id}</span>)
+            {createdBanner.bedLabel
+              ? ` • Bed ${createdBanner.bedLabel}`
+              : ' • Bed Pending (assign from Admissions or Bed Board)'}
+          </span>
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/ipd/chart/${createdBanner.id}`}
+              className="font-semibold underline hover:no-underline"
+            >
+              Open Admission Detail
+            </Link>
+            <button
+              type="button"
+              onClick={() => setCreatedBanner(null)}
+              className="text-xs opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && !showAdmitModal && (
+        <div role="alert" className="p-3.5 rounded-xl border border-critical-border bg-critical-bg text-critical-text text-sm">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Active Inpatient Census</p>
-          <p className="text-2xl font-bold text-text mt-2">
-            {loading ? '...' : bedBoard?.occupiedBeds ?? admissions.filter((a) => a.status === 'ADMITTED').length}
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-text mt-2 tabular-nums">
+              {errorMsg && !bedBoard && admissions.length === 0
+                ? '—'
+                : bedBoard?.activeAdmissionsCount ??
+                  bedBoard?.occupiedBeds ??
+                  admissions.filter((a) => ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'].includes(a.status)).length}
+            </p>
+          )}
+          <p className="text-xs text-text-muted mt-1">
+            {(bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length) > 0
+              ? `${bedBoard?.requestedAdmissionsCount ?? admissions.filter((a) => a.status === 'REQUESTED').length} pending bed allocation • ${bedBoard?.occupiedBeds ?? 0} occupied bed${(bedBoard?.occupiedBeds ?? 0) === 1 ? '' : 's'}`
+              : `${bedBoard?.occupiedBeds ?? 0} currently assigned to beds`}
           </p>
-          <p className="text-xs text-text-muted mt-1">Currently assigned to beds</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Available Beds</p>
-          <p className="text-2xl font-bold text-stable mt-2">
-            {loading ? '...' : bedBoard?.availableBeds ?? 0}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-stable mt-2 tabular-nums">
+              {bedBoard ? bedBoard.availableBeds ?? 0 : '—'}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Ready for immediate intake</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Occupancy Rate</p>
-          <p className="text-2xl font-bold text-info mt-2">
-            {loading ? '...' : `${bedBoard?.occupancyRate ?? 0}%`}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-info mt-2 tabular-nums">
+              {bedBoard ? `${bedBoard.metrics?.occupancyRatePercent ?? bedBoard.occupancyRate ?? 0}%` : '—'}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Across all active wards</p>
         </div>
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs font-semibold uppercase tracking-wider text-text-muted">Terminal Cleaning Queue</p>
-          <p className="text-2xl font-bold text-warning mt-2">
-            {loading ? '...' : bedBoard?.cleaningBeds ?? 0}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-16 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-warning mt-2 tabular-nums">
+              {bedBoard ? bedBoard.cleaningBeds ?? 0 : '—'}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Housekeeping turnarounds pending</p>
         </div>
       </div>
@@ -190,7 +324,11 @@ export default function IpdDashboard() {
               className="px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
             >
               <option value="ALL">All Statuses</option>
+              <option value="ACTIVE">Active (Admitted + Requested)</option>
+              <option value="REQUESTED">Requested</option>
               <option value="ADMITTED">Admitted</option>
+              <option value="TRANSFERRED">Transferred</option>
+              <option value="DISCHARGE_PLANNED">Discharge Planned</option>
               <option value="DISCHARGED">Discharged</option>
               <option value="CANCELLED">Cancelled</option>
             </Select>
@@ -236,7 +374,7 @@ export default function IpdDashboard() {
                       <td className="px-4 py-3">
                         <div className="font-medium text-text">{patientName}</div>
                         <div className="text-xs text-text-muted">
-                          MRN: {adm.patient?.mrn || 'N/A'} • {adm.patient?.gender} • {adm.patient?.bloodGroup || 'Blood Group Unspecified'}
+                          MRN: {adm.patient?.mrn || 'N/A'} • {adm.patient?.gender} • {formatBloodGroup(adm.patient?.bloodGroup, 'Blood Group Unspecified')}
                         </div>
                       </td>
                       <td className="px-4 py-3">
@@ -247,14 +385,16 @@ export default function IpdDashboard() {
                               {currentBed.ward?.name || 'General Ward'} • {currentBed.bedType}
                             </span>
                           </div>
+                        ) : adm.status === 'DISCHARGED' ? (
+                          <span className="text-xs text-text-muted">Bed Released</span>
                         ) : (
-                          <span className="text-xs text-warning bg-warning-bg px-2 py-0.5 rounded font-medium">
-                            Bed Unallocated
+                          <span className="text-xs text-warning-text bg-warning-bg border border-warning-border px-2 py-0.5 rounded font-medium">
+                            Bed Pending
                           </span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs text-text-muted whitespace-nowrap">
-                        {new Date(adm.admissionDate).toLocaleDateString()} {new Date(adm.admissionDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatDateTimeIN(adm.admissionDate)}
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <span className="font-medium text-text">{adm.admissionType}</span>
@@ -273,12 +413,23 @@ export default function IpdDashboard() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <Link
-                          href={`/ipd/chart/${adm.id}`}
-                          className="inline-flex items-center text-xs font-semibold text-info hover:text-info-text bg-info-bg px-3 py-1.5 rounded-lg border border-info-border transition-colors"
-                        >
-                          Clinical Chart & MAR
-                        </Link>
+                        <div className="flex items-center justify-end gap-2">
+                          {canAssignBed && !currentBed && !['DISCHARGED', 'CANCELLED'].includes(adm.status) && (
+                            <button
+                              type="button"
+                              onClick={() => void openAssignBedModal(adm)}
+                              className="inline-flex items-center text-xs font-semibold text-white bg-info hover:opacity-90 px-3 py-1.5 rounded-lg transition-colors"
+                            >
+                              Assign Bed
+                            </button>
+                          )}
+                          <Link
+                            href={`/ipd/chart/${adm.id}`}
+                            className="inline-flex items-center text-xs font-semibold text-info hover:text-info-text bg-info-bg px-3 py-1.5 rounded-lg border border-info-border transition-colors"
+                          >
+                            Clinical Chart & MAR
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -292,7 +443,7 @@ export default function IpdDashboard() {
       {/* Quick Admit Modal */}
       {showAdmitModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-border pb-3">
               <h3 className="text-lg font-semibold text-text">Direct Inpatient Admission</h3>
               <button
@@ -311,20 +462,12 @@ export default function IpdDashboard() {
 
             <form onSubmit={handleCreateAdmission} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-text mb-1">Select Patient *</label>
-                <Select
+                <PatientPicker
+                  label="Select Patient"
                   value={selectedPatientId}
-                  onChange={(e) => setSelectedPatientId(e.target.value)}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand bg-surface"
+                  onSelect={(patient) => setSelectedPatientId(patient?.id || '')}
                   required
-                >
-                  <option value="">-- Choose Patient --</option>
-                  {patients.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.firstName} {p.lastName} (MRN: {p.mrn} • {p.gender})
-                    </option>
-                  ))}
-                </Select>
+                />
               </div>
 
               <div>
@@ -397,6 +540,73 @@ export default function IpdDashboard() {
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
                 >
                   {submitting ? 'Admitting...' : 'Confirm Admission'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign Bed Modal */}
+      {assigningAdm && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-surface rounded-xl max-w-md w-full p-6 shadow-xl border border-border">
+            <div className="flex justify-between items-center mb-4 pb-3 border-b border-border">
+              <div>
+                <h2 className="text-lg font-bold text-text">Assign Bed</h2>
+                <p className="text-xs text-text-muted">
+                  {assigningAdm.admissionNumber} — {assigningAdm.patient?.firstName} {assigningAdm.patient?.lastName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssigningAdm(null)}
+                className="text-text-muted hover:text-text"
+              >
+                ✕
+              </button>
+            </div>
+            {assignError && (
+              <div className="mb-3 p-2.5 bg-critical-bg border border-critical-border text-critical-text rounded text-xs">
+                {assignError}
+              </div>
+            )}
+            <form onSubmit={handleAssignBed} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Select Available Bed *</label>
+                <Select
+                  value={assignBedId}
+                  onChange={(e) => setAssignBedId(e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface"
+                  required
+                >
+                  <option value="">-- Choose an available bed --</option>
+                  {beds.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.bedNumber} ({b.ward?.name || 'Ward'} • {b.bedType})
+                    </option>
+                  ))}
+                </Select>
+                {beds.length === 0 && (
+                  <p className="text-xs text-warning-text mt-1">
+                    No AVAILABLE beds found. Complete housekeeping or mark a bed clean first.
+                  </p>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setAssigningAdm(null)}
+                  className="px-4 py-2 border border-border rounded-lg text-sm text-text hover:bg-surface-subtle"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={assigningBed || !assignBedId}
+                  className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-sm font-medium disabled:opacity-50"
+                >
+                  {assigningBed ? 'Assigning...' : 'Assign Bed'}
                 </button>
               </div>
             </form>

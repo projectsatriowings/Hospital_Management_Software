@@ -51,28 +51,87 @@ export function todayInTimeZone(timeZone: string, now: Date = new Date()): strin
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
+/** Format a Date/ISO value as dd/MM/yyyy in `Asia/Kolkata` (IST). */
+export function formatDateIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  return d.toLocaleDateString('en-GB', {
+    timeZone: DEFAULT_HOSPITAL_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+/** Format a Date/ISO value as dd/MM/yyyy, hh:mm am/pm IST. */
+export function formatDateTimeIN(value: Date | string | number | null | undefined, fallback = '—'): string {
+  if (value === null || value === undefined || value === '') return fallback;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return fallback;
+  const datePart = formatDateIN(d, fallback);
+  const timePart = d.toLocaleTimeString('en-IN', {
+    timeZone: DEFAULT_HOSPITAL_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart}, ${timePart} IST`;
+}
+
+const tzCache = new Map<string, { tz: string; expiresAt: number }>();
+const TZ_CACHE_TTL_MS = 60_000;
+
+export function invalidateHospitalTimeZoneCache() {
+  tzCache.clear();
+}
+
 /**
  * Timezone of the hospital that owns `branchId` (or the caller's hospital).
  * Falls back to India Standard Time, the platform's default market.
  */
 export async function resolveHospitalTimeZone(req: any, branchId?: string | null): Promise<string> {
+  const cacheKey = `${req.tenantId || ''}:${branchId || req.hospitalId || 'default'}`;
+  if (process.env.NODE_ENV !== 'test') {
+    const cached = tzCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.tz;
+    }
+  }
+
+  let resolved = DEFAULT_HOSPITAL_TIMEZONE;
   try {
     if (branchId) {
       const branch = await req.prismaTenant.branch.findFirst({
         where: { id: branchId },
         select: { hospital: { select: { timezone: true } } },
       });
-      if (branch?.hospital?.timezone && branch.hospital.timezone !== 'UTC') return branch.hospital.timezone;
+      if (branch?.hospital?.timezone && branch.hospital.timezone !== 'UTC') {
+        resolved = branch.hospital.timezone;
+        if (process.env.NODE_ENV !== 'test') {
+          tzCache.set(cacheKey, { tz: resolved, expiresAt: Date.now() + TZ_CACHE_TTL_MS });
+        }
+        return resolved;
+      }
     }
     if (req.hospitalId) {
       const hospital = await req.prismaTenant.hospital.findFirst({
         where: { id: req.hospitalId },
         select: { timezone: true },
       });
-      if (hospital?.timezone && hospital.timezone !== 'UTC') return hospital.timezone;
+      if (hospital?.timezone && hospital.timezone !== 'UTC') {
+        resolved = hospital.timezone;
+        if (process.env.NODE_ENV !== 'test') {
+          tzCache.set(cacheKey, { tz: resolved, expiresAt: Date.now() + TZ_CACHE_TTL_MS });
+        }
+        return resolved;
+      }
     }
   } catch {
     // fall through to the default
   }
-  return DEFAULT_HOSPITAL_TIMEZONE;
+  if (process.env.NODE_ENV !== 'test') {
+    tzCache.set(cacheKey, { tz: resolved, expiresAt: Date.now() + TZ_CACHE_TTL_MS });
+  }
+  return resolved;
 }

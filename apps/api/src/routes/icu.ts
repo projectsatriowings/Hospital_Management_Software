@@ -24,6 +24,13 @@ export const CreateICUFlowsheetSchema = z.object({
       creatinine: z.number().min(0).max(30).optional(),
       bilirubin: z.number().min(0).max(50).optional(),
     })
+    .refine(
+      (v) =>
+        v.bpSystolic === undefined ||
+        v.bpDiastolic === undefined ||
+        v.bpSystolic > v.bpDiastolic,
+      { message: 'Systolic blood pressure must be greater than diastolic blood pressure' }
+    )
     .optional(),
   ventilatorParams: z
     .object({
@@ -175,6 +182,9 @@ export function computePreliminaryAcuityIndicator(
     news2.score >= 10 ? 'CRITICAL' : news2.score >= 7 ? 'HIGH' : news2.score >= 5 || anyRed ? 'MODERATE' : 'LOW';
   const order = ['LOW', 'MODERATE', 'HIGH', 'CRITICAL'] as const;
   const riskCategory = order[Math.max(order.indexOf(organCategory), order.indexOf(news2Category))];
+  if (news2Category === 'CRITICAL' || news2Category === 'HIGH') {
+    alarms.push(`NEWS2 ${news2Category} RISK (Score ${news2.score})`);
+  }
 
   return {
     preliminaryAcuityIndicator: {
@@ -193,7 +203,7 @@ export function computePreliminaryAcuityIndicator(
 // GET /api/v1/icu/flowsheets
 router.get(
   '/flowsheets',
-  requireAnyPermission(['icu.read', 'ipd.read', 'clinical.read']),
+  requireAnyPermission(['icu.read', 'ipd.read', 'ipd.admissions.read', 'clinical.read']),
   async (req, res, next) => {
     try {
       const encounterId = req.query.encounterId as string | undefined;
@@ -207,11 +217,34 @@ router.get(
         take: 100,
       });
 
+      const encIds = Array.from(new Set(flowsheets.map((f: any) => f.encounterId).filter(Boolean))) as string[];
+      const encounters =
+        encIds.length > 0
+          ? await req.prismaTenant.encounter
+              .findMany({
+                where: { id: { in: encIds } },
+                select: {
+                  id: true,
+                  patient: { select: { firstName: true, lastName: true, mrn: true } },
+                },
+              })
+              .catch(() => [])
+          : [];
+      const encPatientMap = new Map<string, string>(
+        encounters.map((e: any) => [
+          e.id,
+          e.patient
+            ? `${[e.patient.firstName, e.patient.lastName].filter(Boolean).join(' ')}${e.patient.mrn ? ` (${e.patient.mrn})` : ''}`
+            : 'Admitted Patient',
+        ])
+      );
+
       // Acuity and alarms are stored inside vitalSigns; surface them for the ICU board.
       const data = flowsheets.map((f: any) => {
         const vs = (f.vitalSigns || {}) as any;
         return {
           ...f,
+          patientLabel: encPatientMap.get(f.encounterId) || 'Admitted Patient',
           preliminaryAcuityIndicator: vs.preliminaryAcuityIndicator?.riskCategory || 'LOW',
           acuityScore: vs.preliminaryAcuityIndicator?.score ?? null,
           criticalAlarms: Array.isArray(vs.criticalAlarms) ? vs.criticalAlarms : [],

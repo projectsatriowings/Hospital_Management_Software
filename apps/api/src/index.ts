@@ -1,16 +1,21 @@
+import './bootstrapEnv';
 import path from 'path';
 import fs from 'fs';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import dotenv from 'dotenv';
 import { prisma } from '@enterprise-hms/database';
 import { ensurePermissionCatalog } from './utils/standardRoles';
 import { getEnv } from '@enterprise-hms/config';
 import { getJwtSecret } from './services/authService';
 import { getTrustedLicensePublicKey } from '@enterprise-hms/modules';
 import { requestIdMiddleware } from './middleware/requestId';
+import { timingMiddleware } from './middleware/timing';
 import { getTrustedOrigins } from './utils/sessionCookies';
+import { getBuildInfo, checkRedisStatus } from './utils/buildInfo';
+import { checkDiskUsage, getMemoryHealth, uptimeWatchdog } from './utils/systemHealth';
+import { apiRateLimiter } from './middleware/rateLimit';
+import { workerQueue } from './services/worker';
 import { errorHandler } from './middleware/errorHandler';
 import authRoutes from './routes/auth';
 import tenantRoutes from './routes/tenants';
@@ -26,6 +31,7 @@ import settingRoutes from './routes/settings';
 import auditRoutes from './routes/audit';
 import patientRoutes from './routes/patients';
 import schedulingRoutes from './routes/scheduling';
+import vitalsAssessmentsRoutes from './routes/vitalsAssessments';
 import opdRoutes from './routes/opd';
 import enterpriseRoutes from './routes/enterprise';
 import licensingRoutes from './routes/licensing';
@@ -59,15 +65,10 @@ import telemedicineRoutes from './routes/telemedicine';
 import patientPortalRoutes from './routes/patientPortal';
 import approvalsRoutes from './routes/approvals';
 
-const rootEnv = path.resolve(__dirname, '../../../.env');
-if (fs.existsSync(rootEnv)) {
-  dotenv.config({ path: rootEnv });
-} else {
-  dotenv.config();
-}
-
 const env = getEnv();
 getJwtSecret();
+
+export const BUILD_VERSION = getBuildInfo().commit;
 if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
   console.error(
     '⚠️  SECURITY: PLATFORM_LICENSE_PUBLIC_KEY is not set. Licenses are verified with the key embedded ' +
@@ -81,6 +82,7 @@ app.use(
   cors({
     origin: Array.from(getTrustedOrigins()),
     credentials: true,
+    exposedHeaders: ['Content-Disposition'],
   })
 );
 // Razorpay webhook needs the raw body for signature verification
@@ -88,16 +90,77 @@ app.use('/api/v1/billing/payments/webhook', express.raw({ type: 'application/jso
 
 app.use(express.json({ limit: '10mb' }));
 app.use(requestIdMiddleware);
+app.use(timingMiddleware);
+app.use('/api/v1', (req, res, next) =>
+  req.path === '/health' || req.path === '/version' ? next() : apiRateLimiter(req, res, next)
+);
 
-// Liveness check
-app.get('/health', (req, res) => {
-  res.json({
-    status: 'ok',
+// Liveness & infrastructure health check
+const healthHandler = async (req: express.Request, res: express.Response) => {
+  const build = getBuildInfo();
+  let database: 'connected' | 'disconnected' = 'disconnected';
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    database = 'connected';
+  } catch {
+    database = 'disconnected';
+  }
+  const [redisRaw, queueMetrics] = await Promise.all([
+    checkRedisStatus(),
+    workerQueue.getMetrics().catch(() => null),
+  ]);
+  const redis =
+    redisRaw === 'CONNECTED'
+      ? 'connected'
+      : redisRaw === 'NOT_CONFIGURED'
+        ? 'not_configured'
+        : 'disconnected';
+
+  const disk = checkDiskUsage();
+  const memory = getMemoryHealth();
+  const healthy = database === 'connected' && disk.status !== 'critical';
+  const status = healthy ? (disk.status === 'warning' ? 'warning' : 'ok') : 'degraded';
+
+  void uptimeWatchdog.evaluate({
+    healthy: database === 'connected',
+    reason: database === 'disconnected' ? 'database disconnected' : undefined,
+    diskUsedPercent: disk.usedPercent,
+  });
+
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.status(database === 'connected' ? 200 : 503).json({
+    status,
     service: 'enterprise-hms-api',
+    version: build.version,
+    commit: build.commit,
+    buildDate: build.buildDate,
+    displayVersion: build.displayVersion,
+    database,
+    redis,
+    queue: queueMetrics && !queueMetrics.isSimulator && redis === 'connected' ? 'bullmq_redis' : 'in_memory_fallback',
+    disk,
+    memory,
+    uptimeSeconds: memory.uptimeSeconds,
     timestamp: new Date().toISOString(),
     requestId: req.id,
   });
-});
+};
+app.get('/health', healthHandler);
+app.get('/api/v1/health', healthHandler);
+
+const versionHandler = (_req: express.Request, res: express.Response) => {
+  const build = getBuildInfo();
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.json({
+    success: true,
+    version: build.version,
+    commit: build.commit,
+    buildDate: build.buildDate,
+    displayVersion: build.displayVersion,
+  });
+};
+app.get('/version', versionHandler);
+app.get('/api/v1/version', versionHandler);
 
 // Readiness check
 app.get('/ready', async (req, res) => {
@@ -144,6 +207,7 @@ app.use('/api/v1/audit', auditRoutes);
 // Clinical & Module Routes
 app.use('/api/v1/patients', patientRoutes);
 app.use('/api/v1/scheduling', schedulingRoutes);
+app.use('/api/v1/vitals-assessments', vitalsAssessmentsRoutes);
 app.use('/api/v1/appointments', schedulingRoutes);
 app.use('/api/v1/queues', schedulingRoutes);
 app.use('/api/v1/opd', opdRoutes);
@@ -200,8 +264,23 @@ if (process.env.NODE_ENV !== 'test' && process.env.API_NO_LISTEN !== 'true') {
   ensurePermissionCatalog(prisma).catch((err) =>
     console.error('Permission catalog sync failed:', err?.message || err)
   );
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log('\n🚀 Enterprise HMS API is running!');
     console.log(`👉 API Server: http://localhost:${PORT}`);
   });
+  // Keep-alive longer than Nginx default (60s) to prevent 502/ECONNRESET under load
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down API server cleanly...`);
+    server.close(async () => {
+      await prisma.$disconnect().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }

@@ -7,6 +7,7 @@ import {
   DataTable,
   Button,
   Input,
+  DateInput,
   Select,
   Badge,
   Dialog,
@@ -15,6 +16,7 @@ import {
   TableSkeletonRows,
   ToastContainer,
 } from '@enterprise-hms/ui';
+import { formatBloodGroup } from '@/lib/validation';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   UserPlus,
@@ -30,7 +32,9 @@ import {
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
 import { patientsApi } from '@/lib/api';
+import { PinLocalitySelector } from '@/components/PinCodeLookup';
 import { usePermissions } from '@/lib/permissions';
+import { formatDateIN, maskPhoneIN } from '@/lib/dateFormat';
 import {
   BLOOD_GROUPS,
   calculateAgeFromDob,
@@ -139,12 +143,12 @@ export default function PatientsDirectoryPage() {
     allergyDetails: '',
     confirmDuplicate: false,
     consentTreatment: false,
-    consentBilling: true,
+    consentBilling: false,
     consentFeedback: false,
   });
 
   const [duplicates, setDuplicates] = useState<any[]>([]);
-  const [pinStatus, setPinStatus] = useState<string | null>(null);
+  const [locality, setLocality] = useState('');
 
   const loadPatients = useCallback(async () => {
     try {
@@ -201,43 +205,6 @@ export default function PatientsDirectoryPage() {
     }, 400);
     return () => clearTimeout(timer);
   }, [formData.firstName, formData.lastName, formData.mobile, formData.dateOfBirth]);
-
-  // Auto-fill City when a valid 6-digit Indian PIN code is entered
-  useEffect(() => {
-    const pin = formData.postalCode.trim();
-    if (!/^[1-9][0-9]{5}$/.test(pin)) {
-      setPinStatus(null);
-      return;
-    }
-    const controller = new AbortController();
-    setPinStatus('Looking up PIN code...');
-    fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal })
-      .then((r) => r.json())
-      .then((json) => {
-        const entry = Array.isArray(json) ? json[0] : null;
-        if (entry?.Status === 'Success' && Array.isArray(entry.PostOffice) && entry.PostOffice.length > 0) {
-          const po = entry.PostOffice[0];
-          const fetchedCity = String(po.District || po.Block || po.Name || '').trim();
-          if (fetchedCity) {
-            setFormData((prev) => ({
-              ...prev,
-              city: fetchedCity,
-              address:
-                prev.address.trim().length > 0
-                  ? prev.address
-                  : [po.Name, po.Block && po.Block !== po.District ? po.Block : '']
-                      .filter(Boolean)
-                      .join(', '),
-            }));
-          }
-          setPinStatus(fetchedCity ? `Auto-filled city: ${fetchedCity}` : null);
-        } else {
-          setPinStatus('PIN code not found.');
-        }
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [formData.postalCode]);
 
   const fieldErrors = useMemo(() => {
     const errs: Record<string, string | null> = {};
@@ -417,9 +384,10 @@ export default function PatientsDirectoryPage() {
       allergyDetails: '',
       confirmDuplicate: false,
       consentTreatment: false,
-      consentBilling: true,
+      consentBilling: false,
       consentFeedback: false,
     });
+    setLocality('');
     setDuplicates([]);
     setTouched({});
     setFormError(null);
@@ -470,7 +438,9 @@ export default function PatientsDirectoryPage() {
         abhaAddress: formData.abhaAddress.trim() || undefined,
         insuranceProvider: formData.insuranceProvider.trim() || undefined,
         insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
-        address: formData.address.trim(),
+        address: [formData.address.trim(), locality.trim()]
+          .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase())))
+          .join(', '),
         city: formData.city.trim(),
         state: formData.state.trim() || undefined,
         postalCode: formData.postalCode.trim(),
@@ -539,27 +509,36 @@ export default function PatientsDirectoryPage() {
         id: 'fullName',
         header: 'Patient Name',
         accessorFn: (row) => `${row.firstName} ${row.lastName}`,
-        cell: ({ row }) => (
-          <div>
-            <Link
-              href={`/patients/${row.original.id}`}
-              className="font-semibold text-text hover:text-info-text transition-colors"
-            >
-              {row.original.firstName} {row.original.lastName}
-            </Link>
-            <div className="text-xs text-text-muted">
-              {row.original.gender} &bull; DOB:{' '}
-              {new Date(row.original.dateOfBirth).toLocaleDateString()}
+        cell: ({ row }) => {
+          const age = row.original.dateOfBirth ? calculateAgeFromDob(row.original.dateOfBirth) : null;
+          return (
+            <div>
+              <Link
+                href={`/patients/${row.original.id}`}
+                className="font-semibold text-text hover:text-info-text transition-colors"
+              >
+                {row.original.firstName} {row.original.lastName}
+              </Link>
+              <div className="text-xs text-text-muted">
+                {row.original.gender} &bull;{' '}
+                {row.original.dateOfBirth
+                  ? (row.original as any).isApproximateDob && age !== null
+                    ? `Est. ~${age} yrs`
+                    : `DOB: ${formatDateIN(row.original.dateOfBirth)}`
+                  : 'DOB: Unknown'}
+              </div>
             </div>
-          </div>
-        ),
+          );
+        },
       },
       {
         accessorKey: 'mobile',
         header: 'Contact',
         cell: ({ row }) => (
           <div className="text-sm">
-            <div className="text-text font-medium">{row.original.mobile}</div>
+            <div className="text-text font-medium">
+              {maskPhoneIN(row.original.mobile, 'Not provided')}
+            </div>
             {row.original.email && (
               <div className="text-xs text-text-muted">{row.original.email}</div>
             )}
@@ -571,7 +550,7 @@ export default function PatientsDirectoryPage() {
         header: 'Blood Group',
         cell: ({ row }) => (
           <Badge variant="neutral" size="sm">
-            {row.original.bloodGroup || 'Unknown'}
+            {formatBloodGroup(row.original.bloodGroup, 'Unknown')}
           </Badge>
         ),
       },
@@ -639,7 +618,7 @@ export default function PatientsDirectoryPage() {
             Search, register, and manage patient health records across hospital branches.
           </p>
         </div>
-        {can('patients.create') && (
+        {can('patients.create') ? (
           <div className="flex items-center gap-3">
             <Button
               variant="primary"
@@ -652,6 +631,10 @@ export default function PatientsDirectoryPage() {
               Register Patient
             </Button>
           </div>
+        ) : (
+          <span className="text-xs text-text-muted bg-surface-subtle border border-border px-3 py-1.5 rounded-lg">
+            New patient registration is enabled for Receptionist role
+          </span>
         )}
       </div>
 
@@ -669,6 +652,13 @@ export default function PatientsDirectoryPage() {
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setSearchQuery(searchInput.trim());
+                    setPage(1);
+                  }
+                }}
                 placeholder="Search by MRN, name, mobile, email, or ABHA..."
                 className="w-full rounded-lg border border-border bg-surface pl-9 pr-9 py-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
               />
@@ -770,12 +760,15 @@ export default function PatientsDirectoryPage() {
           <DataTable
             data={patients}
             columns={columns}
-            searchPlaceholder="Filter current page..."
+            hideSearch
+            hidePagination
             exportFileName="patients_directory"
           />
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-border text-xs text-text-muted">
             <div>
-              Showing {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of {total} patients
+              {total === 0 || patients.length === 0
+                ? 'Showing 0 of 0 patients'
+                : `Showing ${(page - 1) * limit + 1}–${(page - 1) * limit + patients.length} of ${total} patients`}
               {loading && ' (Refreshing...)'}
             </div>
             <div className="flex items-center gap-2">
@@ -915,7 +908,7 @@ export default function PatientsDirectoryPage() {
                     {duplicates.map((d: any) => (
                       <div key={d.id} className="font-mono flex items-center justify-between gap-2">
                         <span>
-                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {d.mobile}
+                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {maskPhoneIN(d.mobile)}
                         </span>
                         <Link
                           href={`/patients/${d.id}`}
@@ -949,7 +942,11 @@ export default function PatientsDirectoryPage() {
                 label="First Name *"
                 placeholder="e.g. Ananya"
                 value={formData.firstName}
-                onChange={(e) => setFormData({ ...formData, firstName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, firstName: val });
+                  if (/\d/.test(val)) markTouched('firstName');
+                }}
                 onBlur={() => markTouched('firstName')}
               />
               <FieldError msg={showErr('firstName')} />
@@ -960,7 +957,11 @@ export default function PatientsDirectoryPage() {
                 label="Last Name *"
                 placeholder="e.g. Krishnan"
                 value={formData.lastName}
-                onChange={(e) => setFormData({ ...formData, lastName: restrictPersonName(e.target.value) })}
+                onChange={(e) => {
+                  const val = e.target.value.slice(0, 80);
+                  setFormData({ ...formData, lastName: val });
+                  if (/\d/.test(val)) markTouched('lastName');
+                }}
                 onBlur={() => markTouched('lastName')}
               />
               <FieldError msg={showErr('lastName')} />
@@ -983,14 +984,12 @@ export default function PatientsDirectoryPage() {
               </div>
               {dobMode === 'dob' ? (
                 <>
-                  <input
+                  <DateInput
                     data-field="dateOfBirth"
-                    type="date"
                     max={new Date().toISOString().slice(0, 10)}
                     value={formData.dateOfBirth}
                     onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })}
                     onBlur={() => markTouched('dateOfBirth')}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm"
                   />
                   {resolvedAge !== null && (
                     <p className="text-[11px] text-text-muted mt-0.5">Calculated age: {resolvedAge} yrs</p>
@@ -1142,7 +1141,7 @@ export default function PatientsDirectoryPage() {
                 <Input
                   data-field="address"
                   label="Street Address *"
-                  placeholder="No. 12, Anna Salai, Teynampet"
+                  placeholder="House / Street / Landmark"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                   onBlur={() => markTouched('address')}
@@ -1168,13 +1167,34 @@ export default function PatientsDirectoryPage() {
                   label="PIN Code (6 digits) *"
                   inputMode="numeric"
                   maxLength={6}
-                  placeholder="600018"
+                  placeholder="6-digit PIN code"
                   value={formData.postalCode}
                   onChange={(e) => setFormData({ ...formData, postalCode: restrictDigits(e.target.value, 6) })}
                   onBlur={() => markTouched('postalCode')}
                 />
                 <FieldError msg={showErr('postalCode')} />
-                {pinStatus && <p className="text-[11px] text-text-muted mt-1">{pinStatus}</p>}
+              </div>
+              <div className="sm:col-span-2">
+                <PinLocalitySelector
+                  pinCode={formData.postalCode}
+                  locality={locality}
+                  label="Area / Village / Locality (Select or enter manually)"
+                  onLocalityChange={(val) => setLocality(val)}
+                  onSelectLocality={(opt) => {
+                    setLocality(opt.name);
+                    setFormData((prev) => ({
+                      ...prev,
+                      city: opt.district || prev.city,
+                      state: opt.state || prev.state,
+                      address:
+                        prev.address.trim().length > 0
+                          ? prev.address
+                          : [opt.name, opt.block && opt.block !== opt.district ? opt.block : '']
+                              .filter(Boolean)
+                              .join(', '),
+                    }));
+                  }}
+                />
               </div>
               <div>
                 <Input

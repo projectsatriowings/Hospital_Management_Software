@@ -4,16 +4,62 @@ import { AuthTokenPayload } from '@enterprise-hms/types';
 import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
+import { resolveUserRolesAndPermissions, RoleWithPermissionsLike } from '../utils/standardRoles';
 import { AppError } from '../utils/errors';
-import { getTenantLicenseBlock } from '../utils/licenseQuota';
+import {
+  getTenantLicenseBlock,
+  getCachedLicenseBlockIfFresh,
+  evaluateLicenseBlockFromValue,
+  setCachedLicenseBlock,
+} from '../utils/licenseQuota';
 import { getCookieValue, isTrustedOrigin } from '../utils/sessionCookies';
 
-const permissionCache = new Map<string, { permissions: string[]; expiresAt: number }>();
+const AUTH_CACHE_TTL_MS = 60_000;
+const permissionCache = new Map<string, { roles: RoleWithPermissionsLike[]; expiresAt: number }>();
+const tenantAuthCache = new Map<
+  string,
+  { tenant: { id: string; code: string; isActive: boolean; status: string } | null; expiresAt: number }
+>();
+const userAuthCache = new Map<
+  string,
+  {
+    user: {
+      isActive: boolean;
+      tenantId: string;
+      tokenVersion: number;
+      staffRecord: { branchId: string; isActive: boolean; branch: { hospitalId: string; isActive: boolean } } | null;
+      doctorRecord: { branchId: string; isActive: boolean; branch: { hospitalId: string; isActive: boolean } } | null;
+    } | null;
+    expiresAt: number;
+  }
+>();
+const branchAuthCache = new Map<
+  string,
+  { branch: { id: string; name: string; hospitalId: string; hospital: { tenantId: string } } | null; expiresAt: number }
+>();
 
-async function loadUserPermissions(userId: string): Promise<string[]> {
-  const cached = permissionCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.permissions;
+export function invalidateAuthCaches(opts?: { tenantId?: string; userId?: string; branchId?: string }) {
+  if (!opts) {
+    tenantAuthCache.clear();
+    userAuthCache.clear();
+    branchAuthCache.clear();
+    permissionCache.clear();
+    return;
+  }
+  if (opts.tenantId) tenantAuthCache.delete(opts.tenantId);
+  if (opts.userId) {
+    userAuthCache.delete(opts.userId);
+    permissionCache.delete(opts.userId);
+  }
+  if (opts.branchId) branchAuthCache.delete(opts.branchId);
+}
+
+async function fetchUserRoles(userId: string, useCache: boolean): Promise<RoleWithPermissionsLike[]> {
+  if (useCache) {
+    const cached = permissionCache.get(userId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.roles;
+    }
   }
 
   const userRoles = await prisma.userRole.findMany({
@@ -27,19 +73,10 @@ async function loadUserPermissions(userId: string): Promise<string[]> {
     },
   });
 
-  const perms = new Set<string>();
-  for (const ur of userRoles) {
-    if (ur.role.name === 'System Administrator' || ur.role.name === 'Super Admin') {
-      perms.add('*');
-    }
-    for (const rp of ur.role.permissions) {
-      perms.add(`${rp.permission.category}.${rp.permission.action}`);
-    }
+  if (useCache) {
+    permissionCache.set(userId, { roles: userRoles, expiresAt: Date.now() + AUTH_CACHE_TTL_MS });
   }
-
-  const result = perms.has('*') ? ['*'] : Array.from(perms);
-  permissionCache.set(userId, { permissions: result, expiresAt: Date.now() + 60_000 });
-  return result;
+  return userRoles;
 }
 
 declare global {
@@ -91,19 +128,79 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
 
   try {
     const payload = authService.verifyAccessToken(token);
-    if (!payload.permissions || payload.permissions.length === 0) {
-      payload.permissions = await loadUserPermissions(payload.userId);
-    }
 
     if (authService.isTokenRevoked(payload.userId, (payload as any).issuedAtMs)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
     }
 
-    // Enforce tenant active/suspended lifecycle on every authenticated request
-    const tenant: any = await prisma.tenant.findUnique({
-      where: { id: payload.tenantId },
-      select: { id: true, code: true, isActive: true, status: true },
-    });
+    const isTestEnv = process.env.NODE_ENV === 'test';
+    const now = Date.now();
+    const needPermissionsLookup = !payload.permissions || payload.permissions.length === 0;
+    const needLicenseCheck =
+      !req.originalUrl.startsWith('/api/v1/auth') && !req.originalUrl.startsWith('/api/v1/licensing');
+    const requestedBranchId = (req.headers['x-branch-id'] as string)?.trim();
+    const needBranchLookup = Boolean(requestedBranchId && requestedBranchId.toLowerCase() !== 'all');
+
+    const cachedTenantEntry = !isTestEnv ? tenantAuthCache.get(payload.tenantId) : undefined;
+    const cachedUserEntry = !isTestEnv ? userAuthCache.get(payload.userId) : undefined;
+    const cachedLicense = needLicenseCheck ? getCachedLicenseBlockIfFresh(payload.tenantId) : { hit: true, error: null };
+    const cachedBranchEntry =
+      needBranchLookup && !isTestEnv ? branchAuthCache.get(requestedBranchId!) : undefined;
+
+    const tenantValid = Boolean(cachedTenantEntry && cachedTenantEntry.expiresAt > now);
+    const userValid = Boolean(cachedUserEntry && cachedUserEntry.expiresAt > now);
+    const branchValid = Boolean(cachedBranchEntry && cachedBranchEntry.expiresAt > now);
+
+    const [fetchedTenant, fetchedUser, fetchedLicSetting, fetchedBranch, fetchedUserRoles] = await Promise.all([
+      tenantValid
+        ? Promise.resolve(cachedTenantEntry!.tenant)
+        : prisma.tenant.findUnique({
+            where: { id: payload.tenantId },
+            select: { id: true, code: true, isActive: true, status: true },
+          }),
+      userValid
+        ? Promise.resolve(cachedUserEntry!.user)
+        : prisma.user.findUnique({
+            where: { id: payload.userId },
+            select: {
+              isActive: true,
+              tenantId: true,
+              tokenVersion: true,
+              staffRecord: {
+                select: {
+                  branchId: true,
+                  isActive: true,
+                  branch: { select: { hospitalId: true, isActive: true } },
+                },
+              },
+              doctorRecord: {
+                select: {
+                  branchId: true,
+                  isActive: true,
+                  branch: { select: { hospitalId: true, isActive: true } },
+                },
+              },
+            },
+          }),
+      needLicenseCheck && !cachedLicense.hit
+        ? prisma.systemSetting.findFirst({
+            where: { tenantId: payload.tenantId, key: 'license_signed_json' },
+            select: { value: true },
+          })
+        : Promise.resolve(undefined),
+      needBranchLookup && !branchValid
+        ? prisma.branch.findFirst({
+            where: { id: requestedBranchId!, isActive: true },
+            select: { id: true, name: true, hospitalId: true, hospital: { select: { tenantId: true } } },
+          })
+        : Promise.resolve(undefined),
+      needPermissionsLookup ? fetchUserRoles(payload.userId, !isTestEnv) : Promise.resolve(undefined),
+    ]);
+
+    const tenant: any = fetchedTenant;
+    if (!isTestEnv && !tenantValid && tenant) {
+      tenantAuthCache.set(payload.tenantId, { tenant, expiresAt: now + AUTH_CACHE_TTL_MS });
+    }
 
     if (!tenant) {
       return next(AppError.unauthorized('Organization account not found.'));
@@ -125,29 +222,11 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
       );
     }
 
-    // Enforce active user status, persistent tokenVersion, and reconstruct trusted hospital/branch scope from DB
-    const userRecord = await prisma.user.findUnique({
-      where: { id: payload.userId },
-      select: {
-        isActive: true,
-        tenantId: true,
-        tokenVersion: true,
-        staffRecord: {
-          select: {
-            branchId: true,
-            isActive: true,
-            branch: { select: { hospitalId: true, isActive: true } },
-          },
-        },
-        doctorRecord: {
-          select: {
-            branchId: true,
-            isActive: true,
-            branch: { select: { hospitalId: true, isActive: true } },
-          },
-        },
-      },
-    });
+    const userRecord = fetchedUser;
+    if (!isTestEnv && !userValid && userRecord) {
+      userAuthCache.set(payload.userId, { user: userRecord, expiresAt: now + AUTH_CACHE_TTL_MS });
+    }
+
     if (!userRecord) {
       // User was deleted after the token was issued.
       return next(AppError.unauthorized('User account no longer exists.'));
@@ -177,9 +256,22 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     // A revoked licence, or one expired past its grace period, blocks the whole tenant
     // (the same rule as sign-in), so sessions opened before expiry stop working too.
     // Licence status stays readable so the app can explain why.
-    if (!req.originalUrl.startsWith('/api/v1/auth') && !req.originalUrl.startsWith('/api/v1/licensing')) {
-      const licenseBlock = await getTenantLicenseBlock(tenant.id, tenant.code);
-      if (licenseBlock) return next(licenseBlock);
+    if (needLicenseCheck && !isPlatformTenantCode(tenant.code)) {
+      if (cachedLicense.hit) {
+        if (cachedLicense.error) return next(cachedLicense.error);
+      } else {
+        const rawVal = fetchedLicSetting?.value;
+        const block = evaluateLicenseBlockFromValue(rawVal);
+        setCachedLicenseBlock(tenant.id, rawVal);
+        if (block) return next(AppError.forbidden(block.message, block.code));
+      }
+    }
+
+    if (needPermissionsLookup && fetchedUserRoles) {
+      payload.permissions = resolveUserRolesAndPermissions(
+        fetchedUserRoles,
+        isPlatformTenantCode(tenant.code)
+      ).permissions;
     }
 
     req.user = payload;
@@ -192,7 +284,6 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     req.prismaTenant = createTenantClient(payload.tenantId, prisma, trustedHospitalId);
 
     // Support dynamic branch switcher via x-branch-id header ("all" allowed for admins within their hospital)
-    const requestedBranchId = (req.headers['x-branch-id'] as string)?.trim();
     if (requestedBranchId) {
       const isSystemAdmin =
         payload.roles.includes('System Administrator') ||
@@ -208,20 +299,18 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
         }
         req.branchId = undefined;
       } else {
-        // Security check: Validate that the requested branch belongs to the user's tenant & hospital
-        const branch = await req.prismaTenant.branch.findFirst({
-          where: { id: requestedBranchId, isActive: true },
-          include: { hospital: true },
-        });
-
-        if (!branch) {
-          return next(AppError.forbidden(`Invalid branch ID or branch is inactive: "${requestedBranchId}"`));
+        const branch = branchValid ? cachedBranchEntry!.branch : fetchedBranch;
+        if (!isTestEnv && !branchValid && branch) {
+          branchAuthCache.set(requestedBranchId, { branch, expiresAt: now + AUTH_CACHE_TTL_MS });
         }
 
-        if (branch.hospital.tenantId !== payload.tenantId) {
-          return next(
-            AppError.forbidden('Unauthorized branch access. Branch belongs to another organization.')
-          );
+        if (!branch || branch.hospital.tenantId !== payload.tenantId) {
+          if (branch && branch.hospital.tenantId !== payload.tenantId) {
+            return next(
+              AppError.forbidden('Unauthorized branch access. Branch belongs to another organization.')
+            );
+          }
+          return next(AppError.forbidden(`Invalid branch ID or branch is inactive: "${requestedBranchId}"`));
         }
 
         if (trustedHospitalId && branch.hospitalId !== trustedHospitalId) {
@@ -231,15 +320,13 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
         }
 
         if (!isSystemAdmin) {
-          // Normal users must be assigned to this branch
-          const staff = await req.prismaTenant.staff.findFirst({
-            where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
-          });
-          const doctor = await req.prismaTenant.doctor.findFirst({
-            where: { userId: payload.userId, branchId: requestedBranchId, isActive: true },
-          });
+          // Normal users must be assigned to this branch (Staff.userId and Doctor.userId are @unique)
+          const hasAssignedStaff =
+            userRecord.staffRecord?.isActive && userRecord.staffRecord.branchId === requestedBranchId;
+          const hasAssignedDoctor =
+            userRecord.doctorRecord?.isActive && userRecord.doctorRecord.branchId === requestedBranchId;
 
-          if (!staff && !doctor) {
+          if (!hasAssignedStaff && !hasAssignedDoctor) {
             return next(
               AppError.forbidden(`Unauthorized branch access. You are not assigned to branch "${branch.name}".`)
             );
@@ -256,6 +343,40 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     next(err);
   }
 }
+
+const PERMISSION_LABELS: Record<string, string> = {
+  'scheduling.appointments.create': 'book or confirm appointments',
+  'scheduling.appointments.update': 'modify or cancel appointments',
+  'scheduling.queue.manage': 'manage the OPD queue or check in patients',
+  'scheduling.schedules.manage': 'manage doctor schedules',
+  'ipd.rounds.create': 'document doctor round notes',
+  'ipd.nursing.create': 'record nursing assessments or intake/output',
+  'ipd.nursing.administer': 'administer MAR medications',
+  'ipd.medication.create': 'prescribe inpatient medications',
+  'ipd.admissions.create': 'admit inpatients',
+  'ipd.admissions.edit': 'save discharge summaries or finalize discharge',
+  'opd.consultation.create': 'conduct OPD consultations',
+  'opd.prescriptions.create': 'sign OPD prescriptions',
+  'pharmacy.dispense': 'dispense prescriptions',
+  'billing.payments.create': 'record payments',
+  'ot.notes.create': 'record operative notes',
+};
+
+export function formatPermissionDeniedMessage(permissionCodes: string | string[]): string {
+  const codes = Array.isArray(permissionCodes) ? permissionCodes : [permissionCodes];
+  const primary = codes[0] || '';
+  const mapped = PERMISSION_LABELS[primary];
+  if (mapped) {
+    return `You do not have permission to ${mapped}. Please contact your Hospital Administrator.`;
+  }
+  const parts = primary.split('.').filter(Boolean);
+  const actionWord = parts.length >= 2 ? parts[parts.length - 1].replace(/_/g, ' ') : 'perform this action';
+  const domainWord = parts.length >= 2 ? parts.slice(0, -1).join(' ').replace(/_/g, ' ') : '';
+  const phrase = domainWord ? `${actionWord} in ${domainWord}` : actionWord;
+  return `You do not have permission to ${phrase}. Please contact your Hospital Administrator.`;
+}
+
+const permFallbackCache = new Map<string, { allowed: boolean; expiresAt: number }>();
 
 export function requirePermission(permissionCode: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -279,29 +400,35 @@ export function requirePermission(permissionCode: string) {
         return false;
       });
 
-    // Fall back to live DB role permissions in case the user's role was updated after token issuance
+    // Fall back to live DB role permissions (memoized 30s) in case the user's role was updated after token issuance
     if (!hasPermission && req.user.userId) {
       const [category, ...rest] = permissionCode.split('.');
       const action = rest.join('.');
       if (category && action) {
-        const dbMatch = await prisma.userRole
-          .findFirst({
-            where: {
-              userId: req.user.userId,
-              role: {
-                permissions: {
-                  some: {
-                    permission: { category, action },
+        const cacheKey = `${req.user.userId}:${category}:${action}`;
+        const cached = permFallbackCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          hasPermission = cached.allowed;
+        } else {
+          const dbMatch = await prisma.userRole
+            .findFirst({
+              where: {
+                userId: req.user.userId,
+                role: {
+                  permissions: {
+                    some: {
+                      permission: { category, action },
+                    },
                   },
                 },
               },
-            },
-            select: { userId: true },
-          })
-          .catch(() => null);
+              select: { userId: true },
+            })
+            .catch(() => null);
 
-        if (dbMatch) {
-          hasPermission = true;
+          hasPermission = Boolean(dbMatch);
+          if (permFallbackCache.size > 5000) permFallbackCache.clear();
+          permFallbackCache.set(cacheKey, { allowed: hasPermission, expiresAt: Date.now() + 30_000 });
         }
       }
     }
@@ -318,7 +445,7 @@ export function requirePermission(permissionCode: string) {
         )
         .catch(() => {});
       return next(
-        AppError.forbidden(`Missing required permission: "${permissionCode}"`)
+        AppError.forbidden(formatPermissionDeniedMessage(permissionCode))
       );
     }
 
@@ -361,7 +488,7 @@ export function requireAnyPermission(permissionCodes: string[]) {
         )
         .catch(() => {});
       return next(
-        AppError.forbidden(`Missing required permission: one of "${permissionCodes.join(', ')}"`)
+        AppError.forbidden(formatPermissionDeniedMessage(permissionCodes))
       );
     }
 

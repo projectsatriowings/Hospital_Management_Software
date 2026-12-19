@@ -12,9 +12,11 @@ import {
   emailSchema,
   indianMobileSchema,
   pinCodeSchema,
+  formatBloodGroup,
 } from '@enterprise-hms/types';
 import { ensureDefaultRetentionPolicies, runRetentionSweep } from '../services/retentionService';
 import { entitlementService } from '../services/entitlementService';
+import { getDpdpWebhookStatus, sendDpdpWebhookTestPing } from '../services/notificationDeliveryService';
 
 const router = Router();
 router.use(authenticateToken);
@@ -586,7 +588,7 @@ async function buildComprehensivePatientExport(tenantId: string, patientId: stri
       lastName: patient.lastName,
       dateOfBirth: patient.dateOfBirth,
       gender: patient.gender,
-      bloodGroup: patient.bloodGroup,
+      bloodGroup: formatBloodGroup(patient.bloodGroup) || patient.bloodGroup,
       maritalStatus: patient.maritalStatus,
       mobile: patient.mobile,
       alternatePhone: patient.alternatePhone,
@@ -1373,6 +1375,162 @@ router.get(
         orderBy: { detectedAt: 'desc' },
       });
       res.json({ success: true, data: incidents });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+const CreateIncidentSchema = z.object({
+  title: z.string().trim().min(3, 'Title is required').max(200),
+  description: z.string().trim().min(5, 'Description is required').max(2000),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).default('MEDIUM'),
+});
+
+router.post(
+  '/incidents',
+  requireAnyPermission(['privacy.incidents.read', 'privacy.notice.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const tenantId = req.tenantId!;
+      const body = CreateIncidentSchema.parse(req.body);
+      const incidentNumber = `INC-${Date.now().toString().slice(-6)}-${crypto.randomInt(10, 99)}`;
+
+      const incident = await prisma.securityIncident.create({
+        data: {
+          tenantId,
+          incidentNumber,
+          title: sanitizeText(body.title),
+          description: sanitizeText(body.description),
+          severity: body.severity,
+          status: 'OPEN',
+          detectedAt: new Date(),
+          dpbNotificationDueAt: new Date(Date.now() + 72 * 60 * 60 * 1000),
+          affectedDataCategories: [],
+        },
+        include: { notifications: true },
+      });
+
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'DPDP_INCIDENT_LOGGED',
+          entity: 'SecurityIncident',
+          entityId: incident.id,
+          after: { incidentNumber, severity: incident.severity, status: incident.status },
+        },
+      });
+
+      res.status(201).json({ success: true, data: incident });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/webhook-status',
+  requireAnyPermission(['privacy.dpa.manage', 'privacy.incidents.read', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const status = await getDpdpWebhookStatus(req.tenantId!);
+      res.json({ success: true, data: status });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/webhook-test-ping',
+  requireAnyPermission(['privacy.dpa.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const entry = await sendDpdpWebhookTestPing(req.tenantId!, req.user!.userId);
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'DPDP_WEBHOOK_TEST_PING',
+          entity: 'SystemSetting',
+          entityId: 'dpdp_webhook_delivery_log',
+          after: entry as any,
+        },
+      });
+      res.json({ success: entry.status === 'SENT', data: entry });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/dpa/accept',
+  requireAnyPermission(['privacy.dpa.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const body = z
+        .object({
+          dpaVersion: z.string().trim().min(1).default('1.0'),
+          agreementReference: z.string().trim().optional(),
+          acceptedByName: z.string().trim().optional(),
+        })
+        .parse(req.body || {});
+
+      const tenantId = req.tenantId!;
+      const existing = await prisma.dataProcessingAgreement.findFirst({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const now = new Date();
+      const ref =
+        body.agreementReference ||
+        existing?.agreementReference ||
+        `DPA-${tenantId.slice(0, 6).toUpperCase()}-${now.toISOString().slice(0, 10).replace(/-/g, '')}`;
+
+      const dpa = existing
+        ? await prisma.dataProcessingAgreement.update({
+            where: { id: existing.id },
+            data: {
+              status: 'ACTIVE',
+              dpaVersion: body.dpaVersion,
+              signedAt: now,
+              agreementReference: ref,
+              subprocessorsApproved: true,
+            },
+          })
+        : await prisma.dataProcessingAgreement.create({
+            data: {
+              tenantId,
+              dpaVersion: body.dpaVersion,
+              status: 'ACTIVE',
+              signedAt: now,
+              agreementReference: ref,
+              permittedPurposes:
+                'Hospital HMS hosting, clinical workflow processing, backups, and security monitoring strictly on Hospital Data Fiduciary instructions.',
+              subprocessorsApproved: true,
+            },
+          });
+
+      await req.prismaTenant.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'DPDP_DPA_ACCEPTED',
+          entity: 'DataProcessingAgreement',
+          entityId: dpa.id,
+          after: {
+            status: dpa.status,
+            dpaVersion: dpa.dpaVersion,
+            agreementReference: dpa.agreementReference,
+            acceptedByName: body.acceptedByName || null,
+          },
+        },
+      });
+
+      res.json({ success: true, data: dpa });
     } catch (err) {
       next(err);
     }

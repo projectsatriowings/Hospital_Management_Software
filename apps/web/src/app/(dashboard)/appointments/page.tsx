@@ -1,11 +1,13 @@
 'use client';
+import { VitalsWorkflowPanel } from '@/components/vitals/VitalsWorkflowPanel';
 
-import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   DataTable,
   Button,
+  DateInput,
   Input,
   Select,
   Badge,
@@ -13,7 +15,9 @@ import {
   EmptyState,
   ErrorState,
   TableSkeletonRows,
+  ToastContainer,
 } from '@enterprise-hms/ui';
+import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import {
   Calendar,
   Clock,
@@ -27,8 +31,10 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi, authApi } from '@/lib/api';
+import { schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { validateDateRange } from '@/lib/validation';
+import { formatDateIN, formatTimeIN, parseDateInputIN } from '@/lib/dateFormat';
 import { PatientPicker, SelectedPatient } from '@/components/PatientPicker';
 import { DoctorAvailabilityDialog } from '@/components/DoctorAvailabilityDialog';
 
@@ -66,6 +72,11 @@ interface AppointmentRecord {
   branch?: {
     name: string;
   };
+  queues?: Array<{
+    id: string;
+    queueNumber: string;
+    status: string;
+  }>;
 }
 
 interface SlotItem {
@@ -77,11 +88,24 @@ interface SlotItem {
   isPast?: boolean;
 }
 
-// Calendar date in the browser's timezone (toISOString() would give the UTC date,
-// which is "yesterday" in India before 05:30)
+// Calendar date in hospital IST timezone
 function localDateStr(d: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function currentIstHm(offsetMins = 5): string {
+  const d = new Date(Date.now() + offsetMins * 60_000);
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
 }
 
 function isSlotSelectable(s: SlotItem): boolean {
@@ -89,7 +113,7 @@ function isSlotSelectable(s: SlotItem): boolean {
 }
 
 function toLocalIso(dateStr: string, hm: string): string {
-  const d = new Date(`${dateStr}T${hm}:00`);
+  const d = new Date(`${dateStr}T${hm}:00+05:30`);
   return Number.isNaN(d.getTime()) ? `${dateStr}T${hm}:00.000Z` : d.toISOString();
 }
 
@@ -112,13 +136,19 @@ function AppointmentsContent() {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    nextHref?: string;
+    nextLabel?: string;
+  } | null>(null);
 
-  // Permissions
-  const [canCreate, setCanCreate] = useState(true);
-  const [canUpdate, setCanUpdate] = useState(true);
-  const [canCheckIn, setCanCheckIn] = useState(true);
-  const [canManageSchedules, setCanManageSchedules] = useState(false);
+  // Permissions (hydrated synchronously from session and refreshed from /auth/me)
+  const { can } = usePermissions();
+  const canCreate = can('scheduling.appointments.create');
+  const canUpdate = can('scheduling.appointments.update');
+  const canCheckIn = can('scheduling.queue.manage');
+  const canManageSchedules = can('scheduling.schedules.manage');
   const [isAvailabilityOpen, setIsAvailabilityOpen] = useState(false);
   const [slotMessage, setSlotMessage] = useState<string | null>(null);
   const [mastersLoaded, setMastersLoaded] = useState(false);
@@ -126,9 +156,21 @@ function AppointmentsContent() {
   // View & Filters
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const [dateFilter, setDateFilter] = useState('');
+  const [dateFilterError, setDateFilterError] = useState<string | null>(null);
+  const [bookDateError, setBookDateError] = useState<string | null>(null);
+  const [rescheduleDateError, setRescheduleDateError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchFilter(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   // Modals
   const [isBookOpen, setIsBookOpen] = useState(false);
@@ -142,14 +184,14 @@ function AppointmentsContent() {
   const [doctorsList, setDoctorsList] = useState<
     Array<{ id: string; name: string; departmentId?: string; branchId?: string }>
   >([]);
-  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string }>>([]);
+  const [departmentsList, setDepartmentsList] = useState<Array<{ id: string; name: string; code?: string; branchId?: string }>>([]);
   const [branchesList, setBranchesList] = useState<Array<{ id: string; displayName: string }>>([]);
 
   // Slots for booking & rescheduling
   const [bookSlots, setBookSlots] = useState<SlotItem[]>([]);
   const [loadingBookSlots, setLoadingBookSlots] = useState(false);
-  const [bookStartHm, setBookStartHm] = useState('09:00');
-  const [bookEndHm, setBookEndHm] = useState('09:15');
+  const [bookStartHm, setBookStartHm] = useState(() => currentIstHm(5));
+  const [bookEndHm, setBookEndHm] = useState(() => currentIstHm(20));
 
   const [rescheduleSlots, setRescheduleSlots] = useState<SlotItem[]>([]);
   const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
@@ -179,20 +221,29 @@ function AppointmentsContent() {
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const checkInLockRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = useCallback((title: string, description?: string, variant: ToastVariant = 'info') => {
+    const id = `toast-${Date.now().toString(36)}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID().slice(0, 6) : '0'}`;
+    setToasts((prev) => [...prev, { id, title, description, variant }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [availabilityModal, setAvailabilityModal] = useState<{ apt: AppointmentRecord; data: any } | null>(null);
+  const [doctorLeaves, setDoctorLeaves] = useState<any[]>([]);
 
   useEffect(() => {
-    authApi
-      .getMe()
-      .then((res: any) => {
-        const perms: string[] = res?.data?.permissions || [];
-        const roles: string[] = res?.data?.roles || [];
-        setCanCreate(hasPerm(perms, roles, 'scheduling.appointments.create'));
-        setCanUpdate(hasPerm(perms, roles, 'scheduling.appointments.update'));
-        setCanCheckIn(hasPerm(perms, roles, 'scheduling.queue.manage'));
-        setCanManageSchedules(hasPerm(perms, roles, 'scheduling.schedules.manage'));
-      })
+    schedulingApi
+      .getDoctorLeaves()
+      .then((res: any) => setDoctorLeaves(res?.data || []))
       .catch(() => {});
+  }, []);
 
+  useEffect(() => {
     async function loadMasters() {
       try {
         const [docsRes, deptsRes, branchesRes] = await Promise.all([
@@ -205,10 +256,14 @@ function AppointmentsContent() {
         if (branchesRes?.data) setBranchesList(branchesRes.data);
 
         const firstDoc = docsRes?.data?.[0];
+        const depts: Array<{ id: string; name: string; code?: string; branchId?: string }> = deptsRes?.data || [];
+        const genMed =
+          depts.find((d) => String(d.code || '').toUpperCase() === 'GEN') ||
+          depts.find((d) => String(d.name || '').toLowerCase().includes('general medicine'));
         setBookForm((prev) => ({
           ...prev,
           doctorId: prev.doctorId || firstDoc?.id || '',
-          departmentId: prev.departmentId || firstDoc?.departmentId || deptsRes?.data?.[0]?.id || '',
+          departmentId: prev.departmentId || firstDoc?.departmentId || genMed?.id || depts[0]?.id || '',
           branchId: prev.branchId || firstDoc?.branchId || branchesRes?.data?.[0]?.id || '',
         }));
       } catch {
@@ -220,27 +275,55 @@ function AppointmentsContent() {
   }, []);
 
   useEffect(() => {
-    if (preselectedPatientId) {
-      patientsApi
-        .get(preselectedPatientId)
-        .then((res) => {
-          if (res?.data) {
-            setSelectedPatient(res.data);
-            setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
-            setIsBookOpen(true);
-          }
-        })
-        .catch(() => {});
-    }
+    if (!preselectedPatientId) return;
+    let active = true;
+    setBookForm((prev) => ({ ...prev, patientId: preselectedPatientId }));
+    setIsBookOpen(true);
+    patientsApi
+      .get(preselectedPatientId)
+      .then((res) => {
+        if (!active) return;
+        if (res?.data) {
+          setSelectedPatient(res.data);
+          setBookForm((prev) => ({ ...prev, patientId: res.data.id }));
+        }
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setModalError(err?.message || 'Could not load preselected patient details. You can search below.');
+      });
+    return () => {
+      active = false;
+    };
   }, [preselectedPatientId]);
 
   // Fetch available slots when booking modal is open and doctor/date changes
   useEffect(() => {
-    if (!isBookOpen || !bookForm.doctorId || !bookForm.appointmentDate) return;
+    if (!isBookOpen || !bookForm.doctorId) return;
+    const normalizedDate = parseDateInputIN(bookForm.appointmentDate);
+    if (!bookForm.appointmentDate || !normalizedDate) {
+      setLoadingBookSlots(false);
+      setBookSlots([]);
+      setBookForm((prev) =>
+        prev.startTime || prev.endTime ? { ...prev, startTime: '', endTime: '' } : prev
+      );
+      setSlotMessage(
+        bookDateError ||
+          (bookForm.appointmentDate
+            ? 'Enter a valid date (DD/MM/YYYY).'
+            : 'Enter an appointment date (DD/MM/YYYY) to view slots.')
+      );
+      return;
+    }
     let active = true;
     setLoadingBookSlots(true);
+    setBookSlots([]);
+    setBookForm((prev) =>
+      prev.startTime || prev.endTime ? { ...prev, startTime: '', endTime: '' } : prev
+    );
+    setSlotMessage(null);
     schedulingApi
-      .getSlots(bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId || undefined)
+      .getSlots(bookForm.doctorId, normalizedDate, bookForm.branchId || undefined)
       .then((res: any) => {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];
@@ -271,24 +354,38 @@ function AppointmentsContent() {
     return () => {
       active = false;
     };
-  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId]);
+  }, [isBookOpen, bookForm.doctorId, bookForm.appointmentDate, bookForm.branchId, bookDateError]);
 
   // Fetch slots for reschedule modal
   useEffect(() => {
-    if (!isRescheduleOpen || !selectedAppointment?.doctorId || !rescheduleDate) return;
+    if (!isRescheduleOpen || !selectedAppointment?.doctorId) return;
+    const normalizedDate = parseDateInputIN(rescheduleDate);
+    if (!rescheduleDate || !normalizedDate) {
+      setLoadingRescheduleSlots(false);
+      setRescheduleSlots([]);
+      setRescheduleStartTime('');
+      setRescheduleEndTime('');
+      return;
+    }
     let active = true;
     setLoadingRescheduleSlots(true);
+    setRescheduleSlots([]);
+    setRescheduleStartTime('');
+    setRescheduleEndTime('');
     schedulingApi
       .getSlots(
         selectedAppointment.doctorId,
-        rescheduleDate,
+        normalizedDate,
         selectedAppointment.branchId || undefined
       )
       .then((res: any) => {
         if (!active) return;
         const slots: SlotItem[] = res?.data || [];
         setRescheduleSlots(slots);
-        const firstAvail = slots.find(isSlotSelectable);
+        const currentMatch = slots.find(
+          (s) => s.startTime === selectedAppointment.startTime && isSlotSelectable(s)
+        );
+        const firstAvail = currentMatch || slots.find(isSlotSelectable);
         setRescheduleStartTime(firstAvail?.startTime || '');
         setRescheduleEndTime(firstAvail?.endTime || '');
       })
@@ -303,7 +400,13 @@ function AppointmentsContent() {
     };
   }, [isRescheduleOpen, selectedAppointment, rescheduleDate]);
 
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+
   const loadAppointments = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    loadAbortRef.current = controller;
     try {
       setLoading(true);
       setError(null);
@@ -312,18 +415,26 @@ function AppointmentsContent() {
         status: statusFilter || undefined,
         doctorId: doctorFilter || undefined,
         branchId: branchFilter || undefined,
+        search: searchFilter || undefined,
       });
+      if (seq !== loadSeqRef.current || controller?.signal.aborted) return;
       setAppointments(res.data || []);
     } catch (err: any) {
+      if (seq !== loadSeqRef.current || controller?.signal.aborted) return;
       setError(err.message || 'Failed to load appointments');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [dateFilter, statusFilter, doctorFilter, branchFilter]);
+  }, [dateFilter, statusFilter, doctorFilter, branchFilter, searchFilter]);
 
   useEffect(() => {
-    loadAppointments();
-  }, [loadAppointments]);
+    const timer = setTimeout(() => {
+      void loadAppointments();
+    }, dateFilter ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [loadAppointments, dateFilter]);
 
   const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -340,26 +451,41 @@ function AppointmentsContent() {
       return;
     }
 
+    const normalizedBookDate = parseDateInputIN(bookForm.appointmentDate);
+    if (bookDateError || !normalizedBookDate) {
+      setModalError(bookDateError || 'Please enter a valid appointment date (DD/MM/YYYY).');
+      return;
+    }
+
+    const hasSelectableSlot = bookSlots.some(isSlotSelectable);
     if (bookSlots.length === 0 && bookForm.type !== 'WALK_IN') {
       setModalError(slotMessage || 'No slots are available on this date. Choose another date.');
       return;
     }
-    if (bookSlots.length > 0) {
-      const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
-      if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
-        setModalError('Please select an available consultation slot.');
-        return;
+    if (bookSlots.length > 0 && (bookForm.type !== 'WALK_IN' || hasSelectableSlot)) {
+      if (bookForm.type !== 'WALK_IN' || bookForm.startTime) {
+        const chosenSlot = bookSlots.find((s) => s.startTime === bookForm.startTime);
+        if (!chosenSlot || !isSlotSelectable(chosenSlot)) {
+          setModalError('Please select an available consultation slot.');
+          return;
+        }
       }
     }
 
+    const useCustomWalkInTime = bookForm.type === 'WALK_IN' && !bookForm.startTime;
     const startIso =
-      bookSlots.length > 0
+      bookSlots.length > 0 && !useCustomWalkInTime
         ? bookForm.startTime
-        : toLocalIso(bookForm.appointmentDate, bookStartHm);
+        : toLocalIso(normalizedBookDate, bookStartHm);
     const endIso =
-      bookSlots.length > 0
+      bookSlots.length > 0 && !useCustomWalkInTime
         ? bookForm.endTime
-        : toLocalIso(bookForm.appointmentDate, bookEndHm);
+        : toLocalIso(normalizedBookDate, bookEndHm);
+
+    if (localDateStr(new Date(startIso)) !== normalizedBookDate) {
+      setModalError('Selected time slot does not match the chosen appointment date. Please pick a slot for that date.');
+      return;
+    }
 
     const rangeErr = validateDateRange(startIso, endIso);
     if (rangeErr) {
@@ -376,23 +502,36 @@ function AppointmentsContent() {
 
     try {
       setIsSubmitting(true);
-      await schedulingApi.bookAppointment({
+      const bookRes = await schedulingApi.bookAppointment({
         patientId,
         doctorId: bookForm.doctorId,
         departmentId: bookForm.departmentId,
         branchId: bookForm.branchId,
-        appointmentDate: bookForm.appointmentDate,
+        appointmentDate: normalizedBookDate,
         startTime: startIso,
         endTime: endIso,
         type: bookForm.type,
         reason: bookForm.reason.trim() || undefined,
       });
 
+      const createdAppt = bookRes?.data;
+      if (createdAppt?.id) {
+        setAppointments((prev) => [createdAppt, ...prev.filter((a) => a.id !== createdAppt.id)]);
+      }
+
       setIsBookOpen(false);
       setSelectedPatient(null);
       setBookForm((prev) => ({ ...prev, patientId: '', reason: '' }));
+      if (preselectedPatientId && typeof window !== 'undefined') {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
       setFeedback({ type: 'success', message: 'Appointment booked successfully.' });
-      await loadAppointments();
+      showToast('Appointment booked', 'Appointment booked successfully.', 'success');
+      invalidateClientGetCache('/scheduling');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('hms:refresh-badges'));
+      }
+      void loadAppointments();
     } catch (err: any) {
       setModalError(err.message || 'Booking failed. Please check slot availability.');
     } finally {
@@ -402,23 +541,105 @@ function AppointmentsContent() {
 
   const handleCheckIn = useCallback(
     async (apt: AppointmentRecord) => {
-      if (checkingInId) return;
+      if (checkInLockRef.current || checkingInId) return;
+      checkInLockRef.current = true;
       setFeedback(null);
       try {
         setCheckingInId(apt.id);
         const res = await schedulingApi.checkIn(apt.id);
-        setFeedback({
-          type: 'success',
-          message: `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${res.data?.queueNumber}`,
-        });
-        await loadAppointments();
+        const payload: any = res?.data || {};
+        const updatedAppt = payload.appointment;
+        const queueEntry = payload.queue || payload;
+        const tokenNumber = queueEntry?.queueNumber || payload.queueNumber;
+        const nextStatus = updatedAppt?.status || 'ARRIVED';
+
+        setAppointments((prev) =>
+          prev.map((a) =>
+            a.id === apt.id
+              ? {
+                  ...a,
+                  status: nextStatus,
+                  queues: queueEntry?.queueNumber ? [queueEntry] : a.queues,
+                }
+              : a
+          )
+        );
+        setCheckingInId(null);
+        const msg = `Checked in ${apt.patient?.firstName || 'patient'}! Queue Token: ${tokenNumber || 'Issued'}`;
+        setFeedback({ type: 'success', message: msg, nextHref: '/queue', nextLabel: 'Open Queue Board →' });
+        showToast('Patient checked in', msg, 'success');
+        invalidateClientGetCache('/scheduling');
+        invalidateClientGetCache('/analytics');
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('hms:refresh-badges'));
+        }
+        void loadAppointments();
       } catch (err: any) {
-        setFeedback({ type: 'error', message: `Check-in failed: ${err.message}` });
+        const msg = `Check-in failed: ${err?.message || 'Unable to check in patient'}`;
+        setFeedback({ type: 'error', message: msg });
+        showToast('Check-in failed', err?.message || 'Please retry.', 'error');
       } finally {
+        checkInLockRef.current = false;
         setCheckingInId(null);
       }
     },
-    [checkingInId, loadAppointments]
+    [checkingInId, loadAppointments, showToast]
+  );
+
+  const handleCheckAvailability = useCallback(async (apt: AppointmentRecord) => {
+    setFeedback(null);
+    try {
+      const res = await schedulingApi.checkAppointmentAvailability(apt.id);
+      setAvailabilityModal({ apt, data: res?.data });
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: `Availability check failed: ${err.message}` });
+    }
+  }, []);
+
+  const handleConfirm = useCallback(
+    async (apt: AppointmentRecord) => {
+      if (confirmingId) return;
+      setFeedback(null);
+      try {
+        setConfirmingId(apt.id);
+        const res = await schedulingApi.confirmAppointment(apt.id);
+        const token = res.data?.queue?.queueNumber;
+        setAppointments((prev) =>
+          prev.map((a) => (a.id === apt.id ? { ...a, status: res.data?.appointment?.status || 'CONFIRMED' } : a))
+        );
+        setFeedback({
+          type: 'success',
+          message: token
+            ? `Confirmed ${apt.patient?.firstName || 'patient'}! Token: ${token}`
+            : `Confirmed ${apt.patient?.firstName || 'patient'}!`,
+        });
+        void loadAppointments();
+      } catch (err: any) {
+        setFeedback({ type: 'error', message: `Confirmation failed: ${err.message}` });
+      } finally {
+        setConfirmingId(null);
+      }
+    },
+    [confirmingId, loadAppointments]
+  );
+
+  const handleReject = useCallback(
+    async (apt: AppointmentRecord) => {
+      const reason = window.prompt('Enter rejection reason (required):');
+      if (!reason || !reason.trim()) return;
+      setFeedback(null);
+      try {
+        setConfirmingId(apt.id);
+        await schedulingApi.rejectAppointment(apt.id, reason.trim());
+        setFeedback({ type: 'success', message: 'Appointment request rejected.' });
+        await loadAppointments();
+      } catch (err: any) {
+        setFeedback({ type: 'error', message: `Rejection failed: ${err.message}` });
+      } finally {
+        setConfirmingId(null);
+      }
+    },
+    [loadAppointments]
   );
 
   const openReschedule = useCallback((apt: AppointmentRecord) => {
@@ -439,6 +660,12 @@ function AppointmentsContent() {
     if (!selectedAppointment || isSubmitting) return;
     setModalError(null);
 
+    const normalizedReschedDate = parseDateInputIN(rescheduleDate);
+    if (rescheduleDateError || !normalizedReschedDate) {
+      setModalError(rescheduleDateError || 'Please enter a valid reschedule date (DD/MM/YYYY).');
+      return;
+    }
+
     if (rescheduleSlots.length === 0 && selectedAppointment.type !== 'WALK_IN') {
       setModalError('No slots are available on this date. Choose another date.');
       return;
@@ -454,11 +681,16 @@ function AppointmentsContent() {
     const newStart =
       rescheduleSlots.length > 0
         ? rescheduleStartTime
-        : toLocalIso(rescheduleDate, rescheduleStartHm);
+        : toLocalIso(normalizedReschedDate, rescheduleStartHm);
     const newEnd =
       rescheduleSlots.length > 0
         ? rescheduleEndTime
-        : toLocalIso(rescheduleDate, rescheduleEndHm);
+        : toLocalIso(normalizedReschedDate, rescheduleEndHm);
+
+    if (localDateStr(new Date(newStart)) !== normalizedReschedDate) {
+      setModalError('Selected time slot does not match the chosen reschedule date.');
+      return;
+    }
 
     const rangeErr = validateDateRange(newStart, newEnd);
     if (rangeErr) {
@@ -473,7 +705,7 @@ function AppointmentsContent() {
     try {
       setIsSubmitting(true);
       await schedulingApi.rescheduleAppointment(selectedAppointment.id, {
-        newDate: rescheduleDate,
+        newDate: normalizedReschedDate,
         newStartTime: newStart,
         newEndTime: newEnd,
         reason: rescheduleReason.trim() || undefined,
@@ -541,18 +773,12 @@ function AppointmentsContent() {
         cell: ({ row }) => (
           <div>
             <div className="font-semibold text-text tabular-nums">
-              {new Date(row.original.appointmentDate).toLocaleDateString()}
+              {formatDateIN(row.original.appointmentDate)}
             </div>
             <div className="text-xs text-text-muted tabular-nums">
-              {new Date(row.original.startTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.startTime)}
               {' – '}
-              {new Date(row.original.endTime).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {formatTimeIN(row.original.endTime)}
             </div>
           </div>
         ),
@@ -610,7 +836,7 @@ function AppointmentsContent() {
             apt.status !== 'NO_SHOW' &&
             apt.status !== 'IN_CONSULTATION';
           return (
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
               <Button
                 variant="ghost"
                 size="sm"
@@ -622,27 +848,65 @@ function AppointmentsContent() {
               >
                 <Eye className="w-3.5 h-3.5" />
               </Button>
-              {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  isLoading={checkingInId === apt.id}
-                  disabled={checkingInId !== null}
-                  onClick={() => handleCheckIn(apt)}
-                >
-                  <UserCheck className="w-3.5 h-3.5 mr-1" />
-                  Check In
-                </Button>
+              {canUpdate && apt.status === 'REQUESTED' && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={confirmingId === apt.id}
+                    disabled={confirmingId !== null}
+                    onClick={() => handleConfirm(apt)}
+                  >
+                    Confirm
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={confirmingId !== null}
+                    onClick={() => handleReject(apt)}
+                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                  >
+                    Reject
+                  </Button>
+                </>
               )}
+              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (() => {
+                const apptDateIst = apt.appointmentDate
+                  ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isFuture = Boolean(apptDateIst && apptDateIst > todayStr);
+                return (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="whitespace-nowrap shrink-0"
+                    isLoading={checkingInId === apt.id}
+                    disabled={checkingInId !== null || isFuture}
+                    title={isFuture ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}` : undefined}
+                    onClick={() => handleCheckIn(apt)}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 mr-1 shrink-0" />
+                    Check In
+                  </Button>
+                );
+              })()}
               {canModify && (
                 <>
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     title="Reschedule"
                     onClick={() => openReschedule(apt)}
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                    Reschedule
                   </Button>
                   <Button
                     variant="ghost"
@@ -660,7 +924,7 @@ function AppointmentsContent() {
         },
       },
     ],
-    [canCheckIn, canUpdate, checkingInId, handleCheckIn, openCancel, openReschedule]
+    [canCheckIn, canUpdate, checkingInId, confirmingId, handleCheckIn, handleConfirm, handleReject, openCancel, openReschedule]
   );
 
   return (
@@ -704,29 +968,47 @@ function AppointmentsContent() {
               Live Queue Board
             </Button>
           </Link>
-          {canManageSchedules && doctorsList.length > 0 && (
+          {doctorsList.length > 0 && (
             <Button variant="outline" size="sm" onClick={() => setIsAvailabilityOpen(true)}>
               <CalendarDays className="w-4 h-4 mr-1.5" />
               Doctor Availability
             </Button>
           )}
-          {canCreate && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setModalError(null);
-                setIsBookOpen(true);
-              }}
-            >
-              <Calendar className="w-4 h-4 mr-1.5" />
-              Book Appointment
-            </Button>
-          )}
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!canCreate}
+            title={!canCreate ? 'Restricted: Only Receptionist or Doctor roles can book appointments' : undefined}
+            onClick={() => {
+              if (!canCreate) return;
+              setModalError(null);
+              setIsBookOpen(true);
+            }}
+          >
+            <Calendar className="w-4 h-4 mr-1.5" />
+            Book Appointment
+          </Button>
         </div>
       </div>
 
       {/* Feedback Banner */}
+      {doctorLeaves.length > 0 && (
+        <div className="rounded-xl border border-warning-border bg-warning-bg/60 px-4 py-3 text-xs text-warning-text">
+          <div className="font-semibold mb-1">Doctor Leave Reports (Upcoming)</div>
+          <div className="flex flex-wrap gap-3">
+            {doctorLeaves.map((lv) => (
+              <span key={lv.id} className="inline-flex items-center gap-1.5 bg-surface/80 px-2.5 py-1 rounded-md border border-border">
+                <span className="font-medium text-text">{lv.doctorName}</span>
+                <span>
+                  ({formatDateIN(lv.startDate)} – {formatDateIN(lv.endDate)})
+                </span>
+                <span className="uppercase font-semibold">[{lv.status}]</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
@@ -743,13 +1025,23 @@ function AppointmentsContent() {
             )}
             <span>{feedback.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs font-medium underline"
-          >
-            Dismiss
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {feedback.nextHref && (
+              <Link
+                href={feedback.nextHref}
+                className="inline-flex items-center px-3 py-1 rounded-lg bg-brand text-brand-foreground text-xs font-semibold hover:bg-brand-hover"
+              >
+                {feedback.nextLabel || 'Next Step →'}
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs font-medium underline"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -768,12 +1060,20 @@ function AppointmentsContent() {
       )}
 
       {/* Filter Bar */}
-      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+      <div className="p-4 bg-surface border border-border rounded-xl shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
         <Input
+          label="Search"
+          type="text"
+          placeholder="Name, MRN, phone, doctor..."
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+        />
+        <DateInput
           label="Date"
-          type="date"
           value={dateFilter}
+          error={dateFilterError || undefined}
           onChange={(e) => setDateFilter(e.target.value)}
+          onValidationChange={(state) => setDateFilterError(state.valid ? null : state.error)}
         />
         <Select
           label="Status"
@@ -781,7 +1081,11 @@ function AppointmentsContent() {
           onChange={(e) => setStatusFilter(e.target.value)}
           options={[
             { value: '', label: 'All Statuses' },
+            { value: 'REQUESTED', label: 'Requested (Pending)' },
             { value: 'SCHEDULED', label: 'Scheduled' },
+            { value: 'CONFIRMED', label: 'Confirmed' },
+            { value: 'RESCHEDULE_REQUESTED', label: 'Reschedule Requested' },
+            { value: 'REJECTED', label: 'Rejected' },
             { value: 'ARRIVED', label: 'Arrived (Checked In)' },
             { value: 'IN_CONSULTATION', label: 'In Consultation' },
             { value: 'COMPLETED', label: 'Completed' },
@@ -808,12 +1112,14 @@ function AppointmentsContent() {
           ]}
         />
         <div className="flex items-center gap-2">
-          {(dateFilter || statusFilter || doctorFilter || branchFilter) && (
+          {(dateFilter || statusFilter || doctorFilter || branchFilter || searchInput) && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
+                setSearchInput('');
                 setDateFilter('');
+                setDateFilterError(null);
                 setStatusFilter('');
                 setDoctorFilter('');
                 setBranchFilter('');
@@ -859,12 +1165,7 @@ function AppointmentsContent() {
             <div key={dateKey} className="bg-surface border border-border rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-border pb-2">
                 <h3 className="font-semibold text-sm text-text">
-                  {new Date(`${dateKey}T00:00:00Z`).toLocaleDateString(undefined, {
-                    weekday: 'long',
-                    year: 'numeric',
-                    month: 'short',
-                    day: 'numeric',
-                  })}
+                  {formatDateIN(`${dateKey}T00:00:00Z`)}
                 </h3>
                 <Badge variant="neutral">{items.length} visits</Badge>
               </div>
@@ -876,15 +1177,9 @@ function AppointmentsContent() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs font-semibold text-text tabular-nums">
-                        {new Date(apt.startTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.startTime)}
                         {' – '}
-                        {new Date(apt.endTime).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatTimeIN(apt.endTime)}
                       </span>
                       <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
                     </div>
@@ -911,17 +1206,54 @@ function AppointmentsContent() {
                       >
                         Details
                       </Button>
-                      {canCheckIn && (apt.status === 'SCHEDULED' || apt.status === 'CONFIRMED') && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          isLoading={checkingInId === apt.id}
-                          disabled={checkingInId !== null}
-                          onClick={() => handleCheckIn(apt)}
-                        >
-                          Check In
-                        </Button>
-                      )}
+                      {canUpdate && apt.status === 'REQUESTED' && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleCheckAvailability(apt)}
+                  >
+                    Check Availability
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    isLoading={confirmingId === apt.id}
+                    disabled={confirmingId !== null}
+                    onClick={() => handleConfirm(apt)}
+                  >
+                    Confirm
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={confirmingId !== null}
+                    onClick={() => handleReject(apt)}
+                    className="text-critical hover:text-critical-text hover:bg-critical-bg"
+                  >
+                    Reject
+                  </Button>
+                </>
+              )}
+              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (() => {
+                const apptDateIst = apt.appointmentDate
+                  ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+                  : '';
+                const isFuture = Boolean(apptDateIst && apptDateIst > todayStr);
+                return (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="whitespace-nowrap shrink-0"
+                    isLoading={checkingInId === apt.id}
+                    disabled={checkingInId !== null || isFuture}
+                    title={isFuture ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}` : undefined}
+                    onClick={() => handleCheckIn(apt)}
+                  >
+                    Check In
+                  </Button>
+                );
+              })()}
                     </div>
                   </div>
                 ))}
@@ -934,7 +1266,12 @@ function AppointmentsContent() {
       {/* Book Appointment Modal */}
       <Dialog
         isOpen={isBookOpen}
-        onClose={() => setIsBookOpen(false)}
+        onClose={() => {
+          setIsBookOpen(false);
+          if (preselectedPatientId && typeof window !== 'undefined') {
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        }}
         title="Book Patient Appointment"
         description="Select patient MRN, doctor, and available slot."
         bodyOverflowVisible
@@ -945,6 +1282,28 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
+          {(() => {
+            const pid = selectedPatient?.id || bookForm.patientId;
+            const existingSameDay =
+              pid && bookForm.doctorId && bookForm.appointmentDate
+                ? appointments.find(
+                    (a) =>
+                      a.patientId === pid &&
+                      a.doctorId === bookForm.doctorId &&
+                      a.status !== 'CANCELLED' &&
+                      a.status !== 'NO_SHOW' &&
+                      new Date(a.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) ===
+                        bookForm.appointmentDate
+                  )
+                : null;
+            return existingSameDay ? (
+              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
+                Warning: This patient already has an appointment with this doctor on{' '}
+                {bookForm.appointmentDate} at{' '}
+                {formatTimeIN(existingSameDay.startTime)}.
+              </div>
+            ) : null;
+          })()}
           <PatientPicker
             label="Patient"
             required
@@ -1009,13 +1368,22 @@ function AppointmentsContent() {
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <Input
+            <DateInput
               label="Appointment Date"
-              type="date"
               required
               min={bookForm.type === 'WALK_IN' ? undefined : todayStr}
               value={bookForm.appointmentDate}
-              onChange={(e) => setBookForm({ ...bookForm, appointmentDate: e.target.value })}
+              error={bookDateError || undefined}
+              onValidationChange={(state) => setBookDateError(state.valid ? null : state.error)}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setBookForm((prev) => ({
+                  ...prev,
+                  appointmentDate: nextDate,
+                  startTime: '',
+                  endTime: '',
+                }));
+              }}
             />
             <Select
               label="Visit Type"
@@ -1024,6 +1392,7 @@ function AppointmentsContent() {
               options={[
                 { value: 'NEW', label: 'New Consultation' },
                 { value: 'FOLLOW_UP', label: 'Follow-Up Visit' },
+                { value: 'VIDEO', label: 'Video Consultation' },
                 { value: 'PROCEDURE', label: 'Clinical Procedure' },
                 { value: 'WALK_IN', label: 'Walk-In Priority' },
               ]}
@@ -1035,7 +1404,7 @@ function AppointmentsContent() {
             <label className="text-xs font-semibold text-text">Time Slot</label>
             {loadingBookSlots ? (
               <p className="text-xs text-text-muted">Checking doctor schedule slots...</p>
-            ) : bookSlots.length > 0 ? (
+            ) : bookSlots.length > 0 && (bookForm.type !== 'WALK_IN' || bookSlots.some(isSlotSelectable)) ? (
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto p-1">
                 {bookSlots.map((slot) => {
                   const isSelected = bookForm.startTime === slot.startTime;
@@ -1071,10 +1440,7 @@ function AppointmentsContent() {
                           : 'bg-surface border-border text-text hover:bg-surface-subtle'
                       }`}
                     >
-                      {new Date(slot.startTime).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatTimeIN(slot.startTime)}
                     </button>
                   );
                 })}
@@ -1148,21 +1514,15 @@ function AppointmentsContent() {
               <div>
                 <div className="text-text-muted">Date</div>
                 <div className="font-semibold text-text">
-                  {new Date(selectedAppointment.appointmentDate).toLocaleDateString()}
+                  {formatDateIN(selectedAppointment.appointmentDate)}
                 </div>
               </div>
               <div>
                 <div className="text-text-muted">Time</div>
                 <div className="font-semibold text-text tabular-nums">
-                  {new Date(selectedAppointment.startTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  –{' '}
-                  {new Date(selectedAppointment.endTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
+                  {formatTimeIN(selectedAppointment.startTime)}
+                  {' – '}
+                  {formatTimeIN(selectedAppointment.endTime)}
                 </div>
               </div>
               <div>
@@ -1223,12 +1583,40 @@ function AppointmentsContent() {
               {modalError}
             </div>
           )}
-          <Input
+          {(() => {
+            const pid = selectedAppointment?.patientId;
+            const docId = selectedAppointment?.doctorId;
+            const existingSameDay =
+              pid && docId && rescheduleDate
+                ? appointments.find(
+                    (a) =>
+                      a.id !== selectedAppointment?.id &&
+                      a.patientId === pid &&
+                      a.doctorId === docId &&
+                      a.status !== 'CANCELLED' &&
+                      a.status !== 'NO_SHOW' &&
+                      new Date(a.appointmentDate).toISOString().slice(0, 10) === rescheduleDate
+                  )
+                : null;
+            return existingSameDay ? (
+              <div className="p-2.5 rounded-lg bg-warning-bg border border-warning-border text-xs text-warning-text">
+                Warning: This patient already has an appointment with this doctor on{' '}
+                {formatDateIN(existingSameDay.appointmentDate)} at{' '}
+                {formatTimeIN(existingSameDay.startTime)}.
+              </div>
+            ) : null;
+          })()}
+          <DateInput
             label="New Date"
-            type="date"
             required
             value={rescheduleDate}
-            onChange={(e) => setRescheduleDate(e.target.value)}
+            error={rescheduleDateError || undefined}
+            onValidationChange={(state) => setRescheduleDateError(state.valid ? null : state.error)}
+            onChange={(e) => {
+              setRescheduleDate(e.target.value);
+              setRescheduleStartTime('');
+              setRescheduleEndTime('');
+            }}
           />
           {loadingRescheduleSlots ? (
             <p className="text-xs text-text-muted">Loading available slots...</p>
@@ -1254,10 +1642,7 @@ function AppointmentsContent() {
                         : 'bg-surface border-border text-text hover:bg-surface-subtle'
                     }`}
                   >
-                    {new Date(slot.startTime).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
+                    {formatTimeIN(slot.startTime)}
                   </button>
                 );
               })}
@@ -1331,6 +1716,99 @@ function AppointmentsContent() {
           </div>
         </form>
       </Dialog>
+
+      {toasts.length > 0 && (
+        <ToastContainer
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      )}
+      {availabilityModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-text">Doctor Availability Check</h3>
+              <button
+                type="button"
+                onClick={() => setAvailabilityModal(null)}
+                className="text-xs text-text-muted hover:text-text"
+              >
+                Close
+              </button>
+            </div>
+            <div className="rounded-lg bg-surface-subtle p-3 text-xs space-y-1.5">
+              <div>
+                <span className="text-text-muted">Patient:</span>{' '}
+                <span className="font-semibold text-text">
+                  {availabilityModal.apt.patient?.firstName} {availabilityModal.apt.patient?.lastName}
+                </span>
+              </div>
+              <div>
+                <span className="text-text-muted">Doctor:</span>{' '}
+                <span className="font-semibold text-text">{availabilityModal.data?.doctorName}</span>
+              </div>
+              <div>
+                <span className="text-text-muted">Date:</span>{' '}
+                <span className="font-medium text-text">{availabilityModal.data?.date}</span>
+              </div>
+              <div>
+                <span className="text-text-muted">Status:</span>{' '}
+                <span
+                  className={`font-semibold ${
+                    availabilityModal.data?.availabilityStatus === 'AVAILABLE'
+                      ? 'text-success-text'
+                      : 'text-critical-text'
+                  }`}
+                >
+                  {availabilityModal.data?.availabilityStatus}
+                </span>
+              </div>
+              <div className="text-text-muted">{availabilityModal.data?.reason}</div>
+              {Array.isArray(availabilityModal.data?.sessions) && availabilityModal.data.sessions.length > 0 && (
+                <div>
+                  <span className="text-text-muted">Doctor Schedule:</span>{' '}
+                  <span className="font-medium text-text">
+                    {availabilityModal.data.sessions
+                      .map((s: any) => `${s.startTime}–${s.endTime} (${s.slotDuration || 15}m)`)
+                      .join(', ')}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="outline" size="sm" onClick={() => setAvailabilityModal(null)}>
+                Close
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const apt = availabilityModal.apt;
+                  setAvailabilityModal(null);
+                  openReschedule(apt);
+                }}
+              >
+                Reschedule
+              </Button>
+              {availabilityModal.data?.availabilityStatus === 'AVAILABLE' && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  isLoading={confirmingId === availabilityModal.apt.id}
+                  disabled={confirmingId !== null}
+                  onClick={async () => {
+                    const apt = availabilityModal.apt;
+                    setAvailabilityModal(null);
+                    await handleConfirm(apt);
+                  }}
+                >
+                  Confirm Appointment
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1345,6 +1823,9 @@ export default function AppointmentsPage() {
       }
     >
       <AppointmentsContent />
+      <div className="mt-6">
+        <VitalsWorkflowPanel mode="RECEPTIONIST" />
+      </div>
     </Suspense>
   );
 }

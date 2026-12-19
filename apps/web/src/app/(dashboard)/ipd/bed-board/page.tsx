@@ -3,9 +3,14 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, housekeepingApi } from '@/lib/api';
-import { Select, Button, Dialog, Input } from '@enterprise-hms/ui';
+import { usePermissions } from '@/lib/permissions';
+import { Select, Button, Dialog, Input, Skeleton } from '@enterprise-hms/ui';
 
 export default function BedBoardPage() {
+  const { can } = usePermissions();
+  const canCreateWard = can('ipd.wards.create');
+  const canCreateBed = can('ipd.beds.create');
+  const canEditAdmission = can('ipd.admissions.edit') || can('ipd.beds.allocate');
   const [loading, setLoading] = useState(true);
   const [bedBoard, setBedBoard] = useState<any>(null);
   const [selectedWardId, setSelectedWardId] = useState<string>('ALL');
@@ -15,6 +20,15 @@ export default function BedBoardPage() {
   const [isWardOpen, setIsWardOpen] = useState(false);
   const [isBedOpen, setIsBedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [transferTarget, setTransferTarget] = useState<{
+    admissionId: string;
+    patientName: string;
+    currentBedNumber: string;
+    wardName: string;
+  } | null>(null);
+  const [transferBedId, setTransferBedId] = useState('');
+  const [transferReason, setTransferReason] = useState('');
+  const [transferring, setTransferring] = useState(false);
   const [wardForm, setWardForm] = useState({ name: '', code: '', wardType: 'GENERAL', capacity: '10', floor: '' });
   const [bedForm, setBedForm] = useState({ wardId: '', bedNumber: '', bedType: 'REGULAR', dailyRate: '1500' });
 
@@ -34,15 +48,36 @@ export default function BedBoardPage() {
     loadBoard();
   }, []);
 
+  const [updatingBedId, setUpdatingBedId] = useState<string | null>(null);
+
   const handleUpdateStatus = async (bedId: string, newStatus: string) => {
+    if (updatingBedId) return;
     try {
+      setUpdatingBedId(bedId);
       setActionSuccess('');
       setActionError('');
       await ipdApi.updateBedStatus(bedId, newStatus);
-      setActionSuccess(`Bed status updated to ${newStatus}`);
-      await loadBoard();
+      setBedBoard((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              wards: (prev.wards || []).map((w: any) => ({
+                ...w,
+                beds: (w.beds || []).map((b: any) => (b.id === bedId ? { ...b, status: newStatus } : b)),
+              })),
+            }
+          : prev
+      );
+      setActionSuccess(
+        newStatus === 'AVAILABLE'
+          ? 'Bed certified available and ready for admission.'
+          : `Bed status updated to ${newStatus.toLowerCase()}.`
+      );
+      void loadBoard();
     } catch (err: any) {
       setActionError(err.message || 'Failed to update bed status');
+    } finally {
+      setUpdatingBedId(null);
     }
   };
 
@@ -110,20 +145,24 @@ export default function BedBoardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => setIsWardOpen(true)}>
-            + Add Ward
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              if (!bedForm.wardId && wards[0]?.wardId) {
-                setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
-              }
-              setIsBedOpen(true);
-            }}
-          >
-            + Add Bed
-          </Button>
+          {canCreateWard && (
+            <Button variant="secondary" onClick={() => setIsWardOpen(true)}>
+              + Add Ward
+            </Button>
+          )}
+          {canCreateBed && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (!bedForm.wardId && wards[0]?.wardId) {
+                  setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
+                }
+                setIsBedOpen(true);
+              }}
+            >
+              + Add Bed
+            </Button>
+          )}
           <Link
             href="/ipd/admissions"
             className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
@@ -150,23 +189,23 @@ export default function BedBoardPage() {
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Total Beds</p>
-          <p className="text-xl font-bold text-text mt-1">{bedBoard?.totalBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-text mt-1">{bedBoard?.totalBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Available</p>
-          <p className="text-xl font-bold text-stable mt-1">{bedBoard?.availableBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-stable mt-1">{bedBoard?.availableBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Occupied</p>
-          <p className="text-xl font-bold text-critical mt-1">{bedBoard?.occupiedBeds ?? 0}</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-critical mt-1">{bedBoard?.occupiedBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
-          <p className="text-xs text-text-muted font-medium uppercase">Cleaning</p>
-          <p className="text-xl font-bold text-warning mt-1">{bedBoard?.cleaningBeds ?? 0}</p>
+          <p className="text-xs text-text-muted font-medium uppercase">Awaiting Certify / Cleaning</p>
+          {loading ? <Skeleton className="h-7 w-12 mt-1.5" /> : <p className="text-xl font-bold text-warning mt-1">{bedBoard?.cleaningBeds ?? 0}</p>}
         </div>
         <div className="bg-surface p-4 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-medium uppercase">Occupancy</p>
-          <p className="text-xl font-bold text-info mt-1">{bedBoard?.metrics?.occupancyRatePercent ?? 0}%</p>
+          {loading ? <Skeleton className="h-7 w-14 mt-1.5" /> : <p className="text-xl font-bold text-info mt-1">{bedBoard?.metrics?.occupancyRatePercent ?? 0}%</p>}
         </div>
       </div>
 
@@ -302,12 +341,34 @@ export default function BedBoardPage() {
                                   </span>
                                 )}
                                 {bed.admissionId && (
-                                  <Link
-                                    href={`/ipd/chart/${bed.admissionId}`}
-                                    className="text-[11px] font-semibold text-info hover:underline block mt-1"
-                                  >
-                                    Chart & MAR →
-                                  </Link>
+                                  <div className="flex items-center justify-between gap-2 mt-1">
+                                    <Link
+                                      href={`/ipd/chart/${bed.admissionId}`}
+                                      className="text-[11px] font-semibold text-info hover:underline"
+                                    >
+                                      Chart & MAR →
+                                    </Link>
+                                    {canEditAdmission && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActionError('');
+                                          setActionSuccess('');
+                                          setTransferBedId('');
+                                          setTransferReason('');
+                                          setTransferTarget({
+                                            admissionId: bed.admissionId,
+                                            patientName: bed.patient?.name || 'Patient',
+                                            currentBedNumber: bed.bedNumber,
+                                            wardName: w.wardName,
+                                          });
+                                        }}
+                                        className="text-[11px] font-semibold text-brand hover:underline"
+                                      >
+                                        Transfer
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             ) : (
@@ -316,40 +377,44 @@ export default function BedBoardPage() {
                           </div>
 
                           {/* Quick Actions */}
-                          <div className="mt-3 pt-2 border-t border-border/60 flex items-center justify-between text-[11px]">
-                            {isAvailable && (
-                              <button
-                                onClick={() => handleRequestCleaning(bed.bedId, w.wardId)}
-                                className="text-text-muted hover:text-text font-medium"
-                              >
-                                Mark Clean
-                              </button>
-                            )}
-                            {isCleaning && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
-                                className="text-stable-text hover:text-stable-text font-semibold"
-                              >
-                                Certify Available
-                              </button>
-                            )}
-                            {!isOccupied && !isMaintenance && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'MAINTENANCE')}
-                                className="text-text-muted hover:text-text"
-                              >
-                                Maintenance
-                              </button>
-                            )}
-                            {isMaintenance && (
-                              <button
-                                onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
-                                className="text-stable-text hover:text-stable-text font-semibold"
-                              >
-                                Restore
-                              </button>
-                            )}
-                          </div>
+                          {canEditAdmission && (
+                            <div className="mt-3 pt-2 border-t border-border/60 flex items-center justify-between text-[11px]">
+                              {isAvailable && (
+                                <button
+                                  onClick={() => handleRequestCleaning(bed.bedId, w.wardId)}
+                                  className="text-text-muted hover:text-text font-medium"
+                                >
+                                  Mark Clean
+                                </button>
+                              )}
+                              {isCleaning && (
+                                <button
+                                  type="button"
+                                  disabled={updatingBedId === bed.bedId}
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
+                                  className="text-stable-text hover:text-stable-text font-semibold disabled:opacity-50"
+                                >
+                                  {updatingBedId === bed.bedId ? 'Certifying...' : 'Certify Available'}
+                                </button>
+                              )}
+                              {!isOccupied && !isMaintenance && (
+                                <button
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'MAINTENANCE')}
+                                  className="text-text-muted hover:text-text"
+                                >
+                                  Maintenance
+                                </button>
+                              )}
+                              {isMaintenance && (
+                                <button
+                                  onClick={() => handleUpdateStatus(bed.bedId, 'AVAILABLE')}
+                                  className="text-stable-text hover:text-stable-text font-semibold"
+                                >
+                                  Restore
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -466,6 +531,74 @@ export default function BedBoardPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setIsBedOpen(false)}>Cancel</Button>
             <Button type="submit" disabled={saving}>{saving ? 'Saving...' : 'Create Bed'}</Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Transfer Bed Modal */}
+      <Dialog
+        isOpen={Boolean(transferTarget)}
+        onClose={() => setTransferTarget(null)}
+        title="Transfer Patient Bed"
+        description={
+          transferTarget
+            ? `Move ${transferTarget.patientName} from ${transferTarget.wardName} / ${transferTarget.currentBedNumber} to an available bed.`
+            : ''
+        }
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!transferTarget || !transferBedId || transferring) return;
+            try {
+              setTransferring(true);
+              setActionError('');
+              setActionSuccess('');
+              await ipdApi.transfer(transferTarget.admissionId, {
+                toBedId: transferBedId,
+                reason: transferReason.trim() || undefined,
+              });
+              setTransferTarget(null);
+              setActionSuccess('Patient bed transferred successfully');
+              await loadBoard();
+            } catch (err: any) {
+              setActionError(err?.message || 'Failed to transfer bed');
+            } finally {
+              setTransferring(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <Select
+            label="Target Available Bed *"
+            value={transferBedId}
+            onChange={(e) => setTransferBedId(e.target.value)}
+            options={[
+              { value: '', label: 'Select an available bed...' },
+              ...wards.flatMap((w: any) =>
+                (w.beds || [])
+                  .filter((b: any) => b.status === 'AVAILABLE')
+                  .map((b: any) => ({
+                    value: b.bedId,
+                    label: `${w.wardName} — ${b.bedNumber} (${b.bedType})`,
+                  }))
+              ),
+            ]}
+            required
+          />
+          <Input
+            label="Transfer Reason"
+            value={transferReason}
+            onChange={(e) => setTransferReason(e.target.value)}
+            placeholder="e.g. Step-down to General Ward, ICU escalation..."
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setTransferTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={transferring || !transferBedId}>
+              {transferring ? 'Transferring...' : 'Confirm Transfer'}
+            </Button>
           </div>
         </form>
       </Dialog>

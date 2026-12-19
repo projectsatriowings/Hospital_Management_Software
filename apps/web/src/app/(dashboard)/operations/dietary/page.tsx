@@ -1,8 +1,9 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import { dietaryApi, patientsApi, encountersApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function DietaryDashboard() {
   const [loading, setLoading] = useState(true);
@@ -130,28 +131,40 @@ export default function DietaryDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Total Meals to Prepare</p>
-          <p className="text-2xl font-bold text-text mt-2">{kitchenData?.totalMeals ?? worklist.length}</p>
+          {loading ? <Skeleton className="h-8 w-14 mt-2" /> : <p className="text-2xl font-bold text-text mt-2">{kitchenData?.totalMeals ?? worklist.length}</p>}
           <p className="text-xs text-text-muted mt-1">Active inpatient census trays</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Therapeutic Diets</p>
-          <p className="text-2xl font-bold text-info mt-2">
-            {Object.keys(summary).length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-info mt-2">
+              {Object.keys(summary).length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Specialized nutrition profiles</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">NPO Orders</p>
-          <p className="text-2xl font-bold text-critical mt-2">
-            {worklist.filter((w: any) => w.isNpo).length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-critical mt-2">
+              {worklist.filter((w: any) => w.isNpo).length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Nil per os (Withhold food & fluid)</p>
         </div>
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <p className="text-xs text-text-muted font-semibold uppercase tracking-wider">Clinical Prescriptions</p>
-          <p className="text-2xl font-bold text-stable mt-2">
-            {orders.filter((o) => o.status === 'ACTIVE').length}
-          </p>
+          {loading ? (
+            <Skeleton className="h-8 w-14 mt-2" />
+          ) : (
+            <p className="text-2xl font-bold text-stable mt-2">
+              {orders.filter((o) => o.status === 'ACTIVE').length}
+            </p>
+          )}
           <p className="text-xs text-text-muted mt-1">Active physician orders</p>
         </div>
       </div>
@@ -310,7 +323,7 @@ export default function DietaryDashboard() {
                 orders.map((o) => (
                   <tr key={o.id} className="hover:bg-surface-subtle/50">
                     <td className="px-5 py-3 text-text-muted font-mono">
-                      {new Date(o.startDate || o.createdAt).toLocaleDateString()}
+                      {formatDateIN(o.startDate || o.createdAt)}
                     </td>
                     <td className="px-5 py-3 font-semibold text-text">
                       {o.patient?.firstName} {o.patient?.lastName}

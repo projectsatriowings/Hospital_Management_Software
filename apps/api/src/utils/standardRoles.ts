@@ -7,6 +7,9 @@ export const STANDARD_ROLE_NAMES = [
   'Receptionist',
   'Pharmacist',
   'Billing Clerk',
+  'Lab Technician',
+  'Radiologist',
+  'Radiographer',
 ] as const;
 
 export const ALL_PERMISSION_KEYS: string[] = [
@@ -106,6 +109,7 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'opd.consultation.update',
   'opd.orders.create',
   'opd.prescriptions.create',
+  'opd.vitals.create',
   'ot.implants.create',
   'ot.notes.create',
   'ot.requests.create',
@@ -168,6 +172,16 @@ export const ALL_PERMISSION_KEYS: string[] = [
   'telemedicine.update',
 ];
 
+/**
+ * Standard Role Permission Matrix (authoritative source):
+ * - Doctor: Admit (`ipd.admissions.create`), Rounds (`ipd.rounds.create`), Prescribe MAR (`ipd.medication.create`),
+ *   Discharge Summary Draft/Submit/Approve/Finalize (`ipd.admissions.edit`, `ipd.rounds.create`).
+ * - Nurse: Read IPD/Rounds/MAR (`ipd.admissions.read`, `ipd.rounds.read`, `ipd.medication.read`),
+ *   Nursing Station/Administer MAR (`ipd.nursing.*`), Draft Discharge Summary (`ipd.nursing.create`);
+ *   NO Admit, NO Prescribe MAR, NO Submit/Approve/Finalize Discharge.
+ * - Hospital Admin: Administrative & Read-only clinical supervision (`ipd.admissions.read`, `ipd.nursing.read`,
+ *   `ipd.rounds.read`, `ipd.admissions.create`); NO clinical write/discharge drafting or approval.
+ */
 export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   'Super Admin': ALL_PERMISSION_KEYS,
   // Hospital Admin is administrative only: no prescribing, dispensing, result entry or
@@ -183,6 +197,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'scheduling.queue.',
     'scheduling.schedules.read',
     'laboratory.orders.create',
+    'laboratory.samples.read',
     'laboratory.results.read',
     'laboratory.worklist.read',
     'laboratory.catalog.read',
@@ -216,6 +231,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'departments.read',
     'doctors.read',
     'opd.consultation.read',
+    'opd.vitals.create',
     'ipd.nursing.',
     'ipd.medication.read',
     'ipd.admissions.read',
@@ -228,6 +244,7 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'bloodbank.inventory.read',
     'housekeeping.tasks.create',
     'housekeeping.tasks.read',
+    'housekeeping.tasks.update',
     'ambulance.trips.create',
     'ambulance.trips.read',
     'ipd.beds.read',
@@ -277,6 +294,24 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
     'finance.ledger.view',
     'dashboard.view',
   ],
+  'Lab Technician': [
+    'laboratory.',
+    'patients.read',
+    'dashboard.view',
+  ],
+  Radiologist: [
+    'patients.read',
+    'radiology.worklist.read',
+    'radiology.report.create',
+    'radiology.report.verify',
+    'dashboard.view',
+  ],
+  Radiographer: [
+    'patients.read',
+    'radiology.worklist.read',
+    'radiology.perform',
+    'dashboard.view',
+  ],
 };
 
 /**
@@ -312,6 +347,58 @@ export function expandRolePermissions(patterns: string[]): string[] {
 export function standardRolePermissionKeys(roleName: string): string[] | null {
   const patterns = STANDARD_ROLE_PERMISSIONS[roleName];
   return patterns ? expandRolePermissions(patterns) : null;
+}
+
+export interface RoleWithPermissionsLike {
+  role: {
+    name: string;
+    permissions?: Array<{ permission: { category: string; action: string } }>;
+  };
+}
+
+/**
+ * Resolve role names and authoritative permission keys from a user's assigned DB roles.
+ * Matches login/session token generation and middleware permission hydration identically.
+ */
+export function resolveUserRolesAndPermissions(
+  userRoles: RoleWithPermissionsLike[],
+  isPlatformTenant = false
+): { roles: string[]; permissions: string[] } {
+  const roles: string[] = [];
+  const permissionsSet = new Set<string>();
+
+  for (const ur of userRoles) {
+    const roleName = ur.role.name;
+    roles.push(roleName);
+    if (
+      roleName === 'System Administrator' ||
+      roleName === 'Super Admin' ||
+      (isPlatformTenant && roleName === 'Platform Super Admin')
+    ) {
+      permissionsSet.add('*');
+    } else if (roleName === 'Hospital Admin') {
+      // The Hospital Admin role is administrative only. Its stored permission rows are
+      // ignored, so older tenants seeded with every permission do not get clinical write access
+      // (prescribing, dispensing, result entry). Clinical work goes through clinical roles.
+      for (const perm of HOSPITAL_ADMIN_PERMISSIONS) {
+        permissionsSet.add(perm);
+      }
+      continue;
+    }
+    // Standard roles always get their built-in permissions (even if the tenant's stored
+    // role rows are out of date); extra permissions granted in the Roles screen still apply.
+    for (const perm of standardRolePermissionKeys(roleName) || []) {
+      permissionsSet.add(perm);
+    }
+    for (const rp of ur.role.permissions || []) {
+      permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
+    }
+  }
+
+  return {
+    roles,
+    permissions: permissionsSet.has('*') ? ['*'] : Array.from(permissionsSet),
+  };
 }
 
 /**

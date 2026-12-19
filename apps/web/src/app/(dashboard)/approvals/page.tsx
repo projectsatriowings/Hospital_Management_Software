@@ -1,7 +1,8 @@
 'use client';
 
+import { formatDateTimeIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
-import { FileCheck, RefreshCw, CheckCircle2, XCircle, Clock } from 'lucide-react';
+import { FileCheck, RefreshCw, CheckCircle2, XCircle, Clock, ChevronDown } from 'lucide-react';
 import { Button, Badge, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { approvalsApi } from '@/lib/api';
 
@@ -90,20 +91,23 @@ export default function ApprovalsInboxPage() {
           ))}
         </div>
 
-        <select
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          aria-label="Filter by approval category"
-          className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-        >
-          <option value="ALL">All Categories</option>
-          <option value="DISCOUNT_ABOVE_25">Discounts &gt; 25%</option>
-          <option value="REFUND">Refunds</option>
-          <option value="PURCHASE_REQUEST">Purchase Requests</option>
-          <option value="LEAVE_REQUEST">Leave Requests</option>
-          <option value="FINANCIAL_JOURNAL">Financial Journals</option>
-          <option value="PRIVACY_REQUEST">DPDP Privacy Requests</option>
-        </select>
+        <div className="relative inline-flex items-center">
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Filter by approval category"
+            className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+          >
+            <option value="ALL">All Categories</option>
+            <option value="DISCOUNT_ABOVE_25">Discounts &gt; 25%</option>
+            <option value="REFUND">Refunds</option>
+            <option value="PURCHASE_REQUEST">Purchase Requests</option>
+            <option value="LEAVE_REQUEST">Leave Requests</option>
+            <option value="FINANCIAL_JOURNAL">Financial Journals</option>
+            <option value="PRIVACY_REQUEST">DPDP Privacy Requests</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+        </div>
 
         <label className="flex items-center gap-2 text-xs text-text cursor-pointer ml-auto">
           <input
@@ -162,7 +166,7 @@ export default function ApprovalsInboxPage() {
                     {' · '}Reason: {item.reason}
                   </div>
                   <div className="text-[11px] text-text-muted flex items-center gap-1.5">
-                    <Clock className="w-3 h-3" /> Submitted {new Date(item.createdAt).toLocaleString()}
+                    <Clock className="w-3 h-3" /> Submitted {formatDateTimeIN(item.createdAt)}
                   </div>
                 </div>
 

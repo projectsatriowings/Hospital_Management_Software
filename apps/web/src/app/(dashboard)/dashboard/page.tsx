@@ -17,9 +17,11 @@ import {
   Package,
   UserCheck,
   Clock,
+  ChevronDown,
 } from 'lucide-react';
-import { Button, Badge, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
-import { analyticsApi, authApi, branchesApi, departmentsApi } from '@/lib/api';
+import { Button, Badge, DateInput, NumberCounter, Skeleton, ErrorState } from '@enterprise-hms/ui';
+import { analyticsApi, authApi, branchesApi, departmentsApi, settingsApi } from '@/lib/api';
+import { formatTimeIN, formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
@@ -60,6 +62,19 @@ export default function DashboardPage() {
         setView(overview ? 'overview' : 'my-day');
       }
     };
+
+    // Mount dashboard view immediately from cached session while validating in background
+    try {
+      const raw = localStorage.getItem('hms_user');
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (u?.firstName) setUserName(u.firstName);
+        if (Array.isArray(u?.roles) || Array.isArray(u?.permissions)) {
+          decide(u.roles || [], u.permissions || [], u.branchId, Boolean(u.isPlatformTenant));
+        }
+      }
+    } catch {}
+
     authApi
       .getMe()
       .then((res: any) => {
@@ -100,18 +115,25 @@ export default function DashboardPage() {
   );
 }
 
+function toIstDateStr(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
 function getRangeBounds(preset: 'today' | '7d' | '30d'): { from: string; to: string } {
   const now = new Date();
-  const to = now.toISOString();
+  const to = toIstDateStr(now);
   const start = new Date(now);
-  if (preset === 'today') {
-    start.setHours(0, 0, 0, 0);
-  } else if (preset === '7d') {
-    start.setDate(start.getDate() - 7);
-  } else {
-    start.setDate(start.getDate() - 30);
+  if (preset === '7d') {
+    start.setUTCDate(start.getUTCDate() - 6);
+  } else if (preset === '30d') {
+    start.setUTCDate(start.getUTCDate() - 29);
   }
-  return { from: start.toISOString(), to };
+  return { from: toIstDateStr(start), to };
 }
 
 function HospitalOverviewDashboard({
@@ -128,6 +150,9 @@ function HospitalOverviewDashboard({
   const [tenantName, setTenantName] = useState<string>('');
   const [isPlatformTenant, setIsPlatformTenant] = useState(false);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
+  const [catalogModules, setCatalogModules] = useState<
+    Array<{ id: string; name: string; status: string; statusReason?: string; enabledForTenant?: boolean }>
+  >([]);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -143,6 +168,8 @@ function HospitalOverviewDashboard({
 
   // Live DB-backed payload
   const [data, setData] = useState<any>(null);
+  const [readiness, setReadiness] = useState<{ items: any[]; completed: number; total: number; allReady: boolean } | null>(null);
+  const [seedingMasters, setSeedingMasters] = useState(false);
   const requestSeqRef = useRef(0);
   // Profile, modules and branch list are loaded once; the timer only refreshes live numbers.
   const metaLoadedRef = useRef(false);
@@ -159,18 +186,31 @@ function HospitalOverviewDashboard({
 
   const loadData = useCallback(
     async (isManual = false) => {
+      if (datePreset === 'custom') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(customFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(customTo)) {
+          setLoading(false);
+          setRefreshing(false);
+          return;
+        }
+        if (customFrom > customTo) {
+          setError('Custom start date cannot be after end date.');
+          setLoading(false);
+          setRefreshing(false);
+          return;
+        }
+      }
       const seq = ++requestSeqRef.current;
       if (isManual) setRefreshing(true);
       setError(null);
       try {
         const bounds =
           datePreset === 'custom' && customFrom && customTo
-            ? { from: new Date(customFrom).toISOString(), to: new Date(`${customTo}T23:59:59.999Z`).toISOString() }
+            ? { from: customFrom, to: customTo }
             : getRangeBounds(datePreset === 'custom' ? 'today' : datePreset);
         const { from, to } = bounds;
         const needMeta = isManual || !metaLoadedRef.current;
         const effectiveBranchParam = !isAdminProp && branchId === 'all' ? undefined : branchId || undefined;
-        const [dashRes, capRes, meRes, branchesRes, deptsRes] = await Promise.all([
+        const [dashRes, capRes, meRes, branchesRes, deptsRes, readyRes] = await Promise.all([
           analyticsApi.getDashboard({ from, to, branchId: effectiveBranchParam, departmentId }),
           needMeta ? authApi.getCapabilities().catch(() => null) : Promise.resolve(null),
           needMeta ? authApi.getMe().catch(() => null) : Promise.resolve(null),
@@ -178,6 +218,7 @@ function HospitalOverviewDashboard({
           departmentsApi
             .getDepartments({ branchId: effectiveBranchParam && effectiveBranchParam !== 'all' ? effectiveBranchParam : undefined })
             .catch(() => ({ data: [] })),
+          isAdminProp && needMeta ? settingsApi.getSetupReadiness().catch(() => null) : Promise.resolve(null),
         ]);
 
         if (seq !== requestSeqRef.current) return;
@@ -188,6 +229,9 @@ function HospitalOverviewDashboard({
           if (Array.isArray(capRes.data.enabledModules)) {
             setEnabledModules(capRes.data.enabledModules);
             localStorage.setItem('hms_enabled_modules', JSON.stringify(capRes.data.enabledModules));
+          }
+          if (Array.isArray(capRes.data.catalogModules)) {
+            setCatalogModules(capRes.data.catalogModules);
           }
           if (typeof capRes.data.isPlatformTenant === 'boolean') {
             setIsPlatformTenant(capRes.data.isPlatformTenant);
@@ -216,6 +260,9 @@ function HospitalOverviewDashboard({
             localStorage.setItem('hms_enabled_modules', JSON.stringify(dashRes.data.enabledModules));
           }
           setLastUpdated(dashRes.data.lastUpdated || new Date().toISOString());
+        }
+        if (readyRes?.data) {
+          setReadiness(readyRes.data);
         }
       } catch (err: any) {
         setError(err?.message || 'Failed to load hospital dashboard metrics');
@@ -266,9 +313,9 @@ function HospitalOverviewDashboard({
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h1 className="text-xl font-bold text-text tracking-tight">
               {ho?.hospitalName || tenantName || 'Hospital Overview'}
             </h1>
@@ -282,79 +329,95 @@ function HospitalOverviewDashboard({
                 {editionName}
               </Badge>
             )}
-          </div>
-          <p className="text-xs text-text-muted mt-0.5 flex items-center gap-2">
-            <span>Live database-backed hospital operations across authorized branches and modules.</span>
             {lastUpdated && (
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-text-muted">
-                <Clock className="w-3 h-3" /> Updated {new Date(lastUpdated).toLocaleTimeString()}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-subtle border border-border font-mono text-[11px] text-text-muted whitespace-nowrap shrink-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                Updated {formatTimeIN(lastUpdated)}
               </span>
             )}
+          </div>
+          <p className="text-xs text-text-muted mt-1">
+            Live database-backed hospital operations across authorized branches and modules.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={datePreset}
-            onChange={(e) => setDatePreset(e.target.value as 'today' | '7d' | '30d' | 'custom')}
-            aria-label="Date range filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="today">Today</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="custom">Custom Range</option>
-          </select>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="relative inline-flex items-center">
+            <select
+              value={datePreset}
+              onChange={(e) => {
+                const next = e.target.value as 'today' | '7d' | '30d' | 'custom';
+                setDatePreset(next);
+                if (next === 'custom' && (!customFrom || !customTo)) {
+                  const todayStr = toIstDateStr(new Date());
+                  if (!customFrom) setCustomFrom(todayStr);
+                  if (!customTo) setCustomTo(todayStr);
+                }
+              }}
+              aria-label="Date range filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="today">Today</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+              <option value="custom">Custom Range</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
           {datePreset === 'custom' && (
             <div className="flex items-center gap-1.5">
-              <input
-                type="date"
+              <DateInput
                 value={customFrom}
                 onChange={(e) => setCustomFrom(e.target.value)}
                 aria-label="Custom start date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 h-8 px-2 py-1 text-xs"
               />
-              <input
-                type="date"
+              <DateInput
                 value={customTo}
                 onChange={(e) => setCustomTo(e.target.value)}
                 aria-label="Custom end date"
-                className="px-2 py-1 border border-border rounded-lg text-xs bg-surface text-text"
+                className="w-36 h-8 px-2 py-1 text-xs"
               />
             </div>
           )}
 
-          <select
-            value={branchId}
-            onChange={(e) => {
-              setBranchId(e.target.value);
-              setDepartmentId('all');
-            }}
-            aria-label="Branch filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            {isAdminUser && <option value="all">All Branches</option>}
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={branchId}
+              onChange={(e) => {
+                setBranchId(e.target.value);
+                setDepartmentId('all');
+              }}
+              aria-label="Branch filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              {isAdminUser && <option value="all">All Branches</option>}
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
-          <select
-            value={departmentId}
-            onChange={(e) => setDepartmentId(e.target.value)}
-            aria-label="Department filter"
-            className="px-2.5 py-1.5 border border-border rounded-lg text-xs bg-surface text-text"
-          >
-            <option value="all">All Departments</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+          <div className="relative inline-flex items-center">
+            <select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(e.target.value)}
+              aria-label="Department filter"
+              className="h-8 pl-3 pr-8 border border-border rounded-md text-xs font-medium bg-surface text-text cursor-pointer focus:outline-none focus:ring-2 focus:ring-ring focus:border-brand"
+            >
+              <option value="all">All Departments</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted pointer-events-none absolute right-2.5" aria-hidden="true" />
+          </div>
 
           <Button
             variant="outline"
@@ -362,20 +425,21 @@ function HospitalOverviewDashboard({
             leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
             onClick={() => loadData(true)}
             disabled={refreshing}
+            className="h-8 whitespace-nowrap"
           >
             Refresh
           </Button>
 
           {canViewAppointments && (
-            <Link href="/appointments">
-              <Button variant="outline" size="sm" leftIcon={<Calendar className="w-4 h-4" aria-hidden="true" />}>
+            <Link href="/appointments" className="shrink-0">
+              <Button variant="outline" size="sm" leftIcon={<Calendar className="w-3.5 h-3.5" aria-hidden="true" />} className="h-8 whitespace-nowrap">
                 Appointments
               </Button>
             </Link>
           )}
           {canRegisterPatient && (
-            <Link href="/patients">
-              <Button variant="primary" size="sm" leftIcon={<ArrowRight className="w-4 h-4" aria-hidden="true" />}>
+            <Link href="/patients" className="shrink-0">
+              <Button variant="primary" size="sm" leftIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />} className="h-8 whitespace-nowrap">
                 Patients
               </Button>
             </Link>
@@ -385,6 +449,8 @@ function HospitalOverviewDashboard({
 
       {error && <ErrorState title="Dashboard data unavailable" message={error} onRetry={() => loadData(true)} />}
 
+      {!(error && !data) && (
+      <>
       {warnings.length > 0 && (
         <div className="rounded-xl border border-warning-border bg-warning-bg px-4 py-3 flex items-center justify-between gap-3 text-xs text-warning-text">
           <div className="flex items-center gap-2">
@@ -401,45 +467,95 @@ function HospitalOverviewDashboard({
 
       <QuickActions />
 
+      {isAdminUser && readiness && !readiness.allReady && (
+        <div className="bg-surface border border-warning-border rounded-xl p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-text">
+                Hospital Setup Checklist ({readiness.completed}/{readiness.total} ready)
+              </h2>
+              <p className="text-xs text-text-muted">
+                Complete these setup items so Pharmacy, IPD Bed Board, Laboratory, Billing, and Appointments work smoothly.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={seedingMasters}
+              onClick={async () => {
+                try {
+                  setSeedingMasters(true);
+                  await settingsApi.seedStarterMasters();
+                  const fresh = await settingsApi.getSetupReadiness();
+                  if (fresh?.data) setReadiness(fresh.data);
+                } catch {
+                  // non-fatal
+                } finally {
+                  setSeedingMasters(false);
+                }
+              }}
+            >
+              {seedingMasters ? 'Initializing...' : 'Initialize Starter Masters'}
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {readiness.items.map((item) => (
+              <Link
+                key={item.key}
+                href={item.href}
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                  item.ready
+                    ? 'bg-stable-bg/40 border-stable-border text-stable-text'
+                    : 'bg-warning-bg/40 border-warning-border text-warning-text hover:bg-warning-bg/70'
+                }`}
+              >
+                <span className="font-medium truncate">{item.label}</span>
+                <span className="font-semibold shrink-0">{item.ready ? 'Ready' : item.actionLabel}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* A. Hospital Overview (Administrators only) */}
       {isAdminUser && (
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <StatCard
             label="Active Branches"
-            value={ho?.activeBranches ?? 0}
-            subValue={`of ${ho?.totalBranches ?? 0} total`}
+            value={ho ? ho.activeBranches : null}
+            subValue={ho ? `of ${ho.totalBranches} total` : undefined}
             icon={Building2}
             loading={loading}
             badge="Branches"
           />
           <StatCard
             label="Active Departments"
-            value={ho?.activeDepartments ?? 0}
-            subValue={`of ${ho?.totalDepartments ?? 0} total`}
+            value={ho ? ho.activeDepartments : null}
+            subValue={ho ? `of ${ho.totalDepartments} total` : undefined}
             icon={Layers}
             loading={loading}
             badge="Units"
           />
           <StatCard
             label="Active Staff"
-            value={ho?.activeStaff ?? 0}
-            subValue={`of ${ho?.totalStaff ?? 0} total`}
+            value={ho ? ho.activeStaff : null}
+            subValue={ho ? `of ${ho.totalStaff} total` : undefined}
             icon={Users}
             loading={loading}
             badge="Staff"
           />
           <StatCard
             label="Active Users"
-            value={ho?.activeUsers ?? 0}
-            subValue={`of ${ho?.totalUsers ?? 0} accounts`}
+            value={ho ? ho.activeUsers : null}
+            subValue={ho ? `of ${ho.totalUsers} accounts` : undefined}
             icon={UserCheck}
             loading={loading}
             badge="Users"
           />
           <StatCard
             label="RBAC Roles"
-            value={ho?.activeRoles ?? 0}
-            subValue={`${enabledModules?.length ?? 0} enabled modules`}
+            value={ho ? ho.activeRoles : null}
+            subValue={enabledModules ? `${enabledModules.length} enabled modules` : undefined}
             icon={ShieldCheck}
             loading={loading}
             badge="Security"
@@ -448,6 +564,12 @@ function HospitalOverviewDashboard({
       )}
 
       {/* B. Patient & Clinical Operations (strictly module-gated) */}
+      {loading && !data && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Skeleton className="lg:col-span-2 h-64 rounded-xl" />
+          <Skeleton className="h-64 rounded-xl" />
+        </div>
+      )}
       {(po || co) && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs space-y-5">
@@ -457,14 +579,30 @@ function HospitalOverviewDashboard({
                 Patient &amp; Clinical Operations
               </h2>
               <Badge variant="info" size="sm">
-                {datePreset === 'today' ? 'Today' : datePreset === '7d' ? '7 Days' : '30 Days'}
+                {datePreset === 'today'
+                  ? 'Today'
+                  : datePreset === '7d'
+                  ? '7 Days'
+                  : datePreset === '30d'
+                  ? '30 Days'
+                  : customFrom && customTo
+                  ? `${formatDateIN(customFrom)} – ${formatDateIN(customTo)}`
+                  : 'Custom Range'}
               </Badge>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {po && (
                 <>
-                  <MiniMetric label="Total Patients" value={po.totalPatients} sub={`+${po.todayRegistrations} today`} />
+                  <MiniMetric
+                    label="Total Patients"
+                    value={po.totalPatients}
+                    sub={
+                      datePreset === 'today'
+                        ? `+${po.todayRegistrations} today`
+                        : `+${po.newRegistrationsPeriod ?? po.todayRegistrations} in period`
+                    }
+                  />
                   {hasModule('scheduling') && (
                     <MiniMetric label="Appointments" value={po.appointmentsPeriod} sub={`${po.completedAppointments} completed`} />
                   )}
@@ -477,11 +615,19 @@ function HospitalOverviewDashboard({
                 <MiniMetric
                   label="Inpatient Census"
                   value={co.activeAdmissions}
-                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} beds (${co.bedOccupancy ?? 0}%)`}
+                  sub={`${co.occupiedBeds ?? 0}/${co.totalBeds ?? 0} occ · ${co.availableBeds ?? 0} free${(co.cleaningBeds ?? 0) > 0 ? ` · ${co.cleaningBeds} clean` : ''} (${co.bedOccupancy ?? 0}%)`}
                 />
               )}
               {hasModule('emergency') && co?.erVisits !== null && (
-                <MiniMetric label="Emergency Visits" value={co.erVisits} sub="ER intake" />
+                <MiniMetric
+                  label="Emergency Visits"
+                  value={co.erVisits}
+                  sub={
+                    co.activeErCount !== null && co.activeErCount !== undefined
+                      ? `Period intake · ${co.activeErCount} open in ER now`
+                      : 'ER intake in period'
+                  }
+                />
               )}
               {hasModule('laboratory') && co?.pendingLabSamples !== null && (
                 <MiniMetric label="Pending Lab" value={co.pendingLabSamples} sub={`${co.criticalLabAlerts ?? 0} critical`} />
@@ -520,7 +666,7 @@ function HospitalOverviewDashboard({
                 Pending Admin Actions
               </h2>
               <Badge variant={pendingActions.length > 0 ? 'warning' : 'stable'} size="sm">
-                {pendingActions.length}
+                {pendingActions.reduce((sum: number, act: any) => sum + Number(act?.count || 0), 0)}
               </Badge>
             </div>
             <div className="flex-1 space-y-2.5">
@@ -552,19 +698,32 @@ function HospitalOverviewDashboard({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {fo && (
             <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-text flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-brand" /> Financial Overview
-                </h3>
-                <Link href="/billing" className="text-xs text-brand hover:underline">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-bold text-text flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-brand" /> Financial Overview
+                  </h3>
+                  <Badge variant="info" size="sm">
+                    {datePreset === 'today'
+                      ? 'Today'
+                      : datePreset === '7d'
+                      ? '7 Days'
+                      : datePreset === '30d'
+                      ? '30 Days'
+                      : customFrom && customTo
+                      ? `${formatDateIN(customFrom)} – ${formatDateIN(customTo)}`
+                      : 'Custom Range'}
+                  </Badge>
+                </div>
+                <Link href="/billing" className="text-xs text-brand hover:underline shrink-0">
                   View Billing
                 </Link>
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" />
-                <MiniMetric label="Collections" value={fo.collections} prefix="₹" />
-                <MiniMetric label="Outstanding" value={fo.outstanding} prefix="₹" />
-                <MiniMetric label="Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
+                <MiniMetric label="Period Billed" value={fo.periodBilling} prefix="₹" isCurrency />
+                <MiniMetric label="Period Collections" value={fo.collections} prefix="₹" isCurrency />
+                <MiniMetric label="Period Outstanding" value={fo.outstanding} prefix="₹" isCurrency />
+                <MiniMetric label="Period Pending Bills" value={fo.pendingBillsCount} sub={`${fo.refundCount} refunds`} />
               </div>
             </div>
           )}
@@ -582,7 +741,7 @@ function HospitalOverviewDashboard({
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <MiniMetric label="Available Units" value={io.availableStock} />
                 <MiniMetric label="Low Stock" value={io.lowStockCount} sub={`${io.outOfStockCount} out of stock`} />
-                <MiniMetric label="Expiring (30d)" value={io.expiringBatchesCount} />
+                <MiniMetric label="Expiring (90d)" value={io.expiringBatchesCount} />
                 <MiniMetric label="Pending POs / PRs" value={io.pendingPOs + io.pendingPRs} sub={`${io.pendingPRs} PRs`} />
               </div>
             </div>
@@ -599,7 +758,15 @@ function HospitalOverviewDashboard({
                 </Link>
               </div>
               <div className="grid grid-cols-2 gap-3 text-xs">
-                <MiniMetric label="Active Employees" value={hro.activeEmployees} />
+                <MiniMetric
+                  label="HR Employee Profiles"
+                  value={hro.activeEmployees}
+                  sub={
+                    typeof hro.activeUsers === 'number'
+                      ? `${hro.activeUsers} user accounts`
+                      : 'Active HR profiles'
+                  }
+                />
                 <MiniMetric label="Present Today" value={hro.presentToday} />
                 <MiniMetric label="Pending Leaves" value={hro.pendingLeaves} />
                 <MiniMetric label="Active Assets" value={hro.activeAssets} />
@@ -662,14 +829,40 @@ function HospitalOverviewDashboard({
       {isAdminUser && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-surface border border-border rounded-xl p-5 shadow-xs space-y-3">
-            <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
-            <div className="flex flex-wrap gap-1.5">
-              {(enabledModules || []).map((mod) => (
-                <Badge key={mod} variant="neutral" size="sm">
-                  {mod}
-                </Badge>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-text">Approved Organization Modules</h2>
+              <Badge variant="stable" size="sm">
+                {enabledModules?.length ?? 0} Enabled
+                {catalogModules.length > 0 ? ` / ${catalogModules.length} Catalog` : ''}
+              </Badge>
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(enabledModules || []).map((mod) => {
+                const meta = catalogModules.find((c) => c.id === mod);
+                const label = meta?.name || (mod === 'foundation' ? 'Core Foundation (Always On)' : mod);
+                return (
+                  <Badge key={mod} variant={mod === 'foundation' ? 'neutral' : 'outline'} size="sm">
+                    {label} · Enabled
+                  </Badge>
+                );
+              })}
+            </div>
+            {catalogModules.some((c) => c.status === 'DEFERRED' || c.status === 'COMING_SOON') && (
+              <div className="pt-2 border-t border-border space-y-1.5">
+                <div className="text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+                  Deferred / Optional Capabilities
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {catalogModules
+                    .filter((c) => c.status === 'DEFERRED' || c.status === 'COMING_SOON')
+                    .map((c) => (
+                      <Badge key={c.id} variant="warning" size="sm" title={c.statusReason || ''}>
+                        {c.name} · {c.status === 'DEFERRED' ? 'Deferred' : 'Coming Soon'}
+                      </Badge>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-2 bg-surface border border-border rounded-xl p-5 shadow-xs">
@@ -689,7 +882,7 @@ function HospitalOverviewDashboard({
                       {item.actorName && <span className="text-text-muted">by {item.actorName}</span>}
                     </div>
                     <span className="text-[11px] font-mono text-text-muted shrink-0">
-                      {new Date(item.createdAt).toLocaleString()}
+                      {formatDateTimeIN(item.createdAt)}
                     </span>
                   </div>
                 ))
@@ -697,6 +890,8 @@ function HospitalOverviewDashboard({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );
@@ -711,7 +906,7 @@ function StatCard({
   badge,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   subValue?: string;
   icon: any;
   loading: boolean;
@@ -730,13 +925,18 @@ function StatCard({
       <div>
         <div className="text-[11px] font-medium text-text-muted">{label}</div>
         {loading ? (
-          <Skeleton className="h-7 w-16 mt-1" />
+          <>
+            <Skeleton className="h-7 w-16 mt-1" />
+            {subValue && <Skeleton className="h-3 w-20 mt-1.5" />}
+          </>
         ) : (
-          <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
-            <NumberCounter value={value} />
-          </div>
+          <>
+            <div className="text-xl font-bold font-mono text-text mt-0.5 tabular-nums">
+              {value === null ? '—' : <NumberCounter value={value} />}
+            </div>
+            {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
+          </>
         )}
-        {subValue && <div className="text-[11px] text-text-muted mt-0.5">{subValue}</div>}
       </div>
     </div>
   );
@@ -747,18 +947,24 @@ function MiniMetric({
   value,
   sub,
   prefix = '',
+  isCurrency = false,
 }: {
   label: string;
   value: number;
   sub?: string;
   prefix?: string;
+  isCurrency?: boolean;
 }) {
   return (
     <div className="p-3 bg-surface-subtle rounded-lg border border-border">
       <div className="text-[11px] text-text-muted font-medium">{label}</div>
       <div className="text-lg font-bold font-mono text-text mt-0.5 tabular-nums">
         {prefix}
-        {typeof value === 'number' ? value.toLocaleString() : value}
+        {typeof value === 'number'
+          ? isCurrency
+            ? value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : value.toLocaleString('en-IN')
+          : value}
       </div>
       {sub && <div className="text-[11px] text-text-muted mt-0.5">{sub}</div>}
     </div>

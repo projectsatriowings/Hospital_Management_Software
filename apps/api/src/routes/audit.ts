@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 
 const router = Router();
 router.use(authenticateToken);
@@ -47,8 +48,7 @@ function mapAuditLog(log: any) {
 // GET /api/v1/audit - Paginated audit trail for the current tenant
 router.get('/', requireAnyPermission(['privacy.audit.read', 'audit.read', 'settings.update']), async (req, res, next) => {
   try {
-    const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '50', 10) || 50));
+    const { page, limit, skip } = parsePagination(req.query, 20, 50);
 
     const where: any = {};
     if (req.query.entity) where.entity = req.query.entity as string;
@@ -61,7 +61,7 @@ router.get('/', requireAnyPermission(['privacy.audit.read', 'audit.read', 'setti
       req.prismaTenant.auditLog.findMany({
         where,
         orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
+        skip,
         take: limit,
       }),
     ]);
@@ -69,7 +69,7 @@ router.get('/', requireAnyPermission(['privacy.audit.read', 'audit.read', 'setti
     res.json({
       success: true,
       data: logs.map(mapAuditLog),
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      pagination: buildPaginationMeta(page, limit, total),
     });
   } catch (err) {
     next(err);

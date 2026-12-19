@@ -1,5 +1,10 @@
 import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
+import {
+  loadReconciledRevenueMetrics,
+  reconcileRevenueMetrics,
+} from '../utils/revenueReconciliation';
+import { invalidateTenantCache } from './cacheService';
 
 export interface AnalyticsFilter {
   from?: Date;
@@ -24,6 +29,8 @@ export function invalidateAnalyticsCache(tenantId: string) {
       analyticsCache.delete(key);
     }
   }
+  void invalidateTenantCache(tenantId, 'analytics');
+  void invalidateTenantCache(tenantId, 'dashboard');
 }
 
 export function getCachedAnalytics<T>(tenantId: string, key: string): T | null {
@@ -44,19 +51,39 @@ export function setCachedAnalytics<T>(tenantId: string, key: string, value: T, t
   });
 }
 
+function toIstDateKey(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function getIstHour(d: Date): number {
+  const hourStr = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    hour12: false,
+  }).format(d);
+  const h = Number(hourStr);
+  return Number.isFinite(h) && h >= 0 && h < 24 ? h : d.getUTCHours();
+}
+
 function parseOptionalDate(raw: unknown, label: string, endOfDay = false): Date | undefined {
   if (raw === undefined || raw === null || raw === '' || raw === 'undefined') return undefined;
   const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const istIso = endOfDay ? `${str}T23:59:59.999+05:30` : `${str}T00:00:00.000+05:30`;
+    const parsedIst = new Date(istIso);
+    if (Number.isNaN(parsedIst.getTime())) {
+      throw AppError.badRequest(`Invalid ${label} date parameter`);
+    }
+    return parsedIst;
+  }
   const parsed = new Date(str);
   if (Number.isNaN(parsed.getTime())) {
     throw AppError.badRequest(`Invalid ${label} date parameter`);
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    if (endOfDay) {
-      parsed.setUTCHours(23, 59, 59, 999);
-    } else {
-      parsed.setUTCHours(0, 0, 0, 0);
-    }
   }
   return parsed;
 }
@@ -111,7 +138,7 @@ export const ANALYTICS_EXTENSION_POINTS = {
   futureIntegrations: [
     {
       source: 'patient_portal',
-      status: 'DEFERRED_STAGE_8',
+      status: 'ACTIVE',
       metrics: ['portal_registrations', 'online_appointment_bookings', 'portal_document_downloads'],
     },
     {
@@ -136,11 +163,22 @@ export async function getExecutiveOverview(
   filter: AnalyticsFilter,
   options: { includeWorkforceFinancials?: boolean } = {}
 ) {
-  const todayStart = utcDayStart();
+  const todayStart = new Date(`${toIstDateKey(new Date())}T00:00:00.000+05:30`);
   const dateWhere = buildDateWhere(filter.from, filter.to);
   const prevWhere = buildDateWhere(filter.prevFrom, filter.prevTo);
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
   const deptFilter = filter.departmentId ? { departmentId: filter.departmentId } : {};
+  const patientScopeFilter =
+    filter.departmentId || filter.branchId
+      ? {
+          OR: [
+            { appointments: { some: { ...branchFilter, ...deptFilter } } },
+            { encounters: { some: { ...branchFilter, ...deptFilter } } },
+            { admissions: { some: { ...branchFilter, ...deptFilter } } },
+          ],
+        }
+      : {};
+  const billDeptFilter = filter.departmentId ? { encounter: { departmentId: filter.departmentId } } : {};
 
   const [
     totalPatients,
@@ -153,9 +191,7 @@ export async function getExecutiveOverview(
     emergencyVisits,
     totalBeds,
     occupiedBeds,
-    billAgg,
-    refundAgg,
-    advanceAgg,
+    execRevenue,
     claimsPendingAgg,
     pendingTasksCount,
     batches,
@@ -171,16 +207,36 @@ export async function getExecutiveOverview(
     completedOrders,
     deptEncounters,
   ] = await Promise.all([
-    prismaTenant.patient.count({ where: { tenantId } }),
     prismaTenant.patient.count({
-      where: { tenantId, ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }) },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+        ...patientScopeFilter,
+      },
     }),
     prismaTenant.patient.count({
-      where: { tenantId, ...(prevWhere ? { createdAt: prevWhere } : {}) },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+        ...patientScopeFilter,
+        ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }),
+      },
+    }),
+    prismaTenant.patient.count({
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+        ...patientScopeFilter,
+        ...(prevWhere ? { createdAt: prevWhere } : {}),
+      },
     }),
     prismaTenant.appointment.count({
       where: {
         tenantId,
+        status: { not: 'CANCELLED' },
         ...branchFilter,
         ...deptFilter,
         appointmentDate: dateWhere || { gte: todayStart },
@@ -196,7 +252,7 @@ export async function getExecutiveOverview(
       },
     }),
     prismaTenant.admission.count({
-      where: { tenantId, status: 'ADMITTED', ...branchFilter, ...deptFilter },
+      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] }, ...branchFilter, ...deptFilter },
     }),
     prismaTenant.admission.count({
       where: {
@@ -216,31 +272,30 @@ export async function getExecutiveOverview(
         ...(dateWhere ? { createdAt: dateWhere } : { createdAt: { gte: todayStart } }),
       },
     }),
-    prismaTenant.bed.count({ where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } } }),
     prismaTenant.bed.count({
-      where: { status: 'OCCUPIED', ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
-    }),
-    prismaTenant.bill.aggregate({
       where: {
-        tenantId,
-        status: { not: 'CANCELLED' },
-        ...branchFilter,
-        ...(dateWhere ? { billDate: dateWhere } : {}),
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
       },
-      _sum: { grossTotal: true, paidAmount: true, totalDiscount: true },
     }),
-    prismaTenant.refund.aggregate({
-      where: { tenantId, status: 'COMPLETED', ...(dateWhere ? { createdAt: dateWhere } : {}) },
-      _sum: { amount: true },
-    }),
-    prismaTenant.payment.aggregate({
+    prismaTenant.bed.count({
       where: {
-        tenantId,
-        paymentType: 'ADVANCE',
-        status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED'] },
-        ...(dateWhere ? { paymentDate: dateWhere } : {}),
+        status: 'OCCUPIED',
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
       },
-      _sum: { amount: true },
+    }),
+    loadReconciledRevenueMetrics(prismaTenant, tenantId, {
+      from: filter.from,
+      to: filter.to,
+      branchId: filter.branchId,
+      departmentId: filter.departmentId,
     }),
     prismaTenant.claim.aggregate({
       where: { tenantId, status: { in: ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED'] } },
@@ -255,12 +310,34 @@ export async function getExecutiveOverview(
       where: { tenantId, isActive: true },
       select: { reorderLevel: true, batches: { where: { availableQty: { gt: 0 } }, select: { availableQty: true } } },
     }),
-    prismaTenant.purchaseRequest.count({ where: { tenantId, status: 'PENDING' } }),
+    prismaTenant.purchaseRequest.count({ where: { tenantId, status: 'PENDING_APPROVAL' } }),
     prismaTenant.purchaseOrder.count({ where: { tenantId, status: { in: ['ISSUED', 'PARTIALLY_RECEIVED'] } } }),
-    prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE' } }),
-    prismaTenant.attendance.count({
-      where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
-    }),
+    Promise.all([
+      prismaTenant.employee.count({ where: { tenantId, status: 'ACTIVE', ...deptFilter } }),
+      prismaTenant.user.count({
+        where: { tenantId, isActive: true, roles: { none: { role: { name: 'PATIENT' } } } },
+      }),
+    ]).then(([empCount, staffUsersCount]) =>
+      filter.departmentId ? empCount : Math.max(empCount, staffUsersCount)
+    ),
+    Promise.all([
+      prismaTenant.attendance.count({
+        where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
+      }),
+      prismaTenant.doctor.count({
+        where: { isActive: true, branch: { hospital: { tenantId } } },
+      }),
+      prismaTenant.leaveRequest.count({
+        where: {
+          employee: { tenantId },
+          status: 'APPROVED',
+          startDate: { lte: todayStart },
+          endDate: { gte: todayStart },
+        },
+      }),
+    ]).then(([attCount, docCount, approvedLeaveToday]) =>
+      Math.max(attCount, Math.max(0, docCount - approvedLeaveToday))
+    ),
     prismaTenant.leaveRequest.count({
       where: { employee: { tenantId }, status: 'APPROVED', ...(dateWhere ? { startDate: dateWhere } : {}) },
     }),
@@ -274,6 +351,7 @@ export async function getExecutiveOverview(
       where: {
         tenantId,
         ...branchFilter,
+        ...deptFilter,
         ...deptFilter,
         ...(dateWhere ? { queueDate: dateWhere } : {}),
       },
@@ -302,19 +380,20 @@ export async function getExecutiveOverview(
       where: {
         tenantId,
         ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { createdAt: dateWhere } : {}),
       },
       select: { departmentId: true },
     }),
   ]);
 
-  const totalBilled = roundMoney(Number(billAgg._sum.grossTotal || 0));
-  const totalCollected = roundMoney(Number(billAgg._sum.paidAmount || 0));
-  const totalDiscounts = roundMoney(Number(billAgg._sum.totalDiscount || 0));
-  const totalRefunds = roundMoney(Number(refundAgg._sum.amount || 0));
-  const netCollections = roundMoney(totalCollected - totalRefunds);
-  const outstandingReceivables = roundMoney(Math.max(0, totalBilled - totalCollected));
-  const advanceBalances = roundMoney(Number(advanceAgg._sum.amount || 0));
+  const totalBilled = execRevenue.billedRevenue;
+  const totalCollected = execRevenue.collectedRevenue;
+  const totalDiscounts = execRevenue.totalDiscounts;
+  const totalRefunds = execRevenue.totalRefunded;
+  const netCollections = execRevenue.netCollections;
+  const outstandingReceivables = execRevenue.outstandingBalance;
+  const advanceBalances = execRevenue.advancePaymentsTotal;
   const insuranceReceivables = roundMoney(
     Number(claimsPendingAgg._sum.approvedAmount || claimsPendingAgg._sum.claimedAmount || 0)
   );
@@ -457,13 +536,15 @@ export async function getFinancialAnalytics(
 ) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
+  const billDeptFilter = filter.departmentId ? { encounter: { departmentId: filter.departmentId } } : {};
 
-  const [bills, payments, refunds, creditNoteSettings, claims, glLines] = await Promise.all([
+  const [bills, payments, refunds, claimSettlements, creditNoteSettings, claims, glLines] = await Promise.all([
     prismaTenant.bill.findMany({
       where: {
         tenantId,
         ...(dateWhere ? { billDate: dateWhere } : {}),
         ...branchFilter,
+        ...billDeptFilter,
       },
       select: {
         id: true,
@@ -490,17 +571,71 @@ export async function getFinancialAnalytics(
       where: {
         tenantId,
         status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
-        ...(dateWhere ? { paymentDate: dateWhere } : {}),
-        ...(filter.branchId ? { bill: { branchId: filter.branchId } } : {}),
+        ...(filter.branchId || filter.departmentId || dateWhere
+          ? {
+              bill: {
+                status: { not: 'CANCELLED' },
+                ...branchFilter,
+                ...billDeptFilter,
+                ...(dateWhere ? { billDate: dateWhere } : {}),
+              },
+            }
+          : {}),
       },
-      select: { paymentMethod: true, paymentType: true, amount: true, paymentDate: true },
+      select: {
+        id: true,
+        billId: true,
+        paymentMethod: true,
+        paymentType: true,
+        status: true,
+        amount: true,
+        paymentDate: true,
+        refunds: { select: { amount: true, status: true } },
+      },
     }),
     prismaTenant.refund.findMany({
-      where: { tenantId, status: 'COMPLETED', ...(dateWhere ? { createdAt: dateWhere } : {}) },
-      select: { amount: true, refundMethod: true, createdAt: true },
+      where: {
+        tenantId,
+        status: 'COMPLETED',
+        ...(filter.branchId || filter.departmentId || dateWhere
+          ? {
+              payment: {
+                bill: {
+                  ...branchFilter,
+                  ...billDeptFilter,
+                  ...(dateWhere ? { billDate: dateWhere } : {}),
+                },
+              },
+            }
+          : {}),
+      },
+      select: { amount: true, refundMethod: true, status: true, createdAt: true },
     }),
+    prismaTenant.claimSettlement
+      .findMany({
+        where: {
+          claim: {
+            tenantId,
+            ...(filter.branchId || filter.departmentId || dateWhere
+              ? {
+                  bill: {
+                    ...branchFilter,
+                    ...billDeptFilter,
+                    ...(dateWhere ? { billDate: dateWhere } : {}),
+                  },
+                }
+              : {}),
+          },
+        },
+        select: { amount: true },
+      })
+      .catch(() => []),
     prismaTenant.systemSetting.findMany({
-      where: { tenantId, key: { startsWith: 'credit_note_' } },
+      where: {
+        tenantId,
+        key: { startsWith: 'credit_note_' },
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+      },
       select: { value: true, createdAt: true },
     }),
     prismaTenant.claim.findMany({
@@ -510,9 +645,11 @@ export async function getFinancialAnalytics(
     prismaTenant.journalLine.findMany({
       where: {
         journal: {
-          tenantId,
-          status: 'POSTED',
-          ...(dateWhere ? { journalDate: dateWhere } : {}),
+          is: {
+            tenantId,
+            status: 'POSTED',
+            ...(dateWhere ? { date: dateWhere } : {}),
+          },
         },
       },
       select: {
@@ -523,24 +660,30 @@ export async function getFinancialAnalytics(
     }),
   ]);
 
-  const activeBills = bills.filter((b: any) => b.status !== 'CANCELLED');
+  const activeBills = bills.filter((b: any) =>
+    ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'].includes(b.status)
+  );
   const cancelledBills = bills.filter((b: any) => b.status === 'CANCELLED');
 
-  const billedRevenue = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.grossTotal || 0), 0));
-  const collectedFromBills = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.paidAmount || 0), 0));
-  const totalDiscounts = roundMoney(activeBills.reduce((s: number, b: any) => s + (b.totalDiscount || 0), 0));
-  const totalRefunded = roundMoney(refunds.reduce((s: number, r: any) => s + (r.amount || 0), 0));
-
-  let totalCollectedPayments = 0;
-  let totalAdvances = 0;
-  const byPaymentMethod: Record<string, number> = {};
-  for (const p of payments) {
-    if (p.paymentType === 'ADVANCE') {
-      totalAdvances = roundMoney(totalAdvances + (p.amount || 0));
-      continue;
-    }
-    totalCollectedPayments = roundMoney(totalCollectedPayments + (p.amount || 0));
-    byPaymentMethod[p.paymentMethod] = roundMoney((byPaymentMethod[p.paymentMethod] || 0) + (p.amount || 0));
+  const reconciled = reconcileRevenueMetrics({
+    bills: activeBills,
+    payments,
+    refunds,
+    claimSettlements,
+  });
+  const billedRevenue = reconciled.billedRevenue;
+  const collectedFromBills = reconciled.collectedRevenue;
+  const totalDiscounts = reconciled.totalDiscounts;
+  const totalRefunded = reconciled.totalRefunded;
+  const totalAdvances = reconciled.advancePaymentsTotal;
+  const totalCollectedPayments = roundMoney(
+    Object.entries(reconciled.byPaymentMethod)
+      .filter(([method]) => method !== 'INSURANCE')
+      .reduce((s, [, amt]) => s + amt, 0)
+  );
+  const byPaymentMethod = { ...reconciled.byPaymentMethod };
+  if (byPaymentMethod['INSURANCE'] > 0) {
+    byPaymentMethod['INSURANCE'] = roundMoney(byPaymentMethod['INSURANCE']);
   }
 
   const byBillType: Record<string, { count: number; billed: number; collected: number; outstanding: number }> = {};
@@ -552,32 +695,30 @@ export async function getFinancialAnalytics(
   const nowMs = Date.now();
 
   const bucketKey = (d: Date): string => {
-    const iso = d.toISOString().slice(0, 10);
+    const iso = toIstDateKey(d);
     if (granularity === 'daily') return iso;
     if (granularity === 'monthly') return iso.slice(0, 7);
     if (granularity === 'annual') return iso.slice(0, 4);
     if (granularity === 'quarterly') {
-      const q = Math.floor(d.getUTCMonth() / 3) + 1;
-      return `${d.getUTCFullYear()}-Q${q}`;
+      const m = Number(iso.slice(5, 7));
+      const q = Math.floor((m - 1) / 3) + 1;
+      return `${iso.slice(0, 4)}-Q${q}`;
     }
-    // weekly (ISO week start Monday)
-    const copy = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    const [y, m, dayNum] = iso.split('-').map(Number);
+    const copy = new Date(Date.UTC(y, m - 1, dayNum));
     const day = copy.getUTCDay() || 7;
     copy.setUTCDate(copy.getUTCDate() - day + 1);
     return copy.toISOString().slice(0, 10);
   };
 
-  let partiallyPaidCount = 0;
-  let outstandingCount = 0;
-  let totalOutstanding = 0;
+  let partiallyPaidCount = reconciled.partiallyPaidCount;
+  let outstandingCount = reconciled.outstandingCount;
+  const totalOutstanding = reconciled.outstandingBalance;
 
   for (const b of activeBills) {
-    const gross = b.grossTotal || 0;
-    const paid = b.paidAmount || 0;
+    const gross = Math.max(0, b.grossTotal || 0);
+    const paid = Math.min(gross, Math.max(0, b.paidAmount || 0));
     const out = Math.max(0, roundMoney(gross - paid));
-    totalOutstanding = roundMoney(totalOutstanding + out);
-    if (out > 0) outstandingCount++;
-    if (paid > 0 && out > 0) partiallyPaidCount++;
 
     if (!byBillType[b.billType]) {
       byBillType[b.billType] = { count: 0, billed: 0, collected: 0, outstanding: 0 };
@@ -659,7 +800,8 @@ export async function getFinancialAnalytics(
       billedRevenue,
       collectedRevenue: collectedFromBills,
       paymentReceiptsTotal: totalCollectedPayments,
-      netCollections: roundMoney(collectedFromBills - totalRefunded),
+      overpaidCreditTotal: reconciled.overpaidCreditTotal,
+      netCollections: reconciled.netCollections,
       outstandingBalance: totalOutstanding,
       outstandingCount,
       partiallyPaidCount,
@@ -692,27 +834,49 @@ export async function getFinancialAnalytics(
 // ============================================================================
 export async function getPatientAnalytics(prismaTenant: any, tenantId: string, filter: AnalyticsFilter) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
+  const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
+  const deptFilter = filter.departmentId ? { departmentId: filter.departmentId } : {};
+  const patientScopeFilter =
+    filter.departmentId || filter.branchId
+      ? {
+          OR: [
+            { appointments: { some: { ...branchFilter, ...deptFilter } } },
+            { encounters: { some: { ...branchFilter, ...deptFilter } } },
+            { admissions: { some: { ...branchFilter, ...deptFilter } } },
+          ],
+        }
+      : {};
   const [patients, encounters, followUps, queueRows] = await Promise.all([
     prismaTenant.patient.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        mergedIntoPatientId: null,
+        OR: [{ registrationSource: null }, { registrationSource: { not: 'PHARMACY_WALK_IN' } }],
+        ...patientScopeFilter,
+      },
       select: { id: true, dateOfBirth: true, gender: true, createdAt: true },
     }),
     prismaTenant.encounter.findMany({
       where: {
         tenantId,
-        ...(filter.branchId ? { branchId: filter.branchId } : {}),
-        ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { createdAt: dateWhere } : {}),
       },
       select: { patientId: true, departmentId: true, createdAt: true },
     }),
     prismaTenant.followUp.findMany({
-      where: { encounter: { tenantId }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      where: {
+        encounter: { tenantId, ...branchFilter, ...deptFilter },
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+      },
       select: { status: true },
     }),
     prismaTenant.queue.findMany({
       where: {
         tenantId,
+        ...branchFilter,
+        ...deptFilter,
         ...(dateWhere ? { queueDate: dateWhere } : {}),
       },
       select: { checkInTime: true, consultStartTime: true },
@@ -838,7 +1002,7 @@ export async function getOpdAnalytics(prismaTenant: any, tenantId: string, filte
   const byDepartment: Record<string, number> = {};
   const byDoctor: Record<string, number> = {};
   for (const e of encounters) {
-    peakHours[new Date(e.createdAt).getUTCHours()]++;
+    peakHours[getIstHour(new Date(e.createdAt))]++;
     const deptName = e.department?.name || 'General';
     byDepartment[deptName] = (byDepartment[deptName] || 0) + 1;
     const docName = e.doctor?.user ? `Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}` : 'Unassigned';
@@ -868,25 +1032,38 @@ export async function getIpdAnalytics(prismaTenant: any, tenantId: string, filte
   const branchFilter = filter.branchId ? { branchId: filter.branchId } : {};
   const deptFilter = filter.departmentId ? { departmentId: filter.departmentId } : {};
 
-  const [beds, admissions, allAdmissionsForReadmission] = await Promise.all([
+  const [beds, currentAdmissionsCount, dischargedAdmissions, allAdmissionsForReadmission] = await Promise.all([
     prismaTenant.bed.findMany({
-      where: { ward: { tenantId, ...(filter.branchId ? { branchId: filter.branchId } : {}) } },
+      where: {
+        ward: {
+          tenantId,
+          ...(filter.branchId ? { branchId: filter.branchId } : {}),
+          ...(filter.departmentId ? { departmentId: filter.departmentId } : {}),
+        },
+      },
       select: { status: true, ward: { select: { id: true, name: true, wardType: true } } },
+    }),
+    prismaTenant.admission.count({
+      where: {
+        tenantId,
+        status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+        ...branchFilter,
+        ...deptFilter,
+      },
     }),
     prismaTenant.admission.findMany({
       where: {
         tenantId,
+        status: 'DISCHARGED',
+        actualDischargeDate: dateWhere || { not: null },
         ...branchFilter,
         ...deptFilter,
-        ...(dateWhere ? { admissionDate: dateWhere } : {}),
       },
       select: {
         id: true,
         patientId: true,
-        status: true,
         admissionDate: true,
         actualDischargeDate: true,
-        department: { select: { name: true } },
       },
     }),
     prismaTenant.admission.findMany({
@@ -921,8 +1098,8 @@ export async function getIpdAnalytics(prismaTenant: any, tenantId: string, filte
   const icuOccupied = icuBeds.filter((b: any) => b.status === 'OCCUPIED').length;
 
   // Distinct admission records prevent double-counting transfers
-  const currentAdmissions = admissions.filter((a: any) => a.status === 'ADMITTED').length;
-  const discharged = admissions.filter((a: any) => a.status === 'DISCHARGED' && a.actualDischargeDate);
+  const currentAdmissions = currentAdmissionsCount;
+  const discharged = dischargedAdmissions.filter((a: any) => a.actualDischargeDate);
   const alosDays =
     discharged.length > 0
       ? Number(
@@ -991,7 +1168,7 @@ export async function getClinicalQualityAnalytics(prismaTenant: any, tenantId: s
     prismaTenant.encounter.count({ where: { tenantId, type: 'EMERGENCY', ...(dateWhere ? { createdAt: dateWhere } : {}) } }),
     prismaTenant.iCUFlowsheet.count({ where: { encounter: { tenantId }, ...(dateWhere ? { recordedAt: dateWhere } : {}) } }),
     prismaTenant.surgerySchedule.count({ where: { request: { tenantId }, ...(dateWhere ? { scheduledStart: dateWhere } : {}) } }),
-    prismaTenant.medicationAdministration.count({ where: { order: { admission: { tenantId } }, ...(dateWhere ? { administeredAt: dateWhere } : {}) } }),
+    prismaTenant.medicationAdministration.count({ where: { order: { admission: { tenantId } }, status: 'GIVEN', ...(dateWhere ? { actualTime: dateWhere } : {}) } }),
     prismaTenant.admission.count({ where: { tenantId, status: 'DISCHARGED', ...(dateWhere ? { actualDischargeDate: dateWhere } : {}) } }),
     prismaTenant.dischargeSummary.count({ where: { admission: { tenantId }, ...(dateWhere ? { createdAt: dateWhere } : {}) } }),
     prismaTenant.criticalResult.findMany({
@@ -1096,7 +1273,12 @@ export async function getDiagnosticsDetailedAnalytics(prismaTenant: any, tenantI
       totalSamples: samples.length,
       byStatus: labByStatus,
       rejectedSamples: labByStatus['REJECTED'] || 0,
-      pendingTests: (labByStatus['PENDING_COLLECTION'] || 0) + (labByStatus['COLLECTED'] || 0) + (labByStatus['PROCESSING'] || 0),
+      pendingTests:
+        (labByStatus['PENDING'] || 0) +
+        (labByStatus['PENDING_COLLECTION'] || 0) +
+        (labByStatus['RECEIVED'] || 0) +
+        (labByStatus['COLLECTED'] || 0) +
+        (labByStatus['PROCESSING'] || 0),
       averageTurnaroundMinutes:
         tatMins.length > 0 ? Math.round(tatMins.reduce((a, b) => a + b, 0) / tatMins.length) : 0,
       criticalResultsTotal: criticalResults.length,
@@ -1170,7 +1352,8 @@ export async function getSpecializedDepartmentsAnalytics(
       discardedComponents: bbByStatus['DISCARDED'] || 0,
       recalledComponents: bbByStatus['RECALLED'] || 0,
       issuesCount: bloodIssues,
-      donationsCount: options.includeDonorDetails ? bloodDonations : bloodDonations,
+      donationsCount: bloodDonations,
+      donorDetailsVisible: Boolean(options.includeDonorDetails),
       donorPiiRestricted: !options.includeDonorDetails,
     },
     cssd: {
@@ -1317,10 +1500,13 @@ export async function getHrAssetsAnalytics(
   options: { includeSalaryDetails?: boolean } = {}
 ) {
   const dateWhere = buildDateWhere(filter.from, filter.to);
-  const [employees, attendances, leaves, payslips, assets, maintenanceTasks] = await Promise.all([
+  const [employees, activeStaffUsersCount, attendances, leaves, payslips, assets, maintenanceTasks] = await Promise.all([
     prismaTenant.employee.findMany({
       where: { tenantId },
       select: { status: true, designation: true, department: { select: { name: true } } },
+    }),
+    prismaTenant.user.count({
+      where: { tenantId, isActive: true, roles: { none: { role: { name: 'PATIENT' } } } },
     }),
     prismaTenant.attendance.findMany({
       where: { employee: { tenantId }, ...(dateWhere ? { date: dateWhere } : {}) },
@@ -1382,8 +1568,10 @@ export async function getHrAssetsAnalytics(
 
   return {
     hr: {
-      totalEmployees: employees.length,
-      activeEmployees: activeCount,
+      totalEmployees: Math.max(employees.length, activeStaffUsersCount),
+      activeEmployees: Math.max(activeCount, activeStaffUsersCount),
+      reconciledStaffUsers: activeStaffUsersCount,
+      hrEmployeeRecords: employees.length,
       byDepartment,
       byDesignation,
       attendanceByStatus,
@@ -1436,11 +1624,11 @@ export async function getPredictiveForecasts(prismaTenant: any, tenantId: string
   const encDaily = new Map<string, number>();
   const admDaily = new Map<string, number>();
   for (const e of encounters) {
-    const k = new Date(e.createdAt).toISOString().slice(0, 10);
+    const k = toIstDateKey(new Date(e.createdAt));
     encDaily.set(k, (encDaily.get(k) || 0) + 1);
   }
   for (const a of admissions) {
-    const k = new Date(a.admissionDate).toISOString().slice(0, 10);
+    const k = toIstDateKey(new Date(a.admissionDate));
     admDaily.set(k, (admDaily.get(k) || 0) + 1);
   }
 

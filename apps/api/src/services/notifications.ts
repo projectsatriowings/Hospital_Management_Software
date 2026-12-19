@@ -11,6 +11,7 @@ export interface NotificationPayload {
   message: string;
   channel: NotificationChannel;
   priority?: NotificationPriority;
+  deepLink?: string;
   metadata?: Record<string, any>;
 }
 
@@ -24,6 +25,7 @@ export interface InAppNotification {
   isRead: boolean;
   createdAt: string;
   readAt?: string;
+  deepLink?: string;
   metadata?: Record<string, any>;
 }
 
@@ -71,6 +73,7 @@ class NotificationService implements INotificationService {
         priority,
         isRead: false,
         createdAt: new Date().toISOString(),
+        deepLink: payload.deepLink || payload.metadata?.link || payload.metadata?.deepLink,
         metadata: payload.metadata,
       };
       this.inAppNotifications.set(id, record);
@@ -106,6 +109,24 @@ class NotificationService implements INotificationService {
   async getUnreadCount(tenantId: string, recipientId: string): Promise<number> {
     const list = await this.getInAppNotifications(tenantId, recipientId, true);
     return list.length;
+  }
+
+  async supersedeByDeepLink(tenantId: string, deepLink: string, titleIncludes?: string): Promise<number> {
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const item of this.inAppNotifications.values()) {
+      if (
+        item.tenantId === tenantId &&
+        !item.isRead &&
+        item.deepLink === deepLink &&
+        (!titleIncludes || item.title.includes(titleIncludes))
+      ) {
+        item.isRead = true;
+        item.readAt = now;
+        count++;
+      }
+    }
+    return count;
   }
 
   async markAsRead(tenantId: string, notificationId: string, requiredRecipientId?: string): Promise<boolean> {

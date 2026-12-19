@@ -1,4 +1,4 @@
-import { FOUNDATION_MODULE, MODULE_CATALOG } from './manifests';
+import { COMPANION_MODULES, FOUNDATION_MODULE, MODULE_CATALOG } from './manifests';
 import { ModuleCapabilities, ModuleManifest, NavItem } from './types';
 
 export class ModuleResolver {
@@ -9,6 +9,13 @@ export class ModuleResolver {
     const catalogSource = customCatalog || MODULE_CATALOG;
     for (const [id, manifest] of Object.entries(catalogSource)) {
       this.catalog.set(id, manifest);
+    }
+    if (!customCatalog) {
+      for (const companion of COMPANION_MODULES) {
+        if (companion.status === 'ENABLED' && !this.catalog.has(companion.id)) {
+          this.catalog.set(companion.id, companion);
+        }
+      }
     }
   }
 

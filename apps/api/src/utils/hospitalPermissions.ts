@@ -48,12 +48,14 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'analytics.custom_reports.manage',
   'analytics.schedules.manage',
 
-  // Patient records: view, export and merge duplicates only.
-  // Registration, booking, queue, admission, billing counter and pharmacy sale
-  // belong to front-desk and clinical roles, not the hospital admin.
+  // Patient & admission front-desk/setup support (clinical treatment/prescribing remain Doctor/Nurse)
   'patients.read',
+  'patients.create',
+  'patients.update',
   'patients.export',
   'patients.merge',
+  'ipd.admissions.create',
+  'ipd.beds.allocate',
 
   // Scheduling: view, and manage doctor schedules
   'scheduling.appointments.read',
@@ -73,7 +75,10 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'emergency.triage',
   'ot.theatres.read',
   'ot.requests.read',
+  'ot.requests.create',
   'ot.schedules.read',
+  'ot.schedules.create',
+  'ot.schedules.update',
   'laboratory.catalog.read',
   'laboratory.catalog.manage', // test catalog and prices are hospital master data
   // Wards, beds and theatres are hospital master data the admin sets up
@@ -97,10 +102,14 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   // Billing, Insurance, Finance & Assets
   'billing.bills.read',
   'billing.payments.read',
+  'billing.tariffs.read',
+  'billing.tariffs.manage',
   'insurance.providers.read',
   'insurance.policies.read',
   'insurance.claims.read',
+  'insurance.claims.create',
   'insurance.claims.manage',
+  'insurance.claims.settle',
   'finance.ledger.view',
   'finance.journals.post',
   'assets.manage',
@@ -191,7 +200,9 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'insurance.providers.read',
       'insurance.policies.read',
       'insurance.claims.read',
+      'insurance.claims.create',
       'insurance.claims.manage',
+      'insurance.claims.settle',
       'approvals.view',
       'approvals.decide',
     ],
@@ -262,6 +273,7 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'laboratory.worklist.read',
       'laboratory.results.read',
       'laboratory.results.enter',
+      'dashboard.view',
     ],
   },
   {
@@ -273,6 +285,20 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'radiology.worklist.read',
       'radiology.report.create',
       'radiology.report.verify',
+      'dashboard.view',
+    ],
+  },
+  {
+    key: 'radiographer',
+    name: 'Radiographer',
+    description: 'Radiology imaging study performance, worklist management, and draft reporting.',
+    permissions: [
+      'patients.read',
+      'radiology.worklist.read',
+      'radiology.perform',
+      'radiology.report.create',
+      'radiology.orders.create',
+      'dashboard.view',
     ],
   },
   {

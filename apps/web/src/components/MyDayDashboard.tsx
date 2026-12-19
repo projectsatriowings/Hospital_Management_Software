@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, Calendar, Clock, RefreshCw } from 'lucide-react';
 import { Badge, Button, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { analyticsApi } from '@/lib/api';
+import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
 import QuickActions from '@/components/QuickActions';
 
 type MyDay = Awaited<ReturnType<typeof analyticsApi.getMyDay>>['data'];
@@ -48,8 +49,20 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
 
   useEffect(() => {
     load();
-    const t = setInterval(() => document.visibilityState === 'visible' && load(), 60000);
-    return () => clearInterval(t);
+    const onRefresh = () => {
+      void load(false);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void load(false);
+    };
+    window.addEventListener('hms:refresh-badges', onRefresh);
+    document.addEventListener('visibilitychange', onVisible);
+    const t = setInterval(() => document.visibilityState === 'visible' && load(), 30000);
+    return () => {
+      window.removeEventListener('hms:refresh-badges', onRefresh);
+      document.removeEventListener('visibilitychange', onVisible);
+      clearInterval(t);
+    };
   }, [load]);
 
   if (loading) {
@@ -81,9 +94,9 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
           </h1>
           <p className="text-xs text-text-muted mt-0.5 flex flex-wrap items-center gap-2">
             {roleLabel && <Badge variant="info" size="sm">{roleLabel}</Badge>}
-            <span>Your work for {new Date(`${data.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+            <span>Your work for {formatDateIN(`${data.date}T00:00:00`)}</span>
             <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-              <Clock className="w-3 h-3" /> Updated {new Date(data.lastUpdated).toLocaleTimeString()}
+              <Clock className="w-3 h-3" /> Updated {formatTimeIN(data.lastUpdated)}
             </span>
           </p>
         </div>
@@ -130,10 +143,18 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
       {data.sections.some((s) => s.id === 'appointments') && (
         <div className="bg-surface border border-border rounded-xl">
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-            <h2 className="text-sm font-semibold text-text flex items-center gap-1.5">
-              <Calendar className="w-4 h-4 text-info" />
-              {data.isDoctor ? 'My next patients' : 'Upcoming appointments'}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-text flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-info" />
+                {data.isDoctor ? 'My next patients' : 'Upcoming appointments (today–7d)'}
+              </h2>
+              <Badge variant="neutral" size="sm">
+                {(data as any).upcomingTotalCount ?? data.upcomingAppointments.length}
+                {(data as any).upcomingTotalCount > data.upcomingAppointments.length
+                  ? ` (showing ${data.upcomingAppointments.length})`
+                  : ''}
+              </Badge>
+            </div>
             <Link href="/appointments" className="text-xs text-primary hover:underline">
               View all
             </Link>
@@ -146,7 +167,7 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
                 <li key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <span className="font-mono text-text-muted w-16 shrink-0">
-                      {new Date(a.startTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatTimeIN(a.startTime)}
                     </span>
                     <div className="min-w-0">
                       {a.patientId ? (

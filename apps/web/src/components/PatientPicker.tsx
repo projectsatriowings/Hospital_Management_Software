@@ -2,8 +2,9 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Search, UserCheck, Plus, Check, Loader2, X } from 'lucide-react';
-import { Button, Dialog, Input, Select } from '@enterprise-hms/ui';
+import { Button, DateInput, Dialog, Input, Select } from '@enterprise-hms/ui';
 import { patientsApi } from '@/lib/api';
+import { maskPhoneIN } from '@/lib/dateFormat';
 import {
   validatePersonName,
   validateIndianMobile,
@@ -71,15 +72,20 @@ export function PatientPicker({
   const [regError, setRegError] = useState<string | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const requestSeqRef = useRef(0);
+  const [settledQuery, setSettledQuery] = useState('');
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   // Sync if selectedPatient prop or value changes
   useEffect(() => {
+    let active = true;
     if (selectedPatient) {
       setCurrent(selectedPatient);
     } else if (value && (!current || current.id !== value)) {
       // Fetch details by ID
       patientsApi.get(value).then((res) => {
-        if (res?.data) {
+        if (active && res?.data) {
           setCurrent(res.data);
           onSelect(res.data);
         }
@@ -87,29 +93,43 @@ export function PatientPicker({
     } else if (!value && !selectedPatient) {
       setCurrent(null);
     }
+    return () => {
+      active = false;
+    };
   }, [value, selectedPatient]);
 
-  // Fetch patients on open or query change
+  // Fetch patients on open or query change (ignore out-of-date responses)
   useEffect(() => {
     if (!isOpen) return;
 
+    const trimmed = query.trim();
+    const seq = ++requestSeqRef.current;
+    setResults([]);
+    setSearchError(null);
+    setLoading(true);
+
     const timer = setTimeout(async () => {
       try {
-        setLoading(true);
         const res = await patientsApi.list({
-          q: query.trim() || undefined,
-          limit: 10,
+          q: trimmed || undefined,
+          status: 'ACTIVE',
+          limit: 15,
         });
+        if (seq !== requestSeqRef.current) return;
         setResults(res.data || []);
-      } catch (err) {
+        setSettledQuery(trimmed);
+      } catch (err: any) {
+        if (seq !== requestSeqRef.current) return;
         setResults([]);
+        setSearchError(err?.message || 'Unable to search patients. Please try again.');
+        setSettledQuery(trimmed);
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current) setLoading(false);
       }
-    }, query.trim() ? 250 : 0);
+    }, trimmed ? 250 : 0);
 
     return () => clearTimeout(timer);
-  }, [query, isOpen]);
+  }, [query, isOpen, retryTick]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -242,7 +262,7 @@ export function PatientPicker({
                 {current.mobile && (
                   <>
                     <span>•</span>
-                    <span>{current.mobile}</span>
+                    <span>{maskPhoneIN(current.mobile)}</span>
                   </>
                 )}
               </div>
@@ -270,6 +290,14 @@ export function PatientPicker({
               onChange={(e) => {
                 setQuery(e.target.value);
                 setIsOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (!loading && settledQuery === query.trim() && results.length === 1) {
+                    handleSelect(results[0]);
+                  }
+                }
               }}
               onFocus={() => setIsOpen(true)}
               placeholder={placeholder}
@@ -310,7 +338,7 @@ export function PatientPicker({
                           {patient.mobile && (
                             <>
                               <span>•</span>
-                              <span>{patient.mobile}</span>
+                              <span>{maskPhoneIN(patient.mobile)}</span>
                             </>
                           )}
                         </div>
@@ -319,6 +347,18 @@ export function PatientPicker({
                     </button>
                   );
                 })
+              ) : !loading && searchError ? (
+                <div className="p-4 text-center space-y-2">
+                  <p className="text-xs text-critical-text">{searchError}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRetryTick((t) => t + 1)}
+                  >
+                    Retry Search
+                  </Button>
+                </div>
               ) : !loading ? (
                 <div className="p-4 text-center space-y-2">
                   <p className="text-xs text-text-muted">
@@ -399,9 +439,9 @@ export function PatientPicker({
                 { value: 'OTHER', label: 'Other' },
               ]}
             />
-            <Input
+            <DateInput
               label="Date of Birth *"
-              type="date"
+              required
               max={new Date().toISOString().slice(0, 10)}
               value={regForm.dateOfBirth}
               onChange={(e) => setRegForm({ ...regForm, dateOfBirth: e.target.value })}

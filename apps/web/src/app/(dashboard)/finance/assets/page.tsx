@@ -1,5 +1,6 @@
 'use client';
 
+import { formatDateIN } from '@/lib/dateFormat';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Wrench,
@@ -16,7 +17,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { assetsApi } from '@/lib/api';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function BiomedicalAssetsDashboard() {
   const [activeTab, setActiveTab] = useState<'assets' | 'maintenance'>('assets');
@@ -69,7 +70,7 @@ export default function BiomedicalAssetsDashboard() {
 
       const [assetsRes, tasksRes] = await Promise.all([
         assetsApi.getAssets(),
-        assetsApi.getMaintenanceTasks(),
+        assetsApi.getMaintenanceTasks().catch(() => ({ data: [] })),
       ]);
 
       setAssets(assetsRes.data || []);
@@ -109,7 +110,7 @@ export default function BiomedicalAssetsDashboard() {
         purchaseDate: new Date().toISOString().split('T')[0],
         purchaseCost: '15000',
       });
-      loadData();
+      await loadData();
     } catch (err: any) {
       alert(err?.message || err?.response?.data?.error?.message || 'Error registering biomedical asset');
     }
@@ -161,7 +162,7 @@ export default function BiomedicalAssetsDashboard() {
   const totalAssets = assets.length;
   const activeAssets = assets.filter((a) => a.status === 'ACTIVE').length;
   const inMaintenance = assets.filter((a) => a.status === 'MAINTENANCE').length;
-  const pendingTasks = tasks.filter((t) => t.status === 'SCHEDULED').length;
+  const pendingTasks = tasks.filter((t) => t.status !== 'COMPLETED').length;
 
   const filteredAssets = assets.filter((a) => {
     const q = searchQuery.toLowerCase();
@@ -218,7 +219,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Device Inventory</p>
-            <p className="text-2xl font-bold text-text mt-1">{totalAssets}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-text mt-1">{totalAssets}</p>}
             <p className="text-xs text-text-muted mt-1">Biomedical equipment units</p>
           </div>
           <div className="p-3 bg-surface-subtle text-brand rounded-lg">
@@ -229,7 +230,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Active & In Service</p>
-            <p className="text-2xl font-bold text-stable mt-1">{activeAssets}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-stable mt-1">{activeAssets}</p>}
             <p className="text-xs text-text-muted mt-1">Clinical uptime verified</p>
           </div>
           <div className="p-3 bg-stable-bg text-stable rounded-lg">
@@ -240,7 +241,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Out for Maintenance</p>
-            <p className="text-2xl font-bold text-critical mt-1">{inMaintenance}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-critical mt-1">{inMaintenance}</p>}
             <p className="text-xs text-critical mt-1">Breakdown / Calibration lock</p>
           </div>
           <div className="p-3 bg-critical-bg text-critical rounded-lg">
@@ -251,7 +252,7 @@ export default function BiomedicalAssetsDashboard() {
         <div className="p-4 bg-surface border border-border rounded-xl shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs font-medium text-text-muted uppercase">Open Work Orders</p>
-            <p className="text-2xl font-bold text-warning mt-1">{pendingTasks}</p>
+            {loading ? <Skeleton className="h-8 w-14 mt-1.5" /> : <p className="text-2xl font-bold text-warning mt-1">{pendingTasks}</p>}
             <p className="text-xs text-text-muted mt-1">CMMS maintenance queue</p>
           </div>
           <div className="p-3 bg-warning-bg text-warning rounded-lg">
@@ -284,7 +285,7 @@ export default function BiomedicalAssetsDashboard() {
             CMMS Work Orders ({tasks.length})
             {inMaintenance > 0 && (
               <span className="px-2 py-0.5 text-xs bg-critical-bg text-critical-text rounded-full font-bold">
-                {inMaintenance} in service
+                {inMaintenance} in maintenance
               </span>
             )}
           </button>
@@ -399,8 +400,12 @@ export default function BiomedicalAssetsDashboard() {
                             </button>
                             <button
                               onClick={async () => {
-                                await assetsApi.disposeAsset(asset.id, 'End of lifecycle disposal');
-                                loadData();
+                                try {
+                                  await assetsApi.disposeAsset(asset.id, 'End of lifecycle disposal');
+                                  await loadData();
+                                } catch (err: any) {
+                                  setError(err?.message || 'Failed to dispose asset');
+                                }
                               }}
                               className="px-2.5 py-1 text-xs font-semibold text-text-muted hover:bg-surface-subtle rounded border border-border"
                             >
@@ -469,7 +474,7 @@ export default function BiomedicalAssetsDashboard() {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-mono text-xs">
-                        {task.scheduledDate || task.createdAt ? new Date(task.scheduledDate || task.createdAt).toLocaleDateString() : '—'}
+                        {task.scheduledDate || task.createdAt ? formatDateIN(task.scheduledDate || task.createdAt) : '—'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${ task.status ==='COMPLETED' ? 'bg-stable-bg text-stable-text' :
