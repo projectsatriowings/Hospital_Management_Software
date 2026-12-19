@@ -679,9 +679,13 @@ export default function InvoicesList() {
                     ₹{(b.grossTotal || 0).toFixed(2)}
                   </td>
                   <td className="px-5 py-3.5 text-right font-bold tabular-nums">
-                    <span className={b.outstandingAmount > 0 ? 'text-critical' : 'text-text-muted'}>
-                      ₹{(b.outstandingAmount || 0).toFixed(2)}
-                    </span>
+                    {b.status === 'DRAFT' ? (
+                      <span className="text-xs font-normal text-text-muted">Draft (Not AR)</span>
+                    ) : (
+                      <span className={b.outstandingAmount > 0 ? 'text-critical' : 'text-text-muted'}>
+                        ₹{(b.outstandingAmount || 0).toFixed(2)}
+                      </span>
+                    )}
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
                     {b.status === 'DRAFT' && can('billing.bills.finalize') && (
@@ -736,11 +740,18 @@ export default function InvoicesList() {
                           pushToast('error', 'Popup Blocked', 'Please allow popups to print the invoice.');
                           return;
                         }
+                        try {
+                          printWin.document.open();
+                          printWin.document.write('<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155">Preparing invoice print preview...</body></html>');
+                          printWin.document.close();
+                        } catch {
+                          // ignore cross-origin/popup write quirks
+                        }
                         setPrintingId(b.id);
                         try {
                           const fullRes = await Promise.race([
                             billingApi.getBill(b.id).catch(() => null),
-                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+                            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
                           ]);
                           openInvoicePrintWindow(
                             fullRes?.data || b,

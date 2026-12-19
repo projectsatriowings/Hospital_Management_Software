@@ -372,7 +372,17 @@ export default function GeneralLedgerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {journals.length === 0 ? (
+                {loading && journals.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-8">
+                      <div className="space-y-3">
+                        <Skeleton className="h-5 w-full" />
+                        <Skeleton className="h-5 w-5/6" />
+                        <Skeleton className="h-5 w-4/6" />
+                      </div>
+                    </td>
+                  </tr>
+                ) : journals.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-6 py-12 text-center text-text-muted">
                       No journals posted yet. Click &quot;New Journal Entry&quot; to record the first ledger entry.

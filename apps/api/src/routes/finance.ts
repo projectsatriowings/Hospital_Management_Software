@@ -734,4 +734,78 @@ router.get('/reports/summary', requirePermission('finance.ledger.view'), async (
   }
 });
 
+// GET /api/v1/finance/ar-reconciliation (Diagnostic table naming every journal causing AR/Cash variance)
+router.get('/ar-reconciliation', requirePermission('finance.ledger.view'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const [bills, arLines, cashLines] = await Promise.all([
+      req.prismaTenant.bill.findMany({
+        where: { tenantId, status: { in: ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'] } },
+        select: { id: true, billNumber: true, billType: true, status: true, grossTotal: true, paidAmount: true },
+      }),
+      req.prismaTenant.journalLine.findMany({
+        where: {
+          journal: { tenantId },
+          account: { accountCode: '1100' },
+        },
+        include: {
+          journal: { select: { id: true, journalNumber: true, date: true, reference: true, description: true } },
+        },
+      }),
+      req.prismaTenant.journalLine.findMany({
+        where: {
+          journal: { tenantId },
+          account: { accountCode: { in: ['1000', '1010'] } },
+        },
+        include: {
+          account: { select: { accountCode: true, accountName: true } },
+          journal: { select: { id: true, journalNumber: true, date: true, reference: true, description: true } },
+        },
+      }),
+    ]);
+
+    const finalizedUnpaidSum = roundMoney(
+      bills.reduce((s: number, b: any) => s + Math.max(0, roundMoney((b.grossTotal || 0) - (b.paidAmount || 0))), 0)
+    );
+    const gl1100Net = roundMoney(
+      arLines.reduce((s: number, l: any) => s + Number(l.debit || 0) - Number(l.credit || 0), 0)
+    );
+    const billIdSet = new Set(bills.map((b: any) => b.id));
+    const arDiscrepancyJournals = arLines
+      .filter((l: any) => {
+        const ref = String(l.journal?.reference || '');
+        const parts = ref.split(':');
+        const isPos = ref.startsWith('PHARMACY:') || String(l.journal?.description || '').includes('POS');
+        const refBillMatched = parts[0] === 'BILLING' && billIdSet.has(parts[1]);
+        return isPos || !refBillMatched;
+      })
+      .map((l: any) => ({
+        journalNumber: l.journal?.journalNumber,
+        date: l.journal?.date,
+        reference: l.journal?.reference,
+        description: l.journal?.description,
+        debit: Number(l.debit || 0),
+        credit: Number(l.credit || 0),
+        netImpactOn1100: roundMoney(Number(l.debit || 0) - Number(l.credit || 0)),
+      }));
+
+    const cashGlNet = roundMoney(
+      cashLines.reduce((s: number, l: any) => s + Number(l.debit || 0) - Number(l.credit || 0), 0)
+    );
+
+    res.json({
+      success: true,
+      data: {
+        finalizedUnpaidSum,
+        gl1100Net,
+        arGap: roundMoney(gl1100Net - finalizedUnpaidSum),
+        cashGlNet,
+        arDiscrepancyJournals,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 export default router;
