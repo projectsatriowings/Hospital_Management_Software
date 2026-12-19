@@ -63,7 +63,6 @@ export async function tryAutoPostJournal(
       { accountCode: '1300', accountName: 'Biomedical & Capital Equipment', accountType: 'ASSET' },
       { accountCode: '2010', accountName: 'Trade Accounts Payable (AP / Suppliers)', accountType: 'LIABILITY' },
       { accountCode: '2100', accountName: 'Accrued Payroll & Statutory Liabilities', accountType: 'LIABILITY' },
-      { accountCode: '2200', accountName: 'GST Output Payable (CGST/SGST/IGST)', accountType: 'LIABILITY' },
       { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
       { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
       { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },

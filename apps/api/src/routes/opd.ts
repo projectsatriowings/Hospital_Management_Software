@@ -1809,6 +1809,34 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
         include: { items: true },
       });
 
+      // Automatically create RadiologyStudy worklist rows for any RADIOLOGY items ordered in OPD
+      const radItems = (created.items || []).filter((it: any) => it.category === 'RADIOLOGY');
+      for (const radItem of radItems) {
+        const nameUpper = String(radItem.testName || '').toUpperCase();
+        const modality = nameUpper.includes('MRI')
+          ? 'MRI'
+          : nameUpper.includes('CT')
+            ? 'CT'
+            : nameUpper.includes('USG') || nameUpper.includes('ULTRASOUND')
+              ? 'ULTRASOUND'
+              : nameUpper.includes('ECG')
+                ? 'ECG'
+                : 'XRAY';
+        const studyNumber = `RAD-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+        await tx.radiologyStudy.create({
+          data: {
+            tenantId,
+            patientId: encounter.patientId,
+            orderItemId: radItem.id,
+            studyNumber,
+            modality,
+            bodyPart: radItem.testName,
+            priority: validatedData.priority || 'ROUTINE',
+            status: 'ORDERED',
+          },
+        });
+      }
+
       await recordOrderIdempotencyKey(tx, {
         tenantId,
         userId: req.user!.userId,
@@ -2127,6 +2155,21 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
     }
 
     // 3. Capture OPD consultation charge into Billing (creates/updates patient Bill + BillItem)
+    const [hospFeeSetting, docProfile] = await Promise.all([
+      req.prismaTenant.hospitalSetting
+        .findFirst({
+          where: { hospitalId: encounter.hospitalId, key: 'billing.consultationFee' },
+          select: { value: true },
+        })
+        .catch(() => null),
+      encounter.doctorId
+        ? req.prismaTenant.doctor
+            .findFirst({ where: { id: encounter.doctorId }, select: { consultationFee: true } })
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const configuredFee = Number(docProfile?.consultationFee ?? hospFeeSetting?.value ?? 150);
+    const consultFeeAmount = Number.isFinite(configuredFee) && configuredFee > 0 ? configuredFee : 150.0;
     const doctorLabel = encounter.doctor?.user
       ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
       : 'Attending Physician';
@@ -2139,7 +2182,7 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       chargeCode: 'CONSULT-OPD',
       description: `Outpatient Consultation - ${doctorLabel}`,
       quantity: 1,
-      unitPrice: 150.0,
+      unitPrice: consultFeeAmount,
       sourceModule: 'OPD',
       sourceReferenceId: encounter.id,
       createdById: req.user!.userId,

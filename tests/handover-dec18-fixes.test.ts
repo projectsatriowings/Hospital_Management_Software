@@ -362,5 +362,11 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(labRoute).toContain('falseCriticalIds');
     const billingRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/billing.ts'), 'utf8');
     expect(billingRoute).toContain('invalidateReconcileCache');
+
+    expect(opdRoute).toContain('tx.radiologyStudy.create');
+    expect(opdRoute).toContain('consultFeeAmount');
+    const hospitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hospitals.ts'), 'utf8');
+    expect(hospitalsRoute).toContain("verificationStatus: 'VERIFIED'");
+    expect(billingPageUi).toContain('const dateParams = bounds.from && bounds.to');
   });
 });

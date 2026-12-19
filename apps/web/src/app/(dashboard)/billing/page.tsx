@@ -59,9 +59,10 @@ export default function BillingDashboard() {
     setError(null);
     try {
       const bounds = getBillingScopeBounds(scope);
+      const dateParams = bounds.from && bounds.to ? { from: bounds.from, to: bounds.to } : undefined;
       const [summaryRes, billsRes, paymentsRes] = await Promise.all([
-        billingApi.getSummary(bounds.from && bounds.to ? { from: bounds.from, to: bounds.to } : undefined).catch(() => null),
-        billingApi.getBills({ limit: 50 }),
+        billingApi.getSummary(dateParams).catch(() => null),
+        billingApi.getBills({ limit: 100, ...(dateParams || {}) }),
         billingApi.getPayments(),
       ]);
 

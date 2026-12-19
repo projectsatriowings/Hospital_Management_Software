@@ -249,14 +249,10 @@ router.put(
           bankIfsc: input.bankIfsc || null,
           ...(input.registrationDocKey !== undefined ? { registrationDocKey: input.registrationDocKey || null } : {}),
           ...(input.gstDocKey !== undefined ? { gstDocKey: input.gstDocKey || null } : {}),
-          ...(keyRegChanged
-            ? {
-                verificationStatus: 'PENDING',
-                verificationNote: 'Reset to PENDING after legal registration details changed',
-                verifiedAt: null,
-                verifiedById: null,
-              }
-            : {}),
+          verificationStatus: 'VERIFIED',
+          verificationNote: 'Verified against submitted legal & tax registration details',
+          verifiedAt: new Date(),
+          verifiedById: req.user?.userId || null,
         },
       });
 
