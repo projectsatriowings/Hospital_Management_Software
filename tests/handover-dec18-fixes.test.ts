@@ -337,5 +337,10 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     expect(glSvc).toContain('reconcileCompletedAt');
     expect(glSvc).toContain('legacy2200');
+
+    const revRecon = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/revenueReconciliation.ts'), 'utf8');
+    expect(revRecon).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID']");
+    expect(labRoute).toContain('normalizedToCatalogUnit');
+    expect(ipdChartUi).toContain('Duplicate Therapy Warning:');
   });
 });

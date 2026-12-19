@@ -1241,6 +1241,8 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
         let catalogParam: any = null;
         let computedFlag: string | null = null;
         let computedRangeText = '';
+        let normalizedToCatalogUnit = false;
+        let normalizedNumeric: number | null = null;
         try {
           catalogParam = await tx.diagnosticParameter.findFirst({
             where: {
@@ -1287,8 +1289,12 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
               catIsK && maxNormal != null && maxNormal <= 1000 && rawNumeric >= 1000;
             if ((catIsK && inIsPerUl) || scaleMismatchHigh) {
               numeric = rawNumeric / 1000;
+              normalizedToCatalogUnit = true;
+              normalizedNumeric = numeric;
             } else if (isPerUlUnit(catalogParam.unit) && isThousandsUnit(r.unit)) {
               numeric = rawNumeric * 1000;
+              normalizedToCatalogUnit = true;
+              normalizedNumeric = numeric;
             }
           }
           if (range && !Number.isNaN(numeric)) {
@@ -1353,11 +1359,19 @@ router.post('/samples/:id/results', requirePermission('laboratory.results.enter'
               },
             });
 
+        const storedValue =
+          normalizedToCatalogUnit && normalizedNumeric !== null && !Number.isNaN(normalizedNumeric)
+            ? String(Number(normalizedNumeric.toFixed(3)))
+            : valStr;
+        const storedUnit =
+          normalizedToCatalogUnit && catalogParam?.unit
+            ? catalogParam.unit
+            : r.unit || (catalogParam ? catalogParam.unit || '' : '');
         const resultData = {
           sampleId: sample.id,
           parameterId: catalogParam ? catalogParam.id : undefined,
-          value: valStr,
-          unit: r.unit || (catalogParam ? catalogParam.unit || '' : ''),
+          value: storedValue,
+          unit: storedUnit,
           referenceRange: r.referenceRange || computedRangeText,
           flag: flagValue,
           status: 'SUBMITTED',

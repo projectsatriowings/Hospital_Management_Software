@@ -58,7 +58,9 @@ export function reconcileRevenueMetrics(params: {
   refunds?: RefundForReconciliation[];
   claimSettlements?: ClaimSettlementForReconciliation[];
 }): ReconciledRevenueResult {
-  const activeBills = (params.bills || []).filter((b) => b.status !== 'CANCELLED');
+  const activeBills = (params.bills || []).filter((b) =>
+    ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID', 'PAID'].includes(String(b.status || '').toUpperCase())
+  );
 
   let billedPaise = 0;
   let collectedOnBillsPaise = 0;

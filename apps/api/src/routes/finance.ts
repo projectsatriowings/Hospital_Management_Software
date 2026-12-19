@@ -107,7 +107,7 @@ router.get('/accounts', requirePermission('finance.ledger.view'), async (req, re
       });
     }
     const { reconcileBillingJournals } = await import('../services/glPostingService');
-    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
+    void reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId).catch(() => {});
 
     const lineSums = await req.prismaTenant.journalLine.groupBy({
       by: ['accountId'],
@@ -201,7 +201,7 @@ router.get('/journals', requirePermission('finance.ledger.view'), async (req, re
   try {
     const tenantId = req.tenantId!;
     const { reconcileBillingJournals } = await import('../services/glPostingService');
-    await reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId);
+    void reconcileBillingJournals(req.prismaTenant, tenantId, req.user?.userId).catch(() => {});
     const journals = await req.prismaTenant.journal.findMany({
       where: { tenantId },
       include: {

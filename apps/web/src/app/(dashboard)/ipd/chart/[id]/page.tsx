@@ -835,6 +835,32 @@ export default function IpdChartPage() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            {(() => {
+              const coreOf = (s: string) =>
+                String(s || '')
+                  .toLowerCase()
+                  .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim();
+              const activeOrders = medOrders.filter((o: any) => o.status === 'ACTIVE');
+              const byCore = new Map<string, any[]>();
+              for (const o of activeOrders) {
+                const c = coreOf(o.medicationName);
+                if (!c) continue;
+                byCore.set(c, [...(byCore.get(c) || []), o]);
+              }
+              const dupGroups = Array.from(byCore.values()).filter((g) => g.length > 1);
+              if (dupGroups.length === 0) return null;
+              return (
+                <div className="px-5 py-3 bg-warning-bg border-b border-warning-border text-warning-text text-xs font-medium">
+                  <strong>Duplicate Therapy Warning:</strong> Concurrent active orders detected for{' '}
+                  {dupGroups
+                    .map((g) => g.map((o) => `${o.medicationName} (${o.dose} ${o.frequency})`).join(' & '))
+                    .join('; ')}
+                  . Verify before administering.
+                </div>
+              );
+            })()}
             <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
@@ -1135,6 +1161,32 @@ export default function IpdChartPage() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+            {(() => {
+              const coreOf = (s: string) =>
+                String(s || '')
+                  .toLowerCase()
+                  .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%)\b/gi, '')
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim();
+              const activeOrders = medOrders.filter((o: any) => o.status === 'ACTIVE');
+              const byCore = new Map<string, any[]>();
+              for (const o of activeOrders) {
+                const c = coreOf(o.medicationName);
+                if (!c) continue;
+                byCore.set(c, [...(byCore.get(c) || []), o]);
+              }
+              const dupGroups = Array.from(byCore.values()).filter((g) => g.length > 1);
+              if (dupGroups.length === 0) return null;
+              return (
+                <div className="px-5 py-3 bg-warning-bg border-b border-warning-border text-warning-text text-xs font-medium">
+                  <strong>Duplicate Therapy Warning:</strong> Concurrent active orders detected for{' '}
+                  {dupGroups
+                    .map((g) => g.map((o) => `${o.medicationName} (${o.dose} ${o.frequency})`).join(' & '))
+                    .join('; ')}
+                  . Verify before administering.
+                </div>
+              );
+            })()}
             <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-text-muted">
               <thead className="bg-surface-subtle border-b border-border text-text-muted text-xs uppercase font-semibold">
