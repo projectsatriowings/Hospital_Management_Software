@@ -908,7 +908,7 @@ export default function PatientsDirectoryPage() {
                     {duplicates.map((d: any) => (
                       <div key={d.id} className="font-mono flex items-center justify-between gap-2">
                         <span>
-                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {d.mobile}
+                          • {d.firstName} {d.lastName} ({d.mrn}) — Mobile: {maskPhoneIN(d.mobile)}
                         </span>
                         <Link
                           href={`/patients/${d.id}`}

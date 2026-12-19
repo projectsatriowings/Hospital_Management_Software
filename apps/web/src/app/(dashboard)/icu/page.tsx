@@ -339,7 +339,7 @@ export default function IcuPage() {
                     <td className="px-4 py-3 font-mono text-[11px] text-text">
                       {formatDateTimeIN(f.recordTime || f.createdAt)}
                     </td>
-                    <td className="px-4 py-3 text-[11px]">{patientByEncounter.get(f.encounterId) || `${f.encounterId?.slice(0, 8)}…`}</td>
+                    <td className="px-4 py-3 text-[11px]">{patientByEncounter.get(f.encounterId) || f.patientLabel || 'Admitted Patient'}</td>
                     <td className="px-4 py-3">
                       <Badge
                         variant={
@@ -351,7 +351,7 @@ export default function IcuPage() {
                         }
                         size="sm"
                       >
-                        {f.preliminaryAcuityIndicator || 'LOW'}
+                        {String(f.preliminaryAcuityIndicator || 'LOW').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-text">

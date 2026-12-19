@@ -617,7 +617,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
           .count({
             where: {
               category: 'LABORATORY',
-              status: 'ORDERED',
+              status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] },
               order: {
                 tenantId,
                 ...(branchId ? { encounter: { branchId } } : {}),
