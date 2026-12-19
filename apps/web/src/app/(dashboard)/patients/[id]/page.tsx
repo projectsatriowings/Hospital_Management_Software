@@ -2038,7 +2038,7 @@ export default function PatientDetailPage({
                         <span className="text-text">{cand.firstName} {cand.lastName}</span>
                         <span className="ml-2 font-mono text-info-text">{cand.mrn}</span>
                       </div>
-                      <span className="text-text-muted">{cand.mobile}</span>
+                      <span className="text-text-muted">{maskPhoneIN(cand.mobile)}</span>
                     </button>
                   ))}
                 </div>
@@ -2054,7 +2054,7 @@ export default function PatientDetailPage({
                 <p className="font-bold text-text">{patient.firstName} {patient.lastName}</p>
                 <p className="font-mono text-text-muted">{patient.mrn}</p>
                 <p className="text-text-muted">
-                  {patient.gender} &bull; {patient.mobile}
+                  {patient.gender} &bull; {maskPhoneIN(patient.mobile)}
                 </p>
                 <p className="text-text-muted">
                   DOB: {formatDateIN(patient.dateOfBirth, '-')}
@@ -2069,7 +2069,7 @@ export default function PatientDetailPage({
                     <p className="font-bold text-text">{mergeTargetPatient.firstName} {mergeTargetPatient.lastName}</p>
                     <p className="font-mono text-info-text">{mergeTargetPatient.mrn}</p>
                     <p className="text-text-muted">
-                      {mergeTargetPatient.gender} &bull; {mergeTargetPatient.mobile}
+                      {mergeTargetPatient.gender} &bull; {maskPhoneIN(mergeTargetPatient.mobile)}
                     </p>
                     <p className="text-text-muted">
                       DOB: {formatDateIN(mergeTargetPatient.dateOfBirth, '-')}

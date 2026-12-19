@@ -925,6 +925,22 @@ router.post('/encounters/:id/soap', requirePermission('opd.consultation.create')
       return { clinicalHistory: savedHistory, examination: savedExam, planNote: savedPlanNote };
     });
 
+    await req.prismaTenant.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OPD_SOAP_RECORDED',
+        entity: 'Encounter',
+        entityId: req.params.id,
+        after: {
+          hasChiefComplaint: Boolean(data.chiefComplaint),
+          hasHistoryOfPresent: Boolean(data.historyOfPresent),
+          hasExaminationFindings: Boolean(data.examinationFindings),
+          hasAssessmentPlan: Boolean(data.assessmentPlan),
+        },
+      },
+    }).catch(() => {});
+
     res.json({
       success: true,
       data: {

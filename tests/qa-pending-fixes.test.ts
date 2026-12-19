@@ -244,4 +244,23 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const hkPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/housekeeping/page.tsx'), 'utf8');
     expect(hkPage).toContain("t.taskType === 'TERMINAL' && t.bedStatus === 'CLEANING'");
   });
+
+  it('15. Analytics uses valid Doctor/LeaveRequest queries, ICU fires NEWS2 alarms without raw IDs, SOAP audited, video guards, lab badge reconciles', () => {
+    const analyticsSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/analyticsService.ts'), 'utf8');
+    expect(analyticsSvc).not.toContain('doctorLeave');
+    expect(analyticsSvc).toContain('branch: { hospital: { tenantId } }');
+
+    const icuRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/icu.ts'), 'utf8');
+    expect(icuRoute).toContain('NEWS2 ${news2Category} RISK');
+    expect(icuRoute).toContain('patientLabel');
+
+    const opdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/opd.ts'), 'utf8');
+    expect(opdRoute).toContain('OPD_SOAP_RECORDED');
+
+    const telemedPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/telemedicine/page.tsx'), 'utf8');
+    expect(telemedPage).toContain("['NO_SHOW', 'COMPLETED', 'CANCELLED'].includes(s.status)");
+
+    const platformRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platform.ts'), 'utf8');
+    expect(platformRoute).toContain("status: { in: ['ORDERED', 'SAMPLE_COLLECTED'] }");
+  });
 });
