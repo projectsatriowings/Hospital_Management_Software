@@ -129,7 +129,7 @@ async function computeMetrics(db: any, tenantId: string) {
   const reversedPosCount = posPayments.filter((p: any) => p.status === 'REVERSED').length;
 
   const coaRows = await db.chartOfAccount.findMany({
-    where: { tenantId, accountCode: { in: ['1010', '1100', '2200', '2210', '2220'] } },
+    where: { tenantId, accountCode: { in: ['1000', '1010', '1100', '2200', '2210', '2220'] } },
     include: {
       journalLines: {
         where: { journal: { status: 'POSTED' } },
@@ -186,7 +186,7 @@ async function computeMetrics(db: any, tenantId: string) {
     mismatchedBillItemsCount,
     activePosCount,
     reversedPosCount,
-    bal1010Cash: bal('1010', true),
+    bal1010Cash: round2(bal('1000', true) + bal('1010', true)),
     bal1100Ar: bal('1100', true),
     bal2200Gst: bal('2200', false),
     bal2210Cgst: bal('2210', false),
@@ -253,7 +253,7 @@ async function runRepairs(tx: any, tenantId: string, dryRun: boolean) {
       if (!unit) {
         unit = await tx.unit.create({ data: { tenantId, name: 'Tablet', abbreviation: 'Tab' } });
       }
-      let generic = await tx.genericMedicine.findFirst({ where: { tenantId, name: { contains: 'Paracetamol', mode: 'insensitive' } } });
+      let generic = await tx.genericMedicine.findFirst({ where: { name: { equals: 'Paracetamol', mode: 'insensitive' } } });
       if (!generic) {
         generic = await tx.genericMedicine.create({ data: { tenantId, name: 'Paracetamol' } });
       }
