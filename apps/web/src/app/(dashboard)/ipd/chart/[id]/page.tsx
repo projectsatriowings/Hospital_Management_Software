@@ -417,7 +417,7 @@ export default function IpdChartPage() {
   };
 
   const isAdmissionClosed =
-    admission?.status === 'DISCHARGED' || admission?.status === 'CANCELLED';
+    admission?.status === 'DISCHARGED' || admission?.status === 'CANCELLED' || admission?.status === 'CLOSED';
 
   const handleSaveCarePlan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -953,7 +953,7 @@ export default function IpdChartPage() {
                           </div>
                           {lastRecorded && (
                             <span className="text-text-muted block mt-1">
-                              Last ({lastRecorded.status}): {formatTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)}
+                              Last ({lastRecorded.status}): {formatDateTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)}
                               {lastNurseName ? ` • By ${lastNurseName}` : ''}
                             </span>
                           )}

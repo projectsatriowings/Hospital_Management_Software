@@ -42,8 +42,8 @@ function openPharmacyDispensingPrintWindow(disp: any, hospitalName: string, isPo
     : `${disp.patient?.firstName || ''} ${disp.patient?.lastName || ''}`.trim() || 'Patient';
   const rows = (disp.items || [])
     .map((it: any, idx: number) => {
-      const baseName = it.productName || it.product?.name || 'Medication';
-      const strength = it.strength || it.product?.strength || '';
+      const baseName = it.product?.name || it.productName || it.medicineName || 'Medication';
+      const strength = it.strength || it.product?.strength || it.dosage || '';
       const label =
         strength && !baseName.toLowerCase().includes(String(strength).toLowerCase())
           ? `${baseName} ${strength}`

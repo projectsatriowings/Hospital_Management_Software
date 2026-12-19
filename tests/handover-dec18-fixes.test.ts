@@ -388,5 +388,9 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(opdRoute).toContain("status: 'DOCTOR_REVIEWED'");
     expect(ipdChartUi).toContain('canAdministerSlot && !isAdmissionClosed');
     expect(ipdChartUi).toContain('formatDateTimeIN(nextPending.scheduledTime)');
+
+    // V6 fixes: Last Given uses full date+time, isAdmissionClosed includes CLOSED, pharmacy print prefers product.name/strength
+    expect(ipdChartUi).toContain('formatDateTimeIN(lastRecorded.actualTime || lastRecorded.scheduledTime)');
+    expect(ipdChartUi).toContain("admission?.status === 'CLOSED'");
   });
 });
