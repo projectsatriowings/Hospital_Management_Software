@@ -2,7 +2,7 @@
 
 import { formatDateIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
-import { dietaryApi, patientsApi, encountersApi } from '@/lib/api';
+import { dietaryApi, ipdApi } from '@/lib/api';
 import { Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function DietaryDashboard() {
@@ -47,8 +47,15 @@ export default function DietaryDashboard() {
     setShowOrderModal(true);
     setNotice(null);
     try {
-      const res = await patientsApi.getAll({ limit: 50 });
-      setPatients(res.data || []);
+      const res = await ipdApi.getAdmissions({ status: 'ACTIVE' });
+      const admittedPatients = (res.data || [])
+        .filter((a: any) => a.patient && a.encounterId)
+        .map((a: any) => ({
+          ...a.patient,
+          encounterId: a.encounterId,
+          admissionNumber: a.admissionNumber,
+        }));
+      setPatients(admittedPatients);
       if (dietTypes.length > 0) setSelectedDietTypeId(dietTypes[0].id);
     } catch (err: any) {
       console.error(err);
@@ -64,11 +71,16 @@ export default function DietaryDashboard() {
 
     try {
       setSubmitting(true);
-      const encRes = await encountersApi.getActiveForPatient(selectedPatientId);
+      const matchedPat = patients.find((p) => p.id === selectedPatientId);
+      const encounterId = matchedPat?.encounterId;
+      if (!encounterId) {
+        setNotice({ type: 'error', text: 'Selected patient does not have an active inpatient encounter' });
+        return;
+      }
 
       await dietaryApi.createOrder({
         patientId: selectedPatientId,
-        encounterId: encRes.data.encounterId,
+        encounterId,
         dietTypeId: selectedDietTypeId,
         restrictions,
       });

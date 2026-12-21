@@ -1134,6 +1134,7 @@ export default function IpdChartPage() {
                     const NEWS2_LABELS: Record<string, string> = {
                       respRate: 'Resp. Rate',
                       spo2: 'SpO2',
+                      oxygen: 'Supplemental O2',
                       onOxygen: 'Supplemental O2',
                       bpSystolic: 'Systolic BP',
                       pulse: 'Heart Rate',

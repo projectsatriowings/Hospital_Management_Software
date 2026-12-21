@@ -917,7 +917,7 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
           },
           select: { id: true, price: true },
         });
-        const itemPrice = roundMoney(t.price ?? svc?.price ?? 50);
+        const itemPrice = roundMoney(svc?.price ?? t.price ?? 50);
         totalOrderPrice = roundMoney(totalOrderPrice + itemPrice);
         itemsCreateData.push({
           category: 'LABORATORY',
