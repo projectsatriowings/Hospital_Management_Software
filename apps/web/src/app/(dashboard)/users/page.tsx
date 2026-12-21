@@ -279,6 +279,19 @@ export default function UsersPage() {
       .catch(() => setDepartments([]));
   }, [showCreateUser, newUser.branchId, isDoctorSelected, newUser.departmentId]);
 
+  useEffect(() => {
+    if (!showCreateUser && !roleModalOpen && !resetUser) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showCreateUser) setShowCreateUser(false);
+        if (roleModalOpen) setRoleModalOpen(false);
+        if (resetUser) setResetUser(null);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [showCreateUser, roleModalOpen, resetUser]);
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateUserError(null);
@@ -944,6 +957,7 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <form
             onSubmit={handleCreateUser}
+            data-enter-next="true"
             autoComplete="off"
             className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
@@ -963,6 +977,7 @@ export default function UsersPage() {
                 <label className="block text-xs font-medium text-text mb-1">First Name</label>
                 <input
                   required
+                  autoFocus
                   value={newUser.firstName}
                   onChange={(e) => setNewUser({ ...newUser, firstName: e.target.value })}
                   className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
@@ -972,6 +987,7 @@ export default function UsersPage() {
                 <label className="block text-xs font-medium text-text mb-1">Last Name</label>
                 <input
                   required
+                  autoFocus
                   value={newUser.lastName}
                   onChange={(e) => setNewUser({ ...newUser, lastName: e.target.value })}
                   className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
@@ -1129,6 +1145,7 @@ export default function UsersPage() {
                 <label className="block text-xs font-medium text-text mb-1">Role Name</label>
                 <input
                   required
+                  autoFocus
                   disabled={Boolean(editingRole?.isSystem)}
                   value={roleForm.name}
                   onChange={(e) => setRoleForm({ ...roleForm, name: e.target.value })}

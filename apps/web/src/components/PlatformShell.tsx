@@ -23,6 +23,7 @@ import {
 import { useTheme } from 'next-themes';
 import { Button } from '@enterprise-hms/ui';
 import { BUILD_INFO } from '@/lib/buildInfo';
+import { KeyboardShortcutsModal, useGlobalKeyboardNavigation } from './KeyboardShortcutsManager';
 import { authApi } from '@/lib/api';
 
 const PLATFORM_NAV = [
@@ -40,6 +41,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
+  const { isShortcutsOpen, setIsShortcutsOpen } = useGlobalKeyboardNavigation();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [checking, setChecking] = useState(true);
   const [authorized, setAuthorized] = useState(false);
@@ -251,10 +253,22 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         <footer className="border-t border-border/50">
           <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-2 text-[11px] text-text-muted flex items-center justify-between gap-3">
             <span>Atriowings Enterprise HMS</span>
-            <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsShortcutsOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1 hover:text-text transition-colors cursor-pointer"
+                title="View keyboard shortcuts (?)"
+              >
+                <span>Shortcuts</span>
+                <kbd className="px-1.5 py-0.5 text-[10px] rounded border border-border bg-surface-subtle font-mono">?</kbd>
+              </button>
+              <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+            </div>
           </div>
         </footer>
       </div>
+      <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
     </div>
   );
 }

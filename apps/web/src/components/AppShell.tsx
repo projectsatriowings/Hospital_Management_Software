@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'motion/react';
 import { BUILD_INFO } from '@/lib/buildInfo';
+import { KeyboardShortcutsModal, useGlobalKeyboardNavigation } from './KeyboardShortcutsManager';
 import {
   Activity,
   LayoutDashboard,
@@ -349,6 +350,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [isCollapsed, setIsCollapsed] = useState(false); // 72px rail on desktop
   const [isDrawerOpen, setIsDrawerOpen] = useState(false); // Mobile / tablet drawer
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const { isShortcutsOpen, setIsShortcutsOpen } = useGlobalKeyboardNavigation();
   const [paletteQuery, setPaletteQuery] = useState('');
   const [palettePatients, setPalettePatients] = useState<any[]>([]);
   const [isPaletteSearching, setIsPaletteSearching] = useState(false);
@@ -946,12 +948,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Keyboard navigation & Ctrl+K
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ctrl+K or Cmd+K
+      // Ctrl+K or Cmd+K -> Command Palette
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
       }
-      // Escape key closes drawer and search
+      // Escape key closes drawer, search, and menus
       if (e.key === 'Escape') {
         if (isDrawerOpen) setIsDrawerOpen(false);
         if (searchQuery) setSearchQuery('');
@@ -2188,11 +2190,24 @@ export function AppShell({ children }: { children: ReactNode }) {
             </AppContentErrorBoundary>
           </motion.div>
         </main>
-        <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between">
+        <footer className="px-3 sm:px-4 lg:px-6 py-2 text-[11px] text-text-muted border-t border-border/50 flex items-center justify-between gap-2">
           <span>Atriowings Enterprise HMS</span>
-          <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setIsShortcutsOpen(true)}
+              className="hidden sm:inline-flex items-center gap-1 hover:text-text transition-colors cursor-pointer"
+              title="View keyboard shortcuts (?)"
+            >
+              <span>Shortcuts</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] rounded border border-border bg-surface-subtle font-mono">?</kbd>
+            </button>
+            <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+          </div>
         </footer>
       </div>
+
+      <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
 
       {/* Global Command Palette (Ctrl+K) */}
       <CommandPalette

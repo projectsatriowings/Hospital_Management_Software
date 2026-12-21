@@ -752,7 +752,21 @@ export default function OnboardingWizardPage() {
         </div>
       )}
 
-      <div className="bg-surface border border-border rounded-xl p-6 shadow-xs space-y-5">
+      <div
+        data-enter-next="true"
+        onKeyDown={(e) => {
+          if (e.altKey && e.key === 'ArrowRight') {
+            e.preventDefault();
+            if (step < 6) handleNext();
+            else if (!submitting) void handleSubmit();
+          } else if (e.altKey && e.key === 'ArrowLeft' && step > 1 && !submitting) {
+            e.preventDefault();
+            setError(null);
+            setStep((s) => Math.max(1, s - 1));
+          }
+        }}
+        className="bg-surface border border-border rounded-xl p-6 shadow-xs space-y-5"
+      >
         {/* STEP 1: ORGANIZATION */}
         {step === 1 && (
           <div className="space-y-4">
@@ -760,6 +774,7 @@ export default function OnboardingWizardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="sm:col-span-2">
                 <Input
+                  autoFocus
                   label="Organization Name *"
                   value={organizationName}
                   onChange={(e) => {
@@ -1091,17 +1106,17 @@ export default function OnboardingWizardPage() {
         {/* STEP 3: MODULE SELECTION */}
         {step === 3 && (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
                 <h2 className="text-base font-bold text-text">Step 3: Choose Modules</h2>
-                <p className="text-xs text-text-muted">
+                <p className="text-xs text-text-muted mt-0.5">
                   Tick the services this hospital or clinic will use. Its staff will see only the ticked modules.
                   If a module needs another one to work, that one is ticked for you. You can change this later in
                   Module Management.
                 </p>
               </div>
-              <Badge variant="info" size="sm">
-                {resolvedModules.all.length} modules total ({resolvedModules.all.filter((id) => id !== 'foundation').length} selected + Core Foundation)
+              <Badge variant="info" size="sm" className="shrink-0 whitespace-nowrap self-start">
+                {resolvedModules.all.length} modules ({resolvedModules.all.filter((id) => id !== 'foundation').length} selected + Core)
               </Badge>
             </div>
 
@@ -1138,7 +1153,7 @@ export default function OnboardingWizardPage() {
             {loadingCatalog ? (
               <p className="text-xs text-text-muted">Loading module catalog...</p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[380px] overflow-y-auto pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[420px] overflow-y-auto overflow-x-hidden pr-1">
                 {catalog.map((m) => {
                   const isFoundation = m.id === 'foundation';
                   const isDeferred = m.status === 'DEFERRED' || m.status === 'COMING_SOON';
@@ -1147,7 +1162,7 @@ export default function OnboardingWizardPage() {
                   return (
                     <label
                       key={m.id}
-                      className={`p-3 rounded-lg border text-xs transition-colors flex items-start gap-2.5 ${
+                      className={`min-w-0 p-3 rounded-lg border text-xs transition-colors flex items-start gap-2.5 ${
                         isDeferred
                           ? 'border-border bg-surface-subtle opacity-75 cursor-not-allowed'
                           : isChecked
@@ -1414,12 +1429,12 @@ export default function OnboardingWizardPage() {
             Previous
           </Button>
           {step < 6 ? (
-            <Button type="button" variant="primary" onClick={handleNext}>
+            <Button type="button" data-primary-action="true" variant="primary" onClick={handleNext}>
               Next
               <ArrowRight className="w-4 h-4 ml-1.5" />
             </Button>
           ) : (
-            <Button type="button" variant="primary" isLoading={submitting} onClick={handleSubmit}>
+            <Button type="button" data-primary-action="true" variant="primary" isLoading={submitting} onClick={handleSubmit}>
               Confirm &amp; Provision Customer
             </Button>
           )}
