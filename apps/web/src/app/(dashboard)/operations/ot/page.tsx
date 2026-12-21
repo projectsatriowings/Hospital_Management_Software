@@ -114,6 +114,7 @@ export default function OTDashboard() {
   const [teamRole, setTeamRole] = useState<'SURGEON' | 'ASST_SURGEON' | 'ANESTHETIST' | 'SCRUB_NURSE' | 'CIRCULATING_NURSE'>('SURGEON');
   const [teamSubmitting, setTeamSubmitting] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
+  const [otSearch, setOtSearch] = useState('');
 
   const openTeamModal = async (schedule: any) => {
     setTeamSchedule(schedule);
@@ -620,9 +621,18 @@ export default function OTDashboard() {
 
       {/* Main Surgery Schedule Table */}
       <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-border flex justify-between items-center">
-          <h2 className="text-base font-semibold text-text">Surgical Schedule & Operative Worklist</h2>
-          <span className="text-xs text-text-muted">{schedules.length} surgical cases</span>
+        <div className="p-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-semibold text-text">Surgical Schedule & Operative Worklist</h2>
+            <span className="text-xs text-text-muted">{schedules.length} surgical cases</span>
+          </div>
+          <input
+            type="search"
+            value={otSearch}
+            onChange={(e) => setOtSearch(e.target.value)}
+            placeholder="Search patient, MRN, procedure, theatre..."
+            className="px-3 py-1.5 border border-border rounded-lg text-xs bg-surface text-text w-full sm:w-64"
+          />
         </div>
 
         <div className="overflow-x-auto">
@@ -652,7 +662,15 @@ export default function OTDashboard() {
                   </td>
                 </tr>
               ) : (
-                schedules.map((s) => {
+                schedules
+                  .filter((s) => {
+                    const q = otSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    const p = s.request?.patient;
+                    const hay = `${p?.firstName || ''} ${p?.lastName || ''} ${p?.mrn || ''} ${s.request?.procedureName || ''} ${s.ot?.name || ''}`.toLowerCase();
+                    return hay.includes(q);
+                  })
+                  .map((s) => {
                   const patient = s.request?.patient;
                   const startStr = formatIstTime(s.scheduledStart);
                   const endStr = formatIstTime(s.scheduledEnd);

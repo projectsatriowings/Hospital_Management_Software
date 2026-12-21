@@ -278,7 +278,7 @@ export default function RadiologyWorklist() {
       setStudies((prev) =>
         prev.map((s) => (s.id === studyId ? { ...s, status: 'IN_PROGRESS' } : s))
       );
-      setOrderBanner('Study marked In Progress.');
+      setOrderBanner('Study marked In Progress — ready for image capture and reporting.');
       invalidateClientGetCache('/radiology');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);

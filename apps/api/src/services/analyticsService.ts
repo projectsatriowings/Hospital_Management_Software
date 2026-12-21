@@ -304,7 +304,7 @@ export async function getExecutiveOverview(
     prismaTenant.housekeepingTask.count({ where: { tenantId, status: { in: ['PENDING', 'IN_PROGRESS'] } } }),
     prismaTenant.inventoryBatch.findMany({
       where: { tenantId, availableQty: { gt: 0 } },
-      select: { availableQty: true, purchaseRate: true, expiryDate: true, status: true },
+      select: { availableQty: true, purchaseRate: true, sellingRate: true, expiryDate: true, status: true },
     }),
     prismaTenant.product.findMany({
       where: { tenantId, isActive: true },
@@ -436,7 +436,7 @@ export async function getExecutiveOverview(
   let expiringBatches = 0;
   let expiredBatches = 0;
   for (const b of batches) {
-    inventoryValuation = roundMoney(inventoryValuation + b.availableQty * (b.purchaseRate || 0));
+    inventoryValuation = roundMoney(inventoryValuation + b.availableQty * (b.purchaseRate || b.sellingRate || 0));
     const exp = new Date(b.expiryDate);
     if (exp <= now || b.status === 'EXPIRED') expiredBatches++;
     else if (exp <= ninetyDays) expiringBatches++;
@@ -519,7 +519,7 @@ export async function getExecutiveOverview(
       netCollections: 'totalCollectedRevenue minus completed refunds',
       averageWaitingTimeMinutes: 'Mean (consultStartTime - checkInTime) for queue entries with both timestamps',
       averageLengthOfStayDays: 'Mean max(1, actualDischargeDate - admissionDate) for discharged admissions',
-      infectionRatePercent: 'NOT_TRACKED (no structured HAI surveillance table in schema)',
+      infectionRatePercent: 'Not Tracked (HAI surveillance not enabled)',
     },
     extensionPoints: ANALYTICS_EXTENSION_POINTS,
   };
