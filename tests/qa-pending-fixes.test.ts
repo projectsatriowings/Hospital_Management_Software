@@ -346,4 +346,28 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const otPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
     expect(otPage).toContain('otSearch');
   });
+
+  it('19. ea53f20 Fixes 1-6: Patients search debounce+abort, Lab tariff uses svc?.price, CRP in starterMasters, Dietary admitted-only guard, MAR->Pharmacy Rx queue, oxygen label in NEWS2', () => {
+    const patientsPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/page.tsx'), 'utf8');
+    expect(patientsPage).toContain('searchAbortRef');
+    expect(patientsPage).toContain('debouncedSearch');
+
+    const labRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/laboratory.ts'), 'utf8');
+    expect(labRoute).toContain('svc?.price ?? t.price ?? 50');
+
+    const masters = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/starterMasters.ts'), 'utf8');
+    expect(masters).toContain('LAB-CRP');
+
+    const dietRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/dietary.ts'), 'utf8');
+    expect(dietRoute).toContain('DIET_REQUIRES_ADMISSION');
+
+    const dietPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/dietary/page.tsx'), 'utf8');
+    expect(dietPage).toContain("ipdApi.getAdmissions({ status: 'ACTIVE' })");
+
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('IPD MAR Dispense Request');
+
+    const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
+    expect(nursingPage).toContain("oxygen: 'Supplemental O2'");
+  });
 });
