@@ -53,7 +53,7 @@ export function normalizeBloodGroup(raw: string): string {
 
 // Domain Zod Schemas
 export const PatientImportRowSchema = z.object({
-  mrn: z.string().min(3, 'MRN must be at least 3 characters'),
+  mrn: z.string().optional().or(z.literal('')),
   firstName: z.string().min(1, 'First name is required'),
   lastName: z.string().min(1, 'Last name is required'),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
@@ -221,8 +221,12 @@ export class CsvImportService {
 
     const schema = this.getSchemaForDomain(domain);
 
+    const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     rows.forEach((row, idx) => {
       const rowNumber = idx + 2; // 1-indexed, header is row 1
+      if (domain === 'patients' && (!row.mrn || !String(row.mrn).trim())) {
+        row.mrn = `MRN-IMP-${dateTag}-${String(idx + 1).padStart(4, '0')}`;
+      }
       const result = schema.safeParse(row);
 
       if (!result.success) {

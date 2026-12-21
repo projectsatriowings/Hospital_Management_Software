@@ -1425,15 +1425,37 @@ export default function IpdChartPage() {
                   </div>
 
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
+                    <span className="text-text font-medium">Pending MAR Doses:</span>
+                    {(billingClearance?.pendingMarCount || 0) === 0 ? (
+                      <span className="text-stable-text font-bold">All Clear</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('mar')}
+                        className="text-critical-text font-bold underline cursor-pointer"
+                      >
+                        {billingClearance.pendingMarCount} Pending Dose(s) — Open MAR
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Billing Clearance:</span>
                     <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
                       {billingClearance?.cleared
                         ? 'Clearance Granted'
                         : billingClearance?.outstandingAmount > 0
-                          ? `Pending Settlement — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => b.billNumber).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
+                          ? `Blocked — Rs. ${Number(billingClearance.outstandingAmount).toFixed(2)} (${(billingClearance.outstandingBills || []).map((b: any) => `${b.billNumber}${b.status === 'DRAFT' ? ' [Draft]' : ''}`).filter(Boolean).join(', ') || `${billingClearance.outstandingBills?.length || 1} invoice(s)`})`
                           : 'Pending Settlement'}
                     </span>
                   </div>
+                  {!billingClearance?.cleared && (
+                    <div className="flex justify-end">
+                      <Link href={`/billing/invoices?patientId=${admission.patientId}`} className="text-[11px] font-semibold text-brand underline">
+                        Open Billing / Finalise &amp; Pay Invoice →
+                      </Link>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
                     <span className="text-text font-medium">Terminal Bed Clean:</span>
@@ -1446,11 +1468,13 @@ export default function IpdChartPage() {
                     <div className="space-y-1.5">
                       <button
                         onClick={() => setConfirmDischargeOpen(true)}
-                        disabled={discharging || !isSummarySavedAndValid}
+                        disabled={discharging || !isSummarySavedAndValid || (billingClearance && !billingClearance.canDischarge)}
                         title={
                           !isSummarySavedAndValid
                             ? 'Save a valid Discharge Summary (Final Diagnosis and Hospital Course) before confirming discharge'
-                            : undefined
+                            : billingClearance && !billingClearance.canDischarge
+                              ? (billingClearance.blockers || []).map((b: any) => b.message).join(' ')
+                              : undefined
                         }
                         className="w-full py-2.5 bg-critical hover:bg-critical text-brand-foreground font-bold rounded-lg text-xs shadow-sm transition-colors disabled:opacity-50"
                       >

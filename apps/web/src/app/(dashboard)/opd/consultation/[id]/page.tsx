@@ -1416,7 +1416,7 @@ export default function ConsultationWorkspacePage({
               <Textarea
                 label="Subjective: Chief Complaint & Symptoms"
                 placeholder="Patient presents with persistent cough and fever for 3 days..."
-                disabled={isClosed}
+                disabled={isClosed || !canConsult}
                 value={soap.chiefComplaint}
                 onChange={(e) => {
                   dirtySoapRef.current = true;
@@ -1428,7 +1428,7 @@ export default function ConsultationWorkspacePage({
                 <Textarea
                   label="History of Present Illness"
                   placeholder="Onset, duration, severity..."
-                  disabled={isClosed}
+                  disabled={isClosed || !canConsult}
                   value={soap.historyOfPresent}
                   onChange={(e) => {
                     dirtySoapRef.current = true;
@@ -1439,7 +1439,7 @@ export default function ConsultationWorkspacePage({
                 <Textarea
                   label="Past Medical / Surgical History"
                   placeholder="Relevant chronic conditions or surgeries..."
-                  disabled={isClosed}
+                  disabled={isClosed || !canConsult}
                   value={soap.pastMedical}
                   onChange={(e) => {
                     dirtySoapRef.current = true;
@@ -1451,7 +1451,7 @@ export default function ConsultationWorkspacePage({
               <Textarea
                 label="Objective: Physical Examination Findings"
                 placeholder="Chest clear on auscultation. Pharyngeal congestion noted..."
-                disabled={isClosed}
+                disabled={isClosed || !canConsult}
                 value={soap.examinationFindings}
                 onChange={(e) => {
                   dirtySoapRef.current = true;
@@ -1462,7 +1462,7 @@ export default function ConsultationWorkspacePage({
               <Textarea
                 label="Assessment & Clinical Management Plan"
                 placeholder="Acute upper respiratory tract infection. Advised rest, hydration, and symptomatic pharmacotherapy..."
-                disabled={isClosed}
+                disabled={isClosed || !canConsult}
                 value={soap.assessmentPlan}
                 onChange={(e) => {
                   dirtySoapRef.current = true;
