@@ -7,6 +7,7 @@ import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache
 import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
+import OrderTestsPanel from '@/components/OrderTestsPanel';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
@@ -165,23 +166,33 @@ export default function IpdChartPage() {
     try {
       if (!silent) setLoading(true);
       else setRefreshing(true);
-      const [admRes, assessRes, ioRes, roundsRes, carePlansRes, medsRes, marRes, summaryRes, clearRes] = await Promise.all([
+      const [
+        admResult,
+        assessResult,
+        ioResult,
+        roundsResult,
+        carePlansResult,
+        medsResult,
+        marResult,
+        summaryResult,
+        clearResult,
+      ] = await Promise.allSettled([
         ipdApi.getAdmission(id),
-        ipdApi.getNursingAssessments(id).catch(() => ({ data: [] })),
-        ipdApi.getIntakeOutput(id).catch(() => ({ data: [] })),
-        ipdApi.getRounds(id).catch(() => ({ data: [] })),
-        ipdApi.getCarePlans(id).catch(() => ({ data: [] })),
-        ipdApi.getMedicationOrders(id).catch(() => ({ data: [] })),
-        ipdApi.getMar(id).catch(() => ({ data: [] })),
-        ipdApi.getDischargeSummary(id).catch(() => ({ data: null })),
-        ipdApi.getBillingClearance(id).catch(() => ({ data: null })),
+        ipdApi.getNursingAssessments(id),
+        ipdApi.getIntakeOutput(id),
+        ipdApi.getRounds(id),
+        ipdApi.getCarePlans(id),
+        ipdApi.getMedicationOrders(id),
+        ipdApi.getMar(id),
+        ipdApi.getDischargeSummary(id),
+        ipdApi.getBillingClearance(id),
       ]);
 
-      setAdmission(admRes.data);
-      setAssessments(assessRes.data || []);
-      setIntakeOutput(ioRes.data || []);
-      setRounds(roundsRes.data || []);
-      setCarePlans(carePlansRes.data || []);
+      if (admResult.status === 'fulfilled' && admResult.value?.data) setAdmission(admResult.value.data);
+      if (assessResult.status === 'fulfilled') setAssessments(assessResult.value?.data || []);
+      if (ioResult.status === 'fulfilled') setIntakeOutput(ioResult.value?.data || []);
+      if (roundsResult.status === 'fulfilled') setRounds(roundsResult.value?.data || []);
+      if (carePlansResult.status === 'fulfilled') setCarePlans(carePlansResult.value?.data || []);
 
       authApi
         .getMe()
@@ -198,19 +209,22 @@ export default function IpdChartPage() {
           setCanManageCarePlans(allowed);
         })
         .catch(() => {});
-      setMedOrders(medsRes.data || []);
-      setMarRecords(marRes.data || []);
-      setDischargeSummary(summaryRes.data || null);
-      if (summaryRes.data) {
-        setSummaryForm({
-          finalDiagnosis: summaryRes.data.finalDiagnosis || '',
-          hospitalCourse: summaryRes.data.hospitalCourse || '',
-          dischargeCondition: summaryRes.data.dischargeCondition || 'STABLE',
-          medications: summaryRes.data.medications || '',
-          followUpPlan: summaryRes.data.followUpPlan || '',
-        });
+      if (medsResult.status === 'fulfilled') setMedOrders(medsResult.value?.data || []);
+      if (marResult.status === 'fulfilled') setMarRecords(marResult.value?.data || []);
+      if (summaryResult.status === 'fulfilled') {
+        const sData = summaryResult.value?.data || null;
+        setDischargeSummary(sData);
+        if (sData) {
+          setSummaryForm({
+            finalDiagnosis: sData.finalDiagnosis || '',
+            hospitalCourse: sData.hospitalCourse || '',
+            dischargeCondition: sData.dischargeCondition || 'STABLE',
+            medications: sData.medications || '',
+            followUpPlan: sData.followUpPlan || '',
+          });
+        }
       }
-      setBillingClearance(clearRes.data || null);
+      if (clearResult.status === 'fulfilled') setBillingClearance(clearResult.value?.data || null);
       setLastUpdated(new Date());
     } catch (err: any) {
       console.error('Error loading chart data', err);
@@ -509,13 +523,17 @@ export default function IpdChartPage() {
     }
     try {
       setIsSubmittingMed(true);
-      await ipdApi.createMedicationOrder(id, {
+      const medCreateRes: any = await ipdApi.createMedicationOrder(id, {
         ...medForm,
         ...(liveMedAllergyConflicts.length > 0 && medAllergyOverride
           ? { overrideAllergyRationale: medAllergyRationale.trim() }
           : {}),
       });
+      if (medCreateRes?.data) {
+        setMedOrders((prev) => [medCreateRes.data, ...prev]);
+      }
       setMsg({ type: 'success', text: 'Medication order placed on MAR' });
+      showToast('Medication Ordered', `${medForm.medicationName} added to MAR.`, 'success');
       setShowMedModal(false);
       setMedForm({ medicationName: '', dose: '500 mg', route: 'ORAL', frequency: 'TID', instructions: 'Post meals' });
       setMedAllergyOverride(false);
@@ -1258,6 +1276,14 @@ export default function IpdChartPage() {
           </div>
 
           <div className="space-y-4">
+            {admission?.encounterId && !isAdmissionClosed && (canRecordRounds || canPrescribeMar) && (
+              <OrderTestsPanel
+                patientId={admission.patientId}
+                encounterId={admission.encounterId}
+                doctorId={admission.attendingDocId}
+                onOrderPlaced={() => void loadAllData(true)}
+              />
+            )}
             {rounds.length === 0 ? (
               <div className="p-8 text-center text-text-muted bg-surface rounded-xl border border-border text-xs">
                 No doctor round progress notes documented yet.

@@ -78,6 +78,7 @@ export default function EmergencyDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [fastRegError, setFastRegError] = useState<string | null>(null);
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 30_000);
@@ -144,6 +145,7 @@ export default function EmergencyDashboard() {
   const handleFastRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fastRegForm.chiefComplaint) return;
+    setFastRegError(null);
     try {
       setIsSubmittingFastReg(true);
       await emergencyApi.fastRegister({
@@ -153,6 +155,7 @@ export default function EmergencyDashboard() {
         estimatedAge: fastRegForm.estimatedAge ? parseInt(fastRegForm.estimatedAge, 10) : undefined,
       });
       setIsFastRegOpen(false);
+      setFastRegError(null);
       setLinkedPatient(null);
       setFastRegForm({
         firstName: 'Unknown',
@@ -167,7 +170,7 @@ export default function EmergencyDashboard() {
       });
       await fetchBoard();
     } catch (err: any) {
-      alert(err?.message || 'Fast registration failed');
+      setFastRegError(err?.message || 'Fast registration failed');
     } finally {
       setIsSubmittingFastReg(false);
     }
@@ -607,6 +610,7 @@ export default function EmergencyDashboard() {
             value={linkedPatient?.id}
             selectedPatient={linkedPatient}
             onSelect={(p) => {
+              setFastRegError(null);
               setLinkedPatient(p);
               if (p) {
                 setFastRegForm((prev) => ({
@@ -619,6 +623,21 @@ export default function EmergencyDashboard() {
             }}
             placeholder="Search by Name, MRN, or Mobile..."
           />
+          {fastRegError && (
+            <div role="alert" className="p-3 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs font-medium flex items-center justify-between gap-2">
+              <span>{fastRegError}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFastRegOpen(false);
+                  setFastRegError(null);
+                }}
+                className="underline font-bold shrink-0 cursor-pointer"
+              >
+                View ER Board
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <Input

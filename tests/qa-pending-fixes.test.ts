@@ -326,4 +326,24 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const consultPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
     expect(consultPage).toContain('disabled={isClosed || !canConsult}');
   });
+
+  it('18. 608b9ef Fixes 1-7: Rounds NEWS2 filter, IPD Chart allSettled+OrderTestsPanel, Patient360 MAR Rx+balance, ER inline error, OT search, Diet auto-order', () => {
+    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
+    expect(ipdRoute).toContain('OR: [{ news2Score: { not: null } }, { vitalSigns: { not: null } }]');
+    expect(ipdRoute).toContain('tx.dietOrder.create');
+
+    const ipdChart = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
+    expect(ipdChart).toContain('Promise.allSettled');
+    expect(ipdChart).toContain('<OrderTestsPanel');
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain('ipdMarOrders');
+    expect(p360).toContain('b.outstandingAmount');
+
+    const erPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/emergency/page.tsx'), 'utf8');
+    expect(erPage).toContain('fastRegError');
+
+    const otPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/ot/page.tsx'), 'utf8');
+    expect(otPage).toContain('otSearch');
+  });
 });

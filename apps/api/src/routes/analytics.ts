@@ -1810,7 +1810,7 @@ router.get('/kpis', requirePermission('analytics.view'), async (req, res, next) 
           todayEmergencyVisits: emergencyVisits,
           mortalityRatePercent,
           infectionRatePercent: null,
-          infectionRateNote: 'NOT_TRACKED',
+          infectionRateNote: 'Not Tracked',
           diagnosticsTatMinutes,
         },
         operational: {

@@ -1012,7 +1012,7 @@ export default function PatientDetailPage({
             ...(access.canReadClinicalHistory ? [{ id: 'history', label: 'Medical History' }] : []),
             ...(access.canReadOpd ? [{ id: 'encounters', label: 'Consultations & Encounters', count: patient.encounters?.length }] : []),
             ...(access.canReadIpd ? [{ id: 'admissions', label: 'IPD Admissions', count: admissions.length }] : []),
-            ...(access.canReadOpd ? [{ id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length }] : []),
+            ...(access.canReadOpd || access.canReadIpd ? [{ id: 'prescriptions', label: 'Prescriptions', count: patientPrescriptions.length + admissions.reduce((s: number, a: any) => s + (a.medicationOrders?.length || 0), 0) }] : []),
             ...(access.canReadReports ? [{ id: 'reports', label: 'Lab & Scan Reports' }] : []),
             ...(access.canReadOpd ? [{ id: 'treatment', label: 'Treatment & Follow-ups' }] : []),
             ...(access.canReadClinicalHistory ? [{ id: 'timeline', label: 'Clinical Timeline', count: timeline.length }] : []),
@@ -1058,22 +1058,27 @@ export default function PatientDetailPage({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {patientBills.map((b: any) => (
+                    {patientBills.map((b: any) => {
+                      const totalAmt = Number(b.netAmount ?? b.grossTotal ?? 0);
+                      const paidAmt = Number(b.paidAmount ?? 0);
+                      const balAmt = Number(b.balanceDue ?? b.outstandingAmount ?? Math.max(0, totalAmt - paidAmt));
+                      return (
                       <tr key={b.id} className="hover:bg-surface-subtle/50">
                         <td className="px-4 py-2.5 font-mono font-semibold text-text">
                           {b.invoiceNumber || b.billNumber || 'Invoice'}
                         </td>
                         <td className="px-4 py-2.5 text-text-muted">{formatDateIN(b.billDate || b.createdAt)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">₹{Number(b.netAmount ?? b.grossTotal ?? 0).toFixed(2)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums text-stable-text">₹{Number(b.paidAmount ?? 0).toFixed(2)}</td>
-                        <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-critical-text">₹{Number(b.balanceDue ?? 0).toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums">₹{totalAmt.toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums text-stable-text">₹{paidAmt.toFixed(2)}</td>
+                        <td className="px-4 py-2.5 text-right tabular-nums font-semibold text-critical-text">₹{balAmt.toFixed(2)}</td>
                         <td className="px-4 py-2.5">
                           <Badge variant={b.status === 'PAID' ? 'stable' : b.status === 'PARTIALLY_PAID' ? 'warning' : 'info'} size="sm">
                             {formatStatusLabel(b.status)}
                           </Badge>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1362,9 +1367,29 @@ export default function PatientDetailPage({
         )}
 
         {/* Tab 1c: Prescriptions */}
-        {activeTab === 'prescriptions' && (
+        {activeTab === 'prescriptions' && (() => {
+          const ipdMarOrders = admissions.flatMap((adm: any) =>
+            (adm.medicationOrders || []).map((mo: any) => ({
+              id: `mar-${mo.id}`,
+              doctorName: mo.doctor?.user ? `Dr. ${mo.doctor.user.firstName} ${mo.doctor.user.lastName}` : 'Attending Doctor',
+              status: mo.status,
+              createdAt: mo.createdAt,
+              notes: `IPD MAR (${adm.admissionNumber})`,
+              items: [
+                {
+                  id: mo.id,
+                  medicationName: mo.medicationName,
+                  dosage: mo.dose,
+                  frequency: mo.frequency,
+                  duration: 'Inpatient MAR',
+                },
+              ],
+            }))
+          );
+          const combinedRx = [...patientPrescriptions, ...ipdMarOrders];
+          return (
           <div className="space-y-3">
-            {patientPrescriptions.length === 0 ? (
+            {combinedRx.length === 0 ? (
               <EmptyState
                 icon={<Pill className="w-6 h-6" />}
                 title="No Prescriptions Recorded"
@@ -1372,7 +1397,7 @@ export default function PatientDetailPage({
               />
             ) : (
               <div className="divide-y divide-border">
-                {patientPrescriptions.map((rx: any) => (
+                {combinedRx.map((rx: any) => (
                   <div key={rx.id} className="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                     <div className="space-y-1.5 flex-1">
                       <div className="flex items-center gap-2">
@@ -1380,7 +1405,7 @@ export default function PatientDetailPage({
                           {rx.doctorName}
                         </span>
                         <Badge variant={rx.status === 'DISPENSED' ? 'stable' : rx.status === 'PARTIALLY_DISPENSED' ? 'warning' : 'neutral'}>
-                          {rx.status || 'ISSUED'}
+                          {formatStatusLabel(rx.status || 'ISSUED')}
                         </Badge>
                       </div>
                       <p className="text-xs text-text-muted">
@@ -1406,17 +1431,20 @@ export default function PatientDetailPage({
                         </ul>
                       )}
                     </div>
-                    <Link href={`/opd/consultation/${rx.encounterId}`}>
-                      <Button variant="outline" size="sm">
-                        View Encounter <ArrowRight className="w-3.5 h-3.5 ml-1" />
-                      </Button>
-                    </Link>
+                    {rx.encounterId && (
+                      <Link href={`/opd/consultation/${rx.encounterId}`}>
+                        <Button variant="outline" size="sm">
+                          View Encounter <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                        </Button>
+                      </Link>
+                    )}
                   </div>
                 ))}
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* Tab 2: Timeline */}
         {activeTab === 'timeline' && (

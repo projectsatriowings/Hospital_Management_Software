@@ -763,6 +763,26 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         });
       }
 
+      if (created.encounterId && created.attendingDocId) {
+        const defaultDiet = await tx.dietType.findFirst({
+          where: { tenantId, isActive: true },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        }).catch(() => null);
+        if (defaultDiet) {
+          await tx.dietOrder.create({
+            data: {
+              patientId: body.patientId,
+              encounterId: created.encounterId,
+              dietTypeId: defaultDiet.id,
+              doctorId: created.attendingDocId,
+              startDate: new Date(),
+              status: 'ACTIVE',
+            },
+          }).catch(() => {});
+        }
+      }
+
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -1142,6 +1162,9 @@ router.get('/nursing-worklist', requirePermission('ipd.nursing.read'), async (re
           include: { nurse: { select: { firstName: true, lastName: true } } }
         },
         nursingAssessments: {
+          where: {
+            OR: [{ news2Score: { not: null } }, { vitalSigns: { not: null } }],
+          },
           orderBy: { createdAt: 'desc' },
           take: 1,
           select: { id: true, news2Score: true, news2Risk: true, vitalSigns: true, createdAt: true },
