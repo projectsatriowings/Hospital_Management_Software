@@ -1,4 +1,5 @@
 import { AppError } from '../utils/errors';
+import { evaluateDischargeBlockers } from './billingClearanceService';
 
 export interface FinalizeDischargeInput {
   prismaTenant: any;
@@ -48,6 +49,10 @@ export async function finalizeAdmissionDischarge(
           bills: { where: { status: { not: 'CANCELLED' } } },
         },
       },
+      medicationOrders: {
+        where: { status: 'ACTIVE' },
+        include: { administrations: true },
+      },
       dischargeSummary: true,
     },
   });
@@ -89,19 +94,17 @@ export async function finalizeAdmissionDischarge(
     overrideAuthorized && overridePolicyReason && overridePolicyReason.trim().length >= 5
   );
 
-  const unpaidBills = (admission.encounter?.bills || []).filter(
-    (b: any) =>
-      ['INVOICED', 'FINALIZED', 'PARTIALLY_PAID'].includes(String(b.status || '').toUpperCase()) &&
-      Number(b.outstandingAmount || 0) > 0.01
-  );
-  if (unpaidBills.length > 0 && !hasValidOverride) {
-    const outstandingAmount = unpaidBills.reduce(
-      (sum: number, b: any) => sum + Number(b.outstandingAmount || 0),
-      0
-    );
+  const clearance = evaluateDischargeBlockers({
+    bills: admission.encounter?.bills || [],
+    medicationOrders: admission.medicationOrders || [],
+    dischargeSummary: admission.dischargeSummary,
+  });
+  const blockingItems = clearance.blockers.filter((b) => b.code !== 'DISCHARGE_SUMMARY_INCOMPLETE');
+  if (blockingItems.length > 0 && !hasValidOverride) {
+    const primary = blockingItems[0];
     throw AppError.badRequest(
-      `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${outstandingAmount.toFixed(2)} across ${unpaidBills.length} invoice(s) (${unpaidBills.map((b: any) => b.billNumber).join(', ')}).`,
-      'BILLING_CLEARANCE_REQUIRED'
+      blockingItems.map((b) => b.message).join(' | '),
+      primary.code
     );
   }
 

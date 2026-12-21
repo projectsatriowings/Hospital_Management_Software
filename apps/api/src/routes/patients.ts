@@ -1822,54 +1822,236 @@ router.get('/:id/active-encounter', requirePermission('patients.read'), async (r
 router.get('/:id/timeline', requirePermission('patients.read'), async (req, res, next) => {
   try {
     const patientId = req.params.id;
+    const tenantId = req.tenantId!;
 
-    const [encounters, appointments] = await Promise.all([
+    const [patientRow, encounters, appointments, admissions, dispensings, bills] = await Promise.all([
+      req.prismaTenant.patient.findFirst({
+        where: { id: patientId, tenantId },
+        select: { id: true, mrn: true, createdAt: true, registrationSource: true },
+      }),
       req.prismaTenant.encounter.findMany({
-        where: { patientId },
+        where: { patientId, tenantId },
         orderBy: { startTime: 'desc' },
         include: {
           doctor: { include: { user: true } },
           diagnoses: true,
           prescriptions: { include: { items: true } },
-          investigations: { include: { items: true } },
-          vitals: true,
+          investigations: {
+            include: {
+              items: {
+                include: {
+                  labSample: { select: { sampleId: true, status: true } },
+                  radiologyStudy: { select: { studyNumber: true, modality: true, status: true } },
+                },
+              },
+            },
+          },
+          vitals: { orderBy: { recordedAt: 'desc' } },
         },
+        take: 30,
       }),
       req.prismaTenant.appointment.findMany({
-        where: { patientId },
+        where: { patientId, tenantId },
         orderBy: { appointmentDate: 'desc' },
         include: {
           doctor: { include: { user: true } },
           department: true,
         },
+        take: 30,
       }),
+      req.prismaTenant.admission.findMany({
+        where: { patientId, tenantId },
+        orderBy: { admissionDate: 'desc' },
+        include: {
+          bedAllocations: { include: { bed: { include: { ward: true } } } },
+          nursingAssessments: { orderBy: { createdAt: 'desc' }, take: 5 },
+          doctorRounds: { orderBy: { roundDate: 'desc' }, take: 5 },
+          medicationOrders: {
+            include: {
+              administrations: {
+                where: { status: { in: ['GIVEN', 'MISSED', 'WITHHELD'] } },
+                orderBy: { actualTime: 'desc' },
+                take: 3,
+              },
+            },
+            take: 10,
+          },
+        },
+        take: 15,
+      }).catch(() => []),
+      req.prismaTenant.pharmacyDispensing.findMany({
+        where: { patientId, tenantId },
+        orderBy: { createdAt: 'desc' },
+        include: { items: { include: { product: { select: { name: true } } } } },
+        take: 20,
+      }).catch(() => []),
+      req.prismaTenant.bill.findMany({
+        where: { patientId, tenantId, status: { not: 'CANCELLED' } },
+        orderBy: { createdAt: 'desc' },
+        include: { payments: true },
+        take: 20,
+      }).catch(() => []),
     ]);
 
-    const events = [
-      ...encounters.map((e: any) => ({
+    const fmtLabel = (raw?: string | null) =>
+      String(raw || '')
+        .replace(/_/g, ' ')
+        .toLowerCase()
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+
+    const events: any[] = [];
+
+    if (patientRow) {
+      events.push({
+        type: 'REGISTRATION',
+        id: `reg-${patientRow.id}`,
+        date: patientRow.createdAt,
+        title: `Patient Registered (${patientRow.mrn})`,
+        status: 'ACTIVE',
+      });
+    }
+
+    for (const e of encounters) {
+      const docName = e.doctor?.user ? `Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}` : 'Clinical Team';
+      events.push({
         type: 'ENCOUNTER',
         id: e.id,
         date: e.startTime,
-        title: `${e.type} Consultation with Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}`,
-        status: e.status,
+        title: `${fmtLabel(e.type)} Consultation with ${docName}`,
+        status: fmtLabel(e.status),
         details: {
-          diagnoses: e.diagnoses.map((d: any) => d.description),
-          prescriptionsCount: e.prescriptions.length,
-          vitals: e.vitals[0] || null,
+          diagnoses: (e.diagnoses || []).map((d: any) => d.description),
+          prescriptionsCount: (e.prescriptions || []).length,
+          vitals: e.vitals?.[0] || null,
         },
-      })),
-      ...appointments.map((a: any) => ({
+      });
+      for (const ord of e.investigations || []) {
+        for (const item of ord.items || []) {
+          const isRad = item.category === 'RADIOLOGY' || item.radiologyStudy;
+          events.push({
+            type: isRad ? 'RADIOLOGY' : 'LAB',
+            id: `inv-${item.id}`,
+            date: ord.createdAt || e.startTime,
+            title: `${isRad ? 'Radiology' : 'Lab'}: ${item.testName} (${fmtLabel(item.radiologyStudy?.status || item.labSample?.status || item.status)})`,
+            status: fmtLabel(item.radiologyStudy?.status || item.labSample?.status || item.status),
+          });
+        }
+      }
+      for (const rx of e.prescriptions || []) {
+        events.push({
+          type: 'PRESCRIPTION',
+          id: `rx-${rx.id}`,
+          date: rx.createdAt || e.startTime,
+          title: `Prescription ${rx.prescriptionNumber || ''} (${(rx.items || []).map((it: any) => it.medicationName).filter(Boolean).join(', ') || 'Medications'})`.trim(),
+          status: fmtLabel(rx.status),
+        });
+      }
+    }
+
+    for (const a of appointments) {
+      const docName = a.doctor?.user ? `Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName}` : 'Doctor';
+      events.push({
         type: 'APPOINTMENT',
         id: a.id,
         date: a.appointmentDate,
-        title: `Appointment with Dr. ${a.doctor.user.firstName} ${a.doctor.user.lastName} (${a.department.name})`,
-        status: a.status,
-        details: {
-          reason: a.reason,
-          type: a.type,
-        },
-      })),
-    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        title: `${fmtLabel(a.type)} Appointment with ${docName}${a.department?.name ? ` (${a.department.name})` : ''}`,
+        status: fmtLabel(a.status),
+        details: { reason: a.reason, type: a.type },
+      });
+    }
+
+    for (const adm of admissions) {
+      const bed = adm.bedAllocations?.[0]?.bed;
+      events.push({
+        type: 'ADMISSION',
+        id: `adm-${adm.id}`,
+        date: adm.admissionDate,
+        title: `IPD Admission ${adm.admissionNumber}${bed ? ` — ${bed.bedNumber} (${bed.ward?.name || 'Ward'})` : ''}`,
+        status: fmtLabel(adm.status),
+      });
+      if (adm.actualDischargeDate) {
+        events.push({
+          type: 'DISCHARGE',
+          id: `dis-${adm.id}`,
+          date: adm.actualDischargeDate,
+          title: `Discharged from Inpatient Care (${adm.admissionNumber})`,
+          status: 'Discharged',
+        });
+      }
+      for (const na of adm.nursingAssessments || []) {
+        const vs = (na.vitalSigns || {}) as any;
+        events.push({
+          type: 'VITALS',
+          id: `na-${na.id}`,
+          date: na.createdAt,
+          title: `Nursing Assessment${na.news2Score != null ? ` — NEWS2 ${na.news2Score} (${fmtLabel(na.news2Risk || 'LOW')})` : ''}`,
+          status: fmtLabel(na.news2Risk || 'Recorded'),
+          details: {
+            vitals: {
+              bpSystolic: vs.bpSystolic,
+              bpDiastolic: vs.bpDiastolic,
+              pulse: vs.heartRate ?? vs.pulse,
+              temperature: vs.temperature,
+              spo2: vs.spo2,
+              respiratoryRate: vs.respRate ?? vs.respiratoryRate,
+              news2Score: na.news2Score,
+              news2Risk: na.news2Risk,
+            },
+          },
+        });
+      }
+      for (const r of adm.doctorRounds || []) {
+        events.push({
+          type: 'ROUND',
+          id: `rnd-${r.id}`,
+          date: r.roundDate || r.createdAt,
+          title: `Doctor Round: ${r.clinicalNotes ? String(r.clinicalNotes).slice(0, 80) : 'Progress review'}`,
+          status: 'Completed',
+        });
+      }
+      for (const mo of adm.medicationOrders || []) {
+        for (const ad of mo.administrations || []) {
+          events.push({
+            type: 'MAR',
+            id: `mar-${ad.id}`,
+            date: ad.actualTime || ad.scheduledTime,
+            title: `MAR ${fmtLabel(ad.status)}: ${mo.medicationName} (${mo.dose})`,
+            status: fmtLabel(ad.status),
+          });
+        }
+      }
+    }
+
+    for (const d of dispensings) {
+      events.push({
+        type: 'PHARMACY',
+        id: `disp-${d.id}`,
+        date: d.createdAt,
+        title: `Pharmacy Dispensed: ${(d.items || []).map((it: any) => `${it.product?.name || 'Item'} x${it.quantity}`).join(', ') || 'Medications'}`,
+        status: fmtLabel(d.status),
+      });
+    }
+
+    for (const b of bills) {
+      events.push({
+        type: 'BILLING',
+        id: `bill-${b.id}`,
+        date: b.billDate || b.createdAt,
+        title: `${fmtLabel(b.billType)} Invoice ${b.billNumber} — Rs. ${Number(b.grossTotal || 0).toFixed(2)}`,
+        status: fmtLabel(b.status),
+      });
+      for (const p of b.payments || []) {
+        events.push({
+          type: 'PAYMENT',
+          id: `pay-${p.id}`,
+          date: p.paymentDate || p.createdAt,
+          title: `Payment Receipt ${p.receiptNumber || ''} — Rs. ${Number(p.amount || 0).toFixed(2)} (${fmtLabel(p.paymentMode)})`.trim(),
+          status: 'Paid',
+        });
+      }
+    }
+
+    events.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     res.json({
       success: true,

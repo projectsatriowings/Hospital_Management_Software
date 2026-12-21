@@ -186,7 +186,7 @@ export default function PatientDetailPage({
           canReadReports,
           canReadClinicalHistory: canReadOpd || canReadIpd || canReadReports || has('*'),
           canReadAppointments: modules.includes('scheduling') && has('scheduling.appointments.read'),
-          canReadBilling: modules.includes('billing') && has('billing.invoices.read'),
+          canReadBilling: modules.includes('billing') && (has('billing.bills.read') || has('billing.payments.read')),
           userId: me?.data?.id,
         });
       }
@@ -878,6 +878,43 @@ export default function PatientDetailPage({
         onConfirmNKDA={() => setIsNkdaConfirmOpen(true)}
       />
 
+      {(() => {
+        const vitalEv = timeline.find((e: any) => e.details?.vitals);
+        const latestV =
+          vitalEv?.details?.vitals ||
+          patient.encounters?.find((e: any) => e.vitals?.length > 0)?.vitals?.[0] ||
+          null;
+        const news2Alert = (patient.alerts || []).find(
+          (al: any) => al.isActive && String(al.description || '').toUpperCase().includes('NEWS2')
+        );
+        const news2Score = latestV?.news2Score ?? null;
+        const news2Risk = latestV?.news2Risk || (news2Score != null ? (news2Score >= 7 ? 'HIGH' : news2Score >= 5 ? 'MEDIUM' : 'LOW') : null);
+        if (!latestV && !news2Alert) return null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-border bg-surface text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-semibold text-text">Latest Vitals:</span>
+              {latestV ? (
+                <>
+                  <span>BP <strong>{latestV.bpSystolic ?? '—'}/{latestV.bpDiastolic ?? '—'}</strong> mmHg</span>
+                  <span>Pulse <strong>{latestV.pulse ?? latestV.heartRate ?? '—'}</strong> bpm</span>
+                  <span>Temp <strong>{latestV.temperature ?? '—'}</strong> °C</span>
+                  <span>SpO2 <strong>{latestV.spo2 ?? '—'}</strong>%</span>
+                  <span>RR <strong>{latestV.respiratoryRate ?? latestV.respRate ?? '—'}</strong>/min</span>
+                </>
+              ) : (
+                <span className="text-text-muted">Recorded in clinical alert</span>
+              )}
+            </div>
+            {(news2Score != null || news2Alert) && (
+              <Badge variant={news2Risk === 'HIGH' || news2Alert?.severity === 'HIGH' ? 'critical' : news2Risk === 'MEDIUM' ? 'warning' : 'stable'} size="sm">
+                {news2Score != null ? `NEWS2 ${news2Score} (${formatStatusLabel(news2Risk || 'LOW')})` : news2Alert.description}
+              </Badge>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Quick Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-surface border border-border rounded-xl shadow-sm">
         <div className="flex items-center gap-2">
@@ -1159,7 +1196,7 @@ export default function PatientDetailPage({
                           <span className="font-semibold text-text">{ec.name}</span>
                           <span className="text-text-muted ml-2">({ec.relationship})</span>
                         </div>
-                        <span className="font-mono text-text">{ec.phone}</span>
+                        <span className="font-mono text-text">{maskPhoneIN(ec.phone)}</span>
                       </div>
                     ))}
                   </div>

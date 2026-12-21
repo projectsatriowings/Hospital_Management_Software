@@ -66,7 +66,7 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     expect(STANDARD_ROLE_PERMISSIONS.Radiologist).toContain('radiology.report.verify');
     expect(STANDARD_ROLE_PERMISSIONS.Radiographer).not.toContain('radiology.report.verify');
     expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toContain('radiology.perform');
-    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toContain('radiology.report.create');
+    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toContain('radiology.worklist.read');
 
     const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
     expect(radRoute).toContain('reportedByRole');
@@ -291,5 +291,39 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
 
     const ipdChart = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
     expect(ipdChart).toContain('liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)');
+  });
+
+  it('17. Urgent Regressions & Fixes 1-6: Discharge hard block (MAR+Draft+Unpaid), Duplicate ER intake block, Patient360 Bills+NEWS2+Timeline, Stale Appt/Queue/ER/HK sync, HR role->dept, Import auto-MRN, Nurse SOAP read-only', () => {
+    const bcSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/billingClearanceService.ts'), 'utf8');
+    expect(bcSvc).toContain("'DRAFT'");
+    expect(bcSvc).toContain('evaluateDischargeBlockers');
+    expect(bcSvc).toContain('PENDING_MAR_DOSES');
+
+    const dfSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/dischargeFinalizeService.ts'), 'utf8');
+    expect(dfSvc).toContain('evaluateDischargeBlockers');
+
+    const erRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/emergency.ts'), 'utf8');
+    expect(erRoute).toContain('DUPLICATE_ACTIVE_ER');
+
+    const patientsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/patients.ts'), 'utf8');
+    expect(patientsRoute).toContain("type: 'REGISTRATION'");
+    expect(patientsRoute).toContain("type: 'BILLING'");
+    expect(patientsRoute).toContain("type: 'MAR'");
+
+    const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
+    expect(p360).toContain("has('billing.bills.read')");
+    expect(p360).toContain('maskPhoneIN(ec.phone)');
+
+    const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
+    expect(schedRoute).toContain('pastScheduledCutoff');
+
+    const hrRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hr.ts'), 'utf8');
+    expect(hrRoute).toContain('ROLE_DEPT_HINTS');
+
+    const csvImport = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/csv-import.ts'), 'utf8');
+    expect(csvImport).toContain('MRN-IMP-');
+
+    const consultPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/opd/consultation/[id]/page.tsx'), 'utf8');
+    expect(consultPage).toContain('disabled={isClosed || !canConsult}');
   });
 });

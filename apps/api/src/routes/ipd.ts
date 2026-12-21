@@ -11,7 +11,7 @@ import {
 import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
-import { evaluateBillsClearance } from '../services/billingClearanceService';
+import { evaluateBillsClearance, evaluateDischargeBlockers } from '../services/billingClearanceService';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
@@ -756,6 +756,13 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         };
       }
 
+      if (body.sourceEncounterId) {
+        await tx.encounter.updateMany({
+          where: { id: body.sourceEncounterId, tenantId, status: { not: 'COMPLETED' } },
+          data: { status: 'COMPLETED', endTime: new Date() },
+        });
+      }
+
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -1055,6 +1062,15 @@ router.post('/admissions/:id/allocate-bed', requireAnyPermission(['ipd.admission
           reason: body.reason,
         },
         include: { bed: { include: { ward: true } } },
+      });
+
+      await tx.housekeepingTask.updateMany({
+        where: {
+          tenantId: req.tenantId!,
+          locationRef: bed.id,
+          status: { in: ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS'] },
+        },
+        data: { status: 'COMPLETED', completedTime: new Date() },
       });
 
       const updatedAdm = await tx.admission.update({
@@ -2377,12 +2393,18 @@ router.get('/admissions/:id/billing-clearance', requirePermission('ipd.admission
       where: { id: req.params.id },
       include: {
         encounter: { include: { bills: true } },
+        medicationOrders: { where: { status: 'ACTIVE' }, include: { administrations: true } },
+        dischargeSummary: true,
       },
     });
 
     if (!admission) throw AppError.notFound('Admission not found');
 
-    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
+    const clearance = evaluateDischargeBlockers({
+      bills: admission.encounter?.bills || [],
+      medicationOrders: admission.medicationOrders || [],
+      dischargeSummary: admission.dischargeSummary,
+    });
 
     res.json({
       success: true,
@@ -2406,21 +2428,33 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
       include: {
         bedAllocations: { where: { status: 'ACTIVE' }, include: { bed: { include: { ward: true } } } },
         encounter: { include: { bills: true } },
+        medicationOrders: { where: { status: 'ACTIVE' }, include: { administrations: true } },
+        dischargeSummary: true,
       },
     });
 
     if (!admission) throw AppError.notFound('Admission not found');
     assertAdmissionActive(admission, 'discharge patient');
 
-    // Enforce billing clearance strictly on the server (never trust client bypass flags)
-    const clearance = evaluateBillsClearance(admission.encounter?.bills || []);
-    if (!clearance.cleared) {
+    // Enforce billing clearance, pending MAR doses, and discharge summary strictly on the server
+    const clearance = evaluateDischargeBlockers({
+      bills: admission.encounter?.bills || [],
+      medicationOrders: admission.medicationOrders || [],
+      dischargeSummary: admission.dischargeSummary,
+    });
+    const overrideReason = String(req.body?.overridePolicyReason || req.body?.overrideReason || '').trim();
+    const canOverride =
+      (req.user?.permissions?.includes('*') || req.user?.permissions?.includes('ipd.admissions.edit')) &&
+      overrideReason.length >= 5;
+    if (!clearance.canDischarge && !canOverride) {
       return res.status(400).json({
         success: false,
         error: {
-          code: 'BILLING_CLEARANCE_REQUIRED',
-          message: `Inpatient discharge requires billing clearance. Outstanding balance: Rs. ${clearance.outstandingAmount.toFixed(2)} across ${clearance.outstandingBills.length} invoice(s).`,
+          code: clearance.blockers[0]?.code || 'DISCHARGE_BLOCKED',
+          message: clearance.blockers.map((b) => b.message).join(' | '),
+          blockers: clearance.blockers,
           outstandingBills: clearance.outstandingBills,
+          pendingMarOrders: clearance.pendingMarOrders,
         },
       });
     }

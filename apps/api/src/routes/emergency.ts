@@ -116,6 +116,22 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
       if (!patient) {
         throw AppError.notFound('Selected patient not found in this hospital');
       }
+      const existingActiveEr = await req.prismaTenant.encounter.findFirst({
+        where: {
+          tenantId,
+          patientId: patient.id,
+          type: 'EMERGENCY',
+          status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING'] },
+          admission: { is: null },
+        },
+        select: { id: true, status: true, startTime: true },
+      });
+      if (existingActiveEr) {
+        throw AppError.conflict(
+          `Patient ${patient.firstName} ${patient.lastName} (${patient.mrn}) already has an active Emergency encounter (${existingActiveEr.status}). Continue on the existing ER card instead of creating a duplicate.`,
+          'DUPLICATE_ACTIVE_ER'
+        );
+      }
     } else {
       const mrn = generateEmergencyMrn();
       const hasEstimatedAge = body.estimatedAge !== undefined && Number.isFinite(body.estimatedAge);
@@ -125,6 +141,25 @@ router.post('/fast-register', requirePermission('emergency.triage'), async (req,
       const cleanMobile = body.mobile && body.mobile.replace(/\D/g, '').length >= 10
         ? body.mobile.replace(/\D/g, '').slice(-10)
         : null;
+
+      if (cleanMobile) {
+        const activeByMobile = await req.prismaTenant.encounter.findFirst({
+          where: {
+            tenantId,
+            type: 'EMERGENCY',
+            status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING'] },
+            admission: { is: null },
+            patient: { mobile: cleanMobile },
+          },
+          include: { patient: { select: { firstName: true, lastName: true, mrn: true } } },
+        });
+        if (activeByMobile) {
+          throw AppError.conflict(
+            `Patient ${activeByMobile.patient?.firstName || ''} ${activeByMobile.patient?.lastName || ''} (${activeByMobile.patient?.mrn || ''}) already has an active Emergency encounter. Search and link the existing patient or continue on the active ER card.`,
+            'DUPLICATE_ACTIVE_ER'
+          );
+        }
+      }
 
       patient = await req.prismaTenant.patient.create({
         data: {

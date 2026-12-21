@@ -634,7 +634,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
             where: {
               tenantId,
               type: 'EMERGENCY',
-              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING'] },
               admission: { is: null },
               ...(branchId ? { branchId } : {}),
             },
