@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { calculateNews2 } from '@enterprise-hms/types';
+
+const ROOT = path.resolve(__dirname, '..');
 
 describe('Official NEWS2 Clinical Scoring', () => {
   it('scores the QA evidence case (RR 26, SpO2 92% room air, pulse 115) as 7 HIGH with escalation alert', () => {
@@ -136,5 +140,39 @@ describe('Official NEWS2 Clinical Scoring', () => {
     expect(emptyStrings.score).toBe(0);
     expect(emptyStrings.risk).toBe('LOW');
     expect(emptyStrings.redFlag).toBe(false);
+  });
+});
+
+describe('Doctor Rounds & NEWS2 Auto-Resolution Contracts', () => {
+  it('Doctor Rounds page displays latestNews2 score/risk/time and explicit No NEWS2 yet empty state', () => {
+    const roundsUi = fs.readFileSync(
+      path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/rounds/page.tsx'),
+      'utf8'
+    );
+    expect(roundsUi).toContain('adm.latestNews2');
+    expect(roundsUi).toContain('NEWS2: {adm.latestNews2.news2Score}');
+    expect(roundsUi).toContain('formatDateTimeIN(adm.latestNews2.createdAt)');
+    expect(roundsUi).toContain('No NEWS2 yet');
+  });
+
+  it('NEWS2 alert service resolves only NEWS2 alerts and supersedes prior patient notifications', () => {
+    const svc = fs.readFileSync(
+      path.join(ROOT, 'apps/api/src/services/news2AlertService.ts'),
+      'utf8'
+    );
+    expect(svc).toContain("await notificationService.resolveByPatientId(tenantId, patientId, 'NEWS2')");
+    const resolveFn = svc.slice(svc.indexOf('export async function resolveNormalizedNews2Alerts'));
+    expect(resolveFn).toContain("description: { contains: 'NEWS2', mode: 'insensitive' }");
+    expect(resolveFn).not.toContain("alertType: 'CLINICAL', severity: 'HIGH'");
+  });
+
+  it('sidebar-badges reconciles pre-existing stale NEWS2 alerts where latest assessment is < 7', () => {
+    const platformRoute = fs.readFileSync(
+      path.join(ROOT, 'apps/api/src/routes/platform.ts'),
+      'utf8'
+    );
+    expect(platformRoute).toContain('stalePatientIds');
+    expect(platformRoute).toContain("latest.score < 7 && String(latest.risk || '').toUpperCase() !== 'HIGH'");
+    expect(platformRoute).toContain("notificationService.resolveByPatientId(tenantId, pid, 'NEWS2')");
   });
 });

@@ -116,6 +116,7 @@ export async function triggerNews2EscalationAlert(input: News2EscalationInput) {
   const link = admissionId ? `/ipd/chart/${admissionId}` : `/opd/consultation/${encounterId}`;
   try {
     // Dedupe: mark prior unread NEWS2 notifications for this patient/link as read before issuing the new one
+    await notificationService.resolveByPatientId(tenantId, patientId, 'NEWS2').catch(() => 0);
     await notificationService.supersedeByDeepLink(tenantId, link, 'NEWS2');
 
     const recipients = await prisma.user.findMany({
@@ -189,10 +190,7 @@ export async function resolveNormalizedNews2Alerts(params: {
       where: {
         patientId,
         isActive: true,
-        OR: [
-          { description: { contains: 'NEWS2', mode: 'insensitive' } },
-          { alertType: 'CLINICAL', severity: 'HIGH' },
-        ],
+        description: { contains: 'NEWS2', mode: 'insensitive' },
       },
       data: {
         isActive: false,

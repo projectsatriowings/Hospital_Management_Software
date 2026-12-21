@@ -216,7 +216,7 @@ export default function DoctorRoundsPage() {
                             )}
                           </div>
                         ) : (
-                          <span className="text-xs text-text-muted">No vitals</span>
+                          <span className="text-xs text-text-muted">No NEWS2 yet</span>
                         )}
                       </td>
                       <td className="px-6 py-4 text-xs text-text">

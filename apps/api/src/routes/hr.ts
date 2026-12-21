@@ -99,11 +99,36 @@ async function syncStaffToEmployees(db: any, tenantId: string, actorUserId?: str
     },
   });
 
-  const existingEmployees = await db.employee.findMany({
-    where: { tenantId },
-    select: { userId: true },
-  });
+  const [existingEmployees, tenantDepts] = await Promise.all([
+    db.employee.findMany({
+      where: { tenantId },
+      select: { userId: true },
+    }),
+    db.department.findMany({
+      where: { branch: { hospital: { tenantId } } },
+      select: { id: true, name: true, code: true, type: true },
+    }),
+  ]);
   const linkedUserIds = new Set(existingEmployees.map((e: any) => e.userId));
+  const ROLE_DEPT_HINTS: Record<string, string[]> = {
+    Doctor: ['general medicine', 'medicine', 'opd', 'clinical', 'medical'],
+    Nurse: ['nursing', 'ward', 'ipd'],
+    Pharmacist: ['pharmacy'],
+    'Lab Technician': ['laboratory', 'pathology', 'lab'],
+    Radiographer: ['radiology', 'imaging'],
+    Radiologist: ['radiology', 'imaging'],
+    Receptionist: ['front office', 'reception', 'registration'],
+    'Billing Clerk': ['billing', 'finance', 'accounts'],
+    'Hospital Admin': ['administration', 'admin'],
+  };
+  const findDeptForRole = (roleName: string | null) => {
+    if (!roleName) return undefined;
+    const hints = ROLE_DEPT_HINTS[roleName] || [roleName.toLowerCase()];
+    const match = tenantDepts.find((d: any) =>
+      hints.some((h) => `${d.name} ${d.code} ${d.type}`.toLowerCase().includes(h))
+    );
+    return match?.id;
+  };
 
   let createdCount = 0;
   for (const s of activeStaff) {
@@ -122,12 +147,13 @@ async function syncStaffToEmployees(db: any, tenantId: string, actorUserId?: str
       s.designation && s.designation !== 'Hospital Staff'
         ? s.designation
         : primaryRole || (deptName ? `${deptName} Staff` : 'Staff Member');
+    const roleDeptId = findDeptForRole(primaryRole);
     await db.employee.create({
       data: {
         tenantId,
         userId: s.userId,
         employeeCode: codeCollision ? generateEmployeeCode() : employeeCode,
-        departmentId: s.departmentId || undefined,
+        departmentId: roleDeptId || s.departmentId || undefined,
         designation: derivedDesignation,
         employmentType: 'FULL_TIME',
         joiningDate: s.createdAt || new Date(),

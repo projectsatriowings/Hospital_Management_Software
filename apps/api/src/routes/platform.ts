@@ -634,7 +634,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
             where: {
               tenantId,
               type: 'EMERGENCY',
-              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING'] },
               admission: { is: null },
               ...(branchId ? { branchId } : {}),
             },
@@ -679,7 +679,76 @@ router.get('/sidebar-badges', async (req, res, next) => {
             take: 15,
           }),
         ])
-          .then(([critRows, news2Rows]) => {
+          .then(async ([critRows, rawNews2Rows]) => {
+            // Reconcile any pre-existing stale NEWS2 alerts where the patient's latest assessment is already < 7
+            let news2Rows = rawNews2Rows;
+            if (rawNews2Rows.length > 0) {
+              const patientIds: string[] = Array.from(
+                new Set(rawNews2Rows.map((a: any) => String(a.patientId || '')).filter(Boolean))
+              );
+              const [latestNursingList, latestOpdVitalsList] = await Promise.all([
+                req.prismaTenant.nursingAssessment
+                  .findMany({
+                    where: { admission: { tenantId, patientId: { in: patientIds } } },
+                    select: { news2Score: true, news2Risk: true, createdAt: true, admission: { select: { patientId: true } } },
+                    orderBy: { createdAt: 'desc' },
+                  })
+                  .catch(() => []),
+                req.prismaTenant.patientVitalsAssessment
+                  .findMany({
+                    where: { tenantId, patientId: { in: patientIds }, news2Score: { not: null } },
+                    select: { patientId: true, news2Score: true, news2Risk: true, createdAt: true },
+                    orderBy: { createdAt: 'desc' },
+                  })
+                  .catch(() => []),
+              ]);
+
+              const latestByPatient = new Map<string, { score: number; risk: string | null; at: number }>();
+              for (const n of latestNursingList as any[]) {
+                const pid = n.admission?.patientId;
+                if (!pid || n.news2Score === null || n.news2Score === undefined) continue;
+                const at = new Date(n.createdAt).getTime();
+                const prev = latestByPatient.get(pid);
+                if (!prev || at > prev.at) {
+                  latestByPatient.set(pid, { score: Number(n.news2Score), risk: n.news2Risk, at });
+                }
+              }
+              for (const v of latestOpdVitalsList as any[]) {
+                const pid = v.patientId;
+                if (!pid || v.news2Score === null || v.news2Score === undefined) continue;
+                const at = new Date(v.createdAt).getTime();
+                const prev = latestByPatient.get(pid);
+                if (!prev || at > prev.at) {
+                  latestByPatient.set(pid, { score: Number(v.news2Score), risk: v.news2Risk, at });
+                }
+              }
+
+              const stalePatientIds = patientIds.filter((pid) => {
+                const latest = latestByPatient.get(pid);
+                return latest && latest.score < 7 && String(latest.risk || '').toUpperCase() !== 'HIGH';
+              });
+
+              if (stalePatientIds.length > 0) {
+                await req.prismaTenant.patientAlert
+                  .updateMany({
+                    where: {
+                      patientId: { in: stalePatientIds },
+                      isActive: true,
+                      description: { contains: 'NEWS2', mode: 'insensitive' },
+                    },
+                    data: { isActive: false },
+                  })
+                  .catch(() => {});
+                await Promise.all(
+                  stalePatientIds.map((pid) =>
+                    notificationService.resolveByPatientId(tenantId, pid, 'NEWS2').catch(() => 0)
+                  )
+                );
+                const staleSet = new Set(stalePatientIds);
+                news2Rows = rawNews2Rows.filter((a: any) => !staleSet.has(a.patientId));
+              }
+            }
+
             const items = [
               ...critRows.map((c: any) => ({
                 id: c.id,

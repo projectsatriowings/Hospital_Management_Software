@@ -600,6 +600,18 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
+    const pastScheduledCutoff = new Date(Date.now() - 30 * 60_000);
+    await req.prismaTenant.appointment
+      .updateMany({
+        where: {
+          tenantId: req.tenantId!,
+          status: 'SCHEDULED',
+          endTime: { lt: pastScheduledCutoff },
+        },
+        data: { status: 'NO_SHOW' },
+      })
+      .catch(() => {});
+
     const { doctorId, patientId, branchId, date, status, type, search, q } = req.query as Record<string, string>;
     const where: any = {};
 
@@ -1806,6 +1818,17 @@ router.get('/queue', requirePermission('scheduling.queue.read'), async (req, res
 
     const where: any = { ...baseWhere };
     if (status && status !== 'undefined') where.status = status;
+
+    await req.prismaTenant.queue
+      .updateMany({
+        where: {
+          ...baseWhere,
+          status: 'IN_CONSULTATION',
+          appointment: { status: 'COMPLETED' },
+        },
+        data: { status: 'COMPLETED', consultEndTime: new Date() },
+      })
+      .catch(() => {});
 
     const staleCalledCutoff = new Date(Date.now() - 2 * 60 * 60 * 1000);
     await req.prismaTenant.queue
