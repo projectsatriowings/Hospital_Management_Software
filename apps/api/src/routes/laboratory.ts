@@ -1911,6 +1911,13 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
       throw AppError.notFound('Lab sample not found');
     }
 
+    if (sample.status !== 'VERIFIED') {
+      throw AppError.badRequest(
+        'Laboratory report PDF can only be downloaded after Pathologist verification (status VERIFIED).',
+        'REPORT_NOT_VERIFIED'
+      );
+    }
+
     const hospital = await req.prismaTenant.hospital.findFirst({ where: { tenantId } });
 
     const profile = await getHospitalProfile(req).catch(() => null);

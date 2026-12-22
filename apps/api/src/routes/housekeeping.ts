@@ -49,26 +49,62 @@ router.get('/tasks', requirePermission('housekeeping.tasks.read'), async (req, r
     const locationRefs = Array.from(
       new Set(tasks.map((t: any) => t.locationRef).filter((ref: any) => typeof ref === 'string' && ref.length > 0))
     );
-    const beds =
+    const [beds, theatres, wards, rooms] =
       locationRefs.length > 0
-        ? await req.prismaTenant.bed
-            .findMany({
-              where: { id: { in: locationRefs } },
-              include: { ward: { select: { id: true, name: true } } },
-            })
-            .catch(() => [])
-        : [];
+        ? await Promise.all([
+            req.prismaTenant.bed
+              .findMany({
+                where: { id: { in: locationRefs } },
+                include: { ward: { select: { id: true, name: true } } },
+              })
+              .catch(() => []),
+            req.prismaTenant.operatingTheatre
+              .findMany({
+                where: { id: { in: locationRefs } },
+                select: { id: true, name: true, code: true },
+              })
+              .catch(() => []),
+            req.prismaTenant.ward
+              .findMany({
+                where: { id: { in: locationRefs } },
+                select: { id: true, name: true },
+              })
+              .catch(() => []),
+            req.prismaTenant.room
+              .findMany({
+                where: { id: { in: locationRefs } },
+                include: { ward: { select: { name: true } } },
+              })
+              .catch(() => []),
+          ])
+        : [[], [], [], []];
     const bedMap = new Map<string, any>(beds.map((b: any) => [b.id, b]));
+    const otMap = new Map<string, any>(theatres.map((ot: any) => [ot.id, ot]));
+    const wardMap = new Map<string, any>(wards.map((w: any) => [w.id, w]));
+    const roomMap = new Map<string, any>(rooms.map((r: any) => [r.id, r]));
     const enrichedTasks = tasks.map((t: any) => {
       const bed = bedMap.get(t.locationRef);
+      const ot = otMap.get(t.locationRef);
+      const ward = wardMap.get(t.locationRef);
+      const room = roomMap.get(t.locationRef);
+      const isUuid = typeof t.locationRef === 'string' && /^[0-9a-f-]{36}$/i.test(t.locationRef);
+      const locationLabel = bed
+        ? `${bed.bedNumber}${bed.ward?.name ? ` (${bed.ward.name})` : ''}`
+        : ot
+          ? `OT: ${ot.name}${ot.code ? ` (${ot.code})` : ''}`
+          : room
+            ? `Room ${room.roomNumber}${room.ward?.name ? ` (${room.ward.name})` : ''}`
+            : ward
+              ? `Ward: ${ward.name}`
+              : isUuid
+                ? `${t.locationType || 'Facility'} Unit`
+                : t.locationRef;
       return {
         ...t,
         bedNumber: bed?.bedNumber || null,
         bedStatus: bed?.status || null,
-        wardName: bed?.ward?.name || null,
-        locationLabel: bed
-          ? `${bed.bedNumber}${bed.ward?.name ? ` (${bed.ward.name})` : ''}`
-          : t.locationRef,
+        wardName: bed?.ward?.name || ward?.name || room?.ward?.name || null,
+        locationLabel,
       };
     });
 

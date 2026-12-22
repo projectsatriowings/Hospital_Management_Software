@@ -76,9 +76,20 @@ export default function PlatformModulesPage() {
         }
       }
       if (seq !== reqSeqRef.current) return;
+      const qLower = debouncedSearch.toLowerCase();
+      if (qLower) {
+        const directMatches = list.filter(
+          (c: any) =>
+            String(c.tenantCode || '').toLowerCase().includes(qLower) ||
+            String(c.organizationName || '').toLowerCase().includes(qLower) ||
+            String(c.contactEmail || '').toLowerCase().includes(qLower)
+        );
+        if (directMatches.length > 0) {
+          list = directMatches;
+        }
+      }
       setCustomers(list);
       const currentSelected = selectedTenantIdRef.current;
-      const qLower = debouncedSearch.toLowerCase();
       const exactMatch = qLower
         ? list.find(
             (c: any) =>

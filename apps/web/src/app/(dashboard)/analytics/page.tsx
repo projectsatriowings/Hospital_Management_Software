@@ -756,10 +756,10 @@ export default function AnalyticsDashboardPage() {
                 })}
               </div>
               <div className="pt-2 border-t border-border">
-                <div className="text-xs font-medium text-foreground mb-1">Parallel Stage 8 Extension Points (Deferred):</div>
+                <div className="text-xs font-medium text-foreground mb-1">Optional Integration Modules:</div>
                 <div className="flex flex-wrap gap-1.5">
                   {(executive?.extensionPoints?.futureIntegrations || []).map((ep: any) => (
-                    <Badge key={ep.source} variant="outline">{ep.source}</Badge>
+                    <Badge key={ep.source} variant="outline">{ep.source.replace(/_/g, ' ').toUpperCase()}</Badge>
                   ))}
                 </div>
               </div>

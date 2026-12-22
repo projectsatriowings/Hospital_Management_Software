@@ -1325,8 +1325,11 @@ router.get('/:id/clinical-record', requirePermission('patients.read'), async (re
     if (!patient) throw AppError.notFound('Patient not found');
 
     const enabledModules = await entitlementService.getTenantModules(req.tenantId!);
-    const hasLab = enabledModules.includes('laboratory');
-    const hasRad = enabledModules.includes('radiology');
+    const perms = req.user?.permissions || [];
+    const canViewLab = perms.includes('*') || perms.includes('laboratory.results.read') || perms.includes('opd.consultation.read');
+    const canViewRad = perms.includes('*') || perms.includes('radiology.worklist.read') || perms.includes('opd.consultation.read');
+    const hasLab = enabledModules.includes('laboratory') && canViewLab;
+    const hasRad = enabledModules.includes('radiology') && canViewRad;
     if ((!hasLab || !hasRad) && Array.isArray((patient as any).encounters)) {
       for (const enc of (patient as any).encounters) {
         for (const order of enc.investigations || []) {
@@ -1911,6 +1914,16 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
       });
     }
 
+    const timelinePerms = req.user?.permissions || [];
+    const canTimelineLab =
+      timelinePerms.includes('*') ||
+      timelinePerms.includes('laboratory.results.read') ||
+      timelinePerms.includes('opd.consultation.read');
+    const canTimelineRad =
+      timelinePerms.includes('*') ||
+      timelinePerms.includes('radiology.worklist.read') ||
+      timelinePerms.includes('opd.consultation.read');
+
     for (const e of encounters) {
       const docName = e.doctor?.user ? `Dr. ${e.doctor.user.firstName} ${e.doctor.user.lastName}` : 'Clinical Team';
       events.push({
@@ -1928,6 +1941,8 @@ router.get('/:id/timeline', requirePermission('patients.read'), async (req, res,
       for (const ord of e.investigations || []) {
         for (const item of ord.items || []) {
           const isRad = item.category === 'RADIOLOGY' || item.radiologyStudy;
+          if (isRad && !canTimelineRad) continue;
+          if (!isRad && !canTimelineLab) continue;
           events.push({
             type: isRad ? 'RADIOLOGY' : 'LAB',
             id: `inv-${item.id}`,

@@ -211,11 +211,24 @@ router.get('/journals', requirePermission('finance.ledger.view'), async (req, re
       take: 100,
     });
 
-    const mapped = journals.map((j: any) => ({
-      ...j,
-      referenceNumber: j.reference || j.journalNumber,
-      entryDate: j.date,
-    }));
+    const mapped = journals.map((j: any) => {
+      const rawRef = String(j.reference || '').trim();
+      const hasUuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(rawRef);
+      let displayRef = rawRef || j.journalNumber;
+      if (hasUuid) {
+        const parts = rawRef.split(':');
+        if (parts.length >= 3) {
+          displayRef = `${parts[0]} · ${parts[2].replace(/_/g, ' ')}`;
+        } else {
+          displayRef = j.journalNumber;
+        }
+      }
+      return {
+        ...j,
+        referenceNumber: displayRef,
+        entryDate: j.date,
+      };
+    });
 
     res.json({ success: true, data: mapped });
   } catch (error) {

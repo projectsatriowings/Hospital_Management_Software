@@ -688,7 +688,8 @@ export default function RadiologyWorklist() {
                       )}
                       </div>
                     </td>
-                    <td className="px-6 py-4 text-right space-x-2">
+                    <td className="px-6 py-4 text-right">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
                       {study.status === 'SCHEDULED' && can('radiology.perform') && (
                         <>
                           <Button
@@ -761,6 +762,7 @@ export default function RadiologyWorklist() {
                           View Report
                         </Button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -879,8 +881,8 @@ export default function RadiologyWorklist() {
                   <div><span className="font-semibold text-text-muted">MRN:</span> {(viewingStudy.orderItem?.order?.patient || viewingStudy.patient)?.mrn}</div>
                   <div><span className="font-semibold text-text-muted">Status:</span> {viewingStudy.status}</div>
                   <div><span className="font-semibold text-text-muted">Procedure:</span> {viewingStudy.orderItem?.testName || `${viewingStudy.modality} ${viewingStudy.bodyPart || ''}`.trim()}</div>
-                  {viewingStudy.report?.reportedAt && (
-                    <div><span className="font-semibold text-text-muted">Reported:</span> {formatDateTimeIN(viewingStudy.report.reportedAt)}</div>
+                  {(viewingStudy.report?.reportedAt || viewingStudy.report?.createdAt) && (
+                    <div><span className="font-semibold text-text-muted">Reported:</span> {formatDateTimeIN(viewingStudy.report.reportedAt || viewingStudy.report.createdAt)}</div>
                   )}
                   {(viewingStudy.report?.reportedByName || viewingStudy.report?.reportedById) && (
                     <div>
@@ -953,8 +955,17 @@ export default function RadiologyWorklist() {
                   Open in PACS DICOM Viewer
                 </a>
               ) : <div />}
-              <div className="flex items-center gap-2">
-                <Button variant="outline" onClick={() => openRadiologyPrintWindow(viewingStudy, hospitalName)}>
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                {viewingStudy.status !== 'VERIFIED' && (
+                  <span className="text-xs font-medium text-warning-text bg-warning-bg border border-warning-border px-2.5 py-1 rounded">
+                    Awaiting Radiologist Verification — Final print locked until VERIFIED.
+                  </span>
+                )}
+                <Button
+                  variant="outline"
+                  disabled={viewingStudy.status !== 'VERIFIED'}
+                  onClick={() => openRadiologyPrintWindow(viewingStudy, hospitalName)}
+                >
                   Print Report
                 </Button>
                 <Button variant="outline" onClick={() => setViewingStudy(null)}>

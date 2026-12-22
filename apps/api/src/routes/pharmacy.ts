@@ -85,7 +85,7 @@ export function doesMedicineMatchProduct(
 ): boolean {
   const medStrength = extractStrengthToken(prescribedName);
   const prodStrength = extractStrengthToken(productName) || extractStrengthToken(productStrength || '');
-  if (medStrength && prodStrength && medStrength !== prodStrength) {
+  if (medStrength && (!prodStrength || medStrength !== prodStrength)) {
     return false;
   }
   const medCore = normalizeMedCore(prescribedName);

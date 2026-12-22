@@ -241,7 +241,7 @@ export default function BillingDashboard() {
 
         <div className="bg-surface p-5 rounded-xl border border-border shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-text-muted uppercase">Active Invoices</span>
+            <span className="text-xs font-semibold text-text-muted uppercase">Finalized &amp; Paid Invoices</span>
             <FileText className="w-4 h-4 text-text-muted" />
           </div>
           {loading && !summary && bills.length === 0 ? (

@@ -4,7 +4,7 @@
  * and past-due unstarted OT schedules so operational boards stay accurate.
  */
 export const STALE_ER_HOURS = 48;
-export const STALE_OT_HOURS = 48;
+export const STALE_OT_HOURS = 2;
 
 export async function autoCloseStaleErVisits(db: any, tenantId?: string) {
   const cutoff = new Date(Date.now() - STALE_ER_HOURS * 60 * 60 * 1000);

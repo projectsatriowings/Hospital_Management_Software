@@ -1046,6 +1046,7 @@ export default function LaboratoryWorklist() {
       <Dialog
         isOpen={Boolean(viewingReportItem)}
         onClose={() => setViewingReportItem(null)}
+        maxWidth="2xl"
         title="Laboratory Diagnostic Report"
         description={
           viewingReportItem
@@ -1115,30 +1116,37 @@ export default function LaboratoryWorklist() {
               </table>
             </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-border">
-              <Button variant="secondary" type="button" onClick={() => setViewingReportItem(null)}>
-                Close
-              </Button>
-              <Button
-                variant="outline"
-                type="button"
-                onClick={() => {
-                  const opened = openLabReportPrintWindow(viewingReportItem, hospitalName);
-                  if (!opened) {
-                    setFeedback({
-                      type: 'error',
-                      text: 'Popup blocked. Please allow popups to open the print preview.',
-                    });
-                  }
-                }}
-              >
-                <Printer className="w-3.5 h-3.5 mr-1.5" />
-                Print Report
-              </Button>
-              <Button
-                type="button"
-                disabled={downloadingReportId === viewingReportItem.sample?.id}
-                onClick={async () => {
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border">
+              {viewingReportItem.sample?.status !== 'VERIFIED' && (
+                <p className="text-xs font-medium text-warning-text bg-warning-bg border border-warning-border px-2.5 py-1.5 rounded">
+                  Pending Pathologist Verification — Final print &amp; PDF download are locked until status is VERIFIED.
+                </p>
+              )}
+              <div className="flex justify-end gap-2 ml-auto">
+                <Button variant="secondary" type="button" onClick={() => setViewingReportItem(null)}>
+                  Close
+                </Button>
+                <Button
+                  variant="outline"
+                  type="button"
+                  disabled={viewingReportItem.sample?.status !== 'VERIFIED'}
+                  onClick={() => {
+                    const opened = openLabReportPrintWindow(viewingReportItem, hospitalName);
+                    if (!opened) {
+                      setFeedback({
+                        type: 'error',
+                        text: 'Popup blocked. Please allow popups to open the print preview.',
+                      });
+                    }
+                  }}
+                >
+                  <Printer className="w-3.5 h-3.5 mr-1.5" />
+                  Print Report
+                </Button>
+                <Button
+                  type="button"
+                  disabled={viewingReportItem.sample?.status !== 'VERIFIED' || downloadingReportId === viewingReportItem.sample?.id}
+                  onClick={async () => {
                   const sampleId = viewingReportItem.sample?.id;
                   if (!sampleId) return;
                   setDownloadingReportId(sampleId);
@@ -1169,6 +1177,7 @@ export default function LaboratoryWorklist() {
                 <Download className="w-3.5 h-3.5 mr-1.5" />
                 {downloadingReportId === viewingReportItem.sample?.id ? 'Generating PDF...' : 'Download PDF'}
               </Button>
+              </div>
             </div>
           </div>
         )}

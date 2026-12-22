@@ -356,7 +356,14 @@ export default function IcuPage() {
                     </td>
                     <td className="px-4 py-3 text-text">
                       {Array.isArray(f.criticalAlarms) && f.criticalAlarms.length > 0
-                        ? f.criticalAlarms.join(', ')
+                        ? f.criticalAlarms
+                            .map((a: string) =>
+                              String(a || '')
+                                .replace(/_/g, ' ')
+                                .toLowerCase()
+                                .replace(/\b\w/g, (c) => c.toUpperCase())
+                            )
+                            .join(', ')
                         : 'None'}
                     </td>
                     <td className="px-4 py-3 font-mono">

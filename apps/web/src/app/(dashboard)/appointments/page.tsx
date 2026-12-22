@@ -1155,6 +1155,7 @@ function AppointmentsContent() {
           <DataTable
             data={appointments}
             columns={columns}
+            hideSearch
             searchPlaceholder="Search by patient, doctor, or department..."
             exportFileName="appointments_schedule"
           />

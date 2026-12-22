@@ -80,13 +80,13 @@ export default function PlatformBranchesPage() {
   };
 
   const loadCustomers = useCallback(async (signal?: AbortSignal) => {
-    const firstPage = await platformAdminApi.getCustomers({ page: 1, limit: 200 }, signal);
+    const firstPage = await platformAdminApi.getCustomers({ page: 1, limit: 200, compact: true }, signal);
     let custs: any[] = [...(firstPage.data || [])];
     const totalPages = Number(firstPage.meta?.totalPages || 1);
     if (totalPages > 1) {
       const restPages = await Promise.all(
         Array.from({ length: totalPages - 1 }, (_, idx) =>
-          platformAdminApi.getCustomers({ page: idx + 2, limit: 200 }, signal)
+          platformAdminApi.getCustomers({ page: idx + 2, limit: 200, compact: true }, signal)
         )
       );
       for (const p of restPages) {

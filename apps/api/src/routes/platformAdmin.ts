@@ -493,11 +493,32 @@ router.get('/customers', async (req, res, next) => {
     const orgTypeFilter = (req.query.organizationType as string) || '';
     const statusFilter = (req.query.status as string) || '';
     const licenseFilter = (req.query.licenseStatus as string) || '';
+    const excludeTest = String(req.query.excludeTest || '').toLowerCase() === 'true' || req.query.excludeTest === '1';
     const compact = String(req.query.compact || '').toLowerCase() === 'true' || req.query.compact === '1';
     const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '20', 10) || 20));
 
     const whereClause: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (excludeTest) {
+      whereClause.AND = [
+        ...(whereClause.AND || []),
+        {
+          NOT: {
+            OR: [
+              { code: { contains: 'QA', mode: 'insensitive' } },
+              { code: { contains: 'TEST', mode: 'insensitive' } },
+              { code: { contains: 'DEMO', mode: 'insensitive' } },
+              { name: { contains: 'QA ', mode: 'insensitive' } },
+              { name: { contains: 'Test', mode: 'insensitive' } },
+              { name: { contains: 'Smoke', mode: 'insensitive' } },
+              { name: { contains: 'Verify', mode: 'insensitive' } },
+              { name: { contains: 'Recheck', mode: 'insensitive' } },
+              { name: { contains: 'Handover', mode: 'insensitive' } },
+            ],
+          },
+        },
+      ];
+    }
     if (orgTypeFilter) whereClause.organizationType = orgTypeFilter;
     if (statusFilter) whereClause.status = statusFilter;
     if (search) {
@@ -1757,44 +1778,58 @@ router.get('/branches', async (req, res, next) => {
   try {
     const tenantId = (req.query.tenantId as string | undefined)?.trim();
     const search = (req.query.search as string | undefined)?.trim();
+    const page = Math.max(1, parseInt((req.query.page as string) || '1', 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt((req.query.limit as string) || '50', 10) || 50));
+    const skip = (page - 1) * limit;
 
-    const branches = await prisma.branch.findMany({
-      where: {
-        hospital: {
-          tenant: {
-            code: { not: PLATFORM_TENANT_CODE },
-            ...(tenantId ? { id: tenantId } : {}),
-          },
+    const where: any = {
+      hospital: {
+        tenant: {
+          code: { not: PLATFORM_TENANT_CODE },
+          ...(tenantId ? { id: tenantId } : {}),
         },
-        ...(search
-          ? {
-              OR: [
-                { code: { contains: search, mode: 'insensitive' } },
-                { name: { contains: search, mode: 'insensitive' } },
-                { address: { contains: search, mode: 'insensitive' } },
-                { hospital: { name: { contains: search, mode: 'insensitive' } } },
-                { hospital: { city: { contains: search, mode: 'insensitive' } } },
-                { hospital: { tenant: { name: { contains: search, mode: 'insensitive' } } } },
-                { hospital: { tenant: { code: { contains: search, mode: 'insensitive' } } } },
-              ],
-            }
-          : {}),
       },
-      include: {
-        hospital: {
-          select: {
-            id: true,
-            name: true,
-            tenantId: true,
-            tenant: { select: { name: true, code: true } },
+      ...(search
+        ? {
+            OR: [
+              { code: { contains: search, mode: 'insensitive' } },
+              { name: { contains: search, mode: 'insensitive' } },
+              { address: { contains: search, mode: 'insensitive' } },
+              { hospital: { name: { contains: search, mode: 'insensitive' } } },
+              { hospital: { city: { contains: search, mode: 'insensitive' } } },
+              { hospital: { tenant: { name: { contains: search, mode: 'insensitive' } } } },
+              { hospital: { tenant: { code: { contains: search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
+    };
+
+    const [branches, total] = await Promise.all([
+      prisma.branch.findMany({
+        where,
+        include: {
+          hospital: {
+            select: {
+              id: true,
+              name: true,
+              tenantId: true,
+              tenant: { select: { name: true, code: true } },
+            },
           },
+          _count: { select: { departments: true, staff: true, doctors: true } },
         },
-        _count: { select: { departments: true, staff: true, doctors: true } },
-      },
-      orderBy: { createdAt: 'desc' },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      prisma.branch.count({ where }),
+    ]);
+
+    res.json({
+      success: true,
+      data: branches,
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
-
-    res.json({ success: true, data: branches });
   } catch (err) {
     next(err);
   }

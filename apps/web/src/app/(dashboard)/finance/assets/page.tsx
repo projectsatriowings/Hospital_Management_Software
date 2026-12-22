@@ -356,7 +356,13 @@ export default function BiomedicalAssetsDashboard() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredAssets.length === 0 ? (
+                {loading && filteredAssets.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-6 py-8 text-center text-text-muted">
+                      Loading biomedical equipment register...
+                    </td>
+                  </tr>
+                ) : filteredAssets.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-6 py-12 text-center text-text-muted">
                       No assets found. Click &quot;Register Device&quot; to add biomedical equipment.

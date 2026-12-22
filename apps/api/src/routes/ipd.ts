@@ -880,12 +880,36 @@ export const ADMISSION_LIST_SELECT = {
       },
     },
   },
+  nursingAssessments: {
+    orderBy: { createdAt: 'desc' },
+    take: 1,
+    select: { id: true, news2Score: true, news2Risk: true, vitalSigns: true, createdAt: true },
+  },
 } as const;
 
 export function serializeAdmission(adm: any) {
   if (!adm) return adm;
+  const latest = adm.nursingAssessments?.[0] || null;
+  let latestNews2: any = null;
+  if (latest) {
+    if (latest.news2Score !== null && latest.news2Score !== undefined) {
+      latestNews2 = {
+        news2Score: latest.news2Score,
+        news2Risk: latest.news2Risk || 'LOW',
+        createdAt: latest.createdAt,
+      };
+    } else if (latest.vitalSigns && typeof latest.vitalSigns === 'object') {
+      const calc = calculateNews2(latest.vitalSigns as any);
+      latestNews2 = {
+        news2Score: calc.score,
+        news2Risk: calc.risk,
+        createdAt: latest.createdAt,
+      };
+    }
+  }
   return {
     ...adm,
+    latestNews2,
     patient: adm.patient
       ? {
           ...adm.patient,
@@ -1414,6 +1438,8 @@ router.post('/admissions/:id/nursing-assessments', requirePermission('ipd.nursin
     inFlightNursingAssessments.set(dedupeFlightKey, createPromise);
     try {
       const { assessment } = await createPromise;
+      invalidateAnalyticsCache(req.tenantId!);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
       res.status(201).json({
         success: true,
         data: { ...assessment, news2: news2Payload },
@@ -2567,6 +2593,8 @@ router.post('/admissions/:id/discharge', requirePermission('ipd.admissions.edit'
       return updatedAdm;
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({
       success: true,
       message: 'Inpatient discharged successfully; bed scheduled for terminal cleaning',

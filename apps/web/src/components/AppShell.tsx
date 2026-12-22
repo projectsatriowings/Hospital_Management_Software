@@ -146,7 +146,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.update', 'opd.consultation.read', 'ipd.admissions.read'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
-      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'opd.consultation.read'] },
+      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['opd.consultation.read', 'scheduling.schedules.manage'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
@@ -1100,7 +1100,13 @@ export function AppShell({ children }: { children: ReactNode }) {
           : 'Record Details'
         : part
             .split('-')
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .map((w) => {
+              const upper = w.toUpperCase();
+              if (['ICU', 'OPD', 'IPD', 'ER', 'OT', 'MAR', 'HR', 'DPDP', 'POS', 'GST'].includes(upper)) {
+                return upper;
+              }
+              return w.charAt(0).toUpperCase() + w.slice(1);
+            })
             .join(' ');
       return {
         label,
@@ -1864,15 +1870,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
 
               {isNotificationsOpen && (
-                <div className="absolute right-0 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2 max-h-[75vh] overflow-y-auto">
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    aria-hidden="true"
+                    onClick={() => setIsNotificationsOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-border bg-surface-raised p-3 shadow-xl z-50 space-y-2 max-h-[75vh] overflow-y-auto">
                   <div className="flex items-center justify-between border-b border-border pb-2">
                     <span className="text-xs font-semibold text-text flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-critical" aria-hidden="true" />
                       <span>Notifications &amp; Alerts</span>
                     </span>
-                    <Badge variant={criticalDisplayCount > 0 ? 'critical' : 'info'} size="sm">
-                      {bellTotalCount} Active
-                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant={criticalDisplayCount > 0 ? 'critical' : 'info'} size="sm">
+                        {bellTotalCount} Active
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => setIsNotificationsOpen(false)}
+                        className="p-0.5 rounded text-text-muted hover:text-text hover:bg-surface-subtle"
+                        aria-label="Close notifications"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-1.5 text-xs">
                     {!hasAnyItems ? (
@@ -2030,6 +2052,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     )}
                   </div>
                 </div>
+                </>
               )}
                   </>
                 );

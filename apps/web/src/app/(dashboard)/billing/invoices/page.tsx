@@ -539,11 +539,22 @@ export default function InvoicesList() {
   const filteredBills = bills.filter((b) => {
     if (filterType && b.billType !== filterType) return false;
     if (!search) return true;
-    const term = search.toLowerCase();
+    const term = search.trim().toLowerCase();
     const num = (b.billNumber || '').toLowerCase();
     const pat = `${b.patient?.firstName || ''} ${b.patient?.lastName || ''}`.toLowerCase();
     const mrn = (b.patient?.mrn || '').toLowerCase();
-    return num.includes(term) || pat.includes(term) || mrn.includes(term);
+    const gross = String(Number(b.grossTotal || 0).toFixed(2));
+    const grossInt = String(Math.round(Number(b.grossTotal || 0)));
+    const outstanding = String(Number(b.outstandingAmount || 0).toFixed(2));
+    const paid = String(Number(b.paidAmount || 0).toFixed(2));
+    const numericTerm = term.replace(/[,₹\s]/g, '');
+    const amountMatch =
+      numericTerm.length > 0 &&
+      (gross.includes(numericTerm) ||
+        grossInt === numericTerm ||
+        outstanding.includes(numericTerm) ||
+        paid.includes(numericTerm));
+    return num.includes(term) || pat.includes(term) || mrn.includes(term) || amountMatch;
   });
 
   return (

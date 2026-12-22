@@ -168,6 +168,9 @@ export default function HospitalPrivacyPage() {
   const [auditLogs, setAuditLogs] = useState<PrivacyAuditRow[]>([]);
   const [dpa, setDpa] = useState<DpaRecord | null>(null);
   const [webhookStatus, setWebhookStatus] = useState<any | null>(null);
+  const [webhookUrlInput, setWebhookUrlInput] = useState('');
+  const [webhookSecretInput, setWebhookSecretInput] = useState('');
+  const [savingWebhook, setSavingWebhook] = useState(false);
   const [testingPing, setTestingPing] = useState(false);
   const [acceptingDpa, setAcceptingDpa] = useState(false);
   const [dpaRefInput, setDpaRefInput] = useState('');
@@ -948,7 +951,7 @@ export default function HospitalPrivacyPage() {
                 </div>
               </div>
               <div className="text-xs text-text-muted space-y-1">
-                <div>Endpoint: <span className="font-mono text-text">{webhookStatus?.endpointMasked || 'Not set in server env'}</span></div>
+                <div>Endpoint: <span className="font-mono text-text">{webhookStatus?.endpointMasked || 'Not configured'}</span></div>
                 <div>Signature: <span className="font-semibold text-text">{webhookStatus?.signatureEnabled ? 'HMAC-SHA256 Signed' : 'Unsigned'}</span></div>
                 <div>
                   Last Delivery:{' '}
@@ -958,6 +961,43 @@ export default function HospitalPrivacyPage() {
                       : 'None recorded'}
                   </span>
                 </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-2 border-t border-border">
+                <Input
+                  placeholder="https://your-siem.example.com/dpdp-webhook"
+                  value={webhookUrlInput}
+                  onChange={(e) => setWebhookUrlInput(e.target.value)}
+                />
+                <Input
+                  type="password"
+                  placeholder="HMAC Signing Secret (optional)"
+                  value={webhookSecretInput}
+                  onChange={(e) => setWebhookSecretInput(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isLoading={savingWebhook}
+                  disabled={!webhookUrlInput.trim() || savingWebhook}
+                  onClick={async () => {
+                    setSavingWebhook(true);
+                    try {
+                      await privacyApi.saveWebhookConfig({
+                        webhookUrl: webhookUrlInput.trim(),
+                        ...(webhookSecretInput.trim() ? { secret: webhookSecretInput.trim() } : {}),
+                      });
+                      setWebhookSecretInput('');
+                      showToast('DPDP webhook configuration saved');
+                      await loadAll();
+                    } catch (err: any) {
+                      setError(err?.message || 'Failed to save webhook config');
+                    } finally {
+                      setSavingWebhook(false);
+                    }
+                  }}
+                >
+                  Save Webhook
+                </Button>
               </div>
               {Array.isArray(webhookStatus?.recentDeliveries) && webhookStatus.recentDeliveries.length > 0 && (
                 <div className="divide-y divide-border border border-border rounded-lg max-h-36 overflow-y-auto text-xs">

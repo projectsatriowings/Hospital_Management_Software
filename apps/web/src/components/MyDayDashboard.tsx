@@ -166,8 +166,8 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
               {data.upcomingAppointments.map((a) => (
                 <li key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="font-mono text-text-muted w-16 shrink-0">
-                      {formatTimeIN(a.startTime)}
+                    <span className="font-mono text-text-muted w-32 shrink-0">
+                      {formatDateIN(a.startTime)} · {formatTimeIN(a.startTime)}
                     </span>
                     <div className="min-w-0">
                       {a.patientId ? (

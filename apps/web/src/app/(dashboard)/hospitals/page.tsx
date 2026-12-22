@@ -290,7 +290,7 @@ export default function HospitalsPage() {
             <div className="flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-brand" />
               <h2 className="text-sm font-bold text-text">
-                Campus Branches ({activeBranchCount}
+                Campus Branches ({loading ? '—' : activeBranchCount}
                 {!isPlatformTenant && maxBranches !== null ? ` / ${maxBranches}` : ''})
               </h2>
             </div>

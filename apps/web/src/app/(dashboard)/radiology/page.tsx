@@ -66,7 +66,7 @@ export default function RadiologyDashboard() {
       <div className="flex justify-between items-center">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">Radiology Imaging & Reporting</h1>
-          <p className="text-sm text-text-muted mt-1">DICOM study tracking, modality worklist, and radiologist diagnostic reporting</p>
+          <p className="text-sm text-text-muted mt-1">Imaging study tracking, modality worklist, and radiologist diagnostic reporting</p>
         </div>
         <div className="flex gap-3">
           <Link href="/radiology/worklist">
@@ -131,7 +131,7 @@ export default function RadiologyDashboard() {
                 <th className="px-6 py-3">Procedure</th>
                 <th className="px-6 py-3">Priority</th>
                 <th className="px-6 py-3">Status</th>
-                <th className="px-6 py-3 text-right">PACS / Action</th>
+                <th className="px-6 py-3 text-right">Study / Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">

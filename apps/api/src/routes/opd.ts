@@ -14,6 +14,8 @@ import {
 import { defaultEventBus } from '@enterprise-hms/modules';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
 import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
+import { invalidateAnalyticsCache } from '../services/analyticsService';
+import { invalidateTenantCache } from '../utils/tenantCache';
 import multer from 'multer';
 
 const router = Router();
@@ -2340,6 +2342,9 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       },
     });
 
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
+
     res.json({
       success: true,
       message: 'Consultation encounter completed and charges captured',
@@ -2867,6 +2872,9 @@ router.post('/encounters/:id/reopen', requirePermission('opd.consultation.update
         department: true,
       },
     });
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
