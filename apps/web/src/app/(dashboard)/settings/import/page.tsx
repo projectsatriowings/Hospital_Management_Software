@@ -221,7 +221,11 @@ export default function CsvImportPage() {
               size="sm"
               onClick={handleCommit}
               disabled={loading || !canCommit}
-              className="bg-brand hover:bg-brand-hover text-brand-foreground"
+              className={
+                loading || !canCommit
+                  ? 'opacity-50 cursor-not-allowed bg-surface-subtle text-text-muted border border-border'
+                  : 'bg-brand hover:bg-brand-hover text-brand-foreground'
+              }
             >
               <Upload className="w-4 h-4 mr-1.5" />
               Commit Import

@@ -139,6 +139,12 @@ export default function DoctorRoundsPage() {
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full sm:w-80 px-3 py-1.5 border border-border rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand"
           />
+          {!loading && (
+            <div className="text-xs text-text-muted font-medium">
+              Active Inpatients: <strong className="text-text">{filtered.length}</strong>{' '}
+              (Bed-Allocated: <strong className="text-text">{filtered.filter((a: any) => (a.bedAllocations?.length || 0) > 0).length}</strong> · Pending Bed: <strong className="text-text">{filtered.filter((a: any) => (a.bedAllocations?.length || 0) === 0).length}</strong>)
+            </div>
+          )}
         </div>
 
         <div className="overflow-x-auto">

@@ -143,12 +143,12 @@ export const ANALYTICS_EXTENSION_POINTS = {
     },
     {
       source: 'abha_abdm',
-      status: 'DEFERRED_STAGE_8',
+      status: 'OPTIONAL_CONFIG',
       metrics: ['abha_linked_patients', 'health_record_pushes', 'consent_artefact_metrics'],
     },
     {
       source: 'external_claims_and_teleconsult',
-      status: 'DEFERRED_STAGE_8',
+      status: 'OPTIONAL_CONFIG',
       metrics: ['nhcx_claim_turnaround', 'external_teleconsult_completion_rate'],
     },
   ],
@@ -320,24 +320,9 @@ export async function getExecutiveOverview(
     ]).then(([empCount, staffUsersCount]) =>
       filter.departmentId ? empCount : Math.max(empCount, staffUsersCount)
     ),
-    Promise.all([
-      prismaTenant.attendance.count({
-        where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
-      }),
-      prismaTenant.doctor.count({
-        where: { isActive: true, branch: { hospital: { tenantId } } },
-      }),
-      prismaTenant.leaveRequest.count({
-        where: {
-          employee: { tenantId },
-          status: 'APPROVED',
-          startDate: { lte: todayStart },
-          endDate: { gte: todayStart },
-        },
-      }),
-    ]).then(([attCount, docCount, approvedLeaveToday]) =>
-      Math.max(attCount, Math.max(0, docCount - approvedLeaveToday))
-    ),
+    prismaTenant.attendance.count({
+      where: { employee: { tenantId }, date: dateWhere || { gte: todayStart }, status: 'PRESENT' },
+    }),
     prismaTenant.leaveRequest.count({
       where: { employee: { tenantId }, status: 'APPROVED', ...(dateWhere ? { startDate: dateWhere } : {}) },
     }),

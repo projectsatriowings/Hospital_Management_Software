@@ -207,6 +207,13 @@ export default function BloodBankDashboard() {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-3.5 rounded-lg text-xs font-medium flex justify-between items-center bg-critical-bg border border-critical-border text-critical-text">
+          <span>{loadError}</span>
+          <button type="button" onClick={() => setLoadError(null)} className="font-bold underline">Dismiss</button>
+        </div>
+      )}
+
       {notice && (
         <div
           className={`p-3.5 rounded-lg text-xs font-medium flex justify-between items-center ${ notice.type ==='success'
@@ -264,7 +271,7 @@ export default function BloodBankDashboard() {
           className={`px-4 py-2.5 border-b-2 whitespace-nowrap ${ activeTab ==='donors' ? 'border-brand text-info font-semibold' : 'border-transparent text-text-muted hover:text-text'
           }`}
         >
-          Donors ({donors.length})
+          Donors ({loading ? '—' : donors.length})
         </button>
         <button
           onClick={() => setActiveTab('donations')}

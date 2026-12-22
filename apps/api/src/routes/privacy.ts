@@ -16,7 +16,7 @@ import {
 } from '@enterprise-hms/types';
 import { ensureDefaultRetentionPolicies, runRetentionSweep } from '../services/retentionService';
 import { entitlementService } from '../services/entitlementService';
-import { getDpdpWebhookStatus, sendDpdpWebhookTestPing } from '../services/notificationDeliveryService';
+import { getDpdpWebhookStatus, saveDpdpWebhookConfig, sendDpdpWebhookTestPing } from '../services/notificationDeliveryService';
 
 const router = Router();
 router.use(authenticateToken);
@@ -1436,6 +1436,25 @@ router.get(
     try {
       const status = await getDpdpWebhookStatus(req.tenantId!);
       res.json({ success: true, data: status });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.put(
+  '/webhook-config',
+  requireAnyPermission(['privacy.dpa.manage', 'settings.update']),
+  async (req, res, next) => {
+    try {
+      const webhookUrl = String(req.body?.webhookUrl || '').trim();
+      const secret = req.body?.secret !== undefined ? String(req.body.secret) : undefined;
+      if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) {
+        throw AppError.badRequest('Webhook URL must start with http:// or https://');
+      }
+      const saved = await saveDpdpWebhookConfig(req.tenantId!, { webhookUrl, secret });
+      const status = await getDpdpWebhookStatus(req.tenantId!);
+      res.json({ success: true, data: { ...saved, ...status } });
     } catch (err) {
       next(err);
     }

@@ -523,7 +523,7 @@ router.get(
 router.get('/bills', requirePermission('billing.bills.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
-    const { patientId, status, billType, from, to, page = '1', limit = '50' } = req.query;
+    const { patientId, status, billType, from, to, search, q, page = '1', limit = '50' } = req.query;
 
     const where: any = { tenantId };
     const real = (v: any) => v && v !== 'undefined' && v !== 'null';
@@ -543,6 +543,25 @@ router.get('/bills', requirePermission('billing.bills.read'), async (req, res, n
         const toStr = String(to);
         where.billDate.lte = new Date(toStr.includes('T') ? toStr : `${toStr}T23:59:59.999Z`);
       }
+    }
+    const rawSearch = String((real(search) ? search : real(q) ? q : '') || '').trim();
+    if (rawSearch) {
+      const numericQuery = Number(rawSearch.replace(/[,₹\s]/g, ''));
+      const isNumeric = Number.isFinite(numericQuery) && rawSearch.replace(/[,₹.\s]/g, '').length > 0 && /^\d+(\.\d+)?$/.test(rawSearch.replace(/[,₹\s]/g, ''));
+      where.OR = [
+        { billNumber: { contains: rawSearch, mode: 'insensitive' } },
+        { patient: { firstName: { contains: rawSearch, mode: 'insensitive' } } },
+        { patient: { lastName: { contains: rawSearch, mode: 'insensitive' } } },
+        { patient: { mrn: { contains: rawSearch, mode: 'insensitive' } } },
+        ...(isNumeric
+          ? [
+              { grossTotal: { gte: numericQuery - 0.01, lte: numericQuery + 0.01 } },
+              { outstandingAmount: { gte: numericQuery - 0.01, lte: numericQuery + 0.01 } },
+              { paidAmount: { gte: numericQuery - 0.01, lte: numericQuery + 0.01 } },
+              { items: { some: { totalPrice: { gte: numericQuery - 0.01, lte: numericQuery + 0.01 } } } },
+            ]
+          : []),
+      ];
     }
 
     const { page: pageNum, limit: take, skip } = parsePagination(req.query, 20, 200);

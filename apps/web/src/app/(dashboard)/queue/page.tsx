@@ -393,7 +393,11 @@ export default function QueueBoardPage() {
               )}
             </div>
 
-            {displayBoard?.nowCalling?.length === 0 ? (
+            {loading && !displayBoard ? (
+              <div className="py-8 text-center text-text-muted text-sm">
+                Loading live consultation board...
+              </div>
+            ) : displayBoard?.nowCalling?.length === 0 ? (
               <div className="py-8 text-center text-text-muted text-sm">
                 No patient currently being called to a consultation room.
               </div>
@@ -844,9 +848,11 @@ export default function QueueBoardPage() {
           onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
         />
       )}
-      <div className="mt-6">
-        <VitalsWorkflowPanel mode="NURSE" />
-      </div>
+      {canRecordVitals && (
+        <div className="mt-6">
+          <VitalsWorkflowPanel mode="NURSE" />
+        </div>
+      )}
     </div>
   );
 }

@@ -123,7 +123,24 @@ function medCore(raw: string): string {
     .trim();
 }
 
-function medMatchesProduct(prescribedName: string, productName: string, genericName?: string | null): boolean {
+function extractStrength(raw: string): string | null {
+  const m = String(raw || '').toLowerCase().match(/(\d+(?:\.\d+)?)\s*(mg|mcg|g|gm|ml|iu|%)/i);
+  if (!m) return null;
+  const unit = m[2].toLowerCase() === 'gm' ? 'g' : m[2].toLowerCase();
+  return `${Number(m[1])}${unit}`;
+}
+
+function medMatchesProduct(
+  prescribedName: string,
+  productName: string,
+  genericName?: string | null,
+  productStrength?: string | null
+): boolean {
+  const medStrength = extractStrength(prescribedName);
+  const prodStrength = extractStrength(productName) || extractStrength(productStrength || '');
+  if (medStrength && (!prodStrength || medStrength !== prodStrength)) {
+    return false;
+  }
   const m = medCore(prescribedName);
   const p = medCore(productName);
   const g = medCore(genericName || '');

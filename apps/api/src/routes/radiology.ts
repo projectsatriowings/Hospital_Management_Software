@@ -516,7 +516,7 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
             priority: body.priority,
             scheduledTime: scheduledAt || new Date(),
             status: 'SCHEDULED',
-            pacsReference: `1.2.840.10008.${Date.now()}.${crypto.randomInt(10000, 100000)}`,
+            pacsReference: null,
           },
         });
         createdStudies.push(st);
@@ -680,12 +680,11 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
 
       const hasImages =
         (study.images?.length || 0) > 0 ||
-        Boolean(study.pacsReference) ||
         Boolean((study as any).attachmentUrl) ||
         req.body?.noImageAttestation === true;
       if (!hasImages) {
         throw AppError.badRequest(
-          'At least one imaging file/PACS study (or explicit clinician attestation) is required before submitting a radiology report.',
+          'At least one imaging file (or explicit clinician attestation) is required before submitting a radiology report.',
           'IMAGES_OR_ATTESTATION_REQUIRED'
         );
       }
@@ -754,7 +753,9 @@ router.post('/studies/:id/report', requirePermission('radiology.report.create'),
       message: 'Radiologist diagnostic report submitted successfully',
       data: {
         ...result.updatedStudy,
-        report: result.report,
+        report: result.report
+          ? { ...result.report, reportedAt: result.report.createdAt }
+          : result.report,
       },
     });
   } catch (error) {
@@ -806,7 +807,6 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
       }
       const hasImages =
         (study.images?.length || 0) > 0 ||
-        Boolean(study.pacsReference) ||
         Boolean((study as any).attachmentUrl) ||
         req.body?.noImageAttestation === true;
       if (!hasImages) {

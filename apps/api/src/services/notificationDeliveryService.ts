@@ -204,7 +204,11 @@ export async function dispatchIncidentNotification(input: NotificationDispatchIn
   }
 
   const channel = input.deliveryChannel || 'WEBHOOK';
-  const provider = resolveConfiguredProvider(channel);
+  const storedWebhook = channel === 'WEBHOOK' ? await loadDpdpWebhookConfig() : {};
+  const provider =
+    channel === 'WEBHOOK' && storedWebhook.webhookUrl
+      ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: storedWebhook.webhookUrl }
+      : resolveConfiguredProvider(channel);
 
   const notification = await prisma.incidentNotification.create({
     data: {
@@ -242,7 +246,11 @@ export async function retryIncidentNotification(notificationId: string) {
     throw new Error('Incident notification not found');
   }
 
-  const provider = resolveConfiguredProvider(notification.deliveryChannel);
+  const storedWebhook = notification.deliveryChannel === 'WEBHOOK' ? await loadDpdpWebhookConfig() : {};
+  const provider =
+    notification.deliveryChannel === 'WEBHOOK' && storedWebhook.webhookUrl
+      ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: storedWebhook.webhookUrl }
+      : resolveConfiguredProvider(notification.deliveryChannel);
   if (!provider.configured) {
     const history = Array.isArray(notification.retryHistory) ? [...(notification.retryHistory as any[])] : [];
     history.push({

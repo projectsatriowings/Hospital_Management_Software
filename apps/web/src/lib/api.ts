@@ -2699,6 +2699,7 @@ export const platformAdminApi = {
       status?: string;
       licenseStatus?: string;
       compact?: boolean;
+      excludeTest?: boolean;
       page?: number;
       limit?: number;
     },
@@ -2911,6 +2912,8 @@ export const privacyApi = {
       body: JSON.stringify(data || {}),
     }),
   getWebhookStatus: async () => request('/privacy/webhook-status'),
+  saveWebhookConfig: async (data: { webhookUrl: string; secret?: string }) =>
+    request('/privacy/webhook-config', { method: 'PUT', body: JSON.stringify(data) }),
   testWebhookPing: async () =>
     request('/privacy/webhook-test-ping', { method: 'POST', body: JSON.stringify({}) }),
   getIncidents: async () => request('/privacy/incidents'),

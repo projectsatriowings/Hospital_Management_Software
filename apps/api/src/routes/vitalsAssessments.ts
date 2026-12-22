@@ -637,7 +637,7 @@ router.get(
   // POST /api/v1/vitals-assessments/paper-entry
   router.post(
     '/paper-entry',
-    requireAnyPermission(['scheduling.queue.manage', 'opd.vitals.create']),
+    requireAnyPermission(['nursing.vitals.record', 'opd.vitals.create', 'opd.consultation.update']),
     async (req, res, next) => {
       try {
         const tenantId = req.user!.tenantId;
@@ -1036,7 +1036,7 @@ router.get(
   // POST /api/v1/vitals-assessments/emergency
   router.post(
     '/emergency',
-    requireAnyPermission(['emergency.triage', 'opd.vitals.create', 'scheduling.queue.manage']),
+    requireAnyPermission(['emergency.triage', 'opd.vitals.create', 'nursing.vitals.record']),
     async (req, res, next) => {
       try {
         const tenantId = req.user!.tenantId;

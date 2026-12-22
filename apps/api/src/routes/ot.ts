@@ -126,13 +126,18 @@ const AnaesthesiaRecordSchema = z.object({
 router.get('/theatres', requirePermission('ot.theatres.read'), async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
+    await autoCloseStaleOtSchedules(req.prismaTenant, tenantId).catch(() => {});
+    const now = new Date();
     const theatres = await req.prismaTenant.operatingTheatre.findMany({
       where: { tenantId },
       include: {
         branch: { select: { id: true, name: true } },
         schedules: {
           where: {
-            status: { in: ['SCHEDULED', 'PREPARING', 'IN_PROGRESS'] },
+            OR: [
+              { status: { in: ['PREPARING', 'IN_PROGRESS'] } },
+              { status: 'SCHEDULED', scheduledStart: { gte: now } },
+            ],
           },
           include: {
             request: {
@@ -717,7 +722,16 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       }
     }
 
-    if (status === 'IN_PROGRESS' && req.body?.allowUnassignedTeam !== true && (!current.team || current.team.length === 0)) {
+    if ((status === 'PREPARING' || status === 'IN_PROGRESS') && req.body?.allowUnassignedTeam !== true) {
+      const rolesInTeam = new Set((current.team || []).map((m: any) => String(m.role || '').toUpperCase()));
+      if (!rolesInTeam.has('SURGEON') || !rolesInTeam.has('ANESTHETIST')) {
+        throw AppError.badRequest(
+          'Both a Lead Surgeon and an Anaesthetist must be assigned to the OT team before starting or preparing surgery.',
+          'SURGICAL_TEAM_REQUIRED'
+        );
+      }
+    }
+    if (false && (!current.team || current.team.length === 0)) {
       throw AppError.badRequest(
         'Assign at least one surgical team member (Surgeon) before starting surgery',
         'SURGICAL_TEAM_REQUIRED'

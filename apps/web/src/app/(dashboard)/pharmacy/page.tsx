@@ -204,9 +204,22 @@ export default function PharmacyDashboard() {
       const locList = locsRes.data || [];
       setLocations(locList);
       if (locList.length > 0) {
-        const stockedLocId = prodList.find((p: any) => p.recommendedLocationId)?.recommendedLocationId;
         const pharmacyLocId = locList.find((l: any) => l.type === 'PHARMACY')?.id;
-        const defaultLocId = stockedLocId || pharmacyLocId || locList[0].id;
+        // Prefer the location that holds the most active stock so POS catalog matches Inventory
+        const stockByLoc = new Map<string, number>();
+        for (const p of prodList) {
+          for (const b of p.batches || []) {
+            if (b.locationId && Number(b.quantityAvailable || 0) > 0) {
+              stockByLoc.set(b.locationId, (stockByLoc.get(b.locationId) || 0) + Number(b.quantityAvailable || 0));
+            }
+          }
+        }
+        const highestStockLocId = Array.from(stockByLoc.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+        const defaultLocId =
+          (pharmacyLocId && (stockByLoc.get(pharmacyLocId) || 0) > 0 ? pharmacyLocId : null) ||
+          highestStockLocId ||
+          pharmacyLocId ||
+          locList[0].id;
         setPosForm((prev) => (prev.locationId ? prev : { ...prev, locationId: defaultLocId }));
       }
       hasLoadedOnceRef.current = true;
@@ -657,7 +670,11 @@ export default function PharmacyDashboard() {
               label="Dispensing Location"
               value={posForm.locationId}
               onChange={(e) => setPosForm({ ...posForm, locationId: e.target.value })}
-              options={locations.map((loc) => ({ value: loc.id, label: loc.name }))}
+              options={
+                locations.length > 0
+                  ? locations.map((loc) => ({ value: loc.id, label: loc.name }))
+                  : [{ value: '', label: 'No dispensing location configured' }]
+              }
             />
 
             <div className="border border-border rounded-lg p-3 space-y-3 bg-surface-subtle/50">

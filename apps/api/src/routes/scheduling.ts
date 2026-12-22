@@ -600,6 +600,20 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
+    // Auto-escalate past-day stale SCHEDULED, ARRIVED, and IN_CONSULTATION appointments
+    const tz = await resolveHospitalTimeZone(req).catch(() => 'Asia/Kolkata');
+    const todayStartUtc = zonedWallTimeToUtc(todayInTimeZone(tz), '00:00:00', tz);
+    await req.prismaTenant.appointment
+      .updateMany({
+        where: {
+          tenantId: req.tenantId!,
+          status: { in: ['SCHEDULED', 'ARRIVED', 'IN_CONSULTATION'] },
+          appointmentDate: { lt: todayStartUtc },
+        },
+        data: { status: 'NO_SHOW' },
+      })
+      .catch(() => {});
+
     const pastScheduledCutoff = new Date(Date.now() - 30 * 60_000);
     await req.prismaTenant.appointment
       .updateMany({
@@ -717,7 +731,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
           queues: { select: { id: true, queueNumber: true, status: true }, take: 1 },
           telemedicineSession: { select: { id: true, status: true } },
         },
-        orderBy: { appointmentDate: 'desc' },
+        orderBy: [{ appointmentDate: 'desc' }, { startTime: 'asc' }],
         skip,
         take: limitNum,
       }),
@@ -1114,7 +1128,7 @@ const handleReschedule = async (req: any, res: any, next: any) => {
     });
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
@@ -1162,7 +1176,7 @@ const handleCancel = async (req: any, res: any, next: any) => {
     }).catch(() => {});
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,
@@ -1694,7 +1708,7 @@ router.post('/queue', requirePermission('scheduling.queue.manage'), async (req, 
     }
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.status(201).json({
       success: true,
@@ -1967,7 +1981,7 @@ router.put('/queue/:id/status', requirePermission('scheduling.queue.manage'), as
     });
 
     invalidateAnalyticsCache(req.tenantId!);
-    invalidateTenantCache(req.tenantId!, 'sidebar-badges:');
+    invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
 
     res.json({
       success: true,

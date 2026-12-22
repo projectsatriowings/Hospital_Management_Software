@@ -89,6 +89,7 @@ export default function PlatformHospitalsPage() {
           organizationType: orgType || undefined,
           status: status || undefined,
           licenseStatus: licenseStatus || undefined,
+          excludeTest: !search.trim() ? true : undefined,
           page,
           limit: 20,
         },

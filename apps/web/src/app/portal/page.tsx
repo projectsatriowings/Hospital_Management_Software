@@ -578,9 +578,11 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && mode !== 'login' && (
+            {!hospitalLocked && (
               <div>
-                <label className="block text-xs font-semibold text-text mb-1">Hospital Code *</label>
+                <label className="block text-xs font-semibold text-text mb-1">
+                  Hospital Code {mode === 'login' ? '(Optional)' : '*'}
+                </label>
                 <div className="flex gap-2">
                   <Input
                     value={tenantCode}
@@ -589,7 +591,7 @@ export default function PatientPortalPage() {
                       if (hospitalName) setHospitalName(null);
                     }}
                     placeholder="e.g. QAHMS-01"
-                    required
+                    required={mode !== 'login'}
                   />
                   <Button
                     type="button"
@@ -763,7 +765,7 @@ export default function PatientPortalPage() {
               </>
             )}
 
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="w-full" disabled={loading || (Boolean(hospitalName) && !portalEnabled)}>
               {loading
                 ? 'Please wait...'
                 : mode === 'register'
