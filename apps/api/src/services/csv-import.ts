@@ -57,7 +57,15 @@ export const PatientImportRowSchema = z.object({
   firstName: z.string().min(1, 'First name is required'),
   lastName: z.string().min(1, 'Last name is required'),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']),
-  dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be YYYY-MM-DD'),
+  dateOfBirth: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be YYYY-MM-DD')
+    .refine((v) => {
+      const d = new Date(`${v}T00:00:00Z`);
+      if (Number.isNaN(d.getTime())) return false;
+      const now = new Date();
+      return d <= now && d.getUTCFullYear() >= 1900;
+    }, 'Date of birth cannot be in the future or before 1900'),
   mobile: z.string().min(7, 'Mobile must be at least 7 digits'),
   email: z.string().email('Invalid email address').optional().or(z.literal('')),
   bloodGroup: z.enum(CANONICAL_BLOOD_GROUPS).optional().or(z.literal('')),

@@ -370,6 +370,24 @@ router.get('/overview', async (req, res, next) => {
 
     const inScopeCatalogModules = canonicalCatalog.filter((m: any) => m.status !== 'DEFERRED').length;
     const deferredCatalogModules = canonicalCatalog.filter((m: any) => m.status === 'DEFERRED').length;
+    const productionCustomers = await prisma.tenant.count({
+      where: {
+        ...tenantWhere,
+        NOT: {
+          OR: [
+            { code: { contains: 'QA', mode: 'insensitive' } },
+            { code: { contains: 'TEST', mode: 'insensitive' } },
+            { code: { contains: 'DEMO', mode: 'insensitive' } },
+            { name: { contains: 'QA ', mode: 'insensitive' } },
+            { name: { contains: 'Test', mode: 'insensitive' } },
+            { name: { contains: 'Smoke', mode: 'insensitive' } },
+            { name: { contains: 'Verify', mode: 'insensitive' } },
+            { name: { contains: 'Recheck', mode: 'insensitive' } },
+            { name: { contains: 'Handover', mode: 'insensitive' } },
+          ],
+        },
+      },
+    });
     let licensedActiveCustomers = 0;
     let missingLicenseCount = 0;
     let expiredLicenseCount = 0;
@@ -389,6 +407,7 @@ router.get('/overview', async (req, res, next) => {
       data: {
         lastUpdated: new Date().toISOString(),
         totalCustomers,
+        productionCustomers,
         totalHospitals,
         totalClinics,
         totalDiagnosticCentres,

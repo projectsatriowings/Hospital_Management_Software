@@ -192,8 +192,34 @@ export default function NursingStationPage() {
       return;
     }
     const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
-    if (Number(vitals.bpSystolic) <= Number(vitals.bpDiastolic)) {
+    const rrVal = Number(vitals.respRate);
+    const spo2Val = Number(vitals.spo2);
+    const sbpVal = Number(vitals.bpSystolic);
+    const dbpVal = Number(vitals.bpDiastolic);
+    const pulseVal = Number(vitals.pulse);
+    const tempVal = Number(vitals.temperature);
+    if (!Number.isFinite(rrVal) || rrVal < 4 || rrVal > 80) {
+      showToast('Invalid Respiratory Rate', 'Respiratory Rate must be between 4 and 80 /min.', 'error');
+      return;
+    }
+    if (!Number.isFinite(spo2Val) || spo2Val < 30 || spo2Val > 100) {
+      showToast('Invalid SpO2', 'SpO2 must be between 30% and 100%.', 'error');
+      return;
+    }
+    if (!Number.isFinite(sbpVal) || sbpVal < 30 || sbpVal > 350 || !Number.isFinite(dbpVal) || dbpVal < 20 || dbpVal > 250) {
+      showToast('Invalid Blood Pressure', 'Systolic BP (30–350) and Diastolic BP (20–250) must be within clinical range.', 'error');
+      return;
+    }
+    if (sbpVal <= dbpVal) {
       showToast('Invalid Blood Pressure', 'Systolic BP must be greater than Diastolic BP.', 'error');
+      return;
+    }
+    if (!Number.isFinite(pulseVal) || pulseVal < 20 || pulseVal > 300) {
+      showToast('Invalid Pulse Rate', 'Pulse Rate must be between 20 and 300 bpm.', 'error');
+      return;
+    }
+    if (!Number.isFinite(tempVal) || tempVal < 25 || tempVal > 45) {
+      showToast('Invalid Temperature', 'Temperature must be between 25 °C and 45 °C.', 'error');
       return;
     }
     vitalsSubmitLockRef.current = true;

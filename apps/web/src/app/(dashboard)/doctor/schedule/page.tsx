@@ -291,7 +291,7 @@ export default function DoctorSchedulePage() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              {!isEditing ? (
+              {doctor && (!isEditing ? (
                 <Button variant="primary" size="sm" onClick={() => setIsEditing(true)}>
                   Edit Schedule
                 </Button>
@@ -311,7 +311,7 @@ export default function DoctorSchedulePage() {
                     <Save className="w-3.5 h-3.5 mr-1.5" /> Save Working Schedule
                   </Button>
                 </>
-              )}
+              ))}
             </div>
           </div>
 

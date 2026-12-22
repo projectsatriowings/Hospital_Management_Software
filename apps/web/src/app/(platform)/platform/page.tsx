@@ -116,7 +116,16 @@ export default function PlatformOverviewPage() {
   }
 
   const kpis = [
-    { label: 'Total Organizations', value: data?.totalCustomers ?? 0, icon: Building2, tone: 'text-brand' },
+    {
+      label: 'Total Organizations',
+      value: data?.productionCustomers ?? data?.totalCustomers ?? 0,
+      sub:
+        typeof data?.productionCustomers === 'number'
+          ? `${data.productionCustomers} production · ${Math.max(0, (data?.totalCustomers ?? 0) - data.productionCustomers)} QA/test (${data?.totalCustomers ?? 0} total)`
+          : undefined,
+      icon: Building2,
+      tone: 'text-brand',
+    },
     { label: 'Hospitals', value: data?.totalHospitals ?? 0, icon: Building2, tone: 'text-brand' },
     { label: 'Clinics', value: data?.totalClinics ?? 0, icon: Stethoscope, tone: 'text-info' },
     { label: 'Diagnostic Centres', value: data?.totalDiagnosticCentres ?? 0, icon: Activity, tone: 'text-info' },
