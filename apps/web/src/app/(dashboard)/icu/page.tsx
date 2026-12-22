@@ -50,13 +50,24 @@ export default function IcuPage() {
         ipdApi.getBedBoard(),
       ]);
       const errors: string[] = [];
+      const allActiveAdms = admRes.status === 'fulfilled' && Array.isArray(admRes.value?.data) ? admRes.value.data : [];
+      const icuOnlyAdms = allActiveAdms.filter((a: any) =>
+        (a.bedAllocations || []).some(
+          (ba: any) =>
+            ba.bed?.bedType === 'ICU' ||
+            ba.bed?.bedType === 'VENTILATOR' ||
+            ba.bed?.ward?.wardType === 'ICU'
+        )
+      );
+      const icuEncIds = new Set(icuOnlyAdms.map((a: any) => a.encounterId).filter(Boolean));
       if (flowRes.status === 'fulfilled') {
-        setFlowsheets(Array.isArray(flowRes.value?.data) ? flowRes.value.data : []);
+        const rawFlows = Array.isArray(flowRes.value?.data) ? flowRes.value.data : [];
+        setFlowsheets(rawFlows.filter((f: any) => icuEncIds.has(f.encounterId)));
       } else {
         errors.push((flowRes.reason as any)?.message || 'Failed to load ICU flowsheets');
       }
       if (admRes.status === 'fulfilled') {
-        setAdmissions(Array.isArray(admRes.value?.data) ? admRes.value.data : []);
+        setAdmissions(icuOnlyAdms);
       } else {
         errors.push((admRes.reason as any)?.message || 'Failed to load active admissions');
       }

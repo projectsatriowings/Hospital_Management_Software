@@ -556,6 +556,8 @@ export default function HumanResourcesDashboard() {
                   <th className="px-6 py-4">Full Name</th>
                   <th className="px-6 py-4">Department / Specialty</th>
                   <th className="px-6 py-4">Designation</th>
+                  <th className="px-6 py-4">Joining Date</th>
+                  <th className="px-6 py-4">Credentials</th>
                   <th className="px-6 py-4">Work Status</th>
                   <th className="px-6 py-4 text-right">Actions</th>
                 </tr>
@@ -586,6 +588,22 @@ export default function HumanResourcesDashboard() {
                       </td>
                       <td className="px-6 py-4">{emp.department?.name || 'General Clinical'}</td>
                       <td className="px-6 py-4">{emp.designation || 'Specialist'}</td>
+                      <td className="px-6 py-4 text-xs">
+                        {emp.joiningDate ? (
+                          new Date(emp.joiningDate).toLocaleDateString('en-IN')
+                        ) : (
+                          <span className="text-warning-text font-medium">Not recorded</span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-xs">
+                        {Array.isArray(emp.credentials) && emp.credentials.length > 0 ? (
+                          <span className="text-stable-text font-medium">{emp.credentials.length} on file</span>
+                        ) : (
+                          <span className="inline-flex px-2 py-0.5 rounded bg-warning-bg text-warning-text border border-warning-border font-medium">
+                            Missing Credential
+                          </span>
+                        )}
+                      </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ emp.status ==='ACTIVE' ? 'bg-stable-bg text-stable-text' : 'bg-surface-subtle text-text'
                         }`}>

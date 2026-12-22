@@ -53,14 +53,28 @@ export default function NursingStationPage() {
       vitals.pulse.trim() !== '' ||
       vitals.temperature.trim() !== '';
     if (!hasAny) return null;
+    const rr = num(vitals.respRate);
+    const sp = num(vitals.spo2);
+    const sbp = num(vitals.bpSystolic);
+    const dbp = num(vitals.bpDiastolic);
+    const hr = num(vitals.pulse);
+    const tmp = num(vitals.temperature);
+    const outOfRange =
+      (rr !== undefined && (rr < 4 || rr > 80)) ||
+      (sp !== undefined && (sp < 30 || sp > 100)) ||
+      (sbp !== undefined && (sbp < 30 || sbp > 350)) ||
+      (dbp !== undefined && (dbp < 20 || dbp > 250)) ||
+      (hr !== undefined && (hr < 20 || hr > 300)) ||
+      (tmp !== undefined && (tmp < 25 || tmp > 45));
+    if (outOfRange) return null;
     return calculateNews2({
-      respRate: num(vitals.respRate),
-      spo2: num(vitals.spo2),
+      respRate: rr,
+      spo2: sp,
       spo2Scale: vitals.spo2Scale,
       onOxygen: vitals.onOxygen,
-      bpSystolic: num(vitals.bpSystolic),
-      pulse: num(vitals.pulse),
-      temperature: num(vitals.temperature),
+      bpSystolic: sbp,
+      pulse: hr,
+      temperature: tmp,
       consciousness: vitals.consciousness,
     });
   })();
