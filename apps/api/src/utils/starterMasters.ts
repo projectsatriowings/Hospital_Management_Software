@@ -333,6 +333,7 @@ export async function seedHospitalStarterMasters(
         { code: `${prefix}:ER-TRIAGE`, name: 'Emergency Triage & Assessment', category: 'PROCEDURE', price: 300 },
         { code: `${prefix}:IPD-BED-DAY`, name: 'General Ward Bed Charge (Per Day)', category: 'BED', price: 1500 },
         { code: `${prefix}:LAB-CBC`, name: 'Complete Blood Count (CBC)', category: 'LABORATORY', price: 350 },
+        { code: `${prefix}:LAB-CRP`, name: 'C-Reactive Protein (CRP)', category: 'LABORATORY', price: 450 },
         { code: `${prefix}:RAD-CXR`, name: 'Chest X-Ray (PA View)', category: 'RADIOLOGY', price: 600 },
       ];
       const tariff = await tx.tariff.create({

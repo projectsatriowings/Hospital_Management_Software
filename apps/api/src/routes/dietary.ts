@@ -136,6 +136,21 @@ router.post('/orders', requirePermission('dietary.orders.create'), async (req, r
       doctorId: data.doctorId,
     });
 
+    const activeAdmission = await req.prismaTenant.admission.findFirst({
+      where: {
+        tenantId: req.tenantId!,
+        patientId: data.patientId,
+        status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] },
+      },
+      select: { id: true },
+    });
+    if (!activeAdmission) {
+      throw AppError.badRequest(
+        'Diet orders can only be placed for actively admitted inpatients.',
+        'DIET_REQUIRES_ADMISSION'
+      );
+    }
+
     let doctorId = data.doctorId;
     if (!doctorId) {
       const doc = await req.prismaTenant.doctor.findFirst({

@@ -150,28 +150,46 @@ export default function PatientsDirectoryPage() {
   const [duplicates, setDuplicates] = useState<any[]>([]);
   const [locality, setLocality] = useState('');
 
+  const searchSeqRef = React.useRef(0);
+  const searchAbortRef = React.useRef<AbortController | null>(null);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
   const loadPatients = useCallback(async () => {
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    const seq = ++searchSeqRef.current;
     try {
       setLoading(true);
       setError(null);
       const res = await patientsApi.list({
-        q: searchQuery || undefined,
+        q: debouncedSearch || undefined,
         gender: genderFilter || undefined,
         status: statusFilter || undefined,
         page,
         limit,
       });
+      if (seq !== searchSeqRef.current) return;
       setPatients(res.data || []);
       setTotal(typeof res.meta?.total === 'number' ? res.meta.total : (res.data || []).length);
     } catch (err: any) {
+      if (err?.name === 'AbortError' || seq !== searchSeqRef.current) return;
       setError(err.message || 'Failed to load patients directory');
     } finally {
-      setLoading(false);
+      if (seq === searchSeqRef.current) setLoading(false);
     }
-  }, [searchQuery, genderFilter, statusFilter, page, limit]);
+  }, [debouncedSearch, genderFilter, statusFilter, page, limit]);
 
   useEffect(() => {
     loadPatients();
+    return () => {
+      searchAbortRef.current?.abort();
+    };
   }, [loadPatients]);
 
   const resolvedAge = useMemo(() => {

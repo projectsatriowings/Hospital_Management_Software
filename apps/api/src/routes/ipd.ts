@@ -1693,6 +1693,35 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
         });
       }
 
+      if (admission.encounterId && doctorId) {
+        await tx.prescription
+          .create({
+            data: {
+              tenantId: req.tenantId!,
+              encounterId: admission.encounterId,
+              patientId: admission.patientId,
+              doctorId,
+              prescriptionNumber: `MAR-RX-${Date.now().toString(36).toUpperCase()}`,
+              status: 'ACTIVE',
+              notes: `IPD MAR Dispense Request (${admission.admissionNumber})`,
+              items: {
+                create: [
+                  {
+                    medicationName: body.medicationName,
+                    dosage: body.dose,
+                    route: body.route,
+                    frequency: body.frequency,
+                    duration: 'Inpatient MAR',
+                    quantity: Math.max(1, scheduledTimes.length || 1),
+                    instructions: body.instructions || 'Inpatient MAR order',
+                  },
+                ],
+              },
+            },
+          })
+          .catch(() => {});
+      }
+
       if (matchedAllergies.length > 0) {
         await tx.auditLog.create({
           data: {
