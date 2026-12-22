@@ -133,6 +133,7 @@ const healthHandler = async (req: express.Request, res: express.Response) => {
     service: 'enterprise-hms-api',
     version: build.version,
     commit: build.commit,
+    buildHash: build.commit,
     buildDate: build.buildDate,
     displayVersion: build.displayVersion,
     database,
@@ -155,6 +156,7 @@ const versionHandler = (_req: express.Request, res: express.Response) => {
     success: true,
     version: build.version,
     commit: build.commit,
+    buildHash: build.commit,
     buildDate: build.buildDate,
     displayVersion: build.displayVersion,
   });

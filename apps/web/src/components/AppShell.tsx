@@ -5,7 +5,7 @@ import React, { useState, useEffect, useMemo, useRef, ReactNode, useCallback } f
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'motion/react';
-import { BUILD_INFO } from '@/lib/buildInfo';
+import { useLiveBuildInfo } from '@/lib/buildInfo';
 import { KeyboardShortcutsModal, useGlobalKeyboardNavigation } from './KeyboardShortcutsManager';
 import {
   Activity,
@@ -358,6 +358,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   // Dropdown States
   const [isHospitalMenuOpen, setIsHospitalMenuOpen] = useState(false);
+  const buildInfo = useLiveBuildInfo();
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
@@ -1736,16 +1737,16 @@ export function AppShell({ children }: { children: ReactNode }) {
             className={`mt-2 pt-1.5 border-t border-border/60 text-[10px] font-mono text-text-muted ${
               isCollapsed ? 'text-center' : 'px-1.5 flex items-center justify-between gap-1'
             }`}
-            title={`Build ${BUILD_INFO.displayVersion}${BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}`}
+            title={`Build ${buildInfo.displayVersion}${buildInfo.formattedBuildDate ? ` · ${buildInfo.formattedBuildDate}` : ''}`}
             data-testid="sidebar-build-version"
           >
             {isCollapsed ? (
-              <span>v{BUILD_INFO.version}</span>
+              <span>v{buildInfo.version}</span>
             ) : (
               <>
-                <span className="truncate">{BUILD_INFO.displayVersion}</span>
-                {BUILD_INFO.formattedBuildDate && (
-                  <span className="truncate opacity-80">{BUILD_INFO.formattedBuildDate.split(',')[0]}</span>
+                <span className="truncate">{buildInfo.displayVersion}</span>
+                {buildInfo.formattedBuildDate && (
+                  <span className="truncate opacity-80">{buildInfo.formattedBuildDate.split(',')[0]}</span>
                 )}
               </>
             )}
@@ -2225,7 +2226,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <span>Shortcuts</span>
               <kbd className="px-1.5 py-0.5 text-[10px] rounded border border-border bg-surface-subtle font-mono">?</kbd>
             </button>
-            <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+            <span>Build {buildInfo.displayVersion}{buildInfo.formattedBuildDate ? ` · ${buildInfo.formattedBuildDate}` : ''}</span>
           </div>
         </footer>
       </div>

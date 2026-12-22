@@ -368,6 +368,22 @@ router.get('/overview', async (req, res, next) => {
       };
     });
 
+    const inScopeCatalogModules = canonicalCatalog.filter((m: any) => m.status !== 'DEFERRED').length;
+    const deferredCatalogModules = canonicalCatalog.filter((m: any) => m.status === 'DEFERRED').length;
+    let licensedActiveCustomers = 0;
+    let missingLicenseCount = 0;
+    let expiredLicenseCount = 0;
+    for (const s of licenseSettings) {
+      const lic = evaluateTenantLicense(s.value);
+      if (lic.status === 'VALID' || lic.status === 'EXPIRING_SOON' || lic.status === 'GRACE_PERIOD') {
+        licensedActiveCustomers++;
+      } else if (lic.status === 'EXPIRED') {
+        expiredLicenseCount++;
+      } else if (lic.status === 'MISSING') {
+        missingLicenseCount++;
+      }
+    }
+
     res.json({
       success: true,
       data: {
@@ -377,14 +393,17 @@ router.get('/overview', async (req, res, next) => {
         totalClinics,
         totalDiagnosticCentres,
         activeCustomers,
+        licensedActiveCustomers,
+        missingLicenseCount,
+        expiredLicenseCount,
         suspendedCustomers,
         inactiveCustomers,
         totalBranches: branchesCount,
         totalRegisteredUsers: totalUsers,
         activeUsers,
         totalCatalogModules: canonicalCatalog.length,
-        activeCatalogModules: Object.keys(MODULE_CATALOG).length + 1,
-        companionCatalogModules: COMPANION_MODULES.length,
+        activeCatalogModules: inScopeCatalogModules,
+        companionCatalogModules: deferredCatalogModules,
         enabledModulesAcrossCustomers,
         licensesExpiringSoon,
         moduleAdoption,

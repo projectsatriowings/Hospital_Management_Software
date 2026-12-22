@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Button } from '@enterprise-hms/ui';
-import { BUILD_INFO } from '@/lib/buildInfo';
+import { useLiveBuildInfo } from '@/lib/buildInfo';
 import { KeyboardShortcutsModal, useGlobalKeyboardNavigation } from './KeyboardShortcutsManager';
 import { authApi } from '@/lib/api';
 
@@ -42,6 +42,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const { isShortcutsOpen, setIsShortcutsOpen } = useGlobalKeyboardNavigation();
+  const buildInfo = useLiveBuildInfo();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [checking, setChecking] = useState(true);
   const [authorized, setAuthorized] = useState(false);
@@ -263,7 +264,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
                 <span>Shortcuts</span>
                 <kbd className="px-1.5 py-0.5 text-[10px] rounded border border-border bg-surface-subtle font-mono">?</kbd>
               </button>
-              <span>Build {BUILD_INFO.displayVersion}{BUILD_INFO.formattedBuildDate ? ` · ${BUILD_INFO.formattedBuildDate}` : ''}</span>
+              <span>Build {buildInfo.displayVersion}{buildInfo.formattedBuildDate ? ` · ${buildInfo.formattedBuildDate}` : ''}</span>
             </div>
           </div>
         </footer>

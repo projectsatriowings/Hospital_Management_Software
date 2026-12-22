@@ -116,7 +116,7 @@ const ACTIONS: QuickAction[] = [
     href: '/laboratory/worklist',
     icon: <FlaskConical className="w-6 h-6" />,
     moduleId: 'laboratory',
-    permissions: ['laboratory.results.enter', 'laboratory.samples.collect'],
+    permissions: ['laboratory.results.enter', 'laboratory.validate'],
   },
   {
     id: 'admit',

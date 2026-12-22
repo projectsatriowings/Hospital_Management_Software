@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { CreditCard, Download, Printer, RotateCcw } from 'lucide-react';
 import { billingApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { formatDateTimeIN } from '@/lib/dateFormat';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
@@ -65,6 +66,8 @@ function openReceiptPrintWindow(p: any, hospitalName: string, hospitalGstin?: st
 }
 
 export default function PaymentsList() {
+  const { can } = usePermissions();
+  const canRefund = can('billing.bills.update') || can('billing.refunds.approve');
   const hospitalProfile = useHospitalProfile();
   const hospitalName = hospitalProfile?.name || 'Hospital';
   const hospitalGstin = (hospitalProfile as any)?.gstin || (hospitalProfile as any)?.gstNumber || null;
@@ -271,7 +274,7 @@ export default function PaymentsList() {
                     </Badge>
                   </td>
                   <td className="px-5 py-3.5 text-right space-x-2">
-                    {(p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && p.paymentType !== 'ADVANCE_APPLICATION' && (
+                    {canRefund && (p.status === 'SUCCESS' || p.status === 'PARTIALLY_REFUNDED') && p.paymentType !== 'ADVANCE_APPLICATION' && (
                       <button
                         type="button"
                         onClick={() => handleOpenRefund(p)}

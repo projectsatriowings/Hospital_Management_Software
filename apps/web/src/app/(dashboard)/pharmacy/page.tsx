@@ -209,8 +209,8 @@ export default function PharmacyDashboard() {
         const stockByLoc = new Map<string, number>();
         for (const p of prodList) {
           for (const b of p.batches || []) {
-            if (b.locationId && Number(b.quantityAvailable || 0) > 0) {
-              stockByLoc.set(b.locationId, (stockByLoc.get(b.locationId) || 0) + Number(b.quantityAvailable || 0));
+            if (b.locationId && Number(b.availableQty ?? b.quantityAvailable ?? 0) > 0) {
+              stockByLoc.set(b.locationId, (stockByLoc.get(b.locationId) || 0) + Number(b.availableQty ?? b.quantityAvailable ?? 0));
             }
           }
         }
@@ -508,7 +508,7 @@ export default function PharmacyDashboard() {
           </div>
 
           <div className="divide-y divide-border">
-            {dispensings.slice(0, 15).map((disp) => (
+            {dispensings.map((disp) => (
               <div key={disp.id} className="p-4 hover:bg-surface-subtle/60 transition-colors flex justify-between items-center">
                 <div>
                   <div className="flex items-center space-x-2">
@@ -740,10 +740,23 @@ export default function PharmacyDashboard() {
                     type="number"
                     min="1"
                     value={currentItem.quantity}
-                    onChange={(e) => setCurrentItem({ ...currentItem, quantity: e.target.value })}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setCurrentItem({ ...currentItem, quantity: '' });
+                        return;
+                      }
+                      const num = parseInt(raw, 10);
+                      setCurrentItem({ ...currentItem, quantity: Number.isFinite(num) && num >= 1 ? String(num) : '1' });
+                    }}
                   />
                 </div>
-                <Button type="button" variant="secondary" onClick={handleAddItem}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={!currentItem.productId || !Number.isFinite(Number(currentItem.quantity)) || Number(currentItem.quantity) < 1}
+                  onClick={handleAddItem}
+                >
                   <Plus className="w-4 h-4" /> Add
                 </Button>
               </div>

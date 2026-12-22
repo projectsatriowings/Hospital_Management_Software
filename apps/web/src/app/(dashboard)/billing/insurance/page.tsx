@@ -401,6 +401,12 @@ export default function InsuranceDashboard() {
                   </td>
                   <td className="px-5 py-3.5 text-right font-bold text-stable tabular-nums">
                     {c.approvedAmount != null ? `₹${c.approvedAmount.toFixed(2)}` : '—'}
+                    {c.approvedAmount != null && Number(c.claimedAmount || 0) > Number(c.approvedAmount || 0) && (
+                      <div className="text-[11px] font-medium text-warning-text">
+                        Shortfall: ₹{(Number(c.claimedAmount || 0) - Number(c.approvedAmount || 0)).toFixed(2)}
+                        {Number(c.patientResponsibility || 0) > 0 ? ` (Patient: ₹${Number(c.patientResponsibility).toFixed(2)})` : ' (Write-off / Non-payable)'}
+                      </div>
+                    )}
                     {c.bill && (
                       <div className="text-[11px] font-normal text-text-muted">
                         Due: ₹{Math.max(0, Number(c.billOutstanding ?? (c.bill.grossTotal || 0) - (c.bill.paidAmount || 0))).toFixed(2)}

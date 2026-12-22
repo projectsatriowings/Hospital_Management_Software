@@ -42,12 +42,12 @@ const TriageSchema = z.object({
   painScore: z.number().int().min(0).max(10).optional(),
   vitals: z
     .object({
-      systolic: z.number().optional(),
-      diastolic: z.number().optional(),
-      heartRate: z.number().optional(),
+      systolic: z.number().min(30).max(350).optional(),
+      diastolic: z.number().min(20).max(250).optional(),
+      heartRate: z.number().min(20).max(300).optional(),
       temperature: z.number().min(25).max(45).optional(),
-      oxygenSaturation: z.number().optional(),
-      respiratoryRate: z.number().optional(),
+      oxygenSaturation: z.number().min(30).max(100).optional(),
+      respiratoryRate: z.number().min(4).max(80).optional(),
     })
     .refine(
       (v) =>

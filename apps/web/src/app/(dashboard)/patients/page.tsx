@@ -222,7 +222,7 @@ export default function PatientsDirectoryPage() {
     if (formData.alternatePhone.trim()) {
       errs.alternatePhone = validateIndianMobile(formData.alternatePhone, 'Alternate phone');
     }
-    errs.email = validateEmail(formData.email, true, 'Email');
+    errs.email = validateEmail(formData.email, false, 'Email');
     errs.aadhaarNumber = validateAadhaar(formData.aadhaarNumber, false);
     if (formData.abhaNumber.trim() && !/^\d{14}$/.test(formData.abhaNumber.replace(/[-\s]/g, ''))) {
       errs.abhaNumber = 'ABHA number must be 14 digits';
@@ -988,13 +988,13 @@ export default function PatientsDirectoryPage() {
                     data-field="dateOfBirth"
                     max={new Date().toISOString().slice(0, 10)}
                     value={formData.dateOfBirth}
+                    error={showErr('dateOfBirth') || undefined}
                     onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })}
                     onBlur={() => markTouched('dateOfBirth')}
                   />
                   {resolvedAge !== null && (
                     <p className="text-[11px] text-text-muted mt-0.5">Calculated age: {resolvedAge} yrs</p>
                   )}
-                  <FieldError msg={showErr('dateOfBirth')} />
                 </>
               ) : (
                 <>
@@ -1056,10 +1056,9 @@ export default function PatientsDirectoryPage() {
             <div>
               <Input
                 data-field="email"
-                label="Email"
+                label="Email (Optional)"
                 type="email"
                 autoComplete="off"
-                required
                 placeholder="patient@example.org"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}

@@ -90,13 +90,13 @@ const NursingAssessmentSchema = z.object({
   notes: z.string().optional(),
   vitals: z
     .object({
-      respRate: z.number().min(0).max(80).optional(),
-      spo2: z.number().min(0).max(100).optional(),
+      respRate: z.number().min(4).max(80).optional(),
+      spo2: z.number().min(30).max(100).optional(),
       spo2Scale: z.enum(['SCALE_1', 'SCALE_2']).optional(),
       onOxygen: z.boolean().optional(),
-      bpSystolic: z.number().min(0).max(300).optional(),
-      bpDiastolic: z.number().min(0).max(200).optional(),
-      pulse: z.number().min(0).max(300).optional(),
+      bpSystolic: z.number().min(30).max(350).optional(),
+      bpDiastolic: z.number().min(20).max(250).optional(),
+      pulse: z.number().min(20).max(300).optional(),
       temperature: z.number().min(25).max(45).optional(),
       consciousness: z
         .preprocess(
@@ -439,6 +439,7 @@ router.get('/bed-board', requirePermission('ipd.beds.read'), async (req, res, ne
         where: wardWhere,
         include: {
           beds: {
+            orderBy: { bedNumber: 'asc' },
             include: {
               allocations: {
                 where: { status: 'ACTIVE' },

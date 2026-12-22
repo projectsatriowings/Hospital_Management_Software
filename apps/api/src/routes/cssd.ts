@@ -282,7 +282,7 @@ router.post('/cycles/:id/issue-tray', requirePermission('cssd.cycles.update'), a
       },
     });
 
-    res.json({ success: true, message: `Tray ${tray.code} issued from certified cycle ${cycle.loadNumber}`, data: updated });
+    res.json({ success: true, message: `Tray ${tray.code} issued from certified cycle ${cycle.cycleNumber}`, data: updated });
   } catch (error) {
     next(error);
   }

@@ -209,7 +209,11 @@ export default function IpdChartPage() {
           setCanManageCarePlans(allowed);
         })
         .catch(() => {});
-      if (medsResult.status === 'fulfilled') setMedOrders(medsResult.value?.data || []);
+      if (medsResult.status === 'fulfilled') {
+        setMedOrders(medsResult.value?.data || []);
+      } else if (admResult.status === 'fulfilled' && Array.isArray(admResult.value?.data?.medicationOrders)) {
+        setMedOrders(admResult.value.data.medicationOrders);
+      }
       if (marResult.status === 'fulfilled') setMarRecords(marResult.value?.data || []);
       if (summaryResult.status === 'fulfilled') {
         const sData = summaryResult.value?.data || null;

@@ -228,7 +228,7 @@ router.get(
         ...(dateRangeWhere ? { documentDate: dateRangeWhere } : {}),
       };
 
-      const [docs, labReports, radReports, dsReports] = await Promise.all([
+      const [docs, labReports, radReports, dsReports, rxReports] = await Promise.all([
         req.prismaTenant.medicalDocument.findMany({
           where,
           include: {
@@ -284,6 +284,21 @@ router.get(
             },
           },
           orderBy: { updatedAt: 'desc' },
+          take: 100,
+        }),
+        req.prismaTenant.prescription.findMany({
+          where: {
+            tenantId,
+            status: { not: 'CANCELLED' },
+            ...(patientId ? { patientId } : {}),
+            ...(dateRangeWhere ? { createdAt: dateRangeWhere } : {}),
+          },
+          include: {
+            patient: { select: { id: true, mrn: true, firstName: true, lastName: true } },
+            doctor: { include: { user: { select: { firstName: true, lastName: true } } } },
+            items: { select: { medicineName: true } },
+          },
+          orderBy: { createdAt: 'desc' },
           take: 100,
         }),
       ]);
@@ -369,6 +384,25 @@ router.get(
           sourceModule: 'DISCHARGE',
           isIntegrated: true,
         })),
+        ...rxReports.map((rx: any) => ({
+          id: `rx-${rx.id}`,
+          documentCode: `RX-${rx.id.slice(0, 8).toUpperCase()}`,
+          patientId: rx.patientId,
+          patient: rx.patient || null,
+          documentName: `Prescription (${(rx.items || []).slice(0, 2).map((i: any) => i.medicineName).join(', ') || 'Medications'})`,
+          categoryId: (catByCode.get('PHARMACY') as any)?.id || '',
+          category: catByCode.get('PHARMACY') || { code: 'PHARMACY', name: 'Prescriptions & Pharmacy' },
+          documentType: 'Prescriptions',
+          documentDate: rx.createdAt,
+          createdAt: rx.createdAt,
+          uploadedByName: rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Prescribing Doctor',
+          status: 'ACTIVE',
+          mimeType: 'application/pdf',
+          fileName: `Prescription-${rx.id.slice(0, 8)}.pdf`,
+          currentVersion: 1,
+          sourceModule: 'PHARMACY',
+          isIntegrated: true,
+        })),
       ];
 
       const allRows = [...manualRows, ...integratedRows].sort(
@@ -398,7 +432,7 @@ router.get(
         patientDocuments: manualRows.length,
         labReports: labReports.length + manualRows.filter((d: any) => d.category?.code === 'LABORATORY').length,
         imagingReports: radReports.length + manualRows.filter((d: any) => d.category?.code === 'RADIOLOGY').length,
-        prescriptions: manualRows.filter((d: any) => d.documentType?.toLowerCase().includes('prescription')).length,
+        prescriptions: rxReports.length + manualRows.filter((d: any) => d.documentType?.toLowerCase().includes('prescription')).length,
         dischargeDocuments: dsReports.length + manualRows.filter((d: any) => d.documentType?.toLowerCase().includes('discharge')).length,
         recentUploads: allRows.filter((d: any) => Date.now() - new Date(d.createdAt).getTime() < 7 * 86400000).length,
       };

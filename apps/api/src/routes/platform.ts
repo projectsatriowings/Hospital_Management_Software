@@ -919,8 +919,16 @@ router.get('/audit-logs', requireAnyPermission(['audit.read', 'settings.update']
     const summarizeAfter = (after: any): string | null => {
       if (!after || typeof after !== 'object') return null;
       const parts: string[] = [];
+      if (after.requiredPermission) parts.push(`Denied: missing ${String(after.requiredPermission)}`);
+      else if (Array.isArray(after.requiredAnyPermission) && after.requiredAnyPermission.length > 0) {
+        parts.push(`Denied: requires ${after.requiredAnyPermission.join(' or ')}`);
+      }
+      if (after.path) parts.push(`Route: ${String(after.path)}`);
+      if (after.reason) parts.push(`Reason: ${String(after.reason)}`);
+      if (after.errorMessage) parts.push(String(after.errorMessage));
       if (after.claimNumber) parts.push(String(after.claimNumber));
       if (after.billNumber) parts.push(`Bill ${after.billNumber}`);
+      if (after.mrn) parts.push(`MRN ${after.mrn}`);
       if (after.status) parts.push(String(after.status).replace(/_/g, ' '));
       if (after.settledAmount != null) parts.push(`₹${Number(after.settledAmount).toFixed(2)}`);
       else if (after.approvedAmount != null) parts.push(`Approved ₹${Number(after.approvedAmount).toFixed(2)}`);

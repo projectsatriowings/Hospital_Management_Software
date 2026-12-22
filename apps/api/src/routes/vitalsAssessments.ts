@@ -45,6 +45,18 @@ function withBpGuard<T extends z.ZodRawShape>(schema: z.ZodObject<T>) {
       (v: any) =>
         v.temperature === undefined ||
         v.temperature === null ||
+        (v.temperatureUnit === 'F'
+          ? v.temperature >= 77 && v.temperature <= 115
+          : v.temperature >= 25 && v.temperature <= 45),
+      {
+        message:
+          'Temperature is outside valid clinical range (25–45 °C or 77–115 °F)',
+      }
+    )
+    .refine(
+      (v: any) =>
+        v.temperature === undefined ||
+        v.temperature === null ||
         v.temperatureUnit === 'F' ||
         (v.temperature >= 25 && v.temperature <= 45),
       { message: 'Temperature in °C must be between 25 and 45 (switch unit to °F for Fahrenheit)' }

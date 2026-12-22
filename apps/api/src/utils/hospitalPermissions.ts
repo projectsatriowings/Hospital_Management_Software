@@ -69,6 +69,7 @@ export const HOSPITAL_ADMIN_PERMISSIONS: readonly string[] = [
   'ipd.beds.read',
   'ipd.wards.read',
   'ipd.nursing.read',
+  'ipd.medication.read',
   'ipd.rounds.read',
   'icu.read',
   'emergency.board.view',
@@ -243,7 +244,12 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
     permissions: [
       'patients.read',
       'pharmacy.dispense',
+      'pharmacy.pos',
+      'pharmacy.read',
       'inventory.view',
+      'inventory.adjust',
+      'procurement.receive_grn',
+      'dashboard.view',
     ],
   },
   {
@@ -273,6 +279,7 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'laboratory.worklist.read',
       'laboratory.results.read',
       'laboratory.results.enter',
+      'laboratory.catalog.read',
       'dashboard.view',
     ],
   },
@@ -291,13 +298,11 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   {
     key: 'radiographer',
     name: 'Radiographer',
-    description: 'Radiology imaging study performance, worklist management, and draft reporting.',
+    description: 'Radiology imaging study performance and modality worklist.',
     permissions: [
       'patients.read',
       'radiology.worklist.read',
       'radiology.perform',
-      'radiology.report.create',
-      'radiology.orders.create',
       'dashboard.view',
     ],
   },

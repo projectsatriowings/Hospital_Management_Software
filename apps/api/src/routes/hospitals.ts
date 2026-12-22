@@ -249,10 +249,14 @@ router.put(
           bankIfsc: input.bankIfsc || null,
           ...(input.registrationDocKey !== undefined ? { registrationDocKey: input.registrationDocKey || null } : {}),
           ...(input.gstDocKey !== undefined ? { gstDocKey: input.gstDocKey || null } : {}),
-          verificationStatus: 'VERIFIED',
-          verificationNote: 'Verified against submitted legal & tax registration details',
-          verifiedAt: new Date(),
-          verifiedById: req.user?.userId || null,
+          verificationStatus:
+            input.drugLicenseNumber && input.labRegistrationNumber ? 'PENDING' : 'PENDING',
+          verificationNote:
+            input.drugLicenseNumber && input.labRegistrationNumber
+              ? 'Submitted for compliance verification'
+              : 'Submitted with incomplete regulatory licence numbers — pending compliance verification',
+          verifiedAt: null,
+          verifiedById: null,
         },
       });
 

@@ -217,7 +217,10 @@ router.get(
             admissionNumber: adm.admissionNumber,
             admissionDate: adm.admissionDate,
             admissionStatus: adm.status,
-            dischargeDate: sum?.dischargeDate || adm.actualDischargeDate || adm.expectedDischargeDate || null,
+            dischargeDate:
+              sum?.dischargeDate ||
+              adm.actualDischargeDate ||
+              (summaryStatus !== 'NOT_STARTED' ? adm.expectedDischargeDate || null : null),
             patient: adm.patient,
             department: adm.department,
             attendingDoctor: adm.attendingDoctor,

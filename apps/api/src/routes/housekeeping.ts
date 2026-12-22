@@ -260,6 +260,14 @@ router.patch('/tasks/:id/complete', requirePermission('housekeeping.tasks.update
 // PATCH /api/v1/housekeeping/tasks/:id/verify
 router.patch('/tasks/:id/verify', requirePermission('housekeeping.tasks.update'), async (req, res, next) => {
   try {
+    const existing = await req.prismaTenant.housekeepingTask.findFirst({ where: { id: req.params.id } });
+    if (!existing) throw AppError.notFound('Housekeeping task not found');
+    if (!existing.assignedToId) {
+      throw AppError.badRequest(
+        'Cannot verify an unassigned housekeeping task. Assign a staff member first.',
+        'ASSIGNEE_REQUIRED'
+      );
+    }
     const task = await req.prismaTenant.housekeepingTask.update({
       where: { id: req.params.id },
       data: { status: 'VERIFIED' },

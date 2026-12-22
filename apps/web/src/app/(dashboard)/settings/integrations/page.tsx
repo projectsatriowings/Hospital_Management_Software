@@ -164,7 +164,7 @@ export default function HospitalIntegrationsPage() {
               <span>Checked {new Date(systemStatus.checkedAt).toLocaleTimeString()}</span>
             </div>
           </div>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <div className="p-3 rounded-lg border border-border bg-surface-subtle">
               <div className="text-text-muted">PostgreSQL DB</div>
               <div className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -214,30 +214,10 @@ export default function HospitalIntegrationsPage() {
               </div>
               <div className="mt-1 text-[10px] text-text-muted">{systemStatus.queue?.backend}</div>
             </div>
-            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
-              <div className="text-text-muted">Host Disk</div>
-              <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                <Badge variant={systemStatus.disk?.alert ? 'critical' : 'stable'} size="sm">
-                  {systemStatus.disk?.usedPercent !== null && systemStatus.disk?.usedPercent !== undefined
-                    ? `${systemStatus.disk.usedPercent}% used`
-                    : 'N/A'}
-                </Badge>
-              </div>
-              {systemStatus.disk?.freeMb !== null && systemStatus.disk?.freeMb !== undefined && (
-                <div className="mt-1 text-[10px] text-text-muted">{systemStatus.disk.freeMb} MB free</div>
-              )}
-            </div>
-            <div className="p-3 rounded-lg border border-border bg-surface-subtle">
-              <div className="text-text-muted">API Uptime &amp; RAM</div>
-              <div className="mt-1 font-mono font-semibold text-text">
-                {Math.floor((systemStatus.uptime?.uptimeSeconds || 0) / 3600)}h{' '}
-                {Math.floor(((systemStatus.uptime?.uptimeSeconds || 0) % 3600) / 60)}m
-              </div>
-              <div className="mt-1 text-[10px] text-text-muted">
-                RSS: {systemStatus.uptime?.memoryRssMb ?? 0} MB
-              </div>
-            </div>
           </div>
+          <p className="text-[11px] text-text-muted">
+            Host disk and server memory metrics are restricted to Platform Super Admin. External SMS/WhatsApp/Email, Razorpay, ABDM, HL7, and PACS connectors run in QA-safe test/deferred mode unless live credentials are configured below.
+          </p>
         </div>
       )}
 

@@ -928,6 +928,7 @@ export default function HospitalPrivacyPage() {
                     size="sm"
                     variant="outline"
                     isLoading={testingPing}
+                    disabled={!webhookStatus?.configured || testingPing}
                     onClick={async () => {
                       setTestingPing(true);
                       try {

@@ -257,7 +257,11 @@ router.get('/my-day', async (req, res, next) => {
             },
           }),
           db.appointment.findMany({
-            where: { ...mine, startTime: upcomingRange, status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] } },
+            where: {
+              ...mine,
+              startTime: { gte: new Date(Date.now() - 15 * 60_000), lte: upcomingRange.lt },
+              status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] },
+            },
             orderBy: { startTime: 'asc' },
             take: 8,
             select: {
@@ -300,7 +304,14 @@ router.get('/my-day', async (req, res, next) => {
         : Promise.resolve(null),
       showOpd
         ? Promise.all([
-          db.encounter.count({ where: { ...mine, status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+          db.encounter.count({
+            where: {
+              ...mine,
+              type: 'OPD',
+              status: { in: ['OPEN', 'IN_PROGRESS'] },
+              startTime: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+            },
+          }),
           db.encounter.count({ where: { ...mine, status: 'COMPLETED', updatedAt: todayRange } }),
           db.prescription.count({ where: { ...(doctorId ? { doctorId } : {}), createdAt: todayRange } }),
         ])
@@ -1478,9 +1489,9 @@ router.get(
         pendingActions.push({ id: 'lab-critical', title: 'Unacknowledged Critical Lab Results', count: criticalLabAlerts, href: '/laboratory', severity: 'critical' });
       }
       if (canSeeIpd && totalBeds > 0 && bedOccupancy >= 90) {
-        pendingActions.push({ id: 'bed-occupancy-high', title: `High Bed Occupancy (${bedOccupancy}%)`, count: occupiedBeds, href: '/ipd/bed-board', severity: 'critical' });
+        pendingActions.push({ id: 'bed-occupancy-high', title: `High Bed Occupancy (${bedOccupancy}%)`, count: 1, href: '/ipd/bed-board', severity: 'critical' });
       } else if (canSeeIpd && totalBeds > 0 && availableBeds <= 2) {
-        pendingActions.push({ id: 'bed-shortage', title: 'Low Available Bed Capacity', count: availableBeds, href: '/ipd/bed-board', severity: 'warning' });
+        pendingActions.push({ id: 'bed-shortage', title: 'Low Available Bed Capacity', count: 1, href: '/ipd/bed-board', severity: 'warning' });
       }
       if (canSeeEr && erVisits > 0) {
         pendingActions.push({ id: 'er-active', title: 'Emergency Visits in Period', count: erVisits, href: '/operations/emergency', severity: 'warning' });
@@ -1525,7 +1536,7 @@ router.get(
         if (hour >= 8 && hour <= 19) hourlyCounts[hour - 8]++;
       });
       const totalClinicHoursVisits = hourlyCounts.reduce((a, b) => a + b, 0);
-      const averageVisitsPerHour = Math.round(totalClinicHoursVisits / 12);
+      const averageVisitsPerHour = Number((totalClinicHoursVisits / 12).toFixed(1));
       const maxHourly = Math.max(...hourlyCounts, 1);
       const hourlyPercentages = hourlyCounts.map((c) => Math.round((c / maxHourly) * 100));
 

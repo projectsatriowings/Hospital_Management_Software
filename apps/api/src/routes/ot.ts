@@ -793,6 +793,21 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
           },
         });
 
+        await tx.sterilizationCycle
+          .create({
+            data: {
+              tenantId: req.tenantId!,
+              cycleNumber: `CSSD-OT-${current.id.slice(0, 8).toUpperCase()}`,
+              autoclaveId: current.ot.name || 'OT-AUTOCLAVE-01',
+              cycleType: 'STEAM_134C',
+              startTime: new Date(),
+              operatorId: req.user!.userId,
+              status: 'IN_PROGRESS',
+              notes: `Auto-queued instrument reprocessing for OT surgery (${current.request?.procedureName || current.id})`,
+            },
+          })
+          .catch(() => {});
+
         // Post idempotent OT procedure charge on surgery completion
         if (current.request?.patientId) {
           const branch = await tx.branch.findUnique({

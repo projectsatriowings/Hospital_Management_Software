@@ -258,9 +258,12 @@ router.get('/kitchen-worklist', requirePermission('dietary.orders.read'), async 
       };
     });
 
-    // Summary counts by diet
+    // Summary counts by therapeutic diet (exclude regular/default hospital diet)
     const summary: Record<string, number> = {};
     for (const item of worklist) {
+      if (item.dietCode === 'REGULAR' || String(item.dietType).toLowerCase().includes('regular')) {
+        continue;
+      }
       summary[item.dietType] = (summary[item.dietType] || 0) + 1;
     }
 

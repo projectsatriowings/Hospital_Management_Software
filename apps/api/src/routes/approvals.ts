@@ -143,7 +143,7 @@ router.get(
 
       for (const pr of privacyReqs as any[]) {
         const normStatus =
-          pr.status === 'SUBMITTED' || pr.status === 'IN_REVIEW'
+          pr.status === 'SUBMITTED' || pr.status === 'IN_REVIEW' || pr.status === 'ESCALATED'
             ? 'PENDING'
             : pr.status === 'COMPLETED' || pr.status === 'PARTIALLY_COMPLETED'
             ? 'APPROVED'

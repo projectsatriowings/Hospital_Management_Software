@@ -166,7 +166,13 @@ export default function AmbulanceDashboard() {
           </button>
           <button
             onClick={() => openDispatchModal()}
-            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm"
+            disabled={ambulances.length === 0 || (stats?.availableVehicles ?? 0) === 0}
+            title={
+              ambulances.length === 0 || (stats?.availableVehicles ?? 0) === 0
+                ? 'No ambulance vehicles available for dispatch — add an active vehicle first.'
+                : 'Dispatch an available ambulance'
+            }
+            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg text-brand-foreground bg-brand hover:bg-brand-hover shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Dispatch Ambulance
           </button>
