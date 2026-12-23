@@ -27,6 +27,10 @@ interface DemoOption {
   available: boolean;
 }
 
+// Copy-pasted passwords often carry a space or zero-width character that cannot be seen even
+// with "show password" on. Warn instead of trimming: a password may really contain one.
+const HIDDEN_EDGE_CHARS = /^[\s\u200B-\u200D\u2060]|[\s\u200B-\u200D\u2060]$/;
+
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -429,6 +433,7 @@ export default function LoginPage() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
+                      aria-describedby={HIDDEN_EDGE_CHARS.test(password) ? 'password-space-warning' : undefined}
                       className="w-full text-xs rounded-md border border-border bg-surface pl-9 pr-9 py-2 text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand"
                     />
                     <button
@@ -444,6 +449,11 @@ export default function LoginPage() {
                       )}
                     </button>
                   </div>
+                  {HIDDEN_EDGE_CHARS.test(password) && (
+                    <p id="password-space-warning" role="status" className="mt-1 text-xs text-warning-text">
+                      There is a hidden space at the start or end of this password. Remove it if you did not mean to type it.
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center">
