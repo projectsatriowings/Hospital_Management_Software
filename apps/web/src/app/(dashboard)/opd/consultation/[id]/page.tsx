@@ -37,7 +37,7 @@ import { useHospitalProfile } from '@/lib/hospitalProfile';
 import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
 import { rowStatus, type AllergyConflict, type SttAlert } from '@/components/AiPrescriptionPanel';
 import OrderTestsPanel from '@/components/OrderTestsPanel';
-import { getMissingRxFields, type ParsedRxItem } from '@/lib/rxParser';
+import { getMissingRxFields, rxNeedsCheck, type ParsedRxItem } from '@/lib/rxParser';
 import {
   whatsAppLink,
   prescriptionWhatsAppMessage,
@@ -208,12 +208,14 @@ export default function ConsultationWorkspacePage({
       }
 
       if (res.data?.patientId) {
-        setLoadingFollowUps(true);
+        if (!silent) setLoadingFollowUps(true);
         opdApi
           .getFollowUps({ patientId: res.data.patientId })
           .then((fuRes: any) => setFollowUps(fuRes?.data || []))
           .catch(() => setFollowUps([]))
-          .finally(() => setLoadingFollowUps(false));
+          .finally(() => {
+            if (!silent) setLoadingFollowUps(false);
+          });
       }
 
       if (res.data?.vitals?.[0] && !dirtyVitalsRef.current) {
@@ -265,17 +267,6 @@ export default function ConsultationWorkspacePage({
 
   useEffect(() => {
     loadEncounter();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void loadEncounter(true);
-      }
-    }, 15000);
-    const onFocus = () => void loadEncounter(true);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', onFocus);
-    };
   }, [loadEncounter]);
 
   // Persist unsaved prescription draft in localStorage until signed or encounter closed
@@ -302,7 +293,7 @@ export default function ConsultationWorkspacePage({
 
     let warning: string | null = null;
     for (const item of prescriptionItems) {
-      const medName = item.medicationName.toLowerCase();
+      const medName = `${item.medicationName} ${item.genericName ?? ''}`.trim().toLowerCase();
       for (const allergen of activeAllergens) {
         if (
           medName.includes(allergen) ||
@@ -746,6 +737,7 @@ export default function ConsultationWorkspacePage({
   const hasIncompleteRx = prescriptionItems.some(
     (item) => getMissingRxFields(item).length > 0
   );
+  const hasUncheckedRx = prescriptionItems.some(rxNeedsCheck);
 
   const handleSavePrescription = async () => {
     if (savingPrescription || isClosed) return;
@@ -758,6 +750,13 @@ export default function ConsultationWorkspacePage({
       setFeedback({
         type: 'error',
         message: 'Please complete all required medicine fields (Name, Dosage, Route, Frequency, Duration) before signing.',
+      });
+      return;
+    }
+    if (hasUncheckedRx) {
+      setFeedback({
+        type: 'error',
+        message: 'Some dictated medicines were not clear. Check each marked line and press "Checked, it is correct" before signing.',
       });
       return;
     }
@@ -775,6 +774,7 @@ export default function ConsultationWorkspacePage({
       const rxRes = await opdApi.createPrescription(encounterId, {
         items: prescriptionItems.map((item) => ({
           medicationName: item.medicationName,
+          genericName: item.genericName,
           strength: item.strength || undefined,
           dosage: item.dosage,
           route: item.route || undefined,
@@ -875,6 +875,13 @@ export default function ConsultationWorkspacePage({
       return;
     }
     if (prescriptionItems.length > 0 && canPrescribe) {
+      // Closing signs pending drafts by itself. Dictated medicines must never be sent that way.
+      if (prescriptionItems.some((item) => item.fromVoice)) {
+        setCloseValidationError(
+          'Dictated medicine(s) in the E-Prescription panel are not signed yet. Check them and press "Sign & Transmit E-Prescription", or remove them, before completing.'
+        );
+        return;
+      }
       if (hasIncompleteRx) {
         setCloseValidationError(
           'You have incomplete draft medicine(s) in the E-Prescription panel. Complete all required fields (Name, Dosage, Route, Frequency, Duration) or remove them before completing.'
@@ -1682,7 +1689,8 @@ export default function ConsultationWorkspacePage({
                         <span className="font-semibold text-text">Medicine #{idx + 1}</span>
                         <div className="flex items-center gap-1.5">
                           <Badge variant={cfg.badge as any} size="sm">
-                            {cfg.label}: {missing.length > 0 ? missing.join(', ') : 'All fields present'}
+                            {rxNeedsCheck(item) && status !== 'red' ? 'Please check' : cfg.label}:{' '}
+                            {missing.length > 0 ? missing.join(', ') : 'All fields present'}
                           </Badge>
                           {status === 'red' && (
                             <AlertTriangle className="w-3 h-3 text-critical" />
@@ -1701,6 +1709,51 @@ export default function ConsultationWorkspacePage({
                         </div>
                       </div>
 
+                      {rxNeedsCheck(item) && (
+                        <div role="alert" className="p-2 rounded-lg bg-warning-bg border border-warning-border text-warning-text space-y-2">
+                          <p>
+                            <span className="font-semibold">Please check:</span> {item.reviewReasons!.join('; ')}
+                            {item.heard ? ` (heard: "${item.heard}")` : ''}
+                          </p>
+                          {item.suggestions && item.suggestions.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>Did you mean</span>
+                              {item.suggestions.map((s) => (
+                                <button
+                                  key={s.medicationName}
+                                  type="button"
+                                  disabled={isClosed}
+                                  title={s.genericName}
+                                  className="px-2 py-1 rounded border border-border bg-surface text-text hover:bg-surface-subtle disabled:opacity-40"
+                                  onClick={() =>
+                                    setPrescriptionItems((prev) =>
+                                      prev.map((p, i) =>
+                                        i === idx ? { ...p, medicationName: s.medicationName, genericName: s.genericName } : p
+                                      )
+                                    )
+                                  }
+                                >
+                                  {s.medicationName}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={isClosed || missing.length > 0}
+                            title={missing.length > 0 ? 'Complete the missing fields first' : undefined}
+                            onClick={() =>
+                              setPrescriptionItems((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, reviewReasons: undefined, suggestions: undefined } : p))
+                              )
+                            }
+                          >
+                            Checked, it is correct
+                          </Button>
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div className="sm:col-span-2">
                           <Input
@@ -1710,7 +1763,8 @@ export default function ConsultationWorkspacePage({
                             value={item.medicationName}
                             onChange={(e) => {
                               const updated = [...prescriptionItems];
-                              updated[idx] = { ...updated[idx], medicationName: e.target.value };
+                              // the generic belonged to the old name
+                              updated[idx] = { ...updated[idx], medicationName: e.target.value, genericName: undefined };
                               setPrescriptionItems(updated);
                             }}
                           />
@@ -1839,6 +1893,7 @@ export default function ConsultationWorkspacePage({
                     savingPrescription ||
                     prescriptionItems.length === 0 ||
                     hasIncompleteRx ||
+                    hasUncheckedRx ||
                     (Boolean(allergyConflictWarning) &&
                       (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
                     (Boolean(duplicateWarning) &&
@@ -1848,7 +1903,9 @@ export default function ConsultationWorkspacePage({
                     (Boolean(allergyConflictWarning) && (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
                     (Boolean(duplicateWarning) && (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
                       ? 'Confirm clinical override checkbox and enter rationale (min 5 chars) to sign'
-                      : undefined
+                      : hasUncheckedRx
+                        ? 'Check each marked medicine first'
+                        : undefined
                   }
                 >
                   Sign &amp; Transmit E-Prescription
@@ -1860,6 +1917,7 @@ export default function ConsultationWorkspacePage({
               )}
 
               {integrationChannels.whatsapp &&
+                !hasUncheckedRx &&
                 whatsAppLink(
                   encounter.patient?.mobile,
                   prescriptionWhatsAppMessage(

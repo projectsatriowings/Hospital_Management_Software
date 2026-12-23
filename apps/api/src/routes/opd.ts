@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
 import { AppError } from '../utils/errors';
-import { parseDictatedPrescription, isVoiceAiConfigured, getVoiceAIProvider, VoiceRxResult } from '../services/voicePrescriptionService';
+import { parseDictatedPrescription, dictateWithVoiceRx, isVoiceAiConfigured, getVoiceAIProvider, VoiceRxResult } from '../services/voicePrescriptionService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
 import {
@@ -169,6 +169,7 @@ const PrescriptionItemSchema = z
     medicationName: z.string().trim().optional(),
     medicineName: z.string().trim().optional(),
     name: z.string().trim().optional(),
+    genericName: z.string().trim().max(300).optional(), // only for the allergy check, not saved
     strength: z.string().trim().optional(),
     dosage: z.string().trim().min(1, 'Dosage is required'),
     route: z.string().trim().optional(),
@@ -1064,10 +1065,23 @@ router.post('/encounters/:id/diagnoses', requirePermission('opd.consultation.cre
 
 // Helper for drug-allergy interactions
 function checkDrugAllergies(
-  prescribedItems: Array<{ medicationName: string }>,
+  prescribedItems: Array<{ medicationName: string; genericName?: string }>,
   patientAllergies: Array<{ allergen: string; severity?: string | null; reaction?: string | null }>
 ) {
-  return findAllergyConflicts(prescribedItems, patientAllergies);
+  return prescribedItems.flatMap((item) => {
+    const byName = findAllergyConflicts([item], patientAllergies);
+    if (!item.genericName) return byName;
+    // A brand name alone ("Dolo") does not match an allergy recorded by its generic ("Paracetamol").
+    const label = item.medicationName ? `${item.medicationName} (${item.genericName})` : item.genericName;
+    const byGeneric = findAllergyConflicts([item.genericName], patientAllergies)
+      .filter((c) => !byName.some((n) => n.allergen === c.allergen))
+      .map((c) => ({
+        ...c,
+        medicationName: item.medicationName,
+        warning: c.warning.replace(`"${item.genericName}".`, `"${label}".`),
+      }));
+    return [...byName, ...byGeneric];
+  });
 }
 
 // POST /api/v1/opd/encounters/:id/voice-consent (Grant or revoke explicit Voice/AI consent per encounter)
@@ -1250,7 +1264,7 @@ const VoiceRxParseSchema = z.object({
 });
 
 // POST /api/v1/opd/encounters/:id/prescriptions/voice-parse
-// Converts a dictated (English) transcript into DRAFT prescription items using AI.
+// Converts a dictated or typed transcript into DRAFT prescription items using AI.
 // Nothing is saved: the doctor reviews the items and signs through the normal route.
 router.post(
   '/encounters/:id/prescriptions/voice-parse',
@@ -1375,7 +1389,8 @@ router.post(
 const voiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
 
 // POST /api/v1/opd/encounters/:id/prescriptions/voice-to-rx
-// Fast single-hop: upload audio -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx.
+// Fast single-hop: upload audio -> VoiceRx (own Tamil + English service) -> allergy check -> draft Rx.
+// With VOICE_AI_PROVIDER=nvidia|anthropic: upload audio -> LOCAL_STT_URL -> AI parse -> allergy check.
 // Raw audio is NOT saved to disk; only transcript length/timing metadata is audited (DPDP Sec. 8(7)).
 router.post(
   '/encounters/:id/prescriptions/voice-to-rx',
@@ -1462,9 +1477,22 @@ router.post(
 
       const sttT0 = Date.now();
       let sttResult: { raw_text?: string; verified_text?: string; corrections?: any[]; alerts?: any[] } = {};
+      let aiResult: VoiceRxResult | null = null;
 
+      const useVoiceRx = getVoiceAIProvider() === 'voicerx';
       const sttUrl = process.env.LOCAL_STT_URL;
-      if (sttUrl) {
+      if (useVoiceRx) {
+        // One call gives both transcript and items. Errors go to the doctor as they are:
+        // without a transcript there is nothing the basic parser could fall back to.
+        const dictation = await dictateWithVoiceRx(audioFile.buffer);
+        aiResult = dictation.result;
+        sttResult = {
+          raw_text: dictation.transcript,
+          alerts: dictation.noisy
+            ? [{ type: 'NOISE', message: 'Background noise was high. Check every medicine below.', severity: 'medium' }]
+            : [],
+        };
+      } else if (sttUrl) {
         try {
           const formData = new FormData();
           const blob = new Blob([audioFile.buffer], { type: audioFile.mimetype });
@@ -1492,10 +1520,11 @@ router.post(
 
       // Parallel: load allergies (already loaded above) + run AI parse if configured
       const parseT0 = Date.now();
-      let aiResult: VoiceRxResult | null = null;
       let aiFallback = false;
 
-      if (isVoiceAiConfigured() && verifiedText.trim()) {
+      if (useVoiceRx) {
+        // already parsed above
+      } else if (isVoiceAiConfigured() && verifiedText.trim()) {
         try {
           aiResult = await parseDictatedPrescription(verifiedText);
         } catch (err) {
