@@ -1538,6 +1538,25 @@ export const insuranceApi = {
 // ==========================================
 
 export const laboratoryApi = {
+  uploadReport: async (sampleId: string, formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+    const res = await fetch(`${base}/laboratory/samples/${encodeURIComponent(sampleId)}/upload-report`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to upload lab report');
+    return json;
+  },
   getStats: async (signal?: AbortSignal) => {
     return request('/laboratory/stats', signal ? { signal } : {});
   },

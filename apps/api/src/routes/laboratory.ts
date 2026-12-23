@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import multer from 'multer';
 import { z } from 'zod';
+import { storageService } from '../services/storage';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { publicReportRateLimiter } from '../middleware/rateLimit';
 import { getJwtSecret } from '../services/authService';
@@ -1929,6 +1931,19 @@ router.get('/samples/:id/report-pdf', requirePermission('laboratory.results.read
         : hospital
     );
 
+    const uploadedSetting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId: req.tenantId!, key: `lab_report_file_${sample.id}` },
+    });
+    if (uploadedSetting) {
+      const info = JSON.parse(uploadedSetting.value);
+      const localFile = storageService.getFile(info.fileKey);
+      if (localFile) {
+        res.setHeader('Content-Type', info.mimeType || 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(info.fileName)}"`);
+        return res.send(localFile.buffer);
+      }
+    }
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="LabReport-${sample.sampleId || sample.id}.pdf"`);
     res.send(pdfBuffer);
@@ -2109,6 +2124,100 @@ router.post('/qc-records', requirePermission('laboratory.results.enter'), async 
       data: { tenantId, key: `lab_qc_${id}`, value: JSON.stringify(record) },
     });
     res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const reportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+    if (allowed.includes(file.mimetype.toLowerCase())) cb(null, true);
+    else cb(new Error(`Unsupported file type: ${file.mimetype}`));
+  },
+});
+
+// POST /api/v1/laboratory/samples/:id/upload-report
+router.post('/samples/:id/upload-report', requirePermission('laboratory.results.enter'), reportUpload.single('file'), async (req: any, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    if (!req.file) throw AppError.badRequest('Report file is required');
+
+    const sample = await req.prismaTenant.labSample.findFirst({
+      where: { id: req.params.id, tenantId },
+      include: { orderItem: true },
+    });
+    if (!sample) throw AppError.notFound('Lab sample not found');
+
+    const meta = await storageService.uploadFile(tenantId, req.file.originalname, req.file.mimetype, req.file.buffer);
+    const key = `lab_report_file_${sample.id}`;
+    const value = JSON.stringify({
+      fileKey: meta.key,
+      fileName: req.file.originalname,
+      mimeType: req.file.mimetype,
+      fileSize: req.file.size,
+      notes: req.body?.notes || '',
+      uploadedById: req.user!.userId,
+      uploadedAt: new Date().toISOString(),
+    });
+
+    await req.prismaTenant.systemSetting.upsert({
+      where: { tenantId_key: { tenantId, key } },
+      update: { value },
+      create: { tenantId, key, value },
+    });
+
+    await req.prismaTenant.labSample.update({
+      where: { id: sample.id },
+      data: {
+        status: 'VERIFIED',
+        notes: req.body?.notes || sample.notes,
+      },
+    });
+
+    if (sample.orderItemId) {
+      await req.prismaTenant.investigationOrderItem.update({
+        where: { id: sample.orderItemId },
+        data: { status: 'COMPLETED' },
+      });
+    }
+
+    res.status(201).json({
+      success: true,
+      data: {
+        sampleId: sample.id,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        status: 'VERIFIED',
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/laboratory/samples/:id/report-file
+router.get('/samples/:id/report-file', requirePermission('laboratory.worklist.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const setting = await req.prismaTenant.systemSetting.findFirst({
+      where: { tenantId, key: `lab_report_file_${req.params.id}` },
+    });
+    if (!setting) throw AppError.notFound('Lab report file not found');
+    const info = JSON.parse(setting.value);
+    const localFile = storageService.getFile(info.fileKey);
+    if (localFile) {
+      res.setHeader('Content-Type', info.mimeType || 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(info.fileName)}"`);
+      return res.send(localFile.buffer);
+    }
+    const { downloadUrl } = await storageService.generateDownloadUrl(info.fileKey, tenantId);
+    if (downloadUrl && (downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://'))) {
+      return res.redirect(downloadUrl);
+    }
+    throw AppError.notFound('Lab report file not found');
   } catch (error) {
     next(error);
   }
