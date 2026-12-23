@@ -874,12 +874,33 @@ router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => 
       },
     });
 
+    const labIds = verifiedLabs.map((l: any) => `lab_report_file_${l.id}`);
+    const labFileSettings = labIds.length
+      ? await prisma.systemSetting.findMany({
+          where: { tenantId: session.tenantId, key: { in: labIds } },
+        })
+      : [];
+    const labFileMap = new Map(
+      labFileSettings.map((s: any) => {
+        try {
+          const parsed = JSON.parse(s.value);
+          return [s.key, { fileName: parsed.fileName, mimeType: parsed.mimeType, fileSize: parsed.fileSize }];
+        } catch {
+          return [s.key, null];
+        }
+      })
+    );
+    const enrichedLabs = verifiedLabs.map((l: any) => ({
+      ...l,
+      reportFile: labFileMap.get(`lab_report_file_${l.id}`) || null,
+    }));
+
     res.json({
       success: true,
       data: {
         patient,
         appointments,
-        verifiedLabs,
+        verifiedLabs: enrichedLabs,
         verifiedRadiology,
         bills,
         consents,
@@ -1045,6 +1066,41 @@ router.get('/me/slots', authenticatePatient, async (req: any, res, next) => {
     }
 
     res.json({ success: true, data: slots });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/lab-reports/:sampleId/file
+router.get('/me/lab-reports/:sampleId/file', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const sample = await prisma.labSample.findFirst({
+      where: { id: req.params.sampleId, tenantId: session.tenantId, status: 'VERIFIED' },
+    });
+    if (!sample) throw AppError.notFound('Lab report not found');
+
+    await resolveAuthorizedPatientId(session, sample.patientId, 'REPORTS');
+
+    const setting = await prisma.systemSetting.findFirst({
+      where: { tenantId: session.tenantId, key: `lab_report_file_${sample.id}` },
+    });
+    if (!setting) throw AppError.notFound('Uploaded lab report file not found');
+
+    const info = JSON.parse(setting.value);
+    const localFile = storageService.getFile(info.fileKey);
+    if (localFile) {
+      res.setHeader('Content-Type', info.mimeType || 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(info.fileName)}"`);
+      return res.send(localFile.buffer);
+    }
+
+    const { downloadUrl } = await storageService.generateDownloadUrl(info.fileKey, session.tenantId);
+    if (downloadUrl && (downloadUrl.startsWith('http://') || downloadUrl.startsWith('https://'))) {
+      return res.redirect(downloadUrl);
+    }
+
+    throw AppError.notFound('Lab report file not found');
   } catch (error) {
     next(error);
   }

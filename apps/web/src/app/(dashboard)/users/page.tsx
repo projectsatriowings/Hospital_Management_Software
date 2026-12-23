@@ -223,6 +223,17 @@ export default function UsersPage() {
     }
   };
 
+  const handleResetMfa = async (user: any) => {
+    if (!window.confirm(`Turn off two-step login for ${user.email}? Do this only if they lost their phone. Their next login will need just the password.`)) return;
+    setActionError(null);
+    try {
+      await userApi.resetUserMfa(user.id);
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, mfaEnabled: false } : u)));
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to reset two-step login');
+    }
+  };
+
   const openReset = (user: any) => {
     setResetUser(user);
     setResetPassword('');
@@ -707,6 +718,15 @@ export default function UsersPage() {
                             >
                               Reset Password
                             </button>
+                            {user.mfaEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetMfa(user)}
+                                className="text-text-muted hover:text-text hover:underline font-medium text-xs"
+                              >
+                                Reset Two-Step Login
+                              </button>
+                            )}
                           </>
                         )}
                       </td>

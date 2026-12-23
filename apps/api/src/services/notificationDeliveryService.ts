@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
+import { messageWebhookUrl } from '../utils/messageTargets';
 
 const DPDP_CONFIG_KEY = 'dpdp_webhook_config';
 let cachedDpdpConfig: { webhookUrl?: string; secret?: string; loadedAt: number } | null = null;
@@ -168,6 +169,8 @@ export function resolveConfiguredProvider(channel: string): {
   webhookUrl?: string;
 } {
   const dpdpWebhook = process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL;
+  const emailWebhook = messageWebhookUrl('EMAIL');
+  const smsWebhook = messageWebhookUrl('SMS');
   if (channel === 'WEBHOOK' && dpdpWebhook) {
     return {
       configured: true,
@@ -175,18 +178,18 @@ export function resolveConfiguredProvider(channel: string): {
       webhookUrl: dpdpWebhook,
     };
   }
-  if (channel === 'EMAIL' && process.env.EMAIL_WEBHOOK_URL) {
+  if (channel === 'EMAIL' && emailWebhook) {
     return {
       configured: true,
       providerName: 'EMAIL_WEBHOOK',
-      webhookUrl: process.env.EMAIL_WEBHOOK_URL,
+      webhookUrl: emailWebhook,
     };
   }
-  if (channel === 'SMS' && process.env.SMS_WEBHOOK_URL) {
+  if (channel === 'SMS' && smsWebhook) {
     return {
       configured: true,
       providerName: 'SMS_WEBHOOK',
-      webhookUrl: process.env.SMS_WEBHOOK_URL,
+      webhookUrl: smsWebhook,
     };
   }
   return {

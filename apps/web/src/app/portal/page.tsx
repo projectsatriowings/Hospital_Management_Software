@@ -263,7 +263,11 @@ export default function PatientPortalPage() {
   useEffect(() => {
     let cancelled = false;
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const urlCode = params?.get('hospital') || params?.get('tenant') || undefined;
+    const pathCode =
+      typeof window !== 'undefined' && window.location.pathname.startsWith('/hospital=')
+        ? decodeURIComponent(window.location.pathname.slice('/hospital='.length)).trim()
+        : '';
+    const urlCode = params?.get('hospital') || params?.get('tenant') || pathCode || undefined;
 
     (async () => {
       try {
@@ -633,8 +637,9 @@ export default function PatientPortalPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD/MM/YYYY) *</label>
-                  <DateInput
+                  <label className="block text-xs font-semibold text-text mb-1">Date of Birth *</label>
+                  <Input
+                    type="date"
                     value={dobInput}
                     onChange={(e) => setDobInput(e.target.value)}
                     required
@@ -1539,11 +1544,35 @@ export default function PatientPortalPage() {
                   <div className="space-y-3">
                     {dashboard.verifiedLabs.map((l: any) => (
                       <div key={l.id} className="border border-border rounded-lg p-3.5 text-xs space-y-2">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-text">{l.orderItem?.testName || l.sampleId}</span>
-                          <Badge variant="stable" size="sm">
-                            VERIFIED
-                          </Badge>
+                          <div className="flex items-center gap-2">
+                            {l.reportFile && portalToken && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={async () => {
+                                  const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+                                  const res = await fetch(`${base}/patient-portal/me/lab-reports/${encodeURIComponent(l.id)}/file`, {
+                                    headers: { Authorization: `Bearer ${portalToken}` },
+                                  });
+                                  if (!res.ok) return;
+                                  const blob = await res.blob();
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = l.reportFile.fileName || `lab-report-${l.sampleId}.pdf`;
+                                  a.click();
+                                  URL.revokeObjectURL(url);
+                                }}
+                              >
+                                Download Report
+                              </Button>
+                            )}
+                            <Badge variant="stable" size="sm">
+                              VERIFIED
+                            </Badge>
+                          </div>
                         </div>
                         {(l.results || []).map((r: any) => {
                           const flag = r.flag || 'NORMAL';
