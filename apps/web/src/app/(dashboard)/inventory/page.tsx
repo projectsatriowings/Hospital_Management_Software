@@ -60,6 +60,11 @@ export default function InventoryDashboard() {
     categoryName: 'Pharmaceuticals',
     unitName: 'Tablet',
     reorderLevel: '10',
+    batchNumber: '',
+    expiryDate: '',
+    quantity: '',
+    costPrice: '',
+    sellingPrice: '',
   });
 
   // Transfer Stock Modal State
@@ -256,15 +261,38 @@ export default function InventoryDashboard() {
     try {
       setNotice(null);
       setIsSubmittingProduct(true);
-      await inventoryApi.createItem({
+      const itemRes = await inventoryApi.createItem({
         name: productForm.name,
         code: productForm.code,
         categoryName: productForm.categoryName,
         unitName: productForm.unitName,
         reorderLevel: parseInt(productForm.reorderLevel, 10) || 10,
       });
+      const createdId = itemRes?.data?.id;
+      if (createdId && productForm.batchNumber && productForm.expiryDate && productForm.quantity && locations[0]?.id) {
+        await inventoryApi.receiveStock({
+          productId: createdId,
+          locationId: locations[0].id,
+          batchNumber: productForm.batchNumber,
+          expiryDate: productForm.expiryDate,
+          quantity: parseInt(productForm.quantity, 10),
+          costPrice: parseFloat(productForm.costPrice) || 0,
+          sellingPrice: parseFloat(productForm.sellingPrice) || 0,
+        });
+      }
       setIsProductOpen(false);
-      setProductForm({ name: '', code: '', categoryName: 'Pharmaceuticals', unitName: 'Tablet', reorderLevel: '10' });
+      setProductForm({
+        name: '',
+        code: '',
+        categoryName: 'Pharmaceuticals',
+        unitName: 'Tablet',
+        reorderLevel: '10',
+        batchNumber: '',
+        expiryDate: '',
+        quantity: '',
+        costPrice: '',
+        sellingPrice: '',
+      });
       setNotice({ type: 'success', text: 'Item added to master catalog' });
       await loadData();
     } catch (err: any) {
@@ -317,22 +345,13 @@ export default function InventoryDashboard() {
           </div>
           <p className="text-text-muted mt-1">Multi-store stock tracking, FEFO batch control, and stock ledger adjustments.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-          <Button variant="secondary" onClick={() => setIsLocationOpen(true)}>
-            <Plus className="w-4 h-4 mr-1.5" />
-            Add Storage Location
+        <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+          <Button variant="secondary" onClick={() => loadData()} disabled={loading} title="Refresh" aria-label="Refresh">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </Button>
           <Button variant="secondary" onClick={() => setIsProductOpen(true)}>
             <Plus className="w-4 h-4 mr-1.5" />
             New Item
-          </Button>
-          <Button variant="secondary" onClick={() => setIsTransferOpen(true)} disabled={batches.length === 0 || locations.length < 2}>
-            <ArrowUpDown className="w-4 h-4 mr-1.5" />
-            Transfer Stock
           </Button>
           <Button variant="secondary" onClick={() => setIsAdjustOpen(true)}>
             <ArrowUpDown className="w-4 h-4 mr-1.5" />
@@ -672,7 +691,39 @@ export default function InventoryDashboard() {
           <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             <Input label="Category" value={productForm.categoryName} onChange={(e) => setProductForm({ ...productForm, categoryName: e.target.value })} />
-            <Input label="Unit" value={productForm.unitName} onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })} />
+            <Select
+              label="Unit"
+              value={productForm.unitName}
+              onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })}
+              options={[
+                { value: 'Tablet', label: 'Tablet' },
+                { value: 'Capsule', label: 'Capsule' },
+                { value: 'Injection', label: 'Injection' },
+                { value: 'Syrup', label: 'Syrup' },
+                { value: 'Drops', label: 'Drops' },
+                { value: 'Ointment', label: 'Ointment' },
+                { value: 'Cream', label: 'Cream' },
+                { value: 'Gel', label: 'Gel' },
+                { value: 'Inhaler', label: 'Inhaler' },
+                { value: 'Powder', label: 'Powder' },
+                { value: 'Sachet', label: 'Sachet' },
+                { value: 'Vial', label: 'Vial' },
+                { value: 'Ampoule', label: 'Ampoule' },
+                { value: 'Bottle', label: 'Bottle' },
+                { value: 'Strip', label: 'Strip' },
+                { value: 'Box', label: 'Box' },
+                { value: 'Piece', label: 'Piece' },
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Batch Number *" placeholder="e.g. BATCH-2026-A1" value={productForm.batchNumber} onChange={(e) => setProductForm({ ...productForm, batchNumber: e.target.value })} required />
+            <Input label="Expiry Date *" type="date" value={productForm.expiryDate} onChange={(e) => setProductForm({ ...productForm, expiryDate: e.target.value })} required />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <Input label="Received Qty *" type="number" min="1" value={productForm.quantity} onChange={(e) => setProductForm({ ...productForm, quantity: e.target.value })} required />
+            <Input label="Purchase Rate (₹) *" type="number" step="0.01" min="0" value={productForm.costPrice} onChange={(e) => setProductForm({ ...productForm, costPrice: e.target.value })} required />
+            <Input label="Selling Rate (₹) *" type="number" step="0.01" min="0" value={productForm.sellingPrice} onChange={(e) => setProductForm({ ...productForm, sellingPrice: e.target.value })} required />
           </div>
           <div className="flex justify-end space-x-3 pt-3 border-t border-border">
             <Button variant="secondary" type="button" onClick={() => setIsProductOpen(false)}>Cancel</Button>
