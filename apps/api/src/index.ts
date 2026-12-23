@@ -64,6 +64,8 @@ import privacyRoutes from './routes/privacy';
 import telemedicineRoutes from './routes/telemedicine';
 import patientPortalRoutes from './routes/patientPortal';
 import approvalsRoutes from './routes/approvals';
+import { startLocalVoiceRx } from './services/voiceRxProcess';
+import { stripSecretFields } from './utils/secretFields';
 
 const env = getEnv();
 getJwtSecret();
@@ -76,6 +78,7 @@ if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
   );
 }
 export const app = express();
+app.set('json replacer', stripSecretFields);
 
 app.use(helmet());
 app.use(
@@ -261,6 +264,8 @@ app.use((req, res) => {
 app.use(errorHandler);
 
 const PORT = env.PORT || 4000;
+
+if (process.env.NODE_ENV !== 'test') startLocalVoiceRx();
 
 if (process.env.NODE_ENV !== 'test' && process.env.API_NO_LISTEN !== 'true') {
   ensurePermissionCatalog(prisma).catch((err) =>

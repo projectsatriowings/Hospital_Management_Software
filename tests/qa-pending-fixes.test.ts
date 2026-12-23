@@ -62,11 +62,13 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     expect(nursingPage).toContain('Vitals required');
   });
 
-  it('4. Radiology governance: Radiographer cannot verify/sign; Radiologist can; report shows both roles', () => {
-    expect(STANDARD_ROLE_PERMISSIONS.Radiologist).toContain('radiology.report.verify');
-    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).not.toContain('radiology.report.verify');
-    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toContain('radiology.perform');
-    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toContain('radiology.worklist.read');
+  it('4. Radiology governance: Lab Technician has radiology perform/report/verify; Radiologist & Radiographer removed; report shows both roles', () => {
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).toContain('radiology.perform');
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).toContain('radiology.worklist.read');
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).toContain('radiology.report.create');
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).toContain('radiology.report.verify');
+    expect(STANDARD_ROLE_PERMISSIONS.Radiologist).toBeUndefined();
+    expect(STANDARD_ROLE_PERMISSIONS.Radiographer).toBeUndefined();
 
     const radRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/radiology.ts'), 'utf8');
     expect(radRoute).toContain('reportedByRole');
@@ -184,8 +186,8 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const schedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/scheduling.ts'), 'utf8');
     expect(schedRoute).toContain('APPOINTMENT_DURING_BREAK');
 
-    const stdRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
-    expect(stdRoles).not.toContain("'Lab Technician': [\n    'laboratory.',\n    'radiology.");
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).not.toContain('radiology.orders.create');
+    expect(STANDARD_ROLE_PERMISSIONS['Lab Technician']).toContain('radiology.perform');
 
     const p360 = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/patients/[id]/page.tsx'), 'utf8');
     expect(p360).toContain("id: 'billing'");

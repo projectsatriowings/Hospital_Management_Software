@@ -239,7 +239,7 @@ export async function getExecutiveOverview(
         status: { not: 'CANCELLED' },
         ...branchFilter,
         ...deptFilter,
-        appointmentDate: dateWhere || { gte: todayStart },
+        ...(dateWhere ? { appointmentDate: dateWhere } : {}),
       },
     }),
     prismaTenant.encounter.count({

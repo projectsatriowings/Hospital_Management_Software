@@ -5,6 +5,7 @@ import { authService } from '../services/authService';
 import { entitlementService } from '../services/entitlementService';
 import { isPlatformTenantCode } from '../utils/platformTenant';
 import { resolveUserRolesAndPermissions, RoleWithPermissionsLike } from '../utils/standardRoles';
+import { doctorAccessOf, doctorMayUse, DoctorArea } from '../utils/doctorAccess';
 import { AppError } from '../utils/errors';
 import {
   getTenantLicenseBlock,
@@ -27,8 +28,15 @@ const userAuthCache = new Map<
       isActive: boolean;
       tenantId: string;
       tokenVersion: number;
+      mustChangePassword: boolean;
       staffRecord: { branchId: string; isActive: boolean; branch: { hospitalId: string; isActive: boolean } } | null;
-      doctorRecord: { branchId: string; isActive: boolean; branch: { hospitalId: string; isActive: boolean } } | null;
+      doctorRecord: {
+        branchId: string;
+        isActive: boolean;
+        doctorType: string | null;
+        accessAreas: string[];
+        branch: { hospitalId: string; isActive: boolean };
+      } | null;
     } | null;
     expiresAt: number;
   }
@@ -87,6 +95,10 @@ declare global {
       hospitalId?: string;
       branchId?: string;
       prismaTenant?: any;
+      /** Work areas this doctor is limited to; null or missing = not a restricted doctor. */
+      doctorAccess?: string[] | null;
+      /** Signed in with a temporary password; only the auth routes work until it is changed. */
+      mustChangePassword?: boolean;
     }
   }
 }
@@ -166,6 +178,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
               isActive: true,
               tenantId: true,
               tokenVersion: true,
+              mustChangePassword: true,
               staffRecord: {
                 select: {
                   branchId: true,
@@ -177,6 +190,8 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
                 select: {
                   branchId: true,
                   isActive: true,
+                  doctorType: true,
+                  accessAreas: true,
                   branch: { select: { hospitalId: true, isActive: true } },
                 },
               },
@@ -242,6 +257,12 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     if ((userRecord.tokenVersion ?? 1) !== (payload.tokenVersion ?? 1)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
     }
+    req.mustChangePassword = userRecord.mustChangePassword;
+    if (userRecord.mustChangePassword && !req.originalUrl.startsWith('/api/v1/auth/')) {
+      return next(
+        AppError.forbidden('Choose your own password before you continue.', 'PASSWORD_CHANGE_REQUIRED')
+      );
+    }
 
     const trustedHospitalId = isPlatformTenantCode(tenant.code)
       ? undefined
@@ -257,21 +278,51 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     // (the same rule as sign-in), so sessions opened before expiry stop working too.
     // Licence status stays readable so the app can explain why.
     if (needLicenseCheck && !isPlatformTenantCode(tenant.code)) {
+      let licenseErr: AppError | null = null;
       if (cachedLicense.hit) {
-        if (cachedLicense.error) return next(cachedLicense.error);
+        licenseErr = cachedLicense.error;
       } else {
         const rawVal = fetchedLicSetting?.value;
         const block = evaluateLicenseBlockFromValue(rawVal);
         setCachedLicenseBlock(tenant.id, rawVal);
-        if (block) return next(AppError.forbidden(block.message, block.code));
+        if (block) licenseErr = AppError.forbidden(block.message, block.code);
+      }
+
+      if (licenseErr) {
+        if (licenseErr.code === 'LICENSE_EXPIRED') {
+          const roles = payload.roles || [];
+          const isAdmin =
+            roles.includes('Hospital Admin') ||
+            roles.includes('System Administrator') ||
+            roles.includes('Super Admin');
+          if (!isAdmin) {
+            return next(
+              AppError.forbidden(
+                "Your hospital's subscription has expired. Please consult management.",
+                'SUBSCRIPTION_EXPIRED'
+              )
+            );
+          }
+          (req as any).subscriptionExpired = true;
+        } else {
+          return next(licenseErr);
+        }
       }
     }
+
+    const doctorAccess = doctorAccessOf(userRecord.doctorRecord);
+    const isOnlyDoctor = payload.roles.length > 0 && payload.roles.every((r) => r === 'Doctor');
+    req.doctorAccess = isOnlyDoctor ? doctorAccess : null;
 
     if (needPermissionsLookup && fetchedUserRoles) {
       payload.permissions = resolveUserRolesAndPermissions(
         fetchedUserRoles,
-        isPlatformTenantCode(tenant.code)
+        isPlatformTenantCode(tenant.code),
+        doctorAccess
       ).permissions;
+    } else if (req.doctorAccess) {
+      // A token that carries its own permission list may be older than the admin's last change
+      payload.permissions = (payload.permissions || []).filter((p) => doctorMayUse(req.doctorAccess, p));
     }
 
     req.user = payload;
@@ -401,7 +452,8 @@ export function requirePermission(permissionCode: string) {
       });
 
     // Fall back to live DB role permissions (memoized 30s) in case the user's role was updated after token issuance
-    if (!hasPermission && req.user.userId) {
+    // (never for an area the admin switched off for this doctor: the shared Doctor role still lists it)
+    if (!hasPermission && req.user.userId && doctorMayUse(req.doctorAccess, permissionCode)) {
       const [category, ...rest] = permissionCode.split('.');
       const action = rest.join('.');
       if (category && action) {
@@ -496,6 +548,21 @@ export function requireAnyPermission(permissionCodes: string[]) {
   };
 }
 
+/**
+ * Blocks doctors whose admin did not give them this work area. Use it where the page's permission
+ * is shared with another area (the ICU screen also accepts the inpatient read permission).
+ */
+export function requireDoctorArea(area: DoctorArea) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (req.doctorAccess && !req.doctorAccess.includes(area)) {
+      return next(
+        AppError.forbidden('Your hospital administrator has not enabled this area for your login.', 'DOCTOR_AREA_NOT_ENABLED')
+      );
+    }
+    next();
+  };
+}
+
 export function requireRole(roleName: string) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -518,6 +585,15 @@ export function requireRole(roleName: string) {
 
 export function requireModule(moduleId: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
+    if ((req as any).subscriptionExpired) {
+      return next(
+        AppError.forbidden(
+          'Subscription expired. All modules are locked until the subscription is renewed.',
+          'SUBSCRIPTION_EXPIRED'
+        )
+      );
+    }
+
     const tenantId = req.tenantId || (req.headers['x-tenant-id'] as string);
 
     if (!tenantId) {

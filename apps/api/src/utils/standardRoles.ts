@@ -1,4 +1,5 @@
 import { HOSPITAL_ADMIN_PERMISSIONS } from './hospitalPermissions';
+import { doctorMayUse } from './doctorAccess';
 
 export const STANDARD_ROLE_NAMES = [
   'Hospital Admin',
@@ -8,8 +9,6 @@ export const STANDARD_ROLE_NAMES = [
   'Pharmacist',
   'Billing Clerk',
   'Lab Technician',
-  'Radiologist',
-  'Radiographer',
 ] as const;
 
 export const ALL_PERMISSION_KEYS: string[] = [
@@ -296,20 +295,11 @@ export const STANDARD_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   'Lab Technician': [
     'laboratory.',
-    'patients.read',
-    'dashboard.view',
-  ],
-  Radiologist: [
-    'patients.read',
-    'radiology.worklist.read',
-    'radiology.report.create',
-    'radiology.report.verify',
-    'dashboard.view',
-  ],
-  Radiographer: [
-    'patients.read',
     'radiology.worklist.read',
     'radiology.perform',
+    'radiology.report.create',
+    'radiology.report.verify',
+    'patients.read',
     'dashboard.view',
   ],
 };
@@ -362,7 +352,9 @@ export interface RoleWithPermissionsLike {
  */
 export function resolveUserRolesAndPermissions(
   userRoles: RoleWithPermissionsLike[],
-  isPlatformTenant = false
+  isPlatformTenant = false,
+  /** Areas the admin allowed this doctor (see doctorAccess.ts); null = not restricted. */
+  doctorAccess: string[] | null = null
 ): { roles: string[]; permissions: string[] } {
   const roles: string[] = [];
   const permissionsSet = new Set<string>();
@@ -387,11 +379,13 @@ export function resolveUserRolesAndPermissions(
     }
     // Standard roles always get their built-in permissions (even if the tenant's stored
     // role rows are out of date); extra permissions granted in the Roles screen still apply.
+    const areas = roleName === 'Doctor' ? doctorAccess : null;
     for (const perm of standardRolePermissionKeys(roleName) || []) {
-      permissionsSet.add(perm);
+      if (doctorMayUse(areas, perm)) permissionsSet.add(perm);
     }
     for (const rp of ur.role.permissions || []) {
-      permissionsSet.add(`${rp.permission.category}.${rp.permission.action}`);
+      const perm = `${rp.permission.category}.${rp.permission.action}`;
+      if (doctorMayUse(areas, perm)) permissionsSet.add(perm);
     }
   }
 

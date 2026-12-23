@@ -27,6 +27,10 @@ interface DemoOption {
   available: boolean;
 }
 
+// Copy-pasted passwords often carry a space or zero-width character that cannot be seen even
+// with "show password" on. Warn instead of trimming: a password may really contain one.
+const HIDDEN_EDGE_CHARS = /^[\s\u200B-\u200D\u2060]|[\s\u200B-\u200D\u2060]$/;
+
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,7 +38,9 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false);
 
   // MFA state
-  const [isMfaRequired, setIsMfaRequired] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const isMfaRequired = Boolean(mfaToken);
   const [mfaCode, setMfaCode] = useState('');
 
   // Forgot / Reset password state
@@ -47,6 +53,7 @@ export default function LoginPage() {
   // Status & error handling
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [subscriptionExpiredMsg, setSubscriptionExpiredMsg] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Environment-gated demo options fetched from backend (no credentials in frontend)
@@ -58,6 +65,8 @@ export default function LoginPage() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('reason') === 'session_expired') {
         setErrorMessage('Your session has expired. Please sign in again to continue.');
+      } else if (params.get('reason') === 'session_switched') {
+        setErrorMessage('Another account signed in on this browser. Please sign in again or use a separate browser profile for concurrent logins.');
       }
     }
     authApi
@@ -75,6 +84,11 @@ export default function LoginPage() {
   const persistAuthSession = (data: any) => {
     if (!data?.user) return;
     if (data.accessToken) setSessionAccessToken(data.accessToken);
+    try {
+      if (data.user?.id) sessionStorage.setItem('hms_tab_user_id', data.user.id);
+      if (data.user?.tenantId) sessionStorage.setItem('hms_tab_tenant_id', data.user.tenantId);
+      sessionStorage.removeItem('hms_tab_branch_id');
+    } catch {}
     if (data.user?.tenantId) localStorage.setItem('hms_tenant_id', data.user.tenantId);
     if (data.user) localStorage.setItem('hms_user', JSON.stringify(data.user));
     if (Array.isArray(data.enabledModules)) {
@@ -95,6 +109,7 @@ export default function LoginPage() {
       if (explicit && explicit.startsWith('/platform')) return explicit;
       return '/platform';
     }
+    if (user?.mustChangePassword) return '/account';
     if (explicit && !explicit.startsWith('/platform')) return explicit;
     return '/dashboard';
   };
@@ -136,8 +151,8 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      if (isMfaRequired) {
-        const res = await authApi.verifyMfa({ email, token: mfaCode });
+      if (mfaToken) {
+        const res = await authApi.verifyMfa({ mfaToken, code: mfaCode });
         persistAuthSession(res.data);
         setSuccessMessage('Authentication verified. Redirecting...');
         const target = resolveRedirectTarget(res.data?.user);
@@ -148,7 +163,9 @@ export default function LoginPage() {
         const res = await authApi.login({ email: email.trim(), password });
 
         if (res.data?.mfaRequired) {
-          setIsMfaRequired(true);
+          setMfaCode('');
+          setUseRecoveryCode(false);
+          setMfaToken(res.data.mfaToken);
           setIsLoading(false);
           return;
         }
@@ -165,7 +182,13 @@ export default function LoginPage() {
         }, 500);
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      if (err?.code === 'SUBSCRIPTION_EXPIRED' || err?.code === 'LICENSE_EXPIRED') {
+        setSubscriptionExpiredMsg(err.message || "Your hospital's subscription has expired. Please consult management.");
+      } else {
+        if (err?.code === 'MFA_CHALLENGE_EXPIRED') setMfaToken(null);
+        setMfaCode('');
+        setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -429,6 +452,7 @@ export default function LoginPage() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
+                      aria-describedby={HIDDEN_EDGE_CHARS.test(password) ? 'password-space-warning' : undefined}
                       className="w-full text-xs rounded-md border border-border bg-surface pl-9 pr-9 py-2 text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand"
                     />
                     <button
@@ -444,6 +468,11 @@ export default function LoginPage() {
                       )}
                     </button>
                   </div>
+                  {HIDDEN_EDGE_CHARS.test(password) && (
+                    <p id="password-space-warning" role="status" className="mt-1 text-xs text-warning-text">
+                      There is a hidden space at the start or end of this password. Remove it if you did not mean to type it.
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center">
@@ -466,25 +495,32 @@ export default function LoginPage() {
                     <ShieldCheck className="w-4 h-4 text-brand" aria-hidden="true" />
                     <span>Two-Factor Authentication Required</span>
                   </div>
-                  Enter the 6-digit verification code from your authenticator app.
+                  {useRecoveryCode
+                    ? 'Enter one of the recovery codes you saved when you turned this on. Each works once.'
+                    : 'Enter the 6-digit verification code from your authenticator app.'}
                 </div>
 
                 <div>
                   <label htmlFor="mfa-code" className="block text-xs font-semibold text-text mb-1">
-                    Security Passcode <span className="text-critical">*</span>
+                    {useRecoveryCode ? 'Recovery Code' : 'Security Passcode'} <span className="text-critical">*</span>
                   </label>
                   <div className="relative flex items-center">
                     <KeyRound className="w-4 h-4 absolute left-3 text-text-muted pointer-events-none" aria-hidden="true" />
                     <input
                       id="mfa-code"
                       type="text"
-                      maxLength={6}
-                      pattern="[0-9]{6}"
+                      key={useRecoveryCode ? 'recovery' : 'app'}
+                      inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                      autoComplete="one-time-code"
+                      maxLength={useRecoveryCode ? 11 : 6}
+                      pattern={useRecoveryCode ? undefined : '[0-9]{6}'}
                       required
                       autoFocus
                       value={mfaCode}
-                      onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="123456"
+                      onChange={(e) =>
+                        setMfaCode(useRecoveryCode ? e.target.value.trim() : e.target.value.replace(/\D/g, ''))
+                      }
+                      placeholder={useRecoveryCode ? 'xxxxx-xxxxx' : '123456'}
                       className="w-full text-center tracking-widest text-lg font-mono rounded-md border border-border bg-surface py-2 text-text focus:outline-none focus:ring-2 focus:ring-brand"
                     />
                   </div>
@@ -492,7 +528,17 @@ export default function LoginPage() {
 
                 <button
                   type="button"
-                  onClick={() => setIsMfaRequired(false)}
+                  onClick={() => {
+                    setUseRecoveryCode((v) => !v);
+                    setMfaCode('');
+                  }}
+                  className="text-xs text-brand hover:underline block text-center w-full"
+                >
+                  {useRecoveryCode ? 'Use the authenticator app' : 'Lost your phone? Use a recovery code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMfaToken(null)}
                   className="text-xs text-text-muted hover:text-text underline block text-center w-full"
                 >
                   &larr; Back to Email and Password
@@ -590,6 +636,21 @@ export default function LoginPage() {
           </div>
         </div>
       </div>
+      {subscriptionExpiredMsg && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-critical-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
+            <h3 className="text-base font-bold text-critical-text">Subscription Expired</h3>
+            <p className="text-xs text-text-muted">{subscriptionExpiredMsg}</p>
+            <button
+              type="button"
+              onClick={() => setSubscriptionExpiredMsg(null)}
+              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand-hover"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

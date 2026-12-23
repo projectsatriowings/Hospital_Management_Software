@@ -18,6 +18,9 @@ import {
 } from 'lucide-react';
 import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
+import { doctorTypeLabel } from '@/lib/doctorAccess';
+import DoctorAccessFields from '@/components/DoctorAccessFields';
+import DoctorDetailsForm from '@/components/DoctorDetailsForm';
 
 interface RoleDef {
   id: string;
@@ -102,6 +105,8 @@ export default function UsersPage() {
     departmentId: '',
     specialization: '',
     licenseNumber: '',
+    doctorType: '',
+    accessAreas: [] as string[],
     roleIds: [] as string[],
   };
   const [newUser, setNewUser] = useState(emptyNewUser);
@@ -194,13 +199,11 @@ export default function UsersPage() {
     setRoleError(null);
     setTogglingRoleId(role.id);
     try {
-      await userApi.updateUser(editingUser.id, { roleIds: [role.id] });
+      const res: any = await userApi.updateUser(editingUser.id, { roleIds: [role.id] });
 
-      const nextRoles = [role.name];
-      setEditingUser({ ...editingUser, roles: nextRoles, roleIds: [role.id] });
-      setUsers((prev) =>
-        prev.map((u) => (u.id === editingUser.id ? { ...u, roles: nextRoles, roleIds: [role.id] } : u))
-      );
+      const changes = { roles: [role.name], roleIds: [role.id], doctor: res?.data?.doctor ?? null };
+      setEditingUser({ ...editingUser, ...changes });
+      setUsers((prev) => prev.map((u) => (u.id === editingUser.id ? { ...u, ...changes } : u)));
     } catch (err: any) {
       setRoleError(err?.message || 'Failed to update role assignment');
     } finally {
@@ -217,6 +220,17 @@ export default function UsersPage() {
       );
     } catch (err: any) {
       setActionError(err?.message || 'Failed to update user status');
+    }
+  };
+
+  const handleResetMfa = async (user: any) => {
+    if (!window.confirm(`Turn off two-step login for ${user.email}? Do this only if they lost their phone. Their next login will need just the password.`)) return;
+    setActionError(null);
+    try {
+      await userApi.resetUserMfa(user.id);
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, mfaEnabled: false } : u)));
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to reset two-step login');
     }
   };
 
@@ -305,6 +319,10 @@ export default function UsersPage() {
         setCreateUserError('Department is required when creating a Doctor.');
         return;
       }
+      if (isDoctorSelected && !newUser.doctorType) {
+        setCreateUserError('Choose a doctor type. It decides which pages this doctor sees.');
+        return;
+      }
       await userApi.createUser({
         firstName: newUser.firstName,
         lastName: newUser.lastName,
@@ -314,6 +332,7 @@ export default function UsersPage() {
         ...(newUser.departmentId ? { departmentId: newUser.departmentId } : {}),
         ...(isDoctorSelected && newUser.specialization ? { specialization: newUser.specialization } : {}),
         ...(isDoctorSelected && newUser.licenseNumber ? { licenseNumber: newUser.licenseNumber } : {}),
+        ...(isDoctorSelected ? { doctorType: newUser.doctorType, accessAreas: newUser.accessAreas } : {}),
         roleIds: newUser.roleIds,
       });
       setShowCreateUser(false);
@@ -650,6 +669,11 @@ export default function UsersPage() {
                             </span>
                           ))}
                         </div>
+                        {user.doctor && (
+                          <div className="mt-1 text-[11px] text-text-muted">
+                            {doctorTypeLabel(user.doctor.doctorType) || 'Doctor type not set'}
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-3.5">
                         {user.isActive ? (
@@ -694,6 +718,15 @@ export default function UsersPage() {
                             >
                               Reset Password
                             </button>
+                            {user.mfaEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetMfa(user)}
+                                className="text-text-muted hover:text-text hover:underline font-medium text-xs"
+                              >
+                                Reset Two-Step Login
+                              </button>
+                            )}
                           </>
                         )}
                       </td>
@@ -790,7 +823,7 @@ export default function UsersPage() {
       {/* Edit User Roles Modal */}
       {editingUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-text">Edit Role Access</h2>
@@ -841,8 +874,24 @@ export default function UsersPage() {
               })}
             </div>
 
+            {editingUser.doctor && (
+              <DoctorDetailsForm
+                key={editingUser.id}
+                userId={editingUser.id}
+                doctor={editingUser.doctor}
+                enabledModules={enabledModules}
+                onSaved={(updated) => {
+                  if (!updated?.doctor) return;
+                  setEditingUser((prev: any) => (prev ? { ...prev, doctor: updated.doctor } : prev));
+                  setUsers((prev) =>
+                    prev.map((u) => (u.id === updated.id ? { ...u, doctor: updated.doctor } : u))
+                  );
+                }}
+              />
+            )}
+
             <div className="flex justify-end pt-2">
-              <Button variant="primary" size="sm" onClick={() => setEditingUser(null)}>
+              <Button variant="outline" size="sm" onClick={() => setEditingUser(null)}>
                 Done
               </Button>
             </div>
@@ -1086,6 +1135,15 @@ export default function UsersPage() {
                 <p className="col-span-2 text-xs text-text-muted">
                   Doctors appear in appointment booking and the OPD queue for the selected branch.
                 </p>
+                <div className="col-span-2">
+                  <DoctorAccessFields
+                    idPrefix="create"
+                    doctorType={newUser.doctorType}
+                    accessAreas={newUser.accessAreas}
+                    enabledModules={enabledModules}
+                    onChange={(next) => setNewUser({ ...newUser, ...next })}
+                  />
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-text mb-1">Specialization</label>
                   <input

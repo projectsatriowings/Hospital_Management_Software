@@ -12,6 +12,19 @@ if (fs.existsSync(rootEnv)) {
   dotenv.config();
 }
 
+// Job data can hold patient details, so it is never posted to a public "request bin" site.
+const PUBLIC_TEST_INBOXES = /(^|\.)(webhook\.site|requestbin\.(com|net)|hookbin\.com|requestcatcher\.com)$/i;
+
+function messageWebhookUrl(...candidates: (string | undefined)[]): string | undefined {
+  return candidates.find((url) => {
+    try {
+      return Boolean(url) && !PUBLIC_TEST_INBOXES.test(new URL(url!).hostname);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export interface ProcessedJobResult {
   jobId: string;
   name: string;
@@ -23,7 +36,7 @@ export interface ProcessedJobResult {
 export async function processJobPayload(jobName: string, data: any): Promise<any> {
   switch (jobName) {
     case 'reminders': {
-      const webhookUrl = process.env.SMS_WEBHOOK_URL || process.env.EMAIL_WEBHOOK_URL;
+      const webhookUrl = messageWebhookUrl(process.env.SMS_WEBHOOK_URL, process.env.EMAIL_WEBHOOK_URL);
       if (!webhookUrl) {
         return {
           status: 'NOT_CONFIGURED',
@@ -45,7 +58,7 @@ export async function processJobPayload(jobName: string, data: any): Promise<any
     }
 
     case 'notifications': {
-      const webhookUrl = process.env.EMAIL_WEBHOOK_URL || process.env.SMS_WEBHOOK_URL;
+      const webhookUrl = messageWebhookUrl(process.env.EMAIL_WEBHOOK_URL, process.env.SMS_WEBHOOK_URL);
       if (!webhookUrl) {
         return {
           status: 'NOT_CONFIGURED',
@@ -80,7 +93,7 @@ export async function processJobPayload(jobName: string, data: any): Promise<any
       };
 
     case 'scheduled_exports': {
-      const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
+      const webhookUrl = messageWebhookUrl(process.env.EMAIL_WEBHOOK_URL);
       if (!webhookUrl) {
         return {
           exportType: data.exportType || 'SCHEDULED_REPORT',

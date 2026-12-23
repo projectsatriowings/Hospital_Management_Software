@@ -75,12 +75,27 @@ function cachedGet<T>(key: string, fetcher: () => Promise<T>, ttlMs = 30_000): P
 
 export function setSessionAccessToken(token: string | null) {
   inMemoryAccessToken = token;
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        sessionStorage.setItem('hms_tab_access_token', token);
+      } else {
+        sessionStorage.removeItem('hms_tab_access_token');
+      }
+    } catch {}
+  }
 }
 
 export function clearClientSessionState() {
   inMemoryAccessToken = null;
   clientGetCache.clear();
   if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem('hms_tab_access_token');
+      sessionStorage.removeItem('hms_tab_user_id');
+      sessionStorage.removeItem('hms_tab_tenant_id');
+      sessionStorage.removeItem('hms_tab_branch_id');
+    } catch {}
     localStorage.removeItem('hms_access_token');
     localStorage.removeItem('hms_refresh_token');
     localStorage.removeItem('hms_tenant_id');
@@ -93,22 +108,40 @@ export function clearClientSessionState() {
 }
 
 function getStoredToken(): string | null {
-  return inMemoryAccessToken;
+  if (inMemoryAccessToken) return inMemoryAccessToken;
+  if (typeof window !== 'undefined') {
+    try {
+      const tabToken = sessionStorage.getItem('hms_tab_access_token');
+      if (tabToken) {
+        inMemoryAccessToken = tabToken;
+        return tabToken;
+      }
+    } catch {}
+  }
+  return null;
 }
 
 function getStoredTenantId(): string | null {
   if (typeof window === 'undefined') return null;
+  try {
+    const tabTenant = sessionStorage.getItem('hms_tab_tenant_id');
+    if (tabTenant) return tabTenant;
+  } catch {}
   return localStorage.getItem('hms_tenant_id');
 }
 
 function getStoredBranchId(): string | null {
   if (typeof window === 'undefined') return null;
+  try {
+    const tabBranch = sessionStorage.getItem('hms_tab_branch_id');
+    if (tabBranch) return tabBranch;
+  } catch {}
   return localStorage.getItem('hms_selected_branch_id');
 }
 
 async function refreshSession(): Promise<boolean> {
   if (refreshSessionPromise) return refreshSessionPromise;
-  refreshSessionPromise = (async () => {
+  const runRefresh = async (): Promise<boolean> => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
     try {
@@ -125,8 +158,14 @@ async function refreshSession(): Promise<boolean> {
       if (timer) clearTimeout(timer);
       const refreshJson = await refreshRes.json().catch(() => ({}));
       if (refreshRes.ok) {
+        const expectedTabUser =
+          typeof window !== 'undefined' ? sessionStorage.getItem('hms_tab_user_id') : null;
+        const refreshedUserId = refreshJson.data?.user?.id;
+        if (expectedTabUser && refreshedUserId && expectedTabUser !== refreshedUserId) {
+          return false;
+        }
         if (refreshJson.data?.accessToken) {
-          inMemoryAccessToken = refreshJson.data.accessToken;
+          setSessionAccessToken(refreshJson.data.accessToken);
         }
         return true;
       }
@@ -134,6 +173,14 @@ async function refreshSession(): Promise<boolean> {
     } catch {
       if (timer) clearTimeout(timer);
       return false;
+    }
+  };
+  refreshSessionPromise = (async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+        return await navigator.locks.request('hms_refresh_lock', runRefresh);
+      }
+      return await runRefresh();
     } finally {
       refreshSessionPromise = null;
     }
@@ -141,7 +188,7 @@ async function refreshSession(): Promise<boolean> {
   return refreshSessionPromise;
 }
 
-async function request<T = any>(
+export async function request<T = any>(
   endpoint: string,
   options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<{ success: boolean; data: T; meta?: any; pagination?: any; message?: string; displayBoard?: any }> {
@@ -177,7 +224,7 @@ async function request<T = any>(
 
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const isMutation = method !== 'GET' && method !== 'HEAD';
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 25_000 : 15_000);
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 35_000 : 30_000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
   const externalSignal = fetchOptions.signal;
@@ -224,6 +271,7 @@ async function request<T = any>(
         cleanEndpoint.includes('/auth/login') ||
         cleanEndpoint.includes('/auth/refresh') ||
         cleanEndpoint.includes('/auth/demo-login') ||
+        cleanEndpoint.includes('/auth/mfa/verify') ||
         cleanEndpoint.includes('/auth/logout');
       if (res.status === 401 && typeof window !== 'undefined' && !isAuthEndpoint) {
         if (!isRetried) {
@@ -310,13 +358,22 @@ export const authApi = {
       body: JSON.stringify(data),
     });
   },
-  verifyMfa: async (data: { email: string; token: string }) => {
+  verifyMfa: async (data: { mfaToken: string; code: string }) => {
     clientGetCache.clear();
     return request('/auth/mfa/verify', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   },
+  getMfaStatus: async () => request('/auth/mfa'),
+  setupMfa: async (password: string) =>
+    request('/auth/mfa/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  enableMfa: async (code: string) =>
+    request('/auth/mfa/enable', { method: 'POST', body: JSON.stringify({ code }) }),
+  disableMfa: async (data: { password: string; code: string }) =>
+    request('/auth/mfa/disable', { method: 'POST', body: JSON.stringify(data) }),
+  changePassword: async (data: { currentPassword: string; newPassword: string }) =>
+    request('/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
   refresh: async () => {
     return request('/auth/refresh', {
       method: 'POST',
@@ -669,7 +726,7 @@ export const schedulingApi = {
     }
     const searchParams = new URLSearchParams(cleanParams);
     const qs = searchParams.toString();
-    return request('/scheduling/appointments' + (qs ? '?' + qs : ''), { timeoutMs: 10_000 });
+    return request('/scheduling/appointments' + (qs ? '?' + qs : ''), { timeoutMs: 30_000 });
   },
 
   bookAppointment: async (data: any) => {
@@ -717,27 +774,27 @@ export const schedulingApi = {
   checkIn: async (appointmentId: string) => {
     return request('/scheduling/appointments/' + appointmentId + '/check-in', {
       method: 'POST',
-      timeoutMs: 10_000,
+      timeoutMs: 30_000,
     });
   },
 
   getQueue: async (params?: { branchId?: string; doctorId?: string; status?: string; date?: string }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
-    return request('/scheduling/queue' + (qs ? '?' + qs : ''), { timeoutMs: 10_000 });
+    return request('/scheduling/queue' + (qs ? '?' + qs : ''), { timeoutMs: 30_000 });
   },
 
   updateQueueStatus: async (id: string, status: string) => {
     return request('/scheduling/queue/' + id + '/status', {
       method: 'PUT',
       body: JSON.stringify({ status }),
-      timeoutMs: 10_000,
+      timeoutMs: 30_000,
     });
   },
 
   getDisplayBoard: async (branchId?: string) => {
     const qs = branchId ? '?branchId=' + branchId : '';
-    return request('/scheduling/queue/display' + qs, { timeoutMs: 10_000 });
+    return request('/scheduling/queue/display' + qs, { timeoutMs: 30_000 });
   },
 };
 
@@ -760,7 +817,7 @@ export const opdApi = {
   },
 
   getEncounter: async (id: string) => {
-    return request('/opd/encounters/' + id);
+    return request('/opd/encounters/' + id, { timeoutMs: 30_000 });
   },
 
   recordVitals: async (encounterId: string, data: any) => {
@@ -828,10 +885,10 @@ export const opdApi = {
     });
   },
 
-  /** Fast single-hop: upload audio blob -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx. */
+  /** Fast single-hop: upload audio blob -> speech service -> allergy check -> draft Rx. */
   voiceToRx: async (encounterId: string, audioBlob: Blob) => {
     const formData = new FormData();
-    formData.append('audio', audioBlob, 'audio.webm');
+    formData.append('audio', audioBlob, audioBlob.type === 'audio/wav' ? 'audio.wav' : 'audio.webm');
     return request<{
       raw_text: string;
       verified_text: string;
@@ -849,6 +906,10 @@ export const opdApi = {
         instructions: string;
         source_snippet?: string;
         incompleteFields: string[];
+        quantity?: number;
+        genericName?: string;
+        reviewReasons?: string[];
+        suggestions?: Array<{ medicationName: string; genericName: string }>;
       }>;
       notes: string;
       allergy_conflicts: Array<{ medicationName: string; allergen: string; severity: string; warning: string }>;
@@ -1534,6 +1595,25 @@ export const insuranceApi = {
 // ==========================================
 
 export const laboratoryApi = {
+  uploadReport: async (sampleId: string, formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const token =
+      (typeof window !== 'undefined' &&
+        (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+      '';
+    const res = await fetch(`${base}/laboratory/samples/${encodeURIComponent(sampleId)}/upload-report`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: formData,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to upload lab report');
+    return json;
+  },
   getStats: async (signal?: AbortSignal) => {
     return request('/laboratory/stats', signal ? { signal } : {});
   },
@@ -2245,7 +2325,24 @@ export const analyticsApi = {
         id: string;
         title: string;
         href: string;
-        items: Array<{ label: string; value: number; href?: string; tone?: string }>;
+        items: Array<{ label: string; value: number | string; href?: string; tone?: string }>;
+      }>;
+      /** Only for a doctor whose admin chose a doctor type */
+      lists?: Array<{
+        id: string;
+        title: string;
+        href: string;
+        emptyText: string;
+        total: number;
+        rows: Array<{
+          id: string;
+          time?: string;
+          title: string;
+          detail: string;
+          status: string;
+          tone?: 'critical' | 'warning' | 'stable' | 'info';
+          href?: string;
+        }>;
       }>;
       upcomingAppointments: Array<{
         id: string;
@@ -2444,18 +2541,28 @@ export const userApi = {
     designation?: string;
     specialization?: string;
     licenseNumber?: string;
+    doctorType?: string;
+    accessAreas?: string[];
   }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: async (id: string, data: {
     firstName?: string;
     lastName?: string;
     isActive?: boolean;
     roleIds?: string[];
+    // Doctor details (role Doctor only)
+    departmentId?: string;
+    specialization?: string;
+    licenseNumber?: string;
+    doctorType?: string;
+    accessAreas?: string[];
   }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   updateUserStatus: async (id: string, isActive: boolean) =>
     request(`/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
   /** Hospital admin sets a new temporary password for a staff member (signs them out everywhere). */
   resetUserPassword: async (id: string, password: string) =>
     request(`/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ password }) }),
+  /** For a staff member who lost their phone: turns their two-step login off. */
+  resetUserMfa: async (id: string) => request(`/users/${id}/reset-mfa`, { method: 'POST', body: JSON.stringify({}) }),
 };
 
 export const hospitalsApi = {
@@ -2587,6 +2694,8 @@ export const telemedicineApi = {
     request('/telemedicine', { method: 'POST', body: JSON.stringify(data) }),
   startSession: async (id: string) =>
     request(`/telemedicine/${id}/start`, { method: 'POST' }),
+  syncCall: async (id: string, body: object, options?: { keepalive?: boolean }) =>
+    request(`/telemedicine/${id}/call`, { method: 'POST', body: JSON.stringify(body), ...options }),
   endSession: async (id: string) =>
     request(`/telemedicine/${id}/end`, { method: 'POST' }),
   cancelSession: async (id: string) =>
@@ -2602,6 +2711,8 @@ export const telemedicineApi = {
     request(`/telemedicine/join/${token}/consent`, { method: 'POST' }),
   markJoined: async (token: string) =>
     request(`/telemedicine/join/${token}/joined`, { method: 'POST' }),
+  syncPatientCall: async (token: string, body: object, options?: { keepalive?: boolean }) =>
+    request(`/telemedicine/join/${token}/call`, { method: 'POST', body: JSON.stringify(body), ...options }),
 };
 
 // ==========================================
@@ -2768,10 +2879,10 @@ export const platformAdminApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string) =>
+  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string, resetMfa = false) =>
     request(`/platform-admin/customers/${tenantId}/users/${userId}/reset-password`, {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, resetMfa }),
     }),
   getActivity: async (
     params?: { page?: number; limit?: number; action?: string; entity?: string },
@@ -3075,6 +3186,7 @@ export const dischargeSummaryApi = {
 };
 
 export const patientPortalApi = {
+  listHospitals: async () => request('/patient-portal/public/hospitals'),
   getHospitalInfo: async (tenantCode?: string) => {
     const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';
     return request(`/patient-portal/public/hospital-info${qs}`);
@@ -3085,6 +3197,8 @@ export const patientPortalApi = {
     branchId?: string;
     mobile: string;
     email: string;
+    dateOfBirth?: string;
+    gender?: string;
     password: string;
   }) =>
     request('/patient-portal/auth/register', {
@@ -3152,6 +3266,53 @@ export const patientPortalApi = {
     const json = await res.json();
     if (!res.ok) throw new Error(json?.error?.message || 'Failed to load slots');
     return json;
+  },
+  listDocuments: async (portalToken: string, patientId?: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const qs = patientId ? `?patientId=${encodeURIComponent(patientId)}` : '';
+    const res = await fetch(`${base}/patient-portal/me/documents${qs}`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+      cache: 'no-store',
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load documents');
+    return json;
+  },
+  uploadDocument: async (portalToken: string, formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${portalToken}` },
+      body: formData,
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to upload document');
+    return json;
+  },
+  downloadDocument: async (portalToken: string, docId: string, filename: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/documents/${encodeURIComponent(docId)}/download`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+    });
+    if (!res.ok) {
+      let msg = 'Failed to download document';
+      try {
+        const json = await res.json();
+        msg = json?.error?.message || msg;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'medical-document';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
   },
   bookAppointment: async (
     portalToken: string,

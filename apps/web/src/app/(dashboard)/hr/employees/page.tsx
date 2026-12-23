@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { hrApi, departmentsApi } from '@/lib/api';
 import { validatePersonName, validateEmail } from '@/lib/validation';
-import { DateInput, Select, Skeleton } from '@enterprise-hms/ui';
+import { Button, DateInput, Dialog, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function HumanResourcesDashboard() {
   const [activeTab, setActiveTab] = useState<'employees' | 'credentials' | 'attendance' | 'leave' | 'payroll'>('employees');
@@ -30,6 +30,8 @@ export default function HumanResourcesDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  // Shown once after registering a staff member; the server keeps only its hash
+  const [newLogin, setNewLogin] = useState<{ name: string; email: string; password: string } | null>(null);
   const [isSubmittingModal, setIsSubmittingModal] = useState(false);
 
   // Data states
@@ -182,6 +184,13 @@ export default function HumanResourcesDashboard() {
         joiningDate: employeeForm.dateOfJoining,
       });
       setIsAddEmployeeOpen(false);
+      if (res?.data?.temporaryPassword) {
+        setNewLogin({
+          name: `${employeeForm.firstName} ${employeeForm.lastName}`.trim(),
+          email: res.data.user?.email || employeeForm.email.trim(),
+          password: res.data.temporaryPassword,
+        });
+      }
       setEmployeeForm({
         firstName: '',
         lastName: '',
@@ -556,6 +565,8 @@ export default function HumanResourcesDashboard() {
                   <th className="px-6 py-4">Full Name</th>
                   <th className="px-6 py-4">Department / Specialty</th>
                   <th className="px-6 py-4">Designation</th>
+                  <th className="px-6 py-4">Joining Date</th>
+                  <th className="px-6 py-4">Credentials</th>
                   <th className="px-6 py-4">Work Status</th>
                   <th className="px-6 py-4 text-right">Actions</th>
                 </tr>
@@ -586,6 +597,22 @@ export default function HumanResourcesDashboard() {
                       </td>
                       <td className="px-6 py-4">{emp.department?.name || 'General Clinical'}</td>
                       <td className="px-6 py-4">{emp.designation || 'Specialist'}</td>
+                      <td className="px-6 py-4 text-xs">
+                        {emp.joiningDate ? (
+                          new Date(emp.joiningDate).toLocaleDateString('en-IN')
+                        ) : (
+                          <span className="text-warning-text font-medium">Not recorded</span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-xs">
+                        {Array.isArray(emp.credentials) && emp.credentials.length > 0 ? (
+                          <span className="text-stable-text font-medium">{emp.credentials.length} on file</span>
+                        ) : (
+                          <span className="inline-flex px-2 py-0.5 rounded bg-warning-bg text-warning-text border border-warning-border font-medium">
+                            Missing Credential
+                          </span>
+                        )}
+                      </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${ emp.status ==='ACTIVE' ? 'bg-stable-bg text-stable-text' : 'bg-surface-subtle text-text'
                         }`}>
@@ -1002,6 +1029,41 @@ export default function HumanResourcesDashboard() {
           )}
         </div>
       )}
+
+      {/* NEW STAFF LOGIN (shown once) */}
+      <Dialog
+        isOpen={Boolean(newLogin)}
+        onClose={() => setNewLogin(null)}
+        title="Login for the new staff member"
+        maxWidth="sm"
+        footer={
+          <Button type="button" variant="primary" size="sm" onClick={() => setNewLogin(null)}>
+            I have noted it
+          </Button>
+        }
+      >
+        {newLogin && (
+          <div className="space-y-3 text-sm text-text">
+            <p>
+              Give this temporary password to {newLogin.name}. It will not be shown again. They choose their own
+              password at the first login.
+            </p>
+            <dl className="rounded-lg border border-border bg-surface-subtle p-3 space-y-2">
+              <div>
+                <dt className="text-xs text-text-muted">Email</dt>
+                <dd className="break-all">{newLogin.email}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-text-muted">Temporary password</dt>
+                <dd className="font-mono text-base select-all">{newLogin.password}</dd>
+              </div>
+            </dl>
+            <p className="text-xs text-text-muted">
+              A role must still be given in Users &amp; Roles before they can open any screen.
+            </p>
+          </div>
+        )}
+      </Dialog>
 
       {/* MODAL 1: ADD EMPLOYEE */}
       {isAddEmployeeOpen && (

@@ -746,9 +746,9 @@ export default function RadiologyWorklist() {
                           ) : (
                             <span
                               className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-warning-bg text-warning-text border border-warning-border"
-                              title="Only a user with the Radiologist role (radiology.report.verify) can sign and verify this report. Radiographers cannot self-verify."
+                              title="Only a user with report verification permission (radiology.report.verify) can sign and verify this report."
                             >
-                              Awaiting Radiologist Sign-Off (Radiologist role required)
+                              Awaiting Verification (Sign-off role required)
                             </span>
                           )}
                         </>
@@ -887,7 +887,7 @@ export default function RadiologyWorklist() {
                   {(viewingStudy.report?.reportedByName || viewingStudy.report?.reportedById) && (
                     <div>
                       <span className="font-semibold text-text-muted">Reported By:</span>{' '}
-                      {viewingStudy.report.reportedByName || 'Clinical Staff'} ({viewingStudy.report.reportedByRole || 'Radiographer / Reporter'})
+                      {viewingStudy.report.reportedByName || 'Clinical Staff'} ({viewingStudy.report.reportedByRole || 'Lab Technician / Reporter'})
                     </div>
                   )}
                   {viewingStudy.report?.verifiedAt && (
@@ -896,7 +896,7 @@ export default function RadiologyWorklist() {
                   {(viewingStudy.report?.verifiedByName || viewingStudy.report?.verifiedById) && (
                     <div>
                       <span className="font-semibold text-text-muted">Verified By:</span>{' '}
-                      {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById} ({viewingStudy.report.verifiedByRole || 'Radiologist'})
+                      {viewingStudy.report.verifiedByName || viewingStudy.report.verifiedById} ({viewingStudy.report.verifiedByRole || 'Doctor / Verifier'})
                     </div>
                   )}
                 </div>
@@ -958,7 +958,7 @@ export default function RadiologyWorklist() {
               <div className="flex flex-wrap items-center gap-2 ml-auto">
                 {viewingStudy.status !== 'VERIFIED' && (
                   <span className="text-xs font-medium text-warning-text bg-warning-bg border border-warning-border px-2.5 py-1 rounded">
-                    Awaiting Radiologist Verification — Final print locked until VERIFIED.
+                    Awaiting Verification — Final print locked until VERIFIED.
                   </span>
                 )}
                 <Button

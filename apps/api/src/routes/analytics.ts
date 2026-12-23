@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { entitlementService } from '../services/entitlementService';
+import { DayList, loadDoctorDay, orderSections } from '../services/doctorDay';
 import { roundMoney } from '../utils/money';
 import { AppError } from '../utils/errors';
 import { resolveHospitalTimeZone, todayInTimeZone, zonedWallTimeToUtc } from '../utils/hospitalTime';
@@ -186,7 +187,8 @@ router.get('/my-day', async (req, res, next) => {
     const hospitalId = req.hospitalId || undefined;
     const branchId = req.branchId || undefined;
 
-    const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}`;
+    const accessKey = req.doctorAccess ? `:${[...req.doctorAccess].sort().join('+') || 'none'}` : '';
+    const cacheKey = `my-day:${req.user!.userId}:${branchId || 'all'}:${roles.join(',')}${accessKey}`;
     if (process.env.NODE_ENV !== 'test' && req.query.fresh !== '1') {
       const cached = await cacheGet<any>(tenantCacheKey(tenantId, 'analytics', cacheKey));
       if (cached) {
@@ -198,7 +200,7 @@ router.get('/my-day', async (req, res, next) => {
       entitlementService.getTenantModules(tenantId),
       resolveHospitalTimeZone(req, branchId),
       db.doctor
-        .findFirst({ where: { userId: req.user!.userId, isActive: true }, select: { id: true } })
+        .findFirst({ where: { userId: req.user!.userId, isActive: true }, select: { id: true, doctorType: true } })
         .catch(() => null),
     ]);
     const has = (m: string) => modules.includes(m);
@@ -222,7 +224,10 @@ router.get('/my-day', async (req, res, next) => {
     const showQueue = has('scheduling') && can('scheduling.queue.read');
     const showOpd = has('opd') && can('opd.consultation.create');
     const showPatients = has('patients') && can('patients.create');
-    const showIpd = has('ipd') && (can('ipd.nursing.read') || can('ipd.admissions.read'));
+    // A doctor whose admin chose a doctor type gets cards for that work instead of hospital-wide counts
+    const doctorAreas = doctorId && doctor.doctorType ? req.doctorAccess : null;
+    const showIpd =
+      has('ipd') && !doctorAreas && (can('ipd.nursing.read') || can('ipd.admissions.read'));
     const showPharmacy = has('pharmacy') && can('pharmacy.dispense');
     const showLab = has('laboratory') && (can('laboratory.samples.collect') || can('laboratory.results.enter'));
     const showRad = has('radiology') && (can('radiology.perform') || can('radiology.report.create') || can('radiology.worklist.read'));
@@ -242,6 +247,7 @@ router.get('/my-day', async (req, res, next) => {
       labData,
       radData,
       billingData,
+      doctorDay,
     ] = await Promise.all([
       showAppts
         ? Promise.all([
@@ -390,6 +396,23 @@ router.get('/my-day', async (req, res, next) => {
           unpaidCount,
           billsTodayCount,
         ])
+        : Promise.resolve(null),
+      doctorAreas
+        ? loadDoctorDay({
+          db,
+          userId: req.user!.userId,
+          doctorId: doctorId!,
+          doctorType: doctor.doctorType,
+          branchId,
+          dayStart,
+          dayEnd,
+          weekEnd: next7DaysEnd,
+          show: {
+            surgery: has('ot') && doctorAreas.includes('OT'),
+            icu: has('icu') && doctorAreas.includes('ICU'),
+            inpatients: has('ipd') && doctorAreas.includes('INPATIENT'),
+          },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -544,12 +567,14 @@ router.get('/my-day', async (req, res, next) => {
       });
     }
 
+    const lists: DayList[] = doctorDay?.lists ?? [];
     const payload = {
       date: today,
       timeZone: tz,
       isDoctor: Boolean(doctorId),
       roles,
-      sections,
+      sections: doctorDay ? orderSections([...sections, ...doctorDay.sections], doctor.doctorType) : sections,
+      lists: doctorDay ? orderSections(lists, doctor.doctorType) : lists,
       upcomingTotalCount,
       upcomingAppointments: upcoming.map((a: any) => ({
         id: a.id,
@@ -1272,7 +1297,9 @@ router.get(
         canSeePharmacy
           ? safeQuery(
             'pharmacy.prescriptions',
-            prisma.prescription.count({ where: { tenantId, status: 'ACTIVE' } }),
+            prisma.prescription.count({
+              where: { tenantId, status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED', 'PARTIALLY_DISPENSED'] } },
+            }),
             0
           )
           : Promise.resolve(0),
@@ -1346,9 +1373,18 @@ router.get(
           (s: number, b: any) => s + Number(b.availableQty || 0),
           0
         );
-        const lowStockCount = allBatches.filter(
-          (b: any) =>
-            b.availableQty > 0 && b.product?.reorderLevel && b.availableQty <= b.product.reorderLevel
+        const stockByProduct = new Map<string, { qty: number; reorderLevel: number }>();
+        for (const b of allBatches as any[]) {
+          if (!b.productId) continue;
+          const prev = stockByProduct.get(b.productId) || {
+            qty: 0,
+            reorderLevel: Number(b.product?.reorderLevel || 0),
+          };
+          prev.qty += Number(b.availableQty || 0);
+          stockByProduct.set(b.productId, prev);
+        }
+        const lowStockCount = Array.from(stockByProduct.values()).filter(
+          (p) => p.reorderLevel > 0 && p.qty <= p.reorderLevel
         ).length;
         const outOfStockCount = allBatches.filter(
           (b: any) => Number(b.availableQty || 0) <= 0

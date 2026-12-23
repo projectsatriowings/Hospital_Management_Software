@@ -115,13 +115,18 @@ export default function HospitalSettingsPage() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [meRes, settingsRes, modulesRes, hospRes] = await Promise.all([
-        authApi.getMe().catch(() => null),
+      const meRes = await authApi.getMe().catch(() => null);
+      const perms: string[] = meRes?.data?.permissions || [];
+      const canReadEnterpriseModules =
+        meRes?.data?.isPlatformTenant === true ||
+        perms.includes('*') ||
+        perms.includes('enterprise.modules.read');
+      const [settingsRes, modulesRes, hospRes] = await Promise.all([
         settingsApi.getSettings('hospital').catch((err: any) => {
           setError(err?.message || 'Failed to load hospital settings');
           return null;
         }),
-        enterpriseApi.getModules().catch(() => null),
+        canReadEnterpriseModules ? enterpriseApi.getModules().catch(() => null) : Promise.resolve(null),
         hospitalsApi.getCurrent().catch(() => null),
       ]);
       setIsPlatformTenant(meRes?.data?.isPlatformTenant === true);

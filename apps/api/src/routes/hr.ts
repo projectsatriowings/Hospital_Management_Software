@@ -114,9 +114,7 @@ async function syncStaffToEmployees(db: any, tenantId: string, actorUserId?: str
     Doctor: ['general medicine', 'medicine', 'opd', 'clinical', 'medical'],
     Nurse: ['nursing', 'ward', 'ipd'],
     Pharmacist: ['pharmacy'],
-    'Lab Technician': ['laboratory', 'pathology', 'lab'],
-    Radiographer: ['radiology', 'imaging'],
-    Radiologist: ['radiology', 'imaging'],
+    'Lab Technician': ['laboratory', 'pathology', 'lab', 'radiology', 'imaging'],
     Receptionist: ['front office', 'reception', 'registration'],
     'Billing Clerk': ['billing', 'finance', 'accounts'],
     'Hospital Admin': ['administration', 'admin'],
@@ -270,6 +268,7 @@ router.post('/employees', requirePermission('hr.employees.manage'), async (req, 
     const body = CreateEmployeeSchema.parse(req.body);
 
     let userId = body.userId;
+    let temporaryPassword: string | undefined;
     if (!userId) {
       const email = body.email?.trim().toLowerCase() || `emp.${Date.now()}@hospital.internal`;
       const existingUser = await prisma.user.findUnique({
@@ -285,11 +284,13 @@ router.post('/employees', requirePermission('hr.employees.manage'), async (req, 
         }
         userId = existingUser.id;
       } else {
+        temporaryPassword = authService.generateTemporaryPassword();
         const user = await req.prismaTenant.user.create({
           data: {
             tenantId,
             email,
-            passwordHash: await authService.hashPassword('TempPass123!'),
+            passwordHash: await authService.hashPassword(temporaryPassword),
+            mustChangePassword: true,
             firstName: body.firstName,
             lastName: body.lastName,
           },
@@ -337,10 +338,12 @@ router.post('/employees', requirePermission('hr.employees.manage'), async (req, 
       },
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({
       success: true,
       message: `Employee ${employee.employeeCode} onboarded`,
-      data: employee,
+      // Shown to HR once, to hand over; only its hash is stored
+      data: { ...employee, temporaryPassword },
     });
   } catch (error) {
     next(error);

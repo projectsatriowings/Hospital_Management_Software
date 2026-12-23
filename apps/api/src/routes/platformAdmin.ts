@@ -43,6 +43,7 @@ import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
+import { messageWebhookUrl } from '../utils/messageTargets';
 
 const router = Router();
 const resolver = new ModuleResolver();
@@ -1441,9 +1442,11 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
 router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
   try {
     const { tenantId, userId } = req.params;
-    const { password } = z
+    const { password, resetMfa } = z
       .object({
         password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+        // For an admin who also lost the phone used for two-step login
+        resetMfa: z.boolean().default(false),
       })
       .parse(req.body);
 
@@ -1470,6 +1473,7 @@ router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res
         data: { passwordHash },
       });
       await tx.session.deleteMany({ where: { userId: existing.id } });
+      if (resetMfa) await tx.userMfa.deleteMany({ where: { userId: existing.id } });
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -1477,7 +1481,7 @@ router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res
           action: 'PLATFORM_RESET_USER_PASSWORD',
           entity: 'User',
           entityId: existing.id,
-          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
+          after: { targetEmail: existing.email, resetByPlatformAdmin: true, mfaReset: resetMfa },
           ipAddress: req.ip || null,
           userAgent: (req.headers['user-agent'] as string) || null,
         },
@@ -1634,9 +1638,6 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     if (Number.isNaN(expDate.getTime())) {
       throw AppError.badRequest('Invalid license expiry date');
     }
-    if (!input.revoke && expDate.getTime() <= Date.now()) {
-      throw AppError.badRequest('License expiry date must be in the future');
-    }
 
     const useEnvPlatformKeys = hasConfiguredPlatformKeys();
     const existingPriv = useEnvPlatformKeys
@@ -1766,9 +1767,27 @@ router.get('/licenses', async (req, res, next) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const excludeTest = String(req.query.excludeTest || '').toLowerCase() === 'true' || req.query.excludeTest === '1';
+
+    const where: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (excludeTest) {
+      where.NOT = {
+        OR: [
+          { code: { contains: 'QA', mode: 'insensitive' } },
+          { code: { contains: 'TEST', mode: 'insensitive' } },
+          { code: { contains: 'DEMO', mode: 'insensitive' } },
+          { name: { contains: 'QA ', mode: 'insensitive' } },
+          { name: { contains: 'Test', mode: 'insensitive' } },
+          { name: { contains: 'Smoke', mode: 'insensitive' } },
+          { name: { contains: 'Verify', mode: 'insensitive' } },
+          { name: { contains: 'Recheck', mode: 'insensitive' } },
+          { name: { contains: 'Handover', mode: 'insensitive' } },
+        ],
+      };
+    }
 
     const tenants = await prisma.tenant.findMany({
-      where: { code: { not: PLATFORM_TENANT_CODE } },
+      where,
       include: {
         systemSettings: { where: { key: 'license_signed_json' }, select: { value: true } },
         entitlements: { where: { enabled: true }, select: { moduleId: true } },
@@ -2122,8 +2141,8 @@ router.get('/privacy/overview', async (_req, res, next) => {
         webhookStatus,
         deliveryChannels: {
           webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
-          emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
-          smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
+          emailConfigured: Boolean(messageWebhookUrl('EMAIL')),
+          smsConfigured: Boolean(messageWebhookUrl('SMS')),
         },
       },
     });

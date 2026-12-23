@@ -12,6 +12,7 @@
  *   npx tsx scripts/repair-qahms-recheck-dec22.ts --apply  # apply
  */
 import 'dotenv/config';
+import argon2 from 'argon2';
 import { prisma } from '@enterprise-hms/database';
 
 const APPLY = process.argv.includes('--apply');
@@ -210,6 +211,86 @@ async function main() {
       before: String(staleZeroDraftCount),
       after: '0',
       actions: staleZeroDraftCount,
+    });
+
+    // 5. N9: Ensure Radiologist role + QA Radiologist user exist in qahms
+    const radRoleExisting = await tx.role.findFirst({
+      where: { tenantId: tenant.id, name: 'Radiologist' },
+      select: { id: true },
+    });
+    const radUserExisting = await tx.user.findFirst({
+      where: { tenantId: tenant.id, email: 'radiologist.qahms@atriowings.in' },
+      select: { id: true },
+    });
+    let radActions = 0;
+    if (!radRoleExisting) radActions++;
+    if (!radUserExisting) radActions++;
+    if (APPLY && radActions > 0) {
+      let radRoleId = radRoleExisting?.id;
+      if (!radRoleId) {
+        const permKeys = [
+          'patients.read',
+          'radiology.worklist.read',
+          'radiology.report.create',
+          'radiology.report.verify',
+          'dashboard.view',
+        ];
+        const perms = await tx.permission.findMany({
+          where: { key: { in: permKeys } },
+          select: { id: true },
+        });
+        const createdRole = await tx.role.create({
+          data: {
+            tenantId: tenant.id,
+            name: 'Radiologist',
+            description: 'Consultant Radiologist — diagnostic reporting and verification sign-off',
+            isSystem: true,
+            permissions: {
+              create: perms.map((p: any) => ({ permissionId: p.id })),
+            },
+          },
+        });
+        radRoleId = createdRole.id;
+      }
+      if (!radUserExisting && radRoleId) {
+        const pwHash = await argon2.hash('QaRadiology@2026!', {
+          type: argon2.argon2id,
+          memoryCost: 2 ** 16,
+          timeCost: 3,
+        });
+        const createdUser = await tx.user.create({
+          data: {
+            tenantId: tenant.id,
+            email: 'radiologist.qahms@atriowings.in',
+            passwordHash: pwHash,
+            firstName: 'QA',
+            lastName: 'Radiologist',
+            isActive: true,
+            roles: {
+              create: [{ roleId: radRoleId }],
+            },
+          },
+        });
+        const mainBranch = tenant.hospitals?.[0]?.branches?.[0];
+        if (mainBranch) {
+          await tx.staff.create({
+            data: {
+              tenantId: tenant.id,
+              userId: createdUser.id,
+              branchId: mainBranch.id,
+              designation: 'Consultant Radiologist',
+              isActive: true,
+            },
+          });
+        }
+      }
+    }
+    rows.push({
+      section: 'N9 (Radiologist)',
+      metric: 'QA Radiologist Role & User',
+      before: radUserExisting ? 'Present' : 'Missing',
+      after: 'Present',
+      actions: radActions,
     });
 
     const totalActions = rows.reduce((s, r) => s + r.actions, 0);

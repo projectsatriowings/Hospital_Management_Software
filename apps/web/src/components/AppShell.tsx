@@ -74,6 +74,8 @@ import {
 } from '@enterprise-hms/ui';
 import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, laboratoryApi, clearClientSessionState, invalidateClientGetCache } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { buildBreadcrumbs } from '@/lib/breadcrumbs';
+import { doctorMayOpen, tidyDoctorMenu } from '@/lib/doctorAccess';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -124,6 +126,8 @@ export interface NavItemDef {
   permissions?: string[];
   platformOnly?: boolean;
   badgeKey?: 'queue' | 'lab' | 'emergency' | 'criticalAlerts';
+  /** A doctor with a doctor type needs one of these work areas (see lib/doctorAccess.ts). */
+  doctorAreas?: string[];
 }
 
 export interface NavSectionDef {
@@ -148,28 +152,28 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
       { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['opd.consultation.read', 'scheduling.schedules.manage'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
-      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'] },
-      { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency' },
+      { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'], doctorAreas: ['TELEMEDICINE'] },
+      { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency', doctorAreas: ['EMERGENCY'] },
     ],
   },
   {
     title: 'Inpatient Care',
     items: [
-      { id: 'ipd-dash', label: 'IPD Overview', route: '/ipd', icon: 'Bed', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.beds.read', 'ipd.nursing.read'] },
-      { id: 'admissions', label: 'Admissions', route: '/ipd/admissions', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.admissions.create'] },
-      { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'] },
-      { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'] },
-      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create'] },
-      { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
-      { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read'] },
-      { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'] },
+      { id: 'ipd-dash', label: 'IPD Overview', route: '/ipd', icon: 'Bed', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.beds.read', 'ipd.nursing.read'], doctorAreas: ['INPATIENT'] },
+      { id: 'admissions', label: 'Admissions', route: '/ipd/admissions', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.admissions.create'], doctorAreas: ['INPATIENT'] },
+      { id: 'bed-board', label: 'Bed Board', route: '/ipd/bed-board', icon: 'Building', moduleId: 'ipd', permissions: ['ipd.beds.read', 'ipd.wards.read'], doctorAreas: ['INPATIENT'] },
+      { id: 'nursing', label: 'Nursing Station', route: '/ipd/nursing', icon: 'Stethoscope', moduleId: 'ipd', permissions: ['ipd.nursing.read', 'ipd.nursing.create', 'ipd.nursing.administer'], doctorAreas: ['INPATIENT'] },
+      { id: 'rounds', label: 'Doctor Rounds', route: '/ipd/rounds', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.rounds.create'], doctorAreas: ['INPATIENT'] },
+      { id: 'icu', label: 'ICU', route: '/icu', icon: 'HeartPulse', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'], doctorAreas: ['ICU'] },
+      { id: 'discharge-summary', label: 'Discharge Summary', route: '/ipd/discharge-summary', icon: 'FileText', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.rounds.create', 'ipd.nursing.read'], doctorAreas: ['INPATIENT'] },
+      { id: 'ot', label: 'Operation Theatre', route: '/operations/ot', icon: 'Scissors', moduleId: 'ot', permissions: ['ot.schedules.read', 'ot.requests.read', 'ot.theatres.read'], doctorAreas: ['OT'] },
     ],
   },
   {
     title: 'Diagnostics',
     items: [
-      { id: 'lab', label: 'Laboratory', route: '/laboratory', icon: 'FlaskConical', moduleId: 'laboratory', permissions: ['laboratory.worklist.read', 'laboratory.results.read', 'laboratory.samples.read', 'laboratory.catalog.read'], badgeKey: 'lab' },
-      { id: 'radiology', label: 'Radiology & Scans', route: '/radiology', icon: 'ScanLine', moduleId: 'radiology', permissions: ['radiology.worklist.read', 'radiology.orders.create', 'radiology.perform'] },
+      { id: 'lab', label: 'Laboratory', route: '/laboratory', icon: 'FlaskConical', moduleId: 'laboratory', permissions: ['laboratory.worklist.read', 'laboratory.results.read', 'laboratory.samples.read', 'laboratory.catalog.read'], badgeKey: 'lab', doctorAreas: ['LABORATORY'] },
+      { id: 'radiology', label: 'Radiology & Scans', route: '/radiology', icon: 'ScanLine', moduleId: 'radiology', permissions: ['radiology.worklist.read', 'radiology.orders.create', 'radiology.perform'], doctorAreas: ['RADIOLOGY'] },
     ],
   },
   {
@@ -224,13 +228,14 @@ interface RouteAccessRule {
   moduleId: string;
   permissions: string[];
   platformOnly?: boolean;
+  doctorAreas?: string[];
 }
 
 const EXTRA_ROUTE_RULES: RouteAccessRule[] = [
   { prefix: '/opd/consultation', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
   { prefix: '/opd', moduleId: 'opd', permissions: ['opd.consultation.create', 'opd.consultation.read', 'opd.consultation.update'] },
-  { prefix: '/ipd/icu', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'] },
-  { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'] },
+  { prefix: '/ipd/icu', moduleId: 'icu', permissions: ['icu.read', 'ipd.admissions.read'], doctorAreas: ['ICU'] },
+  { prefix: '/ipd/chart', moduleId: 'ipd', permissions: ['ipd.admissions.read', 'ipd.nursing.read', 'ipd.rounds.create'], doctorAreas: ['INPATIENT', 'ICU'] },
   { prefix: '/queue/display', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'] },
 ];
 
@@ -331,14 +336,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     roles?: string[];
     permissions?: string[];
     tenantName?: string;
+    tenantCode?: string;
     enabledModules?: string[];
     isPlatformTenant?: boolean;
+    doctorAccess?: string[] | null;
   } | null>(null);
+  const doctorAccess = currentUser?.doctorAccess ?? null;
 
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
   const [userPermissions, setUserPermissions] = useState<string[]>([]);
   const [isPlatformTenant, setIsPlatformTenant] = useState<boolean>(false);
   const [sessionReady, setSessionReady] = useState<boolean>(false);
+  const [copiedPortalLink, setCopiedPortalLink] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -538,6 +548,20 @@ export function AppShell({ children }: { children: ReactNode }) {
         const userId = meRes?.data?.id || 'default';
 
         if (meRes?.data) {
+          try {
+            const pinnedUserId = sessionStorage.getItem('hms_tab_user_id');
+            if (pinnedUserId && meRes.data.id && pinnedUserId !== meRes.data.id) {
+              clearClientSessionState();
+              window.location.href = '/login?reason=session_switched';
+              return;
+            }
+            if (meRes.data.id) sessionStorage.setItem('hms_tab_user_id', meRes.data.id);
+            if (meRes.data.tenantId) sessionStorage.setItem('hms_tab_tenant_id', meRes.data.tenantId);
+          } catch {}
+          if (meRes.data.mustChangePassword && window.location.pathname !== '/account') {
+            window.location.href = '/account';
+            return;
+          }
           setCurrentUser(meRes.data);
           if (meRes.data.permissions) setUserPermissions(meRes.data.permissions);
           if (typeof meRes.data.isPlatformTenant === 'boolean') {
@@ -646,16 +670,21 @@ export function AppShell({ children }: { children: ReactNode }) {
           platformServiceApi.getNotifications().catch(() => null),
         ]);
         if (res?.data && isMounted) {
-          setBadges({
+          const nextBadges = {
             queue: Number(res.data.queue) || 0,
             lab: Number(res.data.lab) || 0,
             emergency: Number(res.data.emergency) || 0,
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
             alertItems: Array.isArray(res.data.alertItems) ? res.data.alertItems : [],
-          });
+          };
+          setBadges((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextBadges) ? prev : nextBadges
+          );
         }
         if (Array.isArray(notifRes?.data) && isMounted) {
-          setInAppNotifs(notifRes.data);
+          setInAppNotifs((prev) =>
+            JSON.stringify(prev) === JSON.stringify(notifRes.data) ? prev : notifRes.data
+          );
         }
       } catch {}
     }
@@ -678,7 +707,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
     if (!sessionReady) return [];
-    return NAV_SECTIONS.map((section) => {
+    const sections = NAV_SECTIONS.map((section) => {
       const filteredItems = section.items.filter((item) => {
         if (item.platformOnly && !isPlatformTenant) {
           return false;
@@ -694,7 +723,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (reqPerms.length > 0 && !userHasAnyPermission(userPermissions, currentUser?.roles, reqPerms)) {
           return false;
         }
-        return true;
+        return doctorMayOpen(doctorAccess, item.doctorAreas);
       });
 
       const userRoles = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
@@ -713,8 +742,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             : item
         ),
       };
-    }).filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
-  }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant]);
+    });
+    const visibleIds = sections.flatMap((section) => section.items.map((item) => item.id));
+    return sections
+      .map((section) => ({ ...section, items: tidyDoctorMenu(doctorAccess, section.items, visibleIds) }))
+      .filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
+  }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant, doctorAccess]);
 
   // Platform super admins work in the platform portal only: never show them a hospital's
   // patient, billing or clinical screens (the API refuses those calls too).
@@ -734,6 +767,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           moduleId: item.moduleId,
           permissions: item.permissions || (item.permission ? [item.permission] : []),
           platformOnly: item.platformOnly,
+          doctorAreas: item.doctorAreas,
         }))
       ),
       ...EXTRA_ROUTE_RULES,
@@ -760,8 +794,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     ) {
       return 'permission';
     }
+    if (!doctorMayOpen(doctorAccess, matchedRule.doctorAreas)) {
+      return 'permission';
+    }
     return null;
-  }, [sessionReady, pathname, isPlatformTenant, enabledModules, userPermissions, currentUser]);
+  }, [sessionReady, pathname, isPlatformTenant, enabledModules, userPermissions, currentUser, doctorAccess]);
 
   // Flattened list of all visible items
   const allVisibleItems = useMemo(() => {
@@ -1085,37 +1122,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return items;
   }, [visibleNavSections, allVisibleItems, userPermissions, currentUser, palettePatients]);
 
-  // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
-  const breadcrumbs = useMemo(() => {
-    const parts = pathname.split('/').filter(Boolean);
-    if (parts.length === 0) return [{ label: 'Dashboard', href: '/dashboard', isCurrent: true }];
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    return parts.map((part, index) => {
-      const href = '/' + parts.slice(0, index + 1).join('/');
-      const prev = parts[index - 1] || '';
-      const label = uuidRegex.test(part)
-        ? prev === 'consultation'
-          ? 'Consultation Details'
-          : prev === 'patients'
-          ? 'Patient Profile'
-          : 'Record Details'
-        : part
-            .split('-')
-            .map((w) => {
-              const upper = w.toUpperCase();
-              if (['ICU', 'OPD', 'IPD', 'ER', 'OT', 'MAR', 'HR', 'DPDP', 'POS', 'GST'].includes(upper)) {
-                return upper;
-              }
-              return w.charAt(0).toUpperCase() + w.slice(1);
-            })
-            .join(' ');
-      return {
-        label,
-        href,
-        isCurrent: index === parts.length - 1,
-      };
-    });
-  }, [pathname]);
+  const breadcrumbs = useMemo(() => buildBreadcrumbs(pathname), [pathname]);
 
   const displayName = currentUser?.firstName
     ? `${currentUser.firstName} ${currentUser.lastName || ''}`.trim()
@@ -1672,6 +1679,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </Link>
               )}
 
+              <Link
+                href="/account"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle"
+                onClick={() => setIsUserMenuOpen(false)}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                <span>My Account</span>
+              </Link>
+
               {/* Theme selection */}
               <div className="px-2 py-1.5 space-y-1.5 border-t border-border">
                 <div className="flex items-center justify-between text-[11px] font-medium text-text-muted">
@@ -1832,9 +1848,18 @@ export function AppShell({ children }: { children: ReactNode }) {
                   return true;
                 });
                 const unreadNotifs = dedupedInApp.filter((n) => !n.isRead);
+                // Rows that open a page this doctor does not have are left out
+                const showEmergencyRow = badges.emergency > 0 && doctorMayOpen(doctorAccess, ['EMERGENCY']);
+                const showLabRow = badges.lab > 0 && doctorMayOpen(doctorAccess, ['LABORATORY']);
+                const canOpenAlertLink = (link?: string) =>
+                  link?.startsWith('/laboratory')
+                    ? doctorMayOpen(doctorAccess, ['LABORATORY'])
+                    : link?.startsWith('/ipd/')
+                      ? doctorMayOpen(doctorAccess, ['INPATIENT', 'ICU'])
+                      : true;
                 const queueRowsCount =
-                  (badges.emergency > 0 ? 1 : 0) +
-                  (badges.lab > 0 ? 1 : 0) +
+                  (showEmergencyRow ? 1 : 0) +
+                  (showLabRow ? 1 : 0) +
                   (badges.queue > 0 ? 1 : 0);
                 const criticalDisplayCount =
                   alertItems.length > 0 ? alertItems.length : badges.criticalAlerts > 0 ? 1 : 0;
@@ -1911,7 +1936,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                               className="p-2 rounded bg-critical-bg border border-critical-border text-critical-text flex items-start justify-between gap-2"
                             >
                               <Link
-                                href={al.deepLink || '/dashboard'}
+                                href={
+                                  canOpenAlertLink(al.deepLink)
+                                    ? al.deepLink || '/dashboard'
+                                    : `/patients/${al.patientId}`
+                                }
                                 onClick={() => setIsNotificationsOpen(false)}
                                 className="flex-1 min-w-0 hover:opacity-90"
                               >
@@ -1970,7 +1999,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                             <div className="text-[11px] opacity-90">Click to review &amp; acknowledge.</div>
                           </Link>
                         ) : null}
-                        {badges.emergency > 0 && (
+                        {showEmergencyRow && (
                           <Link
                             href="/operations/emergency"
                             onClick={() => setIsNotificationsOpen(false)}
@@ -1980,7 +2009,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                             <div className="text-[11px] opacity-90">Open Emergency / Triage Board</div>
                           </Link>
                         )}
-                        {badges.lab > 0 && (
+                        {showLabRow && (
                           <Link
                             href="/laboratory/worklist"
                             onClick={() => setIsNotificationsOpen(false)}
@@ -2001,7 +2030,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                           </Link>
                         )}
                         {dedupedInApp.slice(0, 6).map((n) => {
-                          const targetHref = n.deepLink || n.metadata?.link || '/dashboard';
+                          const link = n.deepLink || n.metadata?.link;
+                          const targetHref = link && canOpenAlertLink(link) ? link : '/dashboard';
                           return (
                             <div
                               key={n.id}
@@ -2060,6 +2090,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               })()}
             </div>
 
+            {currentUser?.tenantCode &&
+              (currentUser?.roles?.includes('Hospital Admin') || currentUser?.roles?.includes('Receptionist')) && (
+                <div className="flex items-center gap-1.5">
+                  <a
+                    href={`/hospital=${encodeURIComponent(currentUser.tenantCode)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Open Patient Portal: /hospital=${currentUser.tenantCode}`}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-text-muted hover:text-text bg-surface-subtle hover:bg-surface-raised border border-border transition-colors cursor-pointer"
+                  >
+                    <span>Patient Portal</span>
+                  </a>
+                  {currentUser?.roles?.includes('Receptionist') && (
+                    <button
+                      type="button"
+                      onClick={() => setQrModalOpen(true)}
+                      title="Print Patient Portal QR Code"
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-brand bg-brand/10 hover:bg-brand/20 border border-brand/30 transition-colors cursor-pointer"
+                    >
+                      <span>Print QR</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
             {/* Theme Toggle in Topbar: Icon + Text label, Keyboard accessible */}
             <button
               type="button"
@@ -2096,6 +2151,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <span className="font-semibold text-text" aria-current="page">
                       {item.label}
                     </span>
+                  ) : !item.href ? (
+                    <span>{item.label}</span>
                   ) : (
                     <Link
                       href={item.href}
@@ -2242,6 +2299,43 @@ export function AppShell({ children }: { children: ReactNode }) {
         isSearching={isPaletteSearching}
         placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
+      {qrModalOpen && currentUser?.tenantCode && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
+            <h3 className="text-base font-bold text-text">Patient Portal QR Code</h3>
+            <p className="text-xs text-text-muted font-mono break-all">
+              {typeof window !== 'undefined' ? `${window.location.origin}/hospital=${currentUser.tenantCode}` : `/hospital=${currentUser.tenantCode}`}
+            </p>
+            <div className="flex justify-center p-3 bg-white rounded-lg border border-border">
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/hospital=${currentUser.tenantCode}`
+                    : `/hospital=${currentUser.tenantCode}`
+                )}`}
+                alt="Patient Portal QR"
+                className="w-48 h-48"
+              />
+            </div>
+            <div className="flex justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border text-text hover:bg-surface-subtle"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-brand text-white hover:bg-brand-hover"
+              >
+                Print QR
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -158,6 +158,8 @@ model User {
   lastName     String
   isActive     Boolean   @default(true)
   tokenVersion Int       @default(1)
+  // Set for a temporary password; the user must choose their own before using anything else
+  mustChangePassword Boolean @default(false)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -167,6 +169,7 @@ model User {
   staffRecord               Staff?
   doctorRecord              Doctor?
   sessions                  Session[]
+  mfa                       UserMfa?
   PatientAllergy            PatientAllergy[]
   PatientAlert              PatientAlert[]
   EncounterNote             EncounterNote[]
@@ -222,6 +225,21 @@ model User {
     @@index([tenantId])
   @@index([tenantId, isActive])
   @@map("users")
+}
+
+/// Two-step login (authenticator app). enabledAt stays null until the first code is confirmed.
+model UserMfa {
+  userId             String    @id
+  secretEncrypted    String
+  enabledAt          DateTime?
+  lastUsedStep       Int       @default(0)
+  recoveryCodeHashes String[]  @default([])
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_mfa")
 }
 
 model Session {
@@ -315,6 +333,10 @@ model Doctor {
   departmentId   String?
   specialization String?
   licenseNumber  String?
+  /// Chosen by the hospital admin (see doctorAccess.ts). Empty = not chosen yet: full Doctor access, as before.
+  doctorType     String?
+  /// Work areas this doctor may open, on top of the OPD basics. Only used once doctorType is set.
+  accessAreas    String[] @default([])
   isActive       Boolean  @default(true)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -3245,6 +3267,9 @@ model TelemedicineSession {
   endedAt         DateTime?
   durationSeconds Int?
   notes           String?   @db.Text
+  // Connection details of the built-in video call; cleared when the session closes
+  doctorSignal    Json?
+  patientSignal   Json?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 

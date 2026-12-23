@@ -726,9 +726,11 @@ export default function PharmacyDashboard() {
                       { value: '', label: products.length > 0 ? '-- Select Item --' : 'No medicines in catalog yet' },
                       ...products.map((p) => {
                         const locStock = getLocationStock(p, posForm.locationId);
+                        const isOos = locStock <= 0;
                         return {
                           value: p.id,
-                          label: `${p.name} (${p.code}) - Stock: ${locStock}${locStock !== p.totalStock ? ` (Total: ${p.totalStock})` : ''}`,
+                          disabled: isOos,
+                          label: `${p.name} (${p.code}) - ${isOos ? 'Out of stock (0)' : `Stock: ${locStock}`}${locStock !== p.totalStock ? ` (Total: ${p.totalStock})` : ''}`,
                         };
                       }),
                     ]}
@@ -754,7 +756,12 @@ export default function PharmacyDashboard() {
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={!currentItem.productId || !Number.isFinite(Number(currentItem.quantity)) || Number(currentItem.quantity) < 1}
+                  disabled={
+                    !currentItem.productId ||
+                    !Number.isFinite(Number(currentItem.quantity)) ||
+                    Number(currentItem.quantity) < 1 ||
+                    getLocationStock(products.find((p) => p.id === currentItem.productId), posForm.locationId) <= 0
+                  }
                   onClick={handleAddItem}
                 >
                   <Plus className="w-4 h-4" /> Add
