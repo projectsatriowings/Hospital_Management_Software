@@ -30,6 +30,7 @@ function PublicReportContent() {
   const sampleId = String(params?.sampleId || '');
   const token = searchParams?.get('token') || '';
   const [report, setReport] = useState<any | null>(null);
+  const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -39,6 +40,23 @@ function PublicReportContent() {
       try {
         const res = await publicReportApi.getReport(sampleId, token);
         setReport(res.data);
+        if (res.data?.uploadedReport?.fileUrl) {
+          const apiOrigin = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1').replace(/\/api\/v1\/?$/, '');
+          const fullUrl = `${apiOrigin}${res.data.uploadedReport.fileUrl}`;
+          const authToken =
+            (typeof window !== 'undefined' &&
+              (localStorage.getItem('hms_access_token') || sessionStorage.getItem('hms_access_token'))) ||
+            '';
+          fetch(fullUrl, {
+            credentials: 'include',
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+          })
+            .then((r) => (r.ok ? r.blob() : null))
+            .then((blob) => {
+              if (blob) setUploadedUrl(URL.createObjectURL(blob));
+            })
+            .catch(() => {});
+        }
       } catch (err: any) {
         setError(err.message || 'Report not found');
       } finally {
@@ -84,6 +102,16 @@ function PublicReportContent() {
     );
   }
 
+  if (report.uploadedReport?.mimeType === 'application/pdf' && uploadedUrl) {
+    return (
+      <iframe
+        src={`${uploadedUrl}#navpanes=0`}
+        title={report.uploadedReport.fileName}
+        className="w-screen h-screen border-0 block"
+      />
+    );
+  }
+
   const patientName = `${report.patient?.firstName || ''} ${report.patient?.lastName || ''}`.trim();
   const collected = report.collectionTime ? formatDateTimeIN(report.collectionTime) : '-';
   const verified = report.verifiedAt ? formatDateTimeIN(report.verifiedAt) : '-';
@@ -125,8 +153,9 @@ function PublicReportContent() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          {(report.results?.length > 0 || !report.uploadedReport) && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs uppercase text-text-subtle">
                   <th className="py-2 pr-2">Parameter</th>
@@ -154,8 +183,42 @@ function PublicReportContent() {
                   );
                 })}
               </tbody>
-            </table>
-          </div>
+              </table>
+            </div>
+          )}
+
+          {report.uploadedReport && (
+            <div className="border border-border rounded-lg p-4 space-y-3 bg-surface-subtle">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-text">
+                  Uploaded Lab Report: {report.uploadedReport.fileName}
+                </span>
+                {uploadedUrl && (
+                  <a
+                    href={uploadedUrl}
+                    download={report.uploadedReport.fileName}
+                    className="text-xs font-semibold text-brand hover:underline"
+                  >
+                    Download File
+                  </a>
+                )}
+              </div>
+              {uploadedUrl && report.uploadedReport.mimeType?.startsWith('image/') && (
+                <img
+                  src={uploadedUrl}
+                  alt={report.uploadedReport.fileName}
+                  className="max-h-[600px] w-auto mx-auto rounded border border-border object-contain"
+                />
+              )}
+              {uploadedUrl && report.uploadedReport.mimeType === 'application/pdf' && (
+                <iframe
+                  src={uploadedUrl}
+                  title={report.uploadedReport.fileName}
+                  className="w-full h-[650px] rounded border border-border"
+                />
+              )}
+            </div>
+          )}
 
           <p className="text-xs text-text-subtle">
             This is an electronically verified report. Please consult your doctor for interpretation of results.
