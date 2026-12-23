@@ -63,6 +63,8 @@ export default function LoginPage() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('reason') === 'session_expired') {
         setErrorMessage('Your session has expired. Please sign in again to continue.');
+      } else if (params.get('reason') === 'session_switched') {
+        setErrorMessage('Another account signed in on this browser. Please sign in again or use a separate browser profile for concurrent logins.');
       }
     }
     authApi
@@ -80,6 +82,11 @@ export default function LoginPage() {
   const persistAuthSession = (data: any) => {
     if (!data?.user) return;
     if (data.accessToken) setSessionAccessToken(data.accessToken);
+    try {
+      if (data.user?.id) sessionStorage.setItem('hms_tab_user_id', data.user.id);
+      if (data.user?.tenantId) sessionStorage.setItem('hms_tab_tenant_id', data.user.tenantId);
+      sessionStorage.removeItem('hms_tab_branch_id');
+    } catch {}
     if (data.user?.tenantId) localStorage.setItem('hms_tenant_id', data.user.tenantId);
     if (data.user) localStorage.setItem('hms_user', JSON.stringify(data.user));
     if (Array.isArray(data.enabledModules)) {
