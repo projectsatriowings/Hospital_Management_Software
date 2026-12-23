@@ -257,13 +257,35 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     // (the same rule as sign-in), so sessions opened before expiry stop working too.
     // Licence status stays readable so the app can explain why.
     if (needLicenseCheck && !isPlatformTenantCode(tenant.code)) {
+      let licenseErr: AppError | null = null;
       if (cachedLicense.hit) {
-        if (cachedLicense.error) return next(cachedLicense.error);
+        licenseErr = cachedLicense.error;
       } else {
         const rawVal = fetchedLicSetting?.value;
         const block = evaluateLicenseBlockFromValue(rawVal);
         setCachedLicenseBlock(tenant.id, rawVal);
-        if (block) return next(AppError.forbidden(block.message, block.code));
+        if (block) licenseErr = AppError.forbidden(block.message, block.code);
+      }
+
+      if (licenseErr) {
+        if (licenseErr.code === 'LICENSE_EXPIRED') {
+          const roles = payload.roles || [];
+          const isAdmin =
+            roles.includes('Hospital Admin') ||
+            roles.includes('System Administrator') ||
+            roles.includes('Super Admin');
+          if (!isAdmin) {
+            return next(
+              AppError.forbidden(
+                "Your hospital's subscription has expired. Please consult management.",
+                'SUBSCRIPTION_EXPIRED'
+              )
+            );
+          }
+          (req as any).subscriptionExpired = true;
+        } else {
+          return next(licenseErr);
+        }
       }
     }
 
@@ -518,6 +540,15 @@ export function requireRole(roleName: string) {
 
 export function requireModule(moduleId: string) {
   return async (req: Request, res: Response, next: NextFunction) => {
+    if ((req as any).subscriptionExpired) {
+      return next(
+        AppError.forbidden(
+          'Subscription expired. All modules are locked until the subscription is renewed.',
+          'SUBSCRIPTION_EXPIRED'
+        )
+      );
+    }
+
     const tenantId = req.tenantId || (req.headers['x-tenant-id'] as string);
 
     if (!tenantId) {

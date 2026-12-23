@@ -51,6 +51,7 @@ export default function LoginPage() {
   // Status & error handling
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [subscriptionExpiredMsg, setSubscriptionExpiredMsg] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Environment-gated demo options fetched from backend (no credentials in frontend)
@@ -169,7 +170,11 @@ export default function LoginPage() {
         }, 500);
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      if (err?.code === 'SUBSCRIPTION_EXPIRED' || err?.code === 'LICENSE_EXPIRED') {
+        setSubscriptionExpiredMsg(err.message || "Your hospital's subscription has expired. Please consult management.");
+      } else {
+        setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -600,6 +605,21 @@ export default function LoginPage() {
           </div>
         </div>
       </div>
+      {subscriptionExpiredMsg && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-critical-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
+            <h3 className="text-base font-bold text-critical-text">Subscription Expired</h3>
+            <p className="text-xs text-text-muted">{subscriptionExpiredMsg}</p>
+            <button
+              type="button"
+              onClick={() => setSubscriptionExpiredMsg(null)}
+              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand-hover"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

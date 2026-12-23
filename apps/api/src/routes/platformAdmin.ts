@@ -1634,9 +1634,6 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     if (Number.isNaN(expDate.getTime())) {
       throw AppError.badRequest('Invalid license expiry date');
     }
-    if (!input.revoke && expDate.getTime() <= Date.now()) {
-      throw AppError.badRequest('License expiry date must be in the future');
-    }
 
     const useEnvPlatformKeys = hasConfiguredPlatformKeys();
     const existingPriv = useEnvPlatformKeys

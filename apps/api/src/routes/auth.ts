@@ -32,7 +32,7 @@ import {
 
 const router = Router();
 
-async function assertTenantCanAccess(tenant: any) {
+async function assertTenantCanAccess(tenant: any, isHospitalAdmin = false): Promise<{ subscriptionExpired: boolean }> {
   if (!tenant) {
     throw AppError.unauthorized('Organization account not found');
   }
@@ -48,9 +48,21 @@ async function assertTenantCanAccess(tenant: any) {
       'TENANT_INACTIVE'
     );
   }
-  // An expired (past grace) or revoked licence stops sign-in for the whole tenant
+  // An expired (past grace) or revoked licence stops sign-in for non-admin users; Hospital Admin can sign in with locked modules
   const licenseBlock = await getTenantLicenseBlock(tenant.id, tenant.code);
-  if (licenseBlock) throw licenseBlock;
+  if (licenseBlock) {
+    if (licenseBlock.code === 'LICENSE_EXPIRED') {
+      if (!isHospitalAdmin) {
+        throw AppError.forbidden(
+          "Your hospital's subscription has expired. Please consult management.",
+          'SUBSCRIPTION_EXPIRED'
+        );
+      }
+      return { subscriptionExpired: true };
+    }
+    throw licenseBlock;
+  }
+  return { subscriptionExpired: false };
 }
 
 function buildRolePermissions(user: any): { roles: string[]; permissions: string[] } {
@@ -126,7 +138,13 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     // Reset failed attempts upon successful login
     authService.resetFailedAttempts(email);
 
-    await assertTenantCanAccess(user.tenant);
+    const { roles, permissions } = buildRolePermissions(user);
+    const isHospitalAdmin =
+      roles.includes('Hospital Admin') ||
+      roles.includes('System Administrator') ||
+      roles.includes('Super Admin');
+
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant, isHospitalAdmin);
 
     // Auto-upgrade legacy password hash to Argon2id if needed
     if (!user.passwordHash.startsWith('$argon2')) {
@@ -136,8 +154,6 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
         data: { passwordHash: modernHash },
       }).catch(() => {});
     }
-
-    const { roles, permissions } = buildRolePermissions(user);
 
     // Generate tokens
     const accessToken = authService.generateAccessToken(
@@ -197,8 +213,9 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
           permissions,
           hospitalId: user.staffRecord?.branch?.hospitalId,
           branchId: user.staffRecord?.branchId,
+          subscriptionExpired,
         },
-        enabledModules,
+        enabledModules: subscriptionExpired ? [] : enabledModules,
       },
     });
   } catch (err) {
@@ -702,8 +719,9 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
           permissions,
           hospitalId: user.staffRecord?.branch?.hospitalId,
           branchId: user.staffRecord?.branchId,
+          subscriptionExpired,
         },
-        enabledModules,
+        enabledModules: subscriptionExpired ? [] : enabledModules,
       },
     });
   } catch (err) {
