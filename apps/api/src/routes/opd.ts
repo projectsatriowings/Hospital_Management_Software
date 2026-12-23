@@ -538,55 +538,85 @@ router.get('/encounters/:id', requirePermission('opd.consultation.read'), async 
             emergencyContacts: true,
           },
         },
-        doctor: { include: { user: true } },
+        doctor: { include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } } },
         department: true,
         branch: true,
-        vitals: { orderBy: { recordedAt: 'desc' } },
-        clinicalHistory: true,
-        examinations: { orderBy: { createdAt: 'desc' } },
-        notes: { orderBy: { createdAt: 'desc' } },
-        diagnoses: true,
-        prescriptions: {
-          include: { items: true },
-          orderBy: { createdAt: 'desc' },
-        },
-        investigations: {
-          include: {
-            items: {
-              include: {
-                labSample: {
-                  include: {
-                    results: {
-                      include: {
-                        parameter: { select: { id: true, name: true, code: true, unit: true } },
-                      },
+      },
+    });
+
+    if (!encounter) throw AppError.notFound('Encounter not found');
+
+    const [
+      vitals,
+      clinicalHistory,
+      examinations,
+      notes,
+      diagnoses,
+      prescriptions,
+      investigations,
+      referrals,
+      certificates,
+      followUps,
+    ] = await Promise.all([
+      req.prismaTenant.vitalRecord.findMany({ where: { encounterId: encounter.id }, orderBy: { recordedAt: 'desc' } }),
+      req.prismaTenant.clinicalHistory.findMany({ where: { encounterId: encounter.id } }),
+      req.prismaTenant.clinicalExamination.findMany({ where: { encounterId: encounter.id }, orderBy: { createdAt: 'desc' } }),
+      req.prismaTenant.encounterNote.findMany({ where: { encounterId: encounter.id }, orderBy: { createdAt: 'desc' } }),
+      req.prismaTenant.encounterDiagnosis.findMany({ where: { encounterId: encounter.id } }),
+      req.prismaTenant.prescription.findMany({
+        where: { encounterId: encounter.id },
+        include: { items: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+      req.prismaTenant.investigationOrder.findMany({
+        where: { encounterId: encounter.id },
+        include: {
+          items: {
+            include: {
+              labSample: {
+                include: {
+                  results: {
+                    include: {
+                      parameter: { select: { id: true, name: true, code: true, unit: true } },
                     },
                   },
                 },
-                radiologyStudy: {
-                  include: {
-                    report: {
-                      include: {
-                        reportedBy: { select: { firstName: true, lastName: true } },
-                        verifiedBy: { select: { firstName: true, lastName: true } },
-                      },
+              },
+              radiologyStudy: {
+                include: {
+                  report: {
+                    include: {
+                      reportedBy: { select: { firstName: true, lastName: true } },
+                      verifiedBy: { select: { firstName: true, lastName: true } },
                     },
                   },
                 },
               },
             },
           },
-          orderBy: { createdAt: 'desc' },
         },
-        referrals: {
-          include: { toDepartment: true, toDoctor: { include: { user: true } } },
-        },
-        certificates: true,
-        followUps: true,
-      },
-    });
+        orderBy: { createdAt: 'desc' },
+      }),
+      req.prismaTenant.encounterReferral.findMany({
+        where: { encounterId: encounter.id },
+        include: { toDepartment: true, toDoctor: { include: { user: { select: { id: true, firstName: true, lastName: true } } } } },
+      }),
+      req.prismaTenant.medicalCertificate.findMany({ where: { encounterId: encounter.id } }),
+      req.prismaTenant.followUp.findMany({ where: { encounterId: encounter.id } }),
+    ]);
 
-    if (!encounter) throw AppError.notFound('Encounter not found');
+    Object.assign(encounter, {
+      vitals,
+      clinicalHistory,
+      examinations,
+      notes,
+      diagnoses,
+      prescriptions,
+      investigations,
+      referrals,
+      certificates,
+      followUps,
+    });
 
     if (encounter.vitals && encounter.vitals.length === 0) {
       try {

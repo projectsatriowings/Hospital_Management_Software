@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
+import multer from 'multer';
 import { storageService } from '../services/storage';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
@@ -29,6 +30,8 @@ const RegisterPortalSchema = z.object({
   branchId: z.string().optional(),
   mobile: z.string().trim().min(6, 'Mobile number is required'),
   email: z.string().trim().email('Valid email address is required'),
+  dateOfBirth: z.string().optional(),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']).optional(),
   password: z.string().min(8, 'Password must be at least 8 characters'),
 });
 
@@ -276,6 +279,19 @@ router.post('/auth/register', authRateLimiter, async (req, res, next) => {
     const firstName = nameParts[0];
     const lastName = nameParts.slice(1).join(' ');
 
+    let parsedDob: Date | null = null;
+    if (body.dateOfBirth?.trim()) {
+      const rawDob = body.dateOfBirth.trim();
+      const ddmmyyyy = rawDob.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+      const yyyymmdd = rawDob.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const iso = ddmmyyyy ? `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}` : yyyymmdd ? rawDob : '';
+      const dt = iso ? new Date(`${iso}T00:00:00.000Z`) : new Date(rawDob);
+      if (Number.isNaN(dt.getTime()) || dt.getTime() > Date.now()) {
+        throw AppError.badRequest('Please enter a valid Date of Birth that is not in the future.');
+      }
+      parsedDob = dt;
+    }
+
     const patient = existingPatient
       ? await prisma.patient.update({
           where: { id: existingPatient.id },
@@ -292,9 +308,9 @@ router.post('/auth/register', authRateLimiter, async (req, res, next) => {
             lastName,
             mobile: body.mobile.trim(),
             email: emailLower,
-            dateOfBirth: new Date('1990-01-01'),
-            isApproximateDob: true,
-            gender: 'UNKNOWN',
+            dateOfBirth: parsedDob ?? new Date('1990-01-01'),
+            isApproximateDob: !parsedDob,
+            gender: body.gender || 'UNKNOWN',
             registrationSource: 'PATIENT_PORTAL',
             status: 'ACTIVE',
           },
@@ -1324,6 +1340,201 @@ router.post('/guardians/link', authenticateToken, requirePermission('patients.up
     });
 
     res.status(201).json({ success: true, data: link });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const portalUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = new Set([
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ]);
+    if (allowed.has(file.mimetype.toLowerCase())) cb(null, true);
+    else cb(new Error('Unsupported file type. Allowed: PDF, JPG, PNG, DOC, DOCX'));
+  },
+});
+
+// GET /api/v1/patient-portal/me/documents
+router.get('/me/documents', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const targetPatientId = await resolveAuthorizedPatientId(
+      session,
+      req.query.patientId as string | undefined,
+      'VIEW_RECORDS'
+    );
+    const [documents, categories] = await Promise.all([
+      prisma.medicalDocument.findMany({
+        where: { tenantId: session.tenantId, patientId: targetPatientId, status: 'ACTIVE' },
+        include: { category: { select: { id: true, code: true, name: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.documentCategory.findMany({
+        where: { tenantId: session.tenantId, isActive: true },
+        orderBy: { sortOrder: 'asc' },
+      }),
+    ]);
+    res.json({ success: true, data: { documents, categories } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/patient-portal/me/documents
+router.post('/me/documents', authenticatePatient, portalUpload.single('file'), async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const targetPatientId = await resolveAuthorizedPatientId(
+      session,
+      req.body?.patientId as string | undefined,
+      'VIEW_RECORDS'
+    );
+    if (!req.file) throw AppError.badRequest('Please attach a file (PDF, JPG, PNG, DOC, or DOCX)');
+
+    const body = z
+      .object({
+        documentName: z.string().trim().min(2, 'Document name is required').max(150),
+        documentType: z.string().trim().min(2).max(100).default('Previous Medical Reports'),
+        categoryId: z.string().optional(),
+        documentDate: z.string().optional(),
+        description: z.string().max(1000).optional(),
+      })
+      .parse(req.body);
+
+    const patient = await prisma.patient.findFirst({
+      where: { id: targetPatientId, tenantId: session.tenantId },
+      select: { id: true, hospitalId: true, firstName: true, lastName: true, mrn: true },
+    });
+    if (!patient) throw AppError.notFound('Patient record not found');
+
+    let categoryId = body.categoryId?.trim() || '';
+    if (!categoryId) {
+      let defaultCat = await prisma.documentCategory.findFirst({
+        where: { tenantId: session.tenantId, code: { in: ['OUTPATIENT', 'CLINICAL'] } },
+        orderBy: { sortOrder: 'asc' },
+      });
+      if (!defaultCat) {
+        defaultCat = await prisma.documentCategory.create({
+          data: {
+            tenantId: session.tenantId,
+            code: 'OUTPATIENT',
+            name: 'Outpatient Documents',
+            description: 'Patient-uploaded and outpatient records',
+            subTypes: ['Previous Medical Reports', 'External Prescriptions', 'Lab Reports', 'Imaging Reports'],
+            sortOrder: 5,
+          },
+        });
+      }
+      categoryId = defaultCat.id;
+    }
+
+    const duplicate = await prisma.medicalDocument.findFirst({
+      where: {
+        tenantId: session.tenantId,
+        patientId: patient.id,
+        fileName: req.file.originalname,
+        fileSize: req.file.size,
+        status: 'ACTIVE',
+      },
+    });
+    if (duplicate) {
+      throw AppError.conflict('This exact file has already been uploaded.');
+    }
+
+    const meta = await storageService.uploadFile(
+      session.tenantId,
+      req.file.originalname,
+      req.file.mimetype,
+      req.file.buffer
+    );
+    const docCode = `DOC-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
+    const uploaderLabel = `${patient.firstName} ${patient.lastName || ''}`.trim() + ` (${patient.mrn})`;
+
+    const doc = await prisma.medicalDocument.create({
+      data: {
+        documentCode: docCode,
+        tenantId: session.tenantId,
+        hospitalId: patient.hospitalId,
+        patientId: patient.id,
+        categoryId,
+        documentName: body.documentName,
+        documentType: body.documentType,
+        documentDate: body.documentDate ? new Date(body.documentDate) : new Date(),
+        storagePath: meta.key,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        fileSize: req.file.size,
+        uploadedById: patient.id,
+        uploadedByName: uploaderLabel,
+        description: body.description?.trim() || null,
+        sourceModule: 'PATIENT_PORTAL',
+      },
+      include: { category: { select: { id: true, code: true, name: true } } },
+    });
+
+    await prisma.documentVersion.create({
+      data: {
+        documentId: doc.id,
+        versionNumber: 1,
+        storagePath: meta.key,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype,
+        fileSize: req.file.size,
+        uploadedById: patient.id,
+        uploadedByName: uploaderLabel,
+        changeNotes: 'Uploaded by patient via Patient Portal',
+      },
+    });
+
+    await prisma.documentAuditLog.create({
+      data: {
+        documentId: doc.id,
+        tenantId: session.tenantId,
+        action: 'UPLOADED',
+        actorId: patient.id,
+        actorName: uploaderLabel,
+        details: `Patient uploaded ${req.file.originalname} (${req.file.size} bytes) via Self-Service Portal`,
+      },
+    });
+
+    res.status(201).json({ success: true, data: doc });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/patient-portal/me/documents/:docId/download
+router.get('/me/documents/:docId/download', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const session: PatientJwtPayload = req.patientPortal;
+    const targetPatientId = await resolveAuthorizedPatientId(
+      session,
+      req.query.patientId as string | undefined,
+      'VIEW_RECORDS'
+    );
+    const doc = await prisma.medicalDocument.findFirst({
+      where: { id: req.params.docId, tenantId: session.tenantId, patientId: targetPatientId },
+    });
+    if (!doc) throw AppError.notFound('Document not found');
+
+    const localFile = storageService.getFile(doc.storagePath);
+    if (localFile) {
+      res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${doc.fileName || 'document'}"`);
+      return res.send(localFile);
+    }
+
+    const { downloadUrl } = await storageService.generateDownloadUrl(doc.storagePath, session.tenantId);
+    res.redirect(downloadUrl);
   } catch (error) {
     next(error);
   }

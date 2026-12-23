@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   HelpCircle,
   Stethoscope,
+  Download,
 } from 'lucide-react';
 import { patientPortalApi } from '@/lib/api';
 import { Button, Badge, DateInput, Input, Select } from '@enterprise-hms/ui';
@@ -146,6 +147,7 @@ export default function PatientPortalPage() {
   const [identifier, setIdentifier] = useState('');
   const [mrnInput, setMrnInput] = useState('');
   const [dobInput, setDobInput] = useState('');
+  const [genderInput, setGenderInput] = useState<'FEMALE' | 'MALE' | 'OTHER'>('FEMALE');
   const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
@@ -174,14 +176,30 @@ export default function PatientPortalPage() {
   const [supportDesc, setSupportDesc] = useState('');
   const [supportBusy, setSupportBusy] = useState(false);
 
+  // Patient-uploaded medical documents state
+  const [portalDocs, setPortalDocs] = useState<any[]>([]);
+  const [docForm, setDocForm] = useState({
+    documentName: '',
+    documentType: 'Previous Medical Reports',
+    documentDate: new Date().toISOString().slice(0, 10),
+    description: '',
+  });
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [docUploading, setDocUploading] = useState(false);
+  const [docFeedback, setDocFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
   const loadDashboard = useCallback(async (token: string) => {
-    const [dashRes, optRes] = await Promise.all([
+    const [dashRes, optRes, docsRes] = await Promise.all([
       patientPortalApi.getDashboard(token),
       patientPortalApi
         .getBookingOptions(token)
         .catch(() => ({ data: { branches: [], departments: [], doctors: [] } })),
+      patientPortalApi
+        .listDocuments(token)
+        .catch(() => ({ data: { documents: [] } })),
     ]);
     setDashboard(dashRes.data || null);
+    setPortalDocs(docsRes?.data?.documents || []);
     const opts = optRes.data || { branches: [], departments: [], doctors: [] };
     setBookingOptions(opts);
     setBookForm((prev) => {
@@ -307,6 +325,11 @@ export default function PatientPortalPage() {
         setLoading(false);
         return;
       }
+      if (mode === 'register' && !dobInput) {
+        setError('Please enter your Date of Birth (DD/MM/YYYY)');
+        setLoading(false);
+        return;
+      }
       const res =
         mode === 'register'
           ? await patientPortalApi.register({
@@ -315,6 +338,8 @@ export default function PatientPortalPage() {
             branchId: branchId || undefined,
             mobile: mobile.trim(),
             email: email.trim(),
+            dateOfBirth: dobInput,
+            gender: genderInput,
             password,
           })
           : mode === 'activate'
@@ -678,6 +703,28 @@ export default function PatientPortalPage() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-text mb-1">Date of Birth (DD/MM/YYYY) *</label>
+                    <DateInput
+                      value={dobInput}
+                      max={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setDobInput(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <Select
+                    label="Gender *"
+                    value={genderInput}
+                    onChange={(e) => setGenderInput(e.target.value as 'FEMALE' | 'MALE' | 'OTHER')}
+                    options={[
+                      { value: 'FEMALE', label: 'Female' },
+                      { value: 'MALE', label: 'Male' },
+                      { value: 'OTHER', label: 'Other' },
+                    ]}
                     required
                   />
                 </div>
@@ -1588,6 +1635,151 @@ export default function PatientPortalPage() {
                               ))}
                             </div>
                           </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Patient Self-Uploaded Medical Documents */}
+              <div className="bg-surface border border-border rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-text">
+                    <FileText className="w-4 h-4 text-brand" />
+                    My Uploaded Medical Documents ({portalDocs.length})
+                  </div>
+                </div>
+                <p className="text-xs text-text-muted">
+                  Upload previous reports, external prescriptions, or scans (PDF, JPG, PNG, DOC, DOCX up to 10 MB) so your treating doctor can review them.
+                </p>
+
+                {docFeedback && (
+                  <div
+                    className={`p-2.5 rounded-lg text-xs border ${
+                      docFeedback.type === 'error'
+                        ? 'bg-critical-bg border-critical-border text-critical-text'
+                        : 'bg-stable-bg border-stable-border text-stable-text'
+                    }`}
+                  >
+                    {docFeedback.text}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!portalToken || !docFile || !docForm.documentName.trim() || docUploading) return;
+                    setDocUploading(true);
+                    setDocFeedback(null);
+                    try {
+                      const fd = new FormData();
+                      fd.append('file', docFile);
+                      fd.append('documentName', docForm.documentName.trim());
+                      fd.append('documentType', docForm.documentType);
+                      if (docForm.documentDate) fd.append('documentDate', docForm.documentDate);
+                      if (docForm.description.trim()) fd.append('description', docForm.description.trim());
+                      await patientPortalApi.uploadDocument(portalToken, fd);
+                      setDocForm({
+                        documentName: '',
+                        documentType: 'Previous Medical Reports',
+                        documentDate: new Date().toISOString().slice(0, 10),
+                        description: '',
+                      });
+                      setDocFile(null);
+                      setDocFeedback({ type: 'success', text: 'Medical document uploaded successfully.' });
+                      await loadDashboard(portalToken);
+                    } catch (err: any) {
+                      setDocFeedback({ type: 'error', text: err?.message || 'Failed to upload document' });
+                    } finally {
+                      setDocUploading(false);
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-surface-subtle/50 border border-border"
+                >
+                  <div>
+                    <label className="block text-xs font-semibold text-text mb-1">Document Name *</label>
+                    <Input
+                      required
+                      value={docForm.documentName}
+                      onChange={(e) => setDocForm((p) => ({ ...p, documentName: e.target.value }))}
+                      placeholder="e.g. Outside Blood Test Report"
+                    />
+                  </div>
+                  <Select
+                    label="Document Type *"
+                    value={docForm.documentType}
+                    onChange={(e) => setDocForm((p) => ({ ...p, documentType: e.target.value }))}
+                    options={[
+                      { value: 'Previous Medical Reports', label: 'Previous Medical Reports' },
+                      { value: 'External Prescriptions', label: 'External Prescriptions' },
+                      { value: 'Blood Test Reports', label: 'Lab / Blood Test Report' },
+                      { value: 'Other Imaging Reports', label: 'X-Ray / Scan / Imaging Report' },
+                      { value: 'Insurance Documents', label: 'Insurance Document' },
+                      { value: 'Other Supporting Documents', label: 'Other Medical Document' },
+                    ]}
+                  />
+                  <div>
+                    <label className="block text-xs font-semibold text-text mb-1">Document Date</label>
+                    <DateInput
+                      value={docForm.documentDate}
+                      max={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setDocForm((p) => ({ ...p, documentDate: e.target.value }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-text mb-1">Attach File * (max 10 MB)</label>
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                      required
+                      onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                      className="w-full text-xs border border-border rounded-md px-2.5 py-1.5 bg-surface text-text"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-text mb-1">Notes (Optional)</label>
+                    <Input
+                      value={docForm.description}
+                      onChange={(e) => setDocForm((p) => ({ ...p, description: e.target.value }))}
+                      placeholder="Brief note for your doctor..."
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex justify-end">
+                    <Button type="submit" size="sm" isLoading={docUploading} disabled={docUploading || !docFile}>
+                      Upload Document
+                    </Button>
+                  </div>
+                </form>
+
+                {portalDocs.length === 0 ? (
+                  <p className="text-xs text-text-muted">No uploaded documents yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {portalDocs.map((d: any) => (
+                      <div
+                        key={d.id}
+                        className="text-xs border border-border rounded-lg p-3 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-semibold text-text">{d.documentName}</div>
+                          <div className="text-text-muted">
+                            {d.documentType} ·{' '}
+                            {new Date(d.documentDate || d.createdAt).toLocaleDateString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                            })}{' '}
+                            · {d.fileName}
+                          </div>
+                        </div>
+                        {portalToken && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => patientPortalApi.downloadDocument(portalToken, d.id, d.fileName)}
+                          >
+                            <Download className="w-3.5 h-3.5 mr-1" />
+                            Download
+                          </Button>
                         )}
                       </div>
                     ))}
