@@ -331,6 +331,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     roles?: string[];
     permissions?: string[];
     tenantName?: string;
+    tenantCode?: string;
     enabledModules?: string[];
     isPlatformTenant?: boolean;
   } | null>(null);
@@ -540,6 +541,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         const userId = meRes?.data?.id || 'default';
 
         if (meRes?.data) {
+          try {
+            const pinnedUserId = sessionStorage.getItem('hms_tab_user_id');
+            if (pinnedUserId && meRes.data.id && pinnedUserId !== meRes.data.id) {
+              clearClientSessionState();
+              window.location.href = '/login?reason=session_switched';
+              return;
+            }
+            if (meRes.data.id) sessionStorage.setItem('hms_tab_user_id', meRes.data.id);
+            if (meRes.data.tenantId) sessionStorage.setItem('hms_tab_tenant_id', meRes.data.tenantId);
+          } catch {}
           setCurrentUser(meRes.data);
           if (meRes.data.permissions) setUserPermissions(meRes.data.permissions);
           if (typeof meRes.data.isPlatformTenant === 'boolean') {
