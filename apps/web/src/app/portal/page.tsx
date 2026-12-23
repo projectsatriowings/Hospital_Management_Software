@@ -141,6 +141,7 @@ export default function PatientPortalPage() {
   const [verifyingHospital, setVerifyingHospital] = useState(false);
   const [branches, setBranches] = useState<HospitalBranch[]>([]);
   const [branchId, setBranchId] = useState('');
+  const [hospitals, setHospitals] = useState<Array<{ tenantCode: string; hospitalName: string }>>([]);
 
   const [identifier, setIdentifier] = useState('');
   const [mrnInput, setMrnInput] = useState('');
@@ -248,6 +249,10 @@ export default function PatientPortalPage() {
 
     (async () => {
       try {
+        if (!urlCode) {
+          const listRes = await patientPortalApi.listHospitals().catch(() => ({ data: [] }));
+          if (!cancelled) setHospitals(listRes.data || []);
+        }
         const res = await patientPortalApi.getHospitalInfo(urlCode || undefined);
         if (cancelled || !res.data?.tenantCode) return;
         const resolvedCode = res.data.tenantCode;
@@ -578,38 +583,6 @@ export default function PatientPortalPage() {
           )}
 
           <form onSubmit={handleAuth} className="space-y-3">
-            {!hospitalLocked && (
-              <div>
-                <label className="block text-xs font-semibold text-text mb-1">
-                  Hospital Code {mode === 'login' ? '(Optional)' : '*'}
-                </label>
-                <div className="flex gap-2">
-                  <Input
-                    value={tenantCode}
-                    onChange={(e) => {
-                      setTenantCode(e.target.value.toUpperCase());
-                      if (hospitalName) setHospitalName(null);
-                    }}
-                    placeholder="e.g. QAHMS-01"
-                    required={mode !== 'login'}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void lookupHospital(tenantCode.trim())}
-                    disabled={!tenantCode.trim() || verifyingHospital}
-                  >
-                    {verifyingHospital ? 'Verifying...' : 'Verify'}
-                  </Button>
-                </div>
-                {hospitalName && (
-                  <p className="text-[11px] text-success-text mt-1 font-medium">
-                    Hospital verified: {hospitalName}
-                  </p>
-                )}
-              </div>
-            )}
             {mode === 'activate' ? (
               <>
                 <p className="text-[11px] text-text-muted">

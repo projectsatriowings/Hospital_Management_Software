@@ -122,10 +122,24 @@ npm run db:seed --workspace=@enterprise-hms/database
 
 ## 5. Current voice prescription flow (IMPORTANT)
 
-The upgraded flow is active. It replaces the old browser Web Speech API with universal `MediaRecorder` and adds a single-hop backend endpoint:
+**Default since 23 Dec 2026: VoiceRx, our own speech service (Tamil + English, no outside API, no usage limit).**
 
 ```
-Browser MediaRecorder (webm/opus → webm → mp4, en-IN)
+Browser MediaRecorder → converted to WAV in the browser
+        ↓ POST /api/v1/opd/encounters/:id/prescriptions/voice-to-rx
+        ↓ VoiceRx at VOICERX_URL (default http://127.0.0.1:8756): speech → medicine lines
+        ↓ allergy check on the brand name and its generic name
+Doctor confirms every "Please check" line → signs (normal prescription route)
+```
+
+- Start `VoiceRx.exe` before dictating, or set `VOICERX_EXE` in `.env` so the API starts it.
+- Hosted VoiceRx server: set `VOICERX_URL` and `VOICERX_API_KEY`.
+- Doubtful lines block signing until the doctor presses **Checked, it is correct**. Closing a consultation never sends dictated medicines by itself.
+
+### Older flow (`VOICE_AI_PROVIDER=nvidia` or `anthropic`, English only)
+
+```
+Browser MediaRecorder (WAV, or the original webm/mp4 if conversion fails)
         ↓ audio blob (no raw audio stored on disk)
 POST /api/v1/opd/encounters/:id/prescriptions/voice-to-rx
         ↓ forwards to local STT: ${LOCAL_STT_URL}/api/transcribe
@@ -137,7 +151,7 @@ Doctor review → edit → sign (normal prescription route)
 
 The older `POST .../voice-parse` (text-only) still exists for manual edits and Photo OCR mode.
 
-**Before you start:** make sure the local STT service is running:
+**Before you start (older flow only):** make sure the local STT service is running:
 ```bash
 cd /home/spix/medi-audio
 ./.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000
@@ -209,7 +223,9 @@ npm run build         # full monorepo build
 | `PrismaClient has no exported member` | Run `npx prisma generate --schema ./packages/database/prisma/schema.prisma` before `npm run build` |
 | Port 3000 already in use | `pkill -f "next dev"; pkill -f "node server.js"` then restart `node server.js` |
 | `VOICE_AI_NOT_CONFIGURED` (503) | Set `NVIDIA_API_KEY` in `.env` (default provider), or switch `VOICE_AI_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` |
-| No transcript / empty verified_text | Start the local STT service at `127.0.0.1:8000` (see §5); check `LOCAL_STT_URL`; the UI shows an explicit error banner |
+| "VoiceRx is not running" | Start `VoiceRx.exe`; check `VOICERX_URL` |
+| "No sound is coming from ..." | Choose another microphone in the list next to **Start Dictation** |
+| No transcript / empty verified_text (older flow) | Start the local STT service at `127.0.0.1:8000` (see §5); check `LOCAL_STT_URL`; the UI shows an explicit error banner |
 | Mic not working | Allow microphone permission; ensure localhost (secure context); MediaRecorder works in Chrome/Firefox/Safari/WebViews |
 | DB connection errors | Check `DATABASE_URL` in `.env` (Neon pooler, `sslmode=require`) |
 | Push to upstream fails 403 | Current PAT (ROMAABI) lacks write access to `projectsatriowings`; use a PAT with Contents: write |

@@ -613,11 +613,17 @@ export default function DoctorSchedulePage() {
         <div className="space-y-6">
           <div className="bg-surface border border-border rounded-xl p-5">
             <h2 className="text-sm font-bold text-text mb-3">My Schedule Report</h2>
+            {!doctor ? (
+              <div className="rounded-lg border border-border bg-surface-subtle p-6 text-center text-xs text-text-muted">
+                No doctor profile is linked to this account. Log in as a registered Doctor (or open a specific doctor&apos;s schedule) to view a schedule report.
+              </div>
+            ) : (
+            <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs mb-4">
               <div>
                 <span className="text-text-muted">Doctor</span>
                 <p className="font-semibold text-text">
-                  {doctor ? `Dr. ${doctor.user?.firstName} ${doctor.user?.lastName}` : '-'}
+                  {`Dr. ${doctor.user?.firstName || ''} ${doctor.user?.lastName || ''}`.trim()}
                 </p>
               </div>
               <div>
@@ -648,6 +654,8 @@ export default function DoctorSchedulePage() {
                 </div>
               ))}
             </div>
+            </>
+            )}
           </div>
 
           <div className="bg-surface border border-border rounded-xl p-5">

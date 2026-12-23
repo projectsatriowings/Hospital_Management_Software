@@ -5,6 +5,7 @@ import { Search, UserCheck, Plus, Check, Loader2, X } from 'lucide-react';
 import { Button, DateInput, Dialog, Input, Select } from '@enterprise-hms/ui';
 import { patientsApi } from '@/lib/api';
 import { maskPhoneIN } from '@/lib/dateFormat';
+import { usePinCodeLocalities } from '@/components/PinCodeLookup';
 import {
   validatePersonName,
   validateIndianMobile,
@@ -62,6 +63,7 @@ export function PatientPicker({
     mobile: '',
     address: '',
     city: '',
+    state: '',
     postalCode: '',
     emergencyContactName: '',
     emergencyContactPhone: '',
@@ -70,6 +72,21 @@ export function PatientPicker({
     allergyDetails: '',
   });
   const [regError, setRegError] = useState<string | null>(null);
+  const lastGeoEditRef = useRef<'pin' | 'city' | null>(null);
+  const { localities: pinLocalities, status: pinLookupStatus } = usePinCodeLocalities(regForm.postalCode);
+
+  useEffect(() => {
+    if (lastGeoEditRef.current !== 'pin' || pinLocalities.length === 0) return;
+    const first = pinLocalities[0];
+    const fetchedCity = (first.block && first.block !== 'NA' ? first.block : '') || first.name || first.district;
+    if (fetchedCity || first.state) {
+      setRegForm((prev) => ({
+        ...prev,
+        ...(fetchedCity ? { city: fetchedCity } : {}),
+        ...(first.state ? { state: first.state } : {}),
+      }));
+    }
+  }, [pinLocalities]);
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
@@ -187,6 +204,7 @@ export function PatientPicker({
         mobile: regForm.mobile.trim(),
         address: regForm.address.trim(),
         city: regForm.city.trim(),
+        ...(regForm.state.trim() ? { state: regForm.state.trim() } : {}),
         postalCode: regForm.postalCode.trim(),
         emergencyContact: {
           name: regForm.emergencyContactName.trim(),
@@ -209,6 +227,7 @@ export function PatientPicker({
           mobile: '',
           address: '',
           city: '',
+          state: '',
           postalCode: '',
           emergencyContactName: '',
           emergencyContactPhone: '',
@@ -440,7 +459,7 @@ export function PatientPicker({
               ]}
             />
             <DateInput
-              label="Date of Birth *"
+              label="Date of Birth"
               required
               max={new Date().toISOString().slice(0, 10)}
               value={regForm.dateOfBirth}
@@ -466,7 +485,10 @@ export function PatientPicker({
             <Input
               label="City *"
               value={regForm.city}
-              onChange={(e) => setRegForm({ ...regForm, city: e.target.value })}
+              onChange={(e) => {
+                lastGeoEditRef.current = 'city';
+                setRegForm({ ...regForm, city: e.target.value });
+              }}
             />
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -475,7 +497,10 @@ export function PatientPicker({
               inputMode="numeric"
               maxLength={6}
               value={regForm.postalCode}
-              onChange={(e) => setRegForm({ ...regForm, postalCode: restrictDigits(e.target.value, 6) })}
+              onChange={(e) => {
+                lastGeoEditRef.current = 'pin';
+                setRegForm({ ...regForm, postalCode: restrictDigits(e.target.value, 6) });
+              }}
             />
             <Input
               label="Emergency Contact *"
@@ -490,6 +515,35 @@ export function PatientPicker({
               onChange={(e) => setRegForm({ ...regForm, emergencyContactPhone: restrictDigits(e.target.value, 10) })}
             />
           </div>
+          {pinLocalities.length > 1 && (
+            <Select
+              label={`Area / City for PIN ${regForm.postalCode}`}
+              value=""
+              onChange={(e) => {
+                const chosen = pinLocalities[Number(e.target.value)];
+                if (chosen) {
+                  lastGeoEditRef.current = 'city';
+                  const chosenCity =
+                    (chosen.block && chosen.block !== 'NA' ? chosen.block : '') || chosen.name || chosen.district;
+                  setRegForm((prev) => ({
+                    ...prev,
+                    city: chosenCity || prev.city,
+                    state: chosen.state || prev.state,
+                  }));
+                }
+              }}
+              options={[
+                { value: '', label: `-- Choose from ${pinLocalities.length} areas (or edit City above) --` },
+                ...pinLocalities.map((loc, idx) => ({
+                  value: String(idx),
+                  label: `${loc.name}${loc.block && loc.block !== loc.name ? `, ${loc.block}` : ''} (${loc.district}, ${loc.state})`,
+                })),
+              ]}
+            />
+          )}
+          {pinLookupStatus && (
+            <p className="text-[11px] text-text-muted">{pinLookupStatus}</p>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={() => setIsRegisterOpen(false)}>
               Cancel

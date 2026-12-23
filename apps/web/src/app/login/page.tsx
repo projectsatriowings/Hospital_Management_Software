@@ -27,6 +27,10 @@ interface DemoOption {
   available: boolean;
 }
 
+// Copy-pasted passwords often carry a space or zero-width character that cannot be seen even
+// with "show password" on. Warn instead of trimming: a password may really contain one.
+const HIDDEN_EDGE_CHARS = /^[\s\u200B-\u200D\u2060]|[\s\u200B-\u200D\u2060]$/;
+
 export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -47,6 +51,7 @@ export default function LoginPage() {
   // Status & error handling
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [subscriptionExpiredMsg, setSubscriptionExpiredMsg] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Environment-gated demo options fetched from backend (no credentials in frontend)
@@ -165,7 +170,11 @@ export default function LoginPage() {
         }, 500);
       }
     } catch (err: any) {
-      setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      if (err?.code === 'SUBSCRIPTION_EXPIRED' || err?.code === 'LICENSE_EXPIRED') {
+        setSubscriptionExpiredMsg(err.message || "Your hospital's subscription has expired. Please consult management.");
+      } else {
+        setErrorMessage(err.message || 'Unable to connect to authentication service.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -429,6 +438,7 @@ export default function LoginPage() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
+                      aria-describedby={HIDDEN_EDGE_CHARS.test(password) ? 'password-space-warning' : undefined}
                       className="w-full text-xs rounded-md border border-border bg-surface pl-9 pr-9 py-2 text-text placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-brand focus:border-brand"
                     />
                     <button
@@ -444,6 +454,11 @@ export default function LoginPage() {
                       )}
                     </button>
                   </div>
+                  {HIDDEN_EDGE_CHARS.test(password) && (
+                    <p id="password-space-warning" role="status" className="mt-1 text-xs text-warning-text">
+                      There is a hidden space at the start or end of this password. Remove it if you did not mean to type it.
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex items-center">
@@ -590,6 +605,21 @@ export default function LoginPage() {
           </div>
         </div>
       </div>
+      {subscriptionExpiredMsg && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-critical-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
+            <h3 className="text-base font-bold text-critical-text">Subscription Expired</h3>
+            <p className="text-xs text-text-muted">{subscriptionExpiredMsg}</p>
+            <button
+              type="button"
+              onClick={() => setSubscriptionExpiredMsg(null)}
+              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand-hover"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -3,8 +3,12 @@ import { AppError } from '../utils/errors';
 import { z } from 'zod';
 
 /**
- * Turns a doctor's dictated prescription (English transcript) into structured
- * prescription items using either NVIDIA NIM (OpenAI-compatible) or Anthropic Claude.
+ * Turns a doctor's dictated prescription into structured prescription items.
+ *
+ * Default provider is VoiceRx, the hospital's own speech service (Tamil + English):
+ * it does speech-to-text and item extraction itself, so nothing leaves the hospital's
+ * own machines. NVIDIA NIM (OpenAI-compatible) and Anthropic Claude remain available
+ * through VOICE_AI_PROVIDER for English transcripts.
  *
  * Clinical safety: the model is told never to guess. Anything not dictated stays
  * empty and is listed in `incompleteFields`, so the doctor completes it before
@@ -65,14 +69,17 @@ const TIMING_OPTIONS = ['BEFORE_FOOD', 'AFTER_FOOD', 'WITH_FOOD', ''] as const;
 const REQUIRED_FIELDS = ['medicationName', 'dosage', 'route', 'frequency', 'duration'] as const;
 
 // Provider selection
-export type VoiceAIProvider = 'nvidia' | 'anthropic';
+export type VoiceAIProvider = 'voicerx' | 'nvidia' | 'anthropic';
 
 export function getVoiceAIProvider(): VoiceAIProvider {
-  return (process.env.VOICE_AI_PROVIDER as VoiceAIProvider | undefined) || 'nvidia';
+  return (process.env.VOICE_AI_PROVIDER as VoiceAIProvider | undefined) || 'voicerx';
 }
 
 export function isVoiceAiConfigured(): boolean {
   const provider = getVoiceAIProvider();
+  if (provider === 'voicerx') {
+    return true; // has a working default address and needs no key on the same machine
+  }
   if (provider === 'nvidia') {
     return Boolean(process.env.NVIDIA_API_KEY);
   }
@@ -147,6 +154,13 @@ export interface VoiceRxItem {
   instructions: string;
   source_snippet?: string;
   incompleteFields: string[];
+  quantity?: number;
+  /** Generic name of a recognised brand, so "Dolo" is still caught by a paracetamol allergy. */
+  genericName?: string;
+  /** Why the doctor must check this line before signing. Empty when nothing was doubtful. */
+  reviewReasons?: string[];
+  /** Other medicines it may have been, best first. */
+  suggestions?: Array<{ medicationName: string; genericName: string }>;
 }
 
 export interface VoiceRxResult {
@@ -367,11 +381,168 @@ async function parseWithNvidia(transcript: string): Promise<VoiceRxResult> {
 }
 
 // ---------------------------------------------------------------------------
+// VoiceRx implementation (own speech service, Tamil + English)
+// ---------------------------------------------------------------------------
+
+const VOICERX_TIMEOUT_MS = 55_000;
+
+/** One medicine line as VoiceRx returns it. */
+interface VoiceRxLine {
+  medicine: string | null;
+  generic: string | null;
+  form: string | null;
+  strength: string | null;
+  dose: string | null;
+  frequency: string | null;
+  timing: string | null;
+  route: string | null;
+  duration: string | null;
+  duration_days: number | null;
+  quantity: number | null;
+  notes: string | null;
+  heard: string | null;
+  match_score: number;
+  needs_review: boolean;
+  review: string[];
+  alternatives: Array<{ medicine: string; generic: string }>;
+}
+
+interface VoiceRxDraft {
+  text: string;
+  noisy?: boolean;
+  items: VoiceRxLine[];
+}
+
+const VOICERX_ROUTES: Record<string, string> = { IV: 'IV', IM: 'IM', SC: 'OTHER', topical: 'TOPICAL', oral: 'ORAL' };
+// Only forms with a single possible route. Injections and drops are left for the doctor to choose.
+const VOICERX_FORM_ROUTES: Record<string, string> = {
+  tablet: 'ORAL',
+  capsule: 'ORAL',
+  syrup: 'ORAL',
+  ointment: 'TOPICAL',
+  cream: 'TOPICAL',
+  gel: 'TOPICAL',
+  inhaler: 'INHALATION',
+};
+const VOICERX_TIMINGS: Record<string, (typeof TIMING_OPTIONS)[number]> = {
+  'before food': 'BEFORE_FOOD',
+  'empty stomach (before food)': 'BEFORE_FOOD',
+  'after food': 'AFTER_FOOD',
+  'with food': 'WITH_FOOD',
+};
+
+function voiceRxFrequency(code: string | null): string {
+  if (!code) return '';
+  if (code === 'STAT') return 'STAT (Immediately)';
+  const listed = FREQUENCY_OPTIONS.find((option) => option.startsWith(`${code} (`));
+  return listed ?? code.charAt(0).toUpperCase() + code.slice(1);
+}
+
+function fromVoiceRxLine(line: VoiceRxLine): VoiceRxItem {
+  const sublingual = /sublingual/i.test(line.notes ?? '');
+  // Typed "1-0-1 x 5 days" leaves the multiplication sign behind as a note.
+  const notes = /^[x×*\s]*$/i.test(line.notes ?? '') ? '' : line.notes ?? '';
+  const instructions = [line.route === 'SC' ? 'Subcutaneous (SC)' : '', sublingual ? '' : notes]
+    .filter(Boolean)
+    .join('; ');
+  const item: VoiceRxItem = {
+    medicationName: line.medicine ?? '',
+    genericName: line.generic ?? undefined,
+    strength: line.strength ?? '',
+    dosage: line.dose ?? '',
+    route: sublingual
+      ? 'SUBLINGUAL'
+      : (line.route && VOICERX_ROUTES[line.route]) || (!line.route && VOICERX_FORM_ROUTES[line.form ?? '']) || '',
+    frequency: voiceRxFrequency(line.frequency),
+    duration: line.duration ?? '',
+    durationDays: line.duration_days,
+    quantity: line.quantity ?? undefined,
+    timing: VOICERX_TIMINGS[line.timing ?? ''] ?? '',
+    instructions,
+    source_snippet: line.heard ?? undefined,
+    incompleteFields: [],
+    reviewReasons: line.review.length > 0 ? line.review : line.needs_review ? ['please check this line'] : [],
+    // only when the name itself is in doubt, not for example when just the days were unclear
+    suggestions: line.review.some((reason) => /medicine|brand|sounds close/.test(reason))
+      ? line.alternatives.map((a) => ({ medicationName: a.medicine, genericName: a.generic }))
+      : [],
+  };
+  item.incompleteFields = computeIncomplete(item);
+  return item;
+}
+
+async function callVoiceRx(path: string, contentType: string, body: string | Buffer): Promise<VoiceRxDraft> {
+  const baseUrl = (process.env.VOICERX_URL || 'http://127.0.0.1:8756').replace(/\/$/, '');
+  const headers: Record<string, string> = { 'Content-Type': contentType };
+  if (process.env.VOICERX_API_KEY) headers.Authorization = `Bearer ${process.env.VOICERX_API_KEY}`;
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers,
+      body: body as any,
+      signal: AbortSignal.timeout(VOICERX_TIMEOUT_MS),
+    });
+  } catch {
+    throw voiceError(
+      503,
+      'The voice service (VoiceRx) is not running or cannot be reached. Start VoiceRx, then dictate again.',
+      'VOICE_AI_UNREACHABLE'
+    );
+  }
+
+  const json: any = await res.json().catch(() => null);
+  if (res.ok) {
+    if (!json || typeof json.text !== 'string' || !Array.isArray(json.items)) {
+      throw voiceError(502, 'The voice service returned an unreadable result. Please try again.', 'VOICE_AI_BAD_OUTPUT');
+    }
+    return json;
+  }
+  const reason: string | undefined = json?.error?.message;
+  switch (res.status) {
+    case 401:
+      throw voiceError(503, 'The voice service rejected the API key. Check VOICERX_API_KEY.', 'VOICE_AI_AUTH_FAILED');
+    case 402:
+    case 403:
+      throw voiceError(503, `Voice service: ${reason ?? 'access is blocked'}.`, 'VOICE_AI_AUTH_FAILED');
+    case 400:
+      throw voiceError(422, `The recording could not be used: ${reason ?? 'unknown format'}.`, 'VOICE_AI_BAD_AUDIO');
+    case 413:
+      throw voiceError(422, 'The dictation is too long. Please dictate up to 5 minutes at a time.', 'VOICE_AI_TRUNCATED');
+    case 429:
+      throw voiceError(429, `Voice service: ${reason ?? 'limit reached'}.`, 'VOICE_AI_RATE_LIMITED');
+    case 503:
+      throw voiceError(429, 'The voice service is busy. Please try again in a moment.', 'VOICE_AI_RATE_LIMITED');
+    default:
+      throw voiceError(502, `The voice service failed (${res.status}). Please try again.`, 'VOICE_AI_UPSTREAM_ERROR');
+  }
+}
+
+function fromVoiceRxDraft(draft: VoiceRxDraft): VoiceRxResult {
+  // A line whose medicine was not recognised is kept with an empty name: dropping it
+  // would hide from the doctor that something was dictated there.
+  return { items: draft.items.map(fromVoiceRxLine), notes: '', warnings: [], model: 'voicerx', provider: 'voicerx' };
+}
+
+/** Speech straight to draft items with the hospital's own voice service. `wav` must be a WAV file. */
+export async function dictateWithVoiceRx(
+  wav: Buffer
+): Promise<{ transcript: string; noisy: boolean; result: VoiceRxResult }> {
+  const draft = await callVoiceRx('/v1/prescription', 'audio/wav', wav);
+  return { transcript: draft.text, noisy: Boolean(draft.noisy), result: fromVoiceRxDraft(draft) };
+}
+
+// ---------------------------------------------------------------------------
 // Unified entry point — picks provider based on VOICE_AI_PROVIDER
 // ---------------------------------------------------------------------------
 
 export async function parseDictatedPrescription(transcript: string): Promise<VoiceRxResult> {
   const provider = getVoiceAIProvider();
+
+  if (provider === 'voicerx') {
+    return fromVoiceRxDraft(await callVoiceRx('/v1/parse', 'application/json', JSON.stringify({ text: transcript })));
+  }
 
   if (provider === 'nvidia') {
     try {

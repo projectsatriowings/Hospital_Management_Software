@@ -230,8 +230,8 @@ export const DateInput = forwardRef<HTMLInputElement, DateInputProps>(
         const rangeErr = validateRange(iso);
         if (rangeErr) {
           setInternalError(rangeErr);
-          onValidationChange?.({ rawValue: text, isoValue: '', valid: false, error: rangeErr });
-          emitValue('');
+          onValidationChange?.({ rawValue: text, isoValue: iso, valid: false, error: rangeErr });
+          emitValue(iso);
           return;
         }
         setInternalError(null);

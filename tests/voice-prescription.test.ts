@@ -31,7 +31,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 // ---------------------------------------------------------------------------
 
 function clearVoiceEnv() {
-  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'VOICE_AI_PROVIDER', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+  const keys = ['NVIDIA_API_KEY', 'NVIDIA_BASE_URL', 'NVIDIA_MODEL', 'VOICE_AI_PROVIDER', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'VOICERX_URL', 'VOICERX_API_KEY'];
   const saved: Record<string, string | undefined> = {};
   for (const k of keys) {
     saved[k] = process.env[k];
@@ -63,7 +63,7 @@ function setAnthropicEnv() {
 // Import after mocks
 // ---------------------------------------------------------------------------
 
-import { parseDictatedPrescription, isVoiceAiConfigured } from '../apps/api/src/services/voicePrescriptionService';
+import { parseDictatedPrescription, dictateWithVoiceRx, getVoiceAIProvider, isVoiceAiConfigured } from '../apps/api/src/services/voicePrescriptionService';
 
 function nvidiaJsonResponse(payload: unknown, status = 200, model = 'nemotron super 120v') {
   return new Response(JSON.stringify({ model, choices: [{ message: { content: JSON.stringify(payload) } }] }), {
@@ -82,7 +82,7 @@ describe('voice prescription — provider configuration', () => {
     vi.unstubAllGlobals();
   });
 
-  it('isVoiceAiConfigured returns true when NVIDIA_API_KEY is set (default provider)', () => {
+  it('isVoiceAiConfigured returns true when NVIDIA_API_KEY is set under nvidia provider', () => {
     setNvidiaEnv();
     expect(isVoiceAiConfigured()).toBe(true);
   });
@@ -98,12 +98,133 @@ describe('voice prescription — provider configuration', () => {
     expect(isVoiceAiConfigured()).toBe(true);
   });
 
-  it('isVoiceAiConfigured returns false when no keys are set', () => {
-    delete process.env.VOICE_AI_PROVIDER;
-    delete process.env.NVIDIA_API_KEY;
+  it('isVoiceAiConfigured returns false when no keys are set under anthropic provider', () => {
+    process.env.VOICE_AI_PROVIDER = 'anthropic';
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.ANTHROPIC_AUTH_TOKEN;
     expect(isVoiceAiConfigured()).toBe(false);
+  });
+
+  it('uses the own VoiceRx service, which needs no key, when no provider is chosen', () => {
+    delete process.env.VOICE_AI_PROVIDER;
+    delete process.env.NVIDIA_API_KEY;
+    expect(getVoiceAIProvider()).toBe('voicerx');
+    expect(isVoiceAiConfigured()).toBe(true);
+  });
+});
+
+function voiceRxLine(over: Record<string, unknown> = {}) {
+  return {
+    medicine: 'Dolo', generic: 'Paracetamol', form: 'tablet', strength: '650 mg', dose: '1 tablet', frequency: '1-0-1',
+    timing: 'after food', route: null, duration: '5 days', duration_days: 5, quantity: 10, notes: null, heard: 'dolo',
+    match_score: 1, needs_review: false, review: [], alternatives: [{ medicine: 'Duolin', generic: 'Levosalbutamol', score: 0.6 }],
+    ...over,
+  };
+}
+
+function voiceRxResponse(items: unknown[], extra: Record<string, unknown> = {}) {
+  return new Response(JSON.stringify({ status: 'draft', text: 'dolo ...', items, ...extra }), { status: 200 });
+}
+
+describe('voice prescription — VoiceRx provider (own model)', () => {
+  const saved = clearVoiceEnv();
+
+  beforeEach(() => {
+    clearVoiceEnv();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    restoreVoiceEnv(saved);
+    fetchMock.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  it('sends the recording only to the own service and maps the line to HMS fields', async () => {
+    fetchMock.mockResolvedValue(voiceRxResponse([voiceRxLine()], { noisy: false }));
+    const { transcript, noisy, result } = await dictateWithVoiceRx(Buffer.from('RIFF'));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, req] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8756/v1/prescription');
+    expect(req.headers).toEqual({ 'Content-Type': 'audio/wav' });
+    expect(transcript).toBe('dolo ...');
+    expect(noisy).toBe(false);
+    expect(result.provider).toBe('voicerx');
+    expect(result.items[0]).toMatchObject({
+      medicationName: 'Dolo', genericName: 'Paracetamol', strength: '650 mg', dosage: '1 tablet', route: 'ORAL',
+      frequency: '1-0-1 (Twice Daily)', duration: '5 days', durationDays: 5, quantity: 10, timing: 'AFTER_FOOD',
+      incompleteFields: [], reviewReasons: [], suggestions: [],
+    });
+  });
+
+  it('keeps an unrecognised medicine as an empty, flagged line instead of dropping it', async () => {
+    fetchMock.mockResolvedValue(
+      voiceRxResponse([
+        voiceRxLine({ medicine: null, generic: null, form: null, heard: 'xyz', needs_review: true, review: ['medicine not recognised: please choose it'] }),
+      ])
+    );
+    const { items } = await parseDictatedPrescription('xyz twice daily for five days');
+    expect(items).toHaveLength(1);
+    expect(items[0].medicationName).toBe('');
+    expect(items[0].incompleteFields).toContain('medicationName');
+    expect(items[0].reviewReasons).toEqual(['medicine not recognised: please choose it']);
+    expect(items[0].suggestions).toEqual([{ medicationName: 'Duolin', genericName: 'Levosalbutamol' }]);
+  });
+
+  it('never guesses a route, dose or duration that was not said', async () => {
+    fetchMock.mockResolvedValue(
+      voiceRxResponse([
+        voiceRxLine({ form: 'injection', dose: null, duration: null, duration_days: null, timing: null }),
+        voiceRxLine({ form: 'drops' }),
+        voiceRxLine({ form: 'tablet', notes: 'sublingual' }),
+        voiceRxLine({ form: 'injection', route: 'SC' }),
+        voiceRxLine({ form: 'injection', route: 'IV' }),
+        voiceRxLine({ frequency: 'every 6 hours' }),
+        voiceRxLine({ frequency: 'SOS' }),
+        voiceRxLine({ frequency: '0.5-0-0.5' }),
+        voiceRxLine({ needs_review: true, review: [] }),
+        voiceRxLine({ needs_review: true, review: ['number of days was not clear'] }),
+      ])
+    );
+    const { items } = await parseDictatedPrescription('several lines');
+    expect(items[0]).toMatchObject({ route: '', dosage: '', duration: '', durationDays: null, timing: '' });
+    expect(items[0].incompleteFields).toEqual(['dosage', 'route', 'duration']);
+    expect(items[1].route).toBe('');
+    expect(items[2].route).toBe('SUBLINGUAL');
+    expect(items[3]).toMatchObject({ route: 'OTHER', instructions: 'Subcutaneous (SC)' });
+    expect(items[4].route).toBe('IV');
+    expect(items.slice(5, 8).map((i) => i.frequency)).toEqual(['Every 6 hours', 'SOS (When Needed)', '0.5-0-0.5']);
+    expect(items[8].reviewReasons).toEqual(['please check this line']);
+    expect(items[9]).toMatchObject({ reviewReasons: ['number of days was not clear'], suggestions: [] });
+  });
+
+  it('does not print the "x" of a typed "1-0-1 x 5 days" as an instruction', async () => {
+    fetchMock.mockResolvedValue(
+      voiceRxResponse([voiceRxLine({ notes: 'x' }), voiceRxLine({ notes: '×' }), voiceRxLine({ notes: 'with warm water' })])
+    );
+    const { items } = await parseDictatedPrescription('Tab Dolo 650mg 1 tablet 1-0-1 x 5 days');
+    expect(items.map((i) => i.instructions)).toEqual(['', '', 'with warm water']);
+  });
+
+  it('sends the API key to a hosted VoiceRx and explains an ended subscription', async () => {
+    process.env.VOICERX_URL = 'https://voice.example.test/';
+    process.env.VOICERX_API_KEY = 'vrx_test';
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: { code: 'subscription_expired', message: 'Subscription ended on 2026-12-01' } }), { status: 402 })
+    );
+    await expect(parseDictatedPrescription('dolo')).rejects.toMatchObject({
+      code: 'VOICE_AI_AUTH_FAILED',
+      message: 'Voice service: Subscription ended on 2026-12-01.',
+    });
+    const [url, req] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://voice.example.test/v1/parse');
+    expect(req.headers.Authorization).toBe('Bearer vrx_test');
+  });
+
+  it('tells the doctor to start VoiceRx when it is not running', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(dictateWithVoiceRx(Buffer.from('RIFF'))).rejects.toMatchObject({ statusCode: 503, code: 'VOICE_AI_UNREACHABLE' });
   });
 });
 

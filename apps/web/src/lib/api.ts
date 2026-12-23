@@ -141,7 +141,7 @@ async function refreshSession(): Promise<boolean> {
   return refreshSessionPromise;
 }
 
-async function request<T = any>(
+export async function request<T = any>(
   endpoint: string,
   options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<{ success: boolean; data: T; meta?: any; pagination?: any; message?: string; displayBoard?: any }> {
@@ -828,10 +828,10 @@ export const opdApi = {
     });
   },
 
-  /** Fast single-hop: upload audio blob -> local STT -> NVIDIA NIM parse -> allergy check -> draft Rx. */
+  /** Fast single-hop: upload audio blob -> speech service -> allergy check -> draft Rx. */
   voiceToRx: async (encounterId: string, audioBlob: Blob) => {
     const formData = new FormData();
-    formData.append('audio', audioBlob, 'audio.webm');
+    formData.append('audio', audioBlob, audioBlob.type === 'audio/wav' ? 'audio.wav' : 'audio.webm');
     return request<{
       raw_text: string;
       verified_text: string;
@@ -849,6 +849,10 @@ export const opdApi = {
         instructions: string;
         source_snippet?: string;
         incompleteFields: string[];
+        quantity?: number;
+        genericName?: string;
+        reviewReasons?: string[];
+        suggestions?: Array<{ medicationName: string; genericName: string }>;
       }>;
       notes: string;
       allergy_conflicts: Array<{ medicationName: string; allergen: string; severity: string; warning: string }>;
@@ -3075,6 +3079,7 @@ export const dischargeSummaryApi = {
 };
 
 export const patientPortalApi = {
+  listHospitals: async () => request('/patient-portal/public/hospitals'),
   getHospitalInfo: async (tenantCode?: string) => {
     const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';
     return request(`/patient-portal/public/hospital-info${qs}`);
