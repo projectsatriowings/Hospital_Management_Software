@@ -255,7 +255,7 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
       clearSessionCookies(res);
       throw AppError.unauthorized('User account is inactive');
     }
-    await assertTenantCanAccess(user.tenant);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant);
 
     const { roles, permissions } = buildRolePermissions(user);
 
@@ -647,7 +647,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    await assertTenantCanAccess(user.tenant);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant);
 
     const { roles, permissions } = buildRolePermissions(user);
     const isPlat = isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles);
