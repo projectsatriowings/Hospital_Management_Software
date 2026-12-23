@@ -18,6 +18,7 @@ import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
 import { doctorAccessOf } from '../utils/doctorAccess';
 import { sendEmail } from '../services/mailer';
+import { getGuide, GuideEventSchema, saveGuide } from '../services/guideService';
 import {
   createMfaChallenge,
   enableMfa,
@@ -485,6 +486,30 @@ router.get('/me', authenticateToken, async (req, res, next) => {
         mustChangePassword: Boolean(req.mustChangePassword),
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// First-time guide: whether it should start for this login, and what it has shown
+router.get('/guide', authenticateToken, async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user!.userId },
+      select: { createdAt: true, mustChangePassword: true },
+    });
+    const owner = { tenantId: req.tenantId!, kind: 'user' as const, id: req.user!.userId };
+    res.json({ success: true, data: await getGuide(owner, user || { createdAt: null }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/guide', authenticateToken, async (req, res, next) => {
+  try {
+    const event = GuideEventSchema.parse(req.body);
+    const owner = { tenantId: req.tenantId!, kind: 'user' as const, id: req.user!.userId };
+    res.json({ success: true, data: await saveGuide(owner, event) });
   } catch (err) {
     next(err);
   }
