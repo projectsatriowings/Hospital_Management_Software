@@ -51,15 +51,15 @@ describe('Radiology Worklist: Doctor Order -> Radiographer Perform, Report, Sign
     });
     doctorId = doc.id;
 
-    const radPerms = standardRolePermissionKeys('Radiographer') || [];
+    const radPerms = standardRolePermissionKeys('Lab Technician') || [];
     const radUser = await prisma.user.create({
-      data: { tenantId, email: `rad-${ts}@rade2e.test`, passwordHash: pwHash, firstName: 'Riya', lastName: 'Radiographer', isActive: true },
+      data: { tenantId, email: `rad-${ts}@rade2e.test`, passwordHash: pwHash, firstName: 'Riya', lastName: 'LabTech', isActive: true },
     });
     radiographerToken = authService.generateAccessToken({
       userId: radUser.id,
       tenantId,
       email: radUser.email,
-      roles: ['Radiographer'],
+      roles: ['Lab Technician'],
       permissions: radPerms,
     });
 
@@ -154,10 +154,10 @@ describe('Radiology Worklist: Doctor Order -> Radiographer Perform, Report, Sign
     expect(reportRes.status).toBe(200);
     expect(reportRes.body.data.status).toBe('REPORTED');
 
-    // 5. Radiographer signs & verifies report
+    // 5. Doctor signs & verifies report
     const verifyRes = await request(app)
       .post(`/api/v1/radiology/studies/${createdStudy.id}/verify`)
-      .set('Authorization', `Bearer ${radiographerToken}`);
+      .set('Authorization', `Bearer ${doctorToken}`);
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.data.status).toBe('VERIFIED');
 
@@ -170,6 +170,6 @@ describe('Radiology Worklist: Doctor Order -> Radiographer Perform, Report, Sign
     expect(verifiedStudy.status).toBe('VERIFIED');
     expect(verifiedStudy.report?.status).toBe('VERIFIED');
     expect(verifiedStudy.report?.verifiedAt).toBeTruthy();
-    expect(verifiedStudy.report?.verifiedByName).toBe('Riya Radiographer');
+    expect(verifiedStudy.report?.verifiedByName).toBe('Dr Clinician');
   }, 60_000);
 });
