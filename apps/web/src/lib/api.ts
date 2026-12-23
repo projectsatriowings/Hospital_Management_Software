@@ -271,6 +271,7 @@ export async function request<T = any>(
         cleanEndpoint.includes('/auth/login') ||
         cleanEndpoint.includes('/auth/refresh') ||
         cleanEndpoint.includes('/auth/demo-login') ||
+        cleanEndpoint.includes('/auth/mfa/verify') ||
         cleanEndpoint.includes('/auth/logout');
       if (res.status === 401 && typeof window !== 'undefined' && !isAuthEndpoint) {
         if (!isRetried) {
@@ -357,13 +358,22 @@ export const authApi = {
       body: JSON.stringify(data),
     });
   },
-  verifyMfa: async (data: { email: string; token: string }) => {
+  verifyMfa: async (data: { mfaToken: string; code: string }) => {
     clientGetCache.clear();
     return request('/auth/mfa/verify', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   },
+  getMfaStatus: async () => request('/auth/mfa'),
+  setupMfa: async (password: string) =>
+    request('/auth/mfa/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  enableMfa: async (code: string) =>
+    request('/auth/mfa/enable', { method: 'POST', body: JSON.stringify({ code }) }),
+  disableMfa: async (data: { password: string; code: string }) =>
+    request('/auth/mfa/disable', { method: 'POST', body: JSON.stringify(data) }),
+  changePassword: async (data: { currentPassword: string; newPassword: string }) =>
+    request('/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
   refresh: async () => {
     return request('/auth/refresh', {
       method: 'POST',
@@ -2532,6 +2542,8 @@ export const userApi = {
   /** Hospital admin sets a new temporary password for a staff member (signs them out everywhere). */
   resetUserPassword: async (id: string, password: string) =>
     request(`/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ password }) }),
+  /** For a staff member who lost their phone: turns their two-step login off. */
+  resetUserMfa: async (id: string) => request(`/users/${id}/reset-mfa`, { method: 'POST', body: JSON.stringify({}) }),
 };
 
 export const hospitalsApi = {
@@ -2848,10 +2860,10 @@ export const platformAdminApi = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string) =>
+  resetCustomerUserPassword: async (tenantId: string, userId: string, password: string, resetMfa = false) =>
     request(`/platform-admin/customers/${tenantId}/users/${userId}/reset-password`, {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, resetMfa }),
     }),
   getActivity: async (
     params?: { page?: number; limit?: number; action?: string; entity?: string },
