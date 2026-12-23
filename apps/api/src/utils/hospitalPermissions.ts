@@ -271,7 +271,7 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
   {
     key: 'lab_technician',
     name: 'Lab Technician',
-    description: 'Sample collection, processing, and laboratory result entry.',
+    description: 'Laboratory sample collection/result entry and radiology imaging/reporting.',
     permissions: [
       'patients.read',
       'laboratory.samples.read',
@@ -280,29 +280,10 @@ export const ROLE_TEMPLATES: RoleTemplateDef[] = [
       'laboratory.results.read',
       'laboratory.results.enter',
       'laboratory.catalog.read',
-      'dashboard.view',
-    ],
-  },
-  {
-    key: 'radiologist',
-    name: 'Radiologist',
-    description: 'Radiology reporting and report verification.',
-    permissions: [
-      'patients.read',
-      'radiology.worklist.read',
-      'radiology.report.create',
-      'radiology.report.verify',
-      'dashboard.view',
-    ],
-  },
-  {
-    key: 'radiographer',
-    name: 'Radiographer',
-    description: 'Radiology imaging study performance and modality worklist.',
-    permissions: [
-      'patients.read',
       'radiology.worklist.read',
       'radiology.perform',
+      'radiology.report.create',
+      'radiology.report.verify',
       'dashboard.view',
     ],
   },

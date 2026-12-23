@@ -634,7 +634,7 @@ export async function seedHospitalStarterMasters(
     }
   }
 
-  // 8. Ensure Standard Assignable Roles (including Radiologist & Radiographer)
+  // 8. Ensure Standard Assignable Roles
   if (tx.role && tx.permission) {
     const existingRoles = await tx.role.findMany({
       where: { tenantId },
@@ -680,7 +680,7 @@ export async function seedHospitalStarterMasters(
 
   // 8. Default Clinical Departments are seeded in step 1 above on `branchId` (Department has no tenantId column).
 
-  // 9. Ensure all Standard Assignable Roles exist (including Radiologist & Radiographer)
+  // 9. Ensure all Standard Assignable Roles exist
   if (tx.role && tx.permission) {
     await ensurePermissionCatalog(tx);
     const existingRoles = await tx.role.findMany({

@@ -75,12 +75,27 @@ function cachedGet<T>(key: string, fetcher: () => Promise<T>, ttlMs = 30_000): P
 
 export function setSessionAccessToken(token: string | null) {
   inMemoryAccessToken = token;
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        sessionStorage.setItem('hms_tab_access_token', token);
+      } else {
+        sessionStorage.removeItem('hms_tab_access_token');
+      }
+    } catch {}
+  }
 }
 
 export function clearClientSessionState() {
   inMemoryAccessToken = null;
   clientGetCache.clear();
   if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem('hms_tab_access_token');
+      sessionStorage.removeItem('hms_tab_user_id');
+      sessionStorage.removeItem('hms_tab_tenant_id');
+      sessionStorage.removeItem('hms_tab_branch_id');
+    } catch {}
     localStorage.removeItem('hms_access_token');
     localStorage.removeItem('hms_refresh_token');
     localStorage.removeItem('hms_tenant_id');
@@ -93,22 +108,40 @@ export function clearClientSessionState() {
 }
 
 function getStoredToken(): string | null {
-  return inMemoryAccessToken;
+  if (inMemoryAccessToken) return inMemoryAccessToken;
+  if (typeof window !== 'undefined') {
+    try {
+      const tabToken = sessionStorage.getItem('hms_tab_access_token');
+      if (tabToken) {
+        inMemoryAccessToken = tabToken;
+        return tabToken;
+      }
+    } catch {}
+  }
+  return null;
 }
 
 function getStoredTenantId(): string | null {
   if (typeof window === 'undefined') return null;
+  try {
+    const tabTenant = sessionStorage.getItem('hms_tab_tenant_id');
+    if (tabTenant) return tabTenant;
+  } catch {}
   return localStorage.getItem('hms_tenant_id');
 }
 
 function getStoredBranchId(): string | null {
   if (typeof window === 'undefined') return null;
+  try {
+    const tabBranch = sessionStorage.getItem('hms_tab_branch_id');
+    if (tabBranch) return tabBranch;
+  } catch {}
   return localStorage.getItem('hms_selected_branch_id');
 }
 
 async function refreshSession(): Promise<boolean> {
   if (refreshSessionPromise) return refreshSessionPromise;
-  refreshSessionPromise = (async () => {
+  const runRefresh = async (): Promise<boolean> => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 8_000) : null;
     try {
@@ -125,8 +158,14 @@ async function refreshSession(): Promise<boolean> {
       if (timer) clearTimeout(timer);
       const refreshJson = await refreshRes.json().catch(() => ({}));
       if (refreshRes.ok) {
+        const expectedTabUser =
+          typeof window !== 'undefined' ? sessionStorage.getItem('hms_tab_user_id') : null;
+        const refreshedUserId = refreshJson.data?.user?.id;
+        if (expectedTabUser && refreshedUserId && expectedTabUser !== refreshedUserId) {
+          return false;
+        }
         if (refreshJson.data?.accessToken) {
-          inMemoryAccessToken = refreshJson.data.accessToken;
+          setSessionAccessToken(refreshJson.data.accessToken);
         }
         return true;
       }
@@ -134,6 +173,14 @@ async function refreshSession(): Promise<boolean> {
     } catch {
       if (timer) clearTimeout(timer);
       return false;
+    }
+  };
+  refreshSessionPromise = (async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+        return await navigator.locks.request('hms_refresh_lock', runRefresh);
+      }
+      return await runRefresh();
     } finally {
       refreshSessionPromise = null;
     }

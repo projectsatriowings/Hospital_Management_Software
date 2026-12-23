@@ -237,14 +237,14 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(paymentsUi).toContain('Advance Allocation (Non-Cash)');
   });
 
-  it('17:20 handover fixes: Radiographer perform-only, CBC 5-parameter panel with MALE/FEMALE ranges, IPD nursing assessment tariff lookup & daily dedupe', () => {
+  it('17:20 handover fixes: Lab Technician handles radiology perform/report (no order create), CBC 5-parameter panel with MALE/FEMALE ranges, IPD nursing assessment tariff lookup & daily dedupe', () => {
     const standardRoles = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/standardRoles.ts'), 'utf8');
-    const radiographerBlockMatch = standardRoles.match(/Radiographer:\s*\[([\s\S]*?)\]/);
-    expect(radiographerBlockMatch).not.toBeNull();
-    const radiographerBlock = radiographerBlockMatch![1];
-    expect(radiographerBlock).toContain("'radiology.perform'");
-    expect(radiographerBlock).not.toContain("'radiology.report.create'");
-    expect(radiographerBlock).not.toContain("'radiology.orders.create'");
+    const labTechBlockMatch = standardRoles.match(/'Lab Technician':\s*\[([\s\S]*?)\]/);
+    expect(labTechBlockMatch).not.toBeNull();
+    const labTechBlock = labTechBlockMatch![1];
+    expect(labTechBlock).toContain("'radiology.perform'");
+    expect(labTechBlock).toContain("'radiology.report.create'");
+    expect(labTechBlock).not.toContain("'radiology.orders.create'");
 
     const starterMasters = fs.readFileSync(path.join(ROOT, 'apps/api/src/utils/starterMasters.ts'), 'utf8');
     expect(starterMasters).toContain("name: 'RBC Count'");
