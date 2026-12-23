@@ -1,28 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
-async function apiFetch<T = any>(path: string, options?: RequestInit): Promise<T> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('hms_access_token') : null;
-  const res = await fetch(`/api/v1${path}`, {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options?.headers || {}),
-    },
-    ...options,
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const errMsg =
-      (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
-      json?.message ||
-      `Request failed (${res.status})`;
-    throw new Error(errMsg);
-  }
-  return json as T;
-}
+import { request as apiFetch } from '@/lib/api';
 
 type Mode = 'RECEPTIONIST' | 'NURSE' | 'DOCTOR' | 'ADMIN';
 
@@ -173,8 +152,126 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
     }
   };
 
+  const [vitalsFieldErrors, setVitalsFieldErrors] = useState<Record<string, string>>({});
+
+  const validateVitalsFields = (submit: boolean): Record<string, string> => {
+    const errs: Record<string, string> = {};
+    if (vitalsMode === 'PAPER') {
+      const name = (vitalsForm.collectedByName || '').trim();
+      if (!name || name.length < 2) {
+        errs.collectedByName = 'Nurse name is required (min 2 characters).';
+      }
+      if (vitalsForm.collectionAt) {
+        const dt = new Date(vitalsForm.collectionAt);
+        if (Number.isNaN(dt.getTime())) {
+          errs.collectionAt = 'Enter a valid collection date & time.';
+        } else if (dt.getTime() > Date.now() + 5 * 60 * 1000) {
+          errs.collectionAt = 'Collection date & time cannot be in the future.';
+        }
+      }
+    }
+
+    const checkNum = (
+      key: string,
+      label: string,
+      min: number,
+      max: number,
+      integerOnly = false
+    ): number | null => {
+      const raw = String((vitalsForm as any)[key] ?? '').trim();
+      if (!raw) return null;
+      const n = Number(raw);
+      if (Number.isNaN(n) || !Number.isFinite(n)) {
+        errs[key] = `${label} must be a valid number.`;
+        return null;
+      }
+      if (integerOnly && !Number.isInteger(n)) {
+        errs[key] = `${label} must be a whole number.`;
+        return null;
+      }
+      if (n < min || n > max) {
+        errs[key] = `${label} must be between ${min} and ${max}.`;
+        return null;
+      }
+      return n;
+    };
+
+    const sys = checkNum('bpSystolic', 'BP Systolic', 30, 350, true);
+    const dia = checkNum('bpDiastolic', 'BP Diastolic', 20, 250, true);
+    if (sys !== null && dia !== null && sys <= dia) {
+      errs.bpSystolic = 'BP Systolic must be greater than BP Diastolic.';
+    }
+    checkNum('pulseRate', 'Pulse Rate', 20, 300, true);
+    checkNum('heartRate', 'Heart Rate', 20, 300, true);
+    if (vitalsForm.temperatureUnit === 'F') {
+      checkNum('temperature', 'Temperature (°F)', 77, 115);
+    } else {
+      checkNum('temperature', 'Temperature (°C)', 25, 45);
+    }
+    checkNum('spo2', 'SpO2 (%)', 30, 100);
+    checkNum('respiratoryRate', 'Respiratory Rate', 4, 80, true);
+    checkNum('heightCm', 'Height (cm)', 20, 300);
+    checkNum('weightKg', 'Weight (kg)', 0.5, 500);
+
+    if ((vitalsForm.chiefComplaints || '').length > 4000) {
+      errs.chiefComplaints = 'Chief complaints cannot exceed 4000 characters.';
+    }
+    if ((vitalsForm.nurseNotes || '').length > 4000) {
+      errs.nurseNotes = 'Nurse notes cannot exceed 4000 characters.';
+    }
+
+    for (const cf of customFields) {
+      const val = vitalsForm.customVitalsJson?.[cf.key];
+      const str = val === undefined || val === null ? '' : String(val).trim();
+      if (cf.isRequired && !str) {
+        errs[`custom_${cf.key}`] = `${cf.label} is required.`;
+      } else if (cf.fieldType === 'NUMBER' && str) {
+        const n = Number(str);
+        if (Number.isNaN(n)) {
+          errs[`custom_${cf.key}`] = `${cf.label} must be numeric.`;
+        } else {
+          if (cf.minValue != null && n < cf.minValue) {
+            errs[`custom_${cf.key}`] = `${cf.label} must be >= ${cf.minValue}.`;
+          }
+          if (cf.maxValue != null && n > cf.maxValue) {
+            errs[`custom_${cf.key}`] = `${cf.label} must be <= ${cf.maxValue}.`;
+          }
+        }
+      }
+    }
+
+    if (submit) {
+      const hasAnyValue = [
+        vitalsForm.bpSystolic,
+        vitalsForm.bpDiastolic,
+        vitalsForm.pulseRate,
+        vitalsForm.heartRate,
+        vitalsForm.temperature,
+        vitalsForm.spo2,
+        vitalsForm.respiratoryRate,
+        vitalsForm.heightCm,
+        vitalsForm.weightKg,
+        vitalsForm.chiefComplaints,
+        vitalsForm.nurseNotes,
+      ].some((v) => String(v ?? '').trim() !== '');
+      if (!hasAnyValue) {
+        errs._form = 'Enter at least one vital sign or clinical note before submitting.';
+      }
+    }
+
+    return errs;
+  };
+
   const handleVitalsSubmit = async (submit: boolean) => {
     if (!vitalsTarget) return;
+    setError(null);
+    const errs = validateVitalsFields(submit);
+    setVitalsFieldErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      const firstMsg = Object.values(errs)[0];
+      setError(firstMsg);
+      return;
+    }
     try {
       const payload: any = {
         assessmentId: vitalsTarget.id,
@@ -688,71 +785,201 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               </div>
             )}
 
-            {vitalsMode === 'PAPER' && (
+              {vitalsMode === 'PAPER' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-amber-50 p-3 rounded-lg border border-amber-200">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Collected By (Actual Nurse Name) *</label>
                   <input
                     required
                     value={vitalsForm.collectedByName}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, collectedByName: e.target.value })}
+                    onChange={(e) => {
+                      setVitalsForm({ ...vitalsForm, collectedByName: e.target.value });
+                      setVitalsFieldErrors((prev) => ({ ...prev, collectedByName: '' }));
+                    }}
                     placeholder="e.g. Nurse Priya"
-                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-white ${vitalsFieldErrors.collectedByName ? 'border-red-500' : 'border-slate-300'}`}
                   />
+                  {vitalsFieldErrors.collectedByName && (
+                    <p className="text-[11px] text-red-600 mt-0.5">{vitalsFieldErrors.collectedByName}</p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Collection Date & Time</label>
                   <input
                     type="datetime-local"
                     value={vitalsForm.collectionAt}
-                    onChange={(e) => setVitalsForm({ ...vitalsForm, collectionAt: e.target.value })}
-                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm bg-white"
+                    onChange={(e) => {
+                      setVitalsForm({ ...vitalsForm, collectionAt: e.target.value });
+                      setVitalsFieldErrors((prev) => ({ ...prev, collectionAt: '' }));
+                    }}
+                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-white ${vitalsFieldErrors.collectionAt ? 'border-red-500' : 'border-slate-300'}`}
                   />
+                  {vitalsFieldErrors.collectionAt && (
+                    <p className="text-[11px] text-red-600 mt-0.5">{vitalsFieldErrors.collectionAt}</p>
+                  )}
                 </div>
               </div>
             )}
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] text-slate-600">BP Systolic (mmHg)</label>
-                <input type="number" value={vitalsForm.bpSystolic} onChange={(e) => setVitalsForm({ ...vitalsForm, bpSystolic: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">BP Systolic (mmHg) [30–350]</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={vitalsForm.bpSystolic}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setVitalsForm({ ...vitalsForm, bpSystolic: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, bpSystolic: '' }));
+                  }}
+                  placeholder="e.g. 120"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpSystolic ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.bpSystolic && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.bpSystolic}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">BP Diastolic (mmHg)</label>
-                <input type="number" value={vitalsForm.bpDiastolic} onChange={(e) => setVitalsForm({ ...vitalsForm, bpDiastolic: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">BP Diastolic (mmHg) [20–250]</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={vitalsForm.bpDiastolic}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setVitalsForm({ ...vitalsForm, bpDiastolic: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, bpDiastolic: '' }));
+                  }}
+                  placeholder="e.g. 80"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpDiastolic ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.bpDiastolic && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.bpDiastolic}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Pulse Rate (bpm)</label>
-                <input type="number" value={vitalsForm.pulseRate} onChange={(e) => setVitalsForm({ ...vitalsForm, pulseRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">Pulse Rate (bpm) [20–300]</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={vitalsForm.pulseRate}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setVitalsForm({ ...vitalsForm, pulseRate: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, pulseRate: '' }));
+                  }}
+                  placeholder="e.g. 76"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.pulseRate ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.pulseRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.pulseRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Heart Rate (bpm)</label>
-                <input type="number" value={vitalsForm.heartRate} onChange={(e) => setVitalsForm({ ...vitalsForm, heartRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">Heart Rate (bpm) [20–300]</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={vitalsForm.heartRate}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setVitalsForm({ ...vitalsForm, heartRate: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, heartRate: '' }));
+                  }}
+                  placeholder="e.g. 76"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heartRate ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.heartRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.heartRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Temperature (°{vitalsForm.temperatureUnit})</label>
+                <label className="block text-[11px] text-slate-600">
+                  Temperature (°{vitalsForm.temperatureUnit}) [{vitalsForm.temperatureUnit === 'F' ? '77–115' : '25–45'}]
+                </label>
                 <div className="flex gap-1">
-                  <input type="number" step="0.1" value={vitalsForm.temperature} onChange={(e) => setVitalsForm({ ...vitalsForm, temperature: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
-                  <select value={vitalsForm.temperatureUnit} onChange={(e) => setVitalsForm({ ...vitalsForm, temperatureUnit: e.target.value })} className="rounded border px-1.5 text-xs">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={vitalsForm.temperature}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9.]/g, '');
+                      setVitalsForm({ ...vitalsForm, temperature: v });
+                      setVitalsFieldErrors((prev) => ({ ...prev, temperature: '' }));
+                    }}
+                    placeholder={vitalsForm.temperatureUnit === 'F' ? '98.6' : '37.0'}
+                    className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.temperature ? 'border-red-500' : ''}`}
+                  />
+                  <select
+                    value={vitalsForm.temperatureUnit}
+                    onChange={(e) => {
+                      setVitalsForm({ ...vitalsForm, temperatureUnit: e.target.value });
+                      setVitalsFieldErrors((prev) => ({ ...prev, temperature: '' }));
+                    }}
+                    className="rounded border px-1.5 text-xs"
+                  >
                     <option value="C">°C</option>
                     <option value="F">°F</option>
                   </select>
                 </div>
+                {vitalsFieldErrors.temperature && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.temperature}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">SpO2 (%)</label>
-                <input type="number" step="0.1" value={vitalsForm.spo2} onChange={(e) => setVitalsForm({ ...vitalsForm, spo2: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">SpO2 (%) [30–100]</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={vitalsForm.spo2}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.]/g, '');
+                    setVitalsForm({ ...vitalsForm, spo2: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, spo2: '' }));
+                  }}
+                  placeholder="e.g. 98"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.spo2 ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.spo2 && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.spo2}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Respiratory Rate</label>
-                <input type="number" value={vitalsForm.respiratoryRate} onChange={(e) => setVitalsForm({ ...vitalsForm, respiratoryRate: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
+                <label className="block text-[11px] text-slate-600">Respiratory Rate [4–80]</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={vitalsForm.respiratoryRate}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9]/g, '');
+                    setVitalsForm({ ...vitalsForm, respiratoryRate: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, respiratoryRate: '' }));
+                  }}
+                  placeholder="e.g. 16"
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.respiratoryRate ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.respiratoryRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.respiratoryRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Height (cm) / Weight (kg)</label>
-                <div className="flex gap-1">
-                  <input type="number" step="0.1" placeholder="cm" value={vitalsForm.heightCm} onChange={(e) => setVitalsForm({ ...vitalsForm, heightCm: e.target.value })} className="w-1/2 rounded border px-2 py-1.5 text-sm" />
-                  <input type="number" step="0.1" placeholder="kg" value={vitalsForm.weightKg} onChange={(e) => setVitalsForm({ ...vitalsForm, weightKg: e.target.value })} className="w-1/2 rounded border px-2 py-1.5 text-sm" />
-                </div>
+                <label className="block text-[11px] text-slate-600">Height (cm) [20–300]</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="e.g. 165"
+                  value={vitalsForm.heightCm}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.]/g, '');
+                    setVitalsForm({ ...vitalsForm, heightCm: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, heightCm: '' }));
+                  }}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heightCm ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.heightCm && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.heightCm}</p>}
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Weight (kg) [0.5–500]</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="e.g. 62.5"
+                  value={vitalsForm.weightKg}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.]/g, '');
+                    setVitalsForm({ ...vitalsForm, weightKg: v });
+                    setVitalsFieldErrors((prev) => ({ ...prev, weightKg: '' }));
+                  }}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.weightKg ? 'border-red-500' : ''}`}
+                />
+                {vitalsFieldErrors.weightKg && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.weightKg}</p>}
               </div>
             </div>
 

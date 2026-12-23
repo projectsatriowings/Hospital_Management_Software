@@ -561,7 +561,8 @@ export default function ConsultationWorkspacePage({
         soap.assessmentPlan ||
         '';
       const rVitals = Array.isArray(r.vitals) ? r.vitals[0] : r.vitals;
-      const v = rVitals || encounter?.vitals?.[0] || vitals || null;
+      const v = rVitals || encounter?.vitals?.[0] || null;
+      const isDraftPrint = (r.status || encounter?.status) !== 'COMPLETED';
       const computePrintNews2 = (vit: any): number | null => {
         if (!vit) return null;
         let score = 0;
@@ -643,6 +644,7 @@ export default function ConsultationWorkspacePage({
       win.document.write(`<!doctype html><html><head><title>OPD Prescription & Summary</title>
         <style>body{font-family:Arial,sans-serif;padding:24px;color:black;font-size:12px}h1{margin:0;font-size:18px}h2{margin:14px 0 6px;font-size:13px;border-bottom:1px solid lightgray;padding-bottom:3px}.header{border-bottom:2px solid black;padding-bottom:10px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-end}.meta{font-size:12px;color:dimgray;background:whitesmoke;border:1px solid lightgray;padding:8px 10px;border-radius:4px;margin-bottom:12px;line-height:1.6}table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid silver;padding:6px 8px;font-size:11px;text-align:left}th{background:whitesmoke}.allergy{color:darkred;font-weight:bold;margin-top:4px}ul{margin:4px 0 8px 18px;padding:0}.sig{margin-top:28px;text-align:right;font-size:12px}</style>
         </head><body>
+        ${isDraftPrint ? '<div style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:6px 10px;border-radius:4px;font-weight:bold;text-align:center;margin-bottom:10px;">DRAFT — IN-PROGRESS CONSULTATION (NOT FINALIZED)</div>' : ''}
         <div class="header">
           <div>
             <h1>${esc(clinicTitle || 'OPD Consultation & Prescription')}</h1>
@@ -1357,6 +1359,20 @@ export default function ConsultationWorkspacePage({
                 vitals.bpSystolic !== undefined ||
                 vitals.pulse !== undefined ||
                 vitals.temperature !== undefined;
+              const hasInvalidRange =
+                (vitals.respiratoryRate !== undefined && (Number(vitals.respiratoryRate) < 4 || Number(vitals.respiratoryRate) > 80)) ||
+                (vitals.spo2 !== undefined && (Number(vitals.spo2) < 30 || Number(vitals.spo2) > 100)) ||
+                (vitals.bpSystolic !== undefined && (Number(vitals.bpSystolic) < 30 || Number(vitals.bpSystolic) > 350)) ||
+                (vitals.bpDiastolic !== undefined && (Number(vitals.bpDiastolic) < 20 || Number(vitals.bpDiastolic) > 250)) ||
+                (vitals.pulse !== undefined && (Number(vitals.pulse) < 20 || Number(vitals.pulse) > 300)) ||
+                (vitals.temperature !== undefined && (Number(vitals.temperature) < 25 || Number(vitals.temperature) > 45));
+              if (hasInvalidRange) {
+                return (
+                  <div className="mt-4 p-3 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs font-medium">
+                    Check vitals — one or more entered values are outside valid clinical range (RR 4–80, SpO2 30–100%, BP 30–350 / 20–250, Pulse 20–300, Temp 25–45 °C).
+                  </div>
+                );
+              }
               const liveOpdNews2 = hasAny
                 ? calculateNews2({
                     respRate: vitals.respiratoryRate,

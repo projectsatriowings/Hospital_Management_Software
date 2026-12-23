@@ -141,7 +141,7 @@ async function refreshSession(): Promise<boolean> {
   return refreshSessionPromise;
 }
 
-async function request<T = any>(
+export async function request<T = any>(
   endpoint: string,
   options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<{ success: boolean; data: T; meta?: any; pagination?: any; message?: string; displayBoard?: any }> {

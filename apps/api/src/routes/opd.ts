@@ -2521,6 +2521,7 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
     res.json({
       success: true,
       printableReport: {
+        status: encounter.status,
         clinic: {
           hospitalName: hospAny.legalEntityName || hospAny.legalName || hospAny.name || 'Hospital',
           branchName: encounter.branch?.name || '',
@@ -2530,9 +2531,10 @@ router.get('/encounters/:id/print', requirePermission('opd.consultation.read'), 
         },
         consultationFee: Number.isFinite(configuredConsultFee) && configuredConsultFee > 0 ? configuredConsultFee : 150,
         doctor: {
-          name: encounter.doctor?.user
-            ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
-            : 'Attending Physician',
+          name: (() => {
+            const full = `${encounter.doctor?.user?.firstName || ''} ${encounter.doctor?.user?.lastName || ''}`.trim();
+            return full ? `Dr. ${full}` : 'Attending Physician';
+          })(),
           specialization: encounter.doctor?.specialization || null,
           licenseNumber: encounter.doctor?.licenseNumber || null,
         },

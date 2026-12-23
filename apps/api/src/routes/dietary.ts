@@ -234,7 +234,7 @@ router.get('/kitchen-worklist', requirePermission('dietary.orders.read'), async 
     // Find all active admissions with their bed info and active diet order
     const tenantId = req.tenantId!;
     const admissions = await req.prismaTenant.admission.findMany({
-      where: { tenantId, status: 'ADMITTED' },
+      where: { tenantId, status: { in: ['ADMITTED', 'TRANSFERRED', 'DISCHARGE_PLANNED'] } },
       include: {
         patient: true,
         bedAllocations: {
@@ -254,9 +254,38 @@ router.get('/kitchen-worklist', requirePermission('dietary.orders.read'), async 
       },
     });
 
+    const patientIds = admissions.map((a: any) => a.patientId).filter(Boolean);
+    const patientDietOrders =
+      patientIds.length > 0
+        ? await req.prismaTenant.dietOrder
+            .findMany({
+              where: {
+                tenantId,
+                status: 'ACTIVE',
+                encounter: { patientId: { in: patientIds } },
+              },
+              include: {
+                dietType: true,
+                encounter: { select: { patientId: true } },
+              },
+              orderBy: { createdAt: 'desc' },
+            })
+            .catch(() => [])
+        : [];
+    const latestOrderByPatient = new Map<string, any>();
+    for (const o of patientDietOrders as any[]) {
+      const pid = o.encounter?.patientId;
+      if (pid && !latestOrderByPatient.has(pid)) {
+        latestOrderByPatient.set(pid, o);
+      }
+    }
+
     const worklist = admissions.map((adm: any) => {
-      const activeOrder = adm.encounter?.dietOrders?.[0];
+      const activeOrder = adm.encounter?.dietOrders?.[0] || latestOrderByPatient.get(adm.patientId);
       const activeBed = adm.bedAllocations?.[0]?.bed;
+      const dietCode = String(activeOrder?.dietType?.code || 'REGULAR');
+      const dietName = activeOrder?.dietType?.name || 'Regular Hospital Diet (Default)';
+      const isDefault = !activeOrder;
       return {
         admissionId: adm.id,
         admissionNumber: adm.admissionNumber,
@@ -265,9 +294,10 @@ router.get('/kitchen-worklist', requirePermission('dietary.orders.read'), async 
         gender: adm.patient.gender,
         bedNumber: activeBed?.bedNumber || 'Unallocated',
         wardName: activeBed?.ward?.name || 'General',
-        dietType: activeOrder?.dietType?.name || 'Regular Hospital Diet (Default)',
-        dietCode: activeOrder?.dietType?.code || 'REGULAR',
-        isNpo: activeOrder?.dietType?.code === 'NPO',
+        dietType: dietName,
+        dietCode,
+        isDefaultDiet: isDefault,
+        isNpo: dietCode.toUpperCase().startsWith('NPO'),
         restrictions: activeOrder?.restrictions || 'None',
         orderedDate: activeOrder?.startDate || adm.admissionDate,
       };
@@ -276,7 +306,11 @@ router.get('/kitchen-worklist', requirePermission('dietary.orders.read'), async 
     // Summary counts by therapeutic diet (exclude regular/default hospital diet)
     const summary: Record<string, number> = {};
     for (const item of worklist) {
-      if (item.dietCode === 'REGULAR' || String(item.dietType).toLowerCase().includes('regular')) {
+      if (
+        item.isDefaultDiet ||
+        item.dietCode.toUpperCase().startsWith('REGULAR') ||
+        String(item.dietType).toLowerCase().includes('regular')
+      ) {
         continue;
       }
       summary[item.dietType] = (summary[item.dietType] || 0) + 1;

@@ -435,8 +435,7 @@ export default function PlatformPrivacyPage() {
               <div>
                 <p className="font-semibold">DPB Breach Webhook Not Configured</p>
                 <p className="mt-0.5">
-                  Set <code className="font-mono">DPDP_INCIDENT_WEBHOOK_URL</code> (and optionally{' '}
-                  <code className="font-mono">EMAIL_WEBHOOK_URL</code> / <code className="font-mono">SMS_WEBHOOK_URL</code>) in the API server environment for automated DPB &amp; fiduciary notice delivery.
+                  Configure a breach webhook endpoint below for automated Data Protection Board &amp; fiduciary notice delivery.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -485,7 +484,7 @@ export default function PlatformPrivacyPage() {
                   <p className="text-xs text-text-muted">
                     {overview.webhookStatus.endpointMasked
                       ? `Endpoint: ${overview.webhookStatus.endpointMasked}`
-                      : 'No DPDP_INCIDENT_WEBHOOK_URL / DPDP_WEBHOOK_URL configured'}
+                      : 'Not configured'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -506,6 +505,7 @@ export default function PlatformPrivacyPage() {
                     variant="outline"
                     size="sm"
                     isLoading={testingPing}
+                    disabled={!overview.webhookStatus?.configured || testingPing}
                     onClick={handleTestWebhookPing}
                   >
                     Send Test Ping

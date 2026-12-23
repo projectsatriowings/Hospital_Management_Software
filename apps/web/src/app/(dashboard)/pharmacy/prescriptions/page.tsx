@@ -743,8 +743,13 @@ export default function PrescriptionQueuePage() {
                 {selectedRx.items?.map((item: any) => {
                   const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '', productId: '' };
                   const activeProductId = formItem.productId || item.productId || '';
+                  const prescribedLabel = `${item.medicationName || item.drugName || ''}${
+                    item.strength && !String(item.medicationName || '').toLowerCase().includes(String(item.strength).toLowerCase())
+                      ? ` ${item.strength}`
+                      : ''
+                  }`.trim();
                   const matchingProducts = products.filter((p: any) =>
-                    medMatchesProduct(item.medicationName || item.drugName || '', p.name || '', p.generic?.name)
+                    medMatchesProduct(prescribedLabel, p.name || '', p.generic?.name, p.strength)
                   );
                   const linkedProd = activeProductId ? products.find((p: any) => p.id === activeProductId) : null;
                   const allItemBatches = (item.fefoBatches && item.fefoBatches.length > 0 ? item.fefoBatches : linkedProd?.batches) || [];
@@ -759,7 +764,7 @@ export default function PrescriptionQueuePage() {
                     <div key={item.id} className="p-3 bg-surface border border-border rounded-lg text-sm">
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 mb-3">
                         <div>
-                          <span className="font-bold text-text">{item.medicationName || item.drugName}</span>
+                          <span className="font-bold text-text">{prescribedLabel}</span>
                           {alreadyComplete ? (
                             <Badge variant="stable" className="ml-2">Already Dispensed</Badge>
                           ) : !activeProductId ? (

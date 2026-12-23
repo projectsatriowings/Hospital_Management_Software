@@ -1272,7 +1272,9 @@ router.get(
         canSeePharmacy
           ? safeQuery(
             'pharmacy.prescriptions',
-            prisma.prescription.count({ where: { tenantId, status: 'ACTIVE' } }),
+            prisma.prescription.count({
+              where: { tenantId, status: { in: ['ACTIVE', 'PENDING', 'PRESCRIBED', 'PARTIALLY_DISPENSED'] } },
+            }),
             0
           )
           : Promise.resolve(0),
@@ -1346,9 +1348,18 @@ router.get(
           (s: number, b: any) => s + Number(b.availableQty || 0),
           0
         );
-        const lowStockCount = allBatches.filter(
-          (b: any) =>
-            b.availableQty > 0 && b.product?.reorderLevel && b.availableQty <= b.product.reorderLevel
+        const stockByProduct = new Map<string, { qty: number; reorderLevel: number }>();
+        for (const b of allBatches as any[]) {
+          if (!b.productId) continue;
+          const prev = stockByProduct.get(b.productId) || {
+            qty: 0,
+            reorderLevel: Number(b.product?.reorderLevel || 0),
+          };
+          prev.qty += Number(b.availableQty || 0);
+          stockByProduct.set(b.productId, prev);
+        }
+        const lowStockCount = Array.from(stockByProduct.values()).filter(
+          (p) => p.reorderLevel > 0 && p.qty <= p.reorderLevel
         ).length;
         const outOfStockCount = allBatches.filter(
           (b: any) => Number(b.availableQty || 0) <= 0

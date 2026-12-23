@@ -1763,9 +1763,27 @@ router.get('/licenses', async (req, res, next) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
     const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const excludeTest = String(req.query.excludeTest || '').toLowerCase() === 'true' || req.query.excludeTest === '1';
+
+    const where: any = { code: { not: PLATFORM_TENANT_CODE } };
+    if (excludeTest) {
+      where.NOT = {
+        OR: [
+          { code: { contains: 'QA', mode: 'insensitive' } },
+          { code: { contains: 'TEST', mode: 'insensitive' } },
+          { code: { contains: 'DEMO', mode: 'insensitive' } },
+          { name: { contains: 'QA ', mode: 'insensitive' } },
+          { name: { contains: 'Test', mode: 'insensitive' } },
+          { name: { contains: 'Smoke', mode: 'insensitive' } },
+          { name: { contains: 'Verify', mode: 'insensitive' } },
+          { name: { contains: 'Recheck', mode: 'insensitive' } },
+          { name: { contains: 'Handover', mode: 'insensitive' } },
+        ],
+      };
+    }
 
     const tenants = await prisma.tenant.findMany({
-      where: { code: { not: PLATFORM_TENANT_CODE } },
+      where,
       include: {
         systemSettings: { where: { key: 'license_signed_json' }, select: { value: true } },
         entitlements: { where: { enabled: true }, select: { moduleId: true } },
