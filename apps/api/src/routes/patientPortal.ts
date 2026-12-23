@@ -136,6 +136,36 @@ async function resolvePortalTenant(req: any, requestedCode?: string) {
   return null;
 }
 
+// GET /api/v1/patient-portal/public/hospitals
+router.get('/public/hospitals', async (_req, res, next) => {
+  try {
+    const tenants = await prisma.tenant.findMany({
+      where: {
+        isActive: true,
+        status: 'ACTIVE',
+        hospitals: { some: { isActive: true } },
+      },
+      select: {
+        code: true,
+        name: true,
+        hospitals: { where: { isActive: true }, select: { name: true }, take: 1 },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    const data = tenants
+      .filter((t) => !isPlatformTenantCode(t.code))
+      .map((t) => ({
+        tenantCode: t.code,
+        hospitalName: t.hospitals[0]?.name || t.name,
+      }));
+
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // GET /api/v1/patient-portal/public/hospital-info?tenantCode=...
 router.get('/public/hospital-info', async (req, res, next) => {
   try {
