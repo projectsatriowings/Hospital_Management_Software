@@ -31,7 +31,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { ColumnDef } from '@tanstack/react-table';
-import { schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
+import { authApi, schedulingApi, patientsApi, branchesApi, invalidateClientGetCache } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { validateDateRange } from '@/lib/validation';
 import { formatDateIN, formatTimeIN, parseDateInputIN } from '@/lib/dateFormat';
@@ -233,6 +233,22 @@ function AppointmentsContent() {
     }, 4500);
   }, []);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [isDoctorOnly, setIsDoctorOnly] = useState(false);
+
+  useEffect(() => {
+    authApi
+      .getMe()
+      .then((res: any) => {
+        const upperRoles = (res?.data?.roles || []).map((r: string) => String(r).toUpperCase());
+        setIsDoctorOnly(
+          upperRoles.includes('DOCTOR') &&
+            !upperRoles.includes('HOSPITAL_ADMIN') &&
+            !upperRoles.includes('SUPER_ADMIN') &&
+            !upperRoles.includes('RECEPTIONIST')
+        );
+      })
+      .catch(() => {});
+  }, []);
   const [availabilityModal, setAvailabilityModal] = useState<{ apt: AppointmentRecord; data: any } | null>(null);
   const [doctorLeaves, setDoctorLeaves] = useState<any[]>([]);
 
@@ -1093,15 +1109,17 @@ function AppointmentsContent() {
             { value: 'NO_SHOW', label: 'No Show' },
           ]}
         />
-        <Select
-          label="Doctor"
-          value={doctorFilter}
-          onChange={(e) => setDoctorFilter(e.target.value)}
-          options={[
-            { value: '', label: 'All Doctors' },
-            ...doctorsList.map((d) => ({ value: d.id, label: d.name })),
-          ]}
-        />
+        {!isDoctorOnly && (
+          <Select
+            label="Doctor"
+            value={doctorFilter}
+            onChange={(e) => setDoctorFilter(e.target.value)}
+            options={[
+              { value: '', label: 'All Doctors' },
+              ...doctorsList.map((d) => ({ value: d.id, label: d.name })),
+            ]}
+          />
+        )}
         <Select
           label="Branch"
           value={branchFilter}
@@ -1182,7 +1200,14 @@ function AppointmentsContent() {
                         {' – '}
                         {formatTimeIN(apt.endTime)}
                       </span>
-                      <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant={statusVariant(apt.status)}>{apt.status}</Badge>
+                        {apt.queues?.[0]?.queueNumber && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                            {apt.queues[0].queueNumber}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <Link
