@@ -16,7 +16,7 @@ import {
   ErrorState,
   Skeleton,
 } from '@enterprise-hms/ui';
-import { calculateNews2, formatBloodGroup } from '@enterprise-hms/types';
+import { calculateNews2, findAllergyConflicts, formatBloodGroup } from '@enterprise-hms/types';
 import {
   Stethoscope,
   Activity,
@@ -27,17 +27,14 @@ import {
   AlertTriangle,
   Printer,
   ArrowLeft,
-  Plus,
-  Trash2,
   MessageCircle,
 } from 'lucide-react';
 import { opdApi } from '@/lib/api';
 import { usePermissions } from '@/lib/permissions';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
-import AiPrescriptionPanel from '@/components/AiPrescriptionPanel';
-import { rowStatus, type AllergyConflict, type SttAlert } from '@/components/AiPrescriptionPanel';
+import PrescriptionPad from '@/components/PrescriptionPad';
 import OrderTestsPanel from '@/components/OrderTestsPanel';
-import { getMissingRxFields, rxNeedsCheck, type ParsedRxItem } from '@/lib/rxParser';
+import { missingFields, readDraft, toPrescriptionItem, type RxLine } from '@/lib/rxPad';
 import {
   whatsAppLink,
   prescriptionWhatsAppMessage,
@@ -104,16 +101,70 @@ export default function ConsultationWorkspacePage({
     dirtySoapRef.current = dirtySoap;
   }, [dirtySoap]);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  // The message sits at the top of the page; bring it into view when the button pressed was further down
+  useEffect(() => {
+    if (feedback) feedbackRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [feedback]);
+  const [tab, setTab] = useState<'notes' | 'rx' | 'tests' | 'followup' | 'referral'>('rx');
+  // Until it is opened or closed by hand, only a nurse (vitals, no notes) sees the vitals form open
+  const [vitalsToggled, setVitalsToggled] = useState<boolean | null>(null);
   const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
   const [confirmWithoutSubjective, setConfirmWithoutSubjective] = useState(false);
   const [closeValidationError, setCloseValidationError] = useState<string | null>(null);
 
   // Prescription form (starts empty — never pre-filled with hardcoded clinical data)
-  const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
+  const [prescriptionItems, setPrescriptionItems] = useState<RxLine[]>([]);
   const rxDraftHydratedRef = useRef(false);
   const rxDraftStorageKey = `hms_rx_draft_${encounterId}`;
-  const [voiceAllergyConflicts, setVoiceAllergyConflicts] = useState<AllergyConflict[]>([]);
-  const [voiceSttAlerts, setVoiceSttAlerts] = useState<SttAlert[]>([]);
+  const vitalsDraftKey = `hms_vitals_draft_${encounterId}`;
+  const soapDraftKey = `hms_soap_draft_${encounterId}`;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      const rawV = sessionStorage.getItem(vitalsDraftKey);
+      if (rawV) {
+        const parsed = JSON.parse(rawV);
+        if (parsed && typeof parsed === 'object') {
+          setVitals(parsed);
+          dirtyVitalsRef.current = true;
+          setDirtyVitals(true);
+        }
+      }
+      const rawS = sessionStorage.getItem(soapDraftKey);
+      if (rawS) {
+        const parsedS = JSON.parse(rawS);
+        if (parsedS && typeof parsedS === 'object') {
+          setSoap(parsedS);
+          dirtySoapRef.current = true;
+          setDirtySoap(true);
+        }
+      }
+    } catch {}
+  }, [encounterId, vitalsDraftKey, soapDraftKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      if (dirtyVitals) {
+        sessionStorage.setItem(vitalsDraftKey, JSON.stringify(vitals));
+      } else {
+        sessionStorage.removeItem(vitalsDraftKey);
+      }
+    } catch {}
+  }, [dirtyVitals, vitals, encounterId, vitalsDraftKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      if (dirtySoap) {
+        sessionStorage.setItem(soapDraftKey, JSON.stringify(soap));
+      } else {
+        sessionStorage.removeItem(soapDraftKey);
+      }
+    } catch {}
+  }, [dirtySoap, soap, encounterId, soapDraftKey]);
   const [overrideRationale, setOverrideRationale] = useState('');
   const hospitalName = useHospitalProfile()?.name || 'our hospital';
 
@@ -140,6 +191,7 @@ export default function ConsultationWorkspacePage({
   const canPrescribe = can('opd.prescriptions.create');
   const canUpdateEncounter = can('opd.consultation.update');
   const canCreateFollowUp = canConsult;
+  const vitalsOpen = vitalsToggled ?? (canRecordVitals && !canConsult);
 
   // Follow-up state
   const [followUps, setFollowUps] = useState<any[]>([]);
@@ -180,24 +232,16 @@ export default function ConsultationWorkspacePage({
       const res = await opdApi.getEncounter(encounterId);
       setEncounter(res.data);
 
-      // Restore unsaved prescription draft across reloads while encounter remains open
-      const encStatus = res.data?.status;
-      const encClosed = encStatus === 'COMPLETED' || encStatus === 'CANCELLED';
+      // Restore the unsent prescription across reloads. It is kept even if the visit was completed elsewhere,
+      // so the doctor can reopen the visit and send it.
       if (typeof window !== 'undefined') {
-        if (encClosed) {
-          try {
-            window.localStorage.removeItem(rxDraftStorageKey);
-          } catch {
-            // ignore storage errors
-          }
-          rxDraftHydratedRef.current = true;
-        } else if (!rxDraftHydratedRef.current) {
+        if (!rxDraftHydratedRef.current) {
           rxDraftHydratedRef.current = true;
           try {
             const rawDraft = window.localStorage.getItem(rxDraftStorageKey);
             if (rawDraft) {
-              const parsed = JSON.parse(rawDraft);
-              if (Array.isArray(parsed) && parsed.length > 0) {
+              const parsed = readDraft(JSON.parse(rawDraft));
+              if (parsed.length > 0) {
                 setPrescriptionItems((prev) => (prev.length === 0 ? parsed : prev));
               }
             }
@@ -259,7 +303,8 @@ export default function ConsultationWorkspacePage({
         setDirtySoap(false);
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to load consultation encounter');
+      // A background refresh that fails must not take the open page away
+      if (!silent) setError(err.message || 'Failed to load consultation encounter');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -269,12 +314,27 @@ export default function ConsultationWorkspacePage({
     loadEncounter();
   }, [loadEncounter]);
 
-  // Persist unsaved prescription draft in localStorage until signed or encounter closed
+  // Coming back to this tab shows what happened to the visit meanwhile, e.g. that it was completed elsewhere
+  useEffect(() => {
+    let last = Date.now();
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 15_000) return;
+      last = Date.now();
+      void loadEncounter(true);
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadEncounter]);
+
+  // Persist unsaved prescription draft in localStorage until it is signed or removed
   useEffect(() => {
     if (!rxDraftHydratedRef.current || typeof window === 'undefined') return;
-    const encClosed = encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
     try {
-      if (encClosed || prescriptionItems.length === 0) {
+      if (prescriptionItems.length === 0) {
         window.localStorage.removeItem(rxDraftStorageKey);
       } else {
         window.localStorage.setItem(rxDraftStorageKey, JSON.stringify(prescriptionItems));
@@ -282,34 +342,29 @@ export default function ConsultationWorkspacePage({
     } catch {
       // ignore storage errors
     }
-  }, [prescriptionItems, encounter?.status, rxDraftStorageKey]);
+  }, [prescriptionItems, rxDraftStorageKey]);
 
   // Live drug-allergy interaction check
   useEffect(() => {
     if (!encounter?.patient?.allergies) return;
-    const activeAllergens = (encounter.patient.allergies as any[])
-      .filter((a) => a.status === 'ACTIVE')
-      .map((a) => a.allergen.toLowerCase());
-
-    let warning: string | null = null;
-    for (const item of prescriptionItems) {
-      const medName = `${item.medicationName} ${item.genericName ?? ''}`.trim().toLowerCase();
-      for (const allergen of activeAllergens) {
-        if (
-          medName.includes(allergen) ||
-          (allergen.includes('penicillin') && medName.includes('amox'))
-        ) {
-          warning = `CRITICAL ALLERGY CONFLICT: Patient is allergic to "${allergen}". Prescribed "${item.medicationName}" carries cross-reactivity risk!`;
-          break;
-        }
-      }
-      if (warning) break;
-    }
-    setAllergyConflictWarning(warning);
+    const names = prescriptionItems.flatMap((line) => [line.name, line.genericName || '']).filter(Boolean);
+    setAllergyConflictWarning(findAllergyConflicts(names, encounter.patient.allergies)[0]?.warning || null);
   }, [prescriptionItems, encounter]);
 
   const isClosed =
     encounter?.status === 'COMPLETED' || encounter?.status === 'CANCELLED';
+
+  /** The visit was completed in another tab or on another computer while this page was open. */
+  const showIfClosedElsewhere = (err: any): boolean => {
+    if (err?.code !== 'ENCOUNTER_CLOSED' && err?.code !== 'ENCOUNTER_ALREADY_CLOSED') return false;
+    setFeedback({
+      type: 'error',
+      message:
+        'This consultation was already completed in another tab or on another computer, so this was not saved. What you entered is still here. Press "Reopen Consultation" to continue.',
+    });
+    void loadEncounter(true);
+    return true;
+  };
 
   const handleSaveVitals = async () => {
     if (savingVitals || isClosed || !canRecordVitals) return;
@@ -340,6 +395,7 @@ export default function ConsultationWorkspacePage({
       const vitalsRes = await opdApi.recordVitals(encounterId, vitals);
       dirtyVitalsRef.current = false;
       setDirtyVitals(false);
+      try { sessionStorage.removeItem(vitalsDraftKey); } catch {}
       if (vitalsRes?.data) {
         setEncounter((prev: any) =>
           prev
@@ -358,9 +414,11 @@ export default function ConsultationWorkspacePage({
           ? `Vitals saved — NEWS2 ${savedNews2.score} (${savedNews2.risk}${savedNews2.redFlag ? ' RED FLAG' : ''}). ${savedNews2.escalationAlert}`
           : 'Vitals saved successfully.',
       });
+      if (canConsult) setVitalsToggled(false);
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadEncounter(true);
     } catch (err: any) {
+      if (showIfClosedElsewhere(err)) return;
       setFeedback({ type: 'error', message: `Failed to save vitals: ${err.message}` });
     } finally {
       setSavingVitals(false);
@@ -385,6 +443,7 @@ export default function ConsultationWorkspacePage({
       const saveRes = await opdApi.recordSoap(encounterId, soap);
       dirtySoapRef.current = false;
       setDirtySoap(false);
+      try { sessionStorage.removeItem(soapDraftKey); } catch {}
       if (saveRes?.data) {
         setEncounter((prev: any) =>
           prev
@@ -410,6 +469,7 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'success', message: 'Clinical SOAP notes saved successfully.' });
       void loadEncounter(true);
     } catch (err: any) {
+      if (showIfClosedElsewhere(err)) return;
       setFeedback({ type: 'error', message: `Failed to save SOAP notes: ${err.message}` });
     } finally {
       setSavingSoap(false);
@@ -440,6 +500,7 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'success', message: 'Diagnosis documented.' });
       void loadEncounter(true);
     } catch (err: any) {
+      if (showIfClosedElsewhere(err)) return;
       setFeedback({ type: 'error', message: `Failed to add diagnosis: ${err.message}` });
     } finally {
       setSavingDiagnosis(false);
@@ -736,10 +797,32 @@ export default function ConsultationWorkspacePage({
     }
   };
 
-  const hasIncompleteRx = prescriptionItems.some(
-    (item) => getMissingRxFields(item).length > 0
-  );
-  const hasUncheckedRx = prescriptionItems.some(rxNeedsCheck);
+  const hasIncompleteRx = prescriptionItems.some((line) => missingFields(line).length > 0);
+  const vitalReadings = (
+    [
+      ['BP', vitals.bpSystolic && vitals.bpDiastolic ? `${vitals.bpSystolic}/${vitals.bpDiastolic}` : undefined],
+      ['Pulse', vitals.pulse],
+      ['Temp', vitals.temperature && `${vitals.temperature} °C`],
+      ['SpO2', vitals.spo2 && `${vitals.spo2}%`],
+      ['Resp', vitals.respiratoryRate],
+      ['Weight', vitals.weight && `${vitals.weight} kg`],
+    ] as Array<[string, string | number | undefined]>
+  ).filter(([, value]) => value);
+  // Newest first. Only signed medicines go to the patient, never a draft.
+  const signedRxItems = (encounter?.prescriptions || [])
+    .filter((rx: any) => rx.status !== 'CANCELLED')
+    .flatMap((rx: any) => rx.items || []);
+  const workTabs = [
+    { id: 'notes' as const, label: 'Notes', count: 0 },
+    { id: 'rx' as const, label: 'Prescription', count: prescriptionItems.length || signedRxItems.length },
+    {
+      id: 'tests' as const,
+      label: 'Tests',
+      count: (encounter?.investigations || []).flatMap((order: any) => order.items || []).length,
+    },
+    { id: 'followup' as const, label: 'Follow-up', count: followUps.length },
+    ...(canConsult ? [{ id: 'referral' as const, label: 'Referral', count: (encounter?.referrals || []).length }] : []),
+  ];
 
   const handleSavePrescription = async () => {
     if (savingPrescription || isClosed) return;
@@ -751,14 +834,7 @@ export default function ConsultationWorkspacePage({
     if (hasIncompleteRx) {
       setFeedback({
         type: 'error',
-        message: 'Please complete all required medicine fields (Name, Dosage, Route, Frequency, Duration) before signing.',
-      });
-      return;
-    }
-    if (hasUncheckedRx) {
-      setFeedback({
-        type: 'error',
-        message: 'Some dictated medicines were not clear. Check each marked line and press "Checked, it is correct" before signing.',
+        message: 'Some medicines are not complete. Fill what is marked "Still to fill" before signing.',
       });
       return;
     }
@@ -774,19 +850,7 @@ export default function ConsultationWorkspacePage({
       setAllergyConflictWarning(null);
       setDuplicateWarning(null);
       const rxRes = await opdApi.createPrescription(encounterId, {
-        items: prescriptionItems.map((item) => ({
-          medicationName: item.medicationName,
-          genericName: item.genericName,
-          strength: item.strength || undefined,
-          dosage: item.dosage,
-          route: item.route || undefined,
-          frequency: item.frequency,
-          duration: item.duration,
-          durationDays: item.durationDays,
-          quantity: item.quantity,
-          timing: item.timing || undefined,
-          instructions: item.instructions || undefined,
-        })),
+        items: prescriptionItems.map(toPrescriptionItem),
         overrideAllergyAlerts,
         overrideDuplicateAlerts,
         overrideRationale:
@@ -821,6 +885,7 @@ export default function ConsultationWorkspacePage({
       setFeedback({ type: 'success', message: 'Prescription signed and sent to pharmacy queue.' });
       await loadEncounter(true);
     } catch (err: any) {
+      if (showIfClosedElsewhere(err)) return;
       if (err?.code === 'DRUG_ALLERGY_CONFLICT') {
         setAllergyConflictWarning(err.message);
       } else if (err?.code === 'DUPLICATE_MEDICATION_CONFLICT') {
@@ -877,16 +942,9 @@ export default function ConsultationWorkspacePage({
       return;
     }
     if (prescriptionItems.length > 0 && canPrescribe) {
-      // Closing signs pending drafts by itself. Dictated medicines must never be sent that way.
-      if (prescriptionItems.some((item) => item.fromVoice)) {
-        setCloseValidationError(
-          'Dictated medicine(s) in the E-Prescription panel are not signed yet. Check them and press "Sign & Transmit E-Prescription", or remove them, before completing.'
-        );
-        return;
-      }
       if (hasIncompleteRx) {
         setCloseValidationError(
-          'You have incomplete draft medicine(s) in the E-Prescription panel. Complete all required fields (Name, Dosage, Route, Frequency, Duration) or remove them before completing.'
+          'Some medicines in the prescription are not complete. Fill them or remove them before completing.'
         );
         return;
       }
@@ -924,18 +982,7 @@ export default function ConsultationWorkspacePage({
       if (prescriptionItems.length > 0 && canPrescribe) {
         try {
           const rxRes = await opdApi.createPrescription(encounterId, {
-            items: prescriptionItems.map((item) => ({
-              medicationName: item.medicationName,
-              strength: item.strength || undefined,
-              dosage: item.dosage,
-              route: item.route || undefined,
-              frequency: item.frequency,
-              duration: item.duration,
-              durationDays: item.durationDays,
-              quantity: item.quantity,
-              timing: item.timing || undefined,
-              instructions: item.instructions || undefined,
-            })),
+            items: prescriptionItems.map(toPrescriptionItem),
             overrideAllergyAlerts,
             overrideDuplicateAlerts,
             overrideRationale:
@@ -966,6 +1013,10 @@ export default function ConsultationWorkspacePage({
             }
           }
         } catch (rxErr: any) {
+          if (showIfClosedElsewhere(rxErr)) {
+            setIsCloseDialogOpen(false);
+            return;
+          }
           if (rxErr?.code === 'DRUG_ALLERGY_CONFLICT') {
             setAllergyConflictWarning(rxErr.message);
           } else if (rxErr?.code === 'DUPLICATE_MEDICATION_CONFLICT') {
@@ -988,6 +1039,10 @@ export default function ConsultationWorkspacePage({
       });
       await loadEncounter(true);
     } catch (err: any) {
+      if (showIfClosedElsewhere(err)) {
+        setIsCloseDialogOpen(false);
+        return;
+      }
       setIsCloseDialogOpen(false);
       setFeedback({ type: 'error', message: `Failed to close encounter: ${err.message}` });
     } finally {
@@ -1147,13 +1202,17 @@ export default function ConsultationWorkspacePage({
           <CheckCircle2 className="w-4 h-4 text-stable shrink-0" />
           <span>
             This encounter is <strong className="text-text">{encounter.status}</strong> and locked from further clinical edits.
+            {prescriptionItems.length > 0 &&
+              ` ${prescriptionItems.length} medicine(s) below were not sent to the pharmacy. Reopen the consultation to send them.`}
           </span>
         </div>
       )}
 
       {feedback && (
         <div
-          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
+          ref={feedbackRef}
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={`scroll-mt-28 flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-sm ${
             feedback.type === 'success'
               ? 'bg-stable-bg border-stable-border text-stable-text'
               : 'bg-critical-bg border-critical-border text-critical-text'
@@ -1185,25 +1244,40 @@ export default function ConsultationWorkspacePage({
         />
       )}
 
-      {/* Grid: Left Column Clinical Data, Right Column Orders & Prescriptions */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column (2 Cols) */}
-        <div className="lg:col-span-2 space-y-6">
+      {/* Vitals on one line, then notes on the left with the prescription beside them */}
           {/* Vitals Form Card */}
-          <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <div className="flex items-center gap-2">
+          <div className="bg-surface px-4 py-3 rounded-xl border border-border shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <h3 className="font-bold text-text text-sm flex items-center gap-2">
                   <Activity className="w-4 h-4 text-info" />
-                  Vital Signs &amp; Anthropometry
+                  Vitals
                 </h3>
                 {dirtyVitals ? (
                   <Badge variant="warning">Unsaved</Badge>
                 ) : encounter.vitals?.length > 0 ? (
                   <Badge variant="stable">Saved</Badge>
                 ) : null}
+                {vitalReadings.map(([label, value]) => (
+                  <span key={label} className="text-xs text-text-muted">
+                    {label} <strong className="text-sm text-text tabular-nums">{value}</strong>
+                  </span>
+                ))}
+                {vitalReadings.length === 0 && !vitalsOpen && (
+                  <span className="text-xs text-text-muted">Not recorded yet</span>
+                )}
               </div>
-              {canRecordVitals && (
+              <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={vitalsOpen}
+                aria-controls="vitals-form"
+                onClick={() => setVitalsToggled(!vitalsOpen)}
+              >
+                {vitalsOpen ? 'Hide' : isClosed || !canRecordVitals ? 'View' : vitalReadings.length ? 'Edit' : 'Add vitals'}
+              </Button>
+              {canRecordVitals && (vitalsOpen || dirtyVitals) && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -1214,9 +1288,10 @@ export default function ConsultationWorkspacePage({
                   Save Vitals
                 </Button>
               )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div id="vitals-form" className={`${vitalsOpen ? 'grid' : 'hidden'} grid-cols-2 sm:grid-cols-4 gap-4`}>
               <Input
                 label="BP Systolic (mmHg)"
                 type="number"
@@ -1368,7 +1443,7 @@ export default function ConsultationWorkspacePage({
                 (vitals.temperature !== undefined && (Number(vitals.temperature) < 25 || Number(vitals.temperature) > 45));
               if (hasInvalidRange) {
                 return (
-                  <div className="mt-4 p-3 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs font-medium">
+                  <div className="px-3 py-2 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs font-medium">
                     Check vitals — one or more entered values are outside valid clinical range (RR 4–80, SpO2 30–100%, BP 30–350 / 20–250, Pulse 20–300, Temp 25–45 °C).
                   </div>
                 );
@@ -1388,7 +1463,7 @@ export default function ConsultationWorkspacePage({
               if (!liveOpdNews2) return null;
               return (
                 <div
-                  className={`mt-4 p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  className={`px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
                     liveOpdNews2.risk === 'HIGH'
                       ? 'bg-critical-bg border-critical-border text-critical-text'
                       : liveOpdNews2.risk === 'MEDIUM'
@@ -1408,13 +1483,56 @@ export default function ConsultationWorkspacePage({
             })()}
           </div>
 
+      <div className="grid grid-cols-1 lg:grid-cols-5 lg:grid-rows-[auto_1fr] gap-4 items-start">
+        <div
+          role="tablist"
+          aria-label="Consultation"
+          className="lg:col-span-3 lg:col-start-3 lg:row-start-1 flex gap-1 p-1 rounded-xl border border-border bg-surface shadow-sm overflow-x-auto"
+        >
+          {workTabs.map((t) => {
+            const selected = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                id={`tab-${t.id}`}
+                aria-selected={selected}
+                aria-controls={`panel-${t.id}`}
+                onClick={() => setTab(t.id)}
+                className={`flex-1 min-h-10 px-3 rounded-lg text-sm font-semibold whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  selected ? 'bg-brand text-white' : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                } ${t.id === 'notes' ? 'lg:hidden' : ''}`}
+              >
+                {t.label}
+                {t.count > 0 && (
+                  <span
+                    className={`min-w-5 px-1.5 rounded-full text-xs tabular-nums ${
+                      selected ? 'bg-white/20' : 'bg-surface-subtle text-text'
+                    }`}
+                  >
+                    {t.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* On a phone the notes are a tab; on a wider screen they always stay beside the prescription */}
+        <div
+          id="panel-notes"
+          className={`lg:col-span-2 lg:col-start-1 lg:row-start-1 lg:row-span-2 min-w-0 space-y-4 ${
+            tab === 'notes' ? '' : 'hidden'
+          } lg:block`}
+        >
           {/* SOAP Clinical Notes Card */}
-          <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
+          <div className="bg-surface p-4 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-text text-sm flex items-center gap-2">
                   <FileText className="w-4 h-4 text-info" />
-                  SOAP Consultation Workspace
+                  Consultation Notes
                 </h3>
                 {dirtySoap ? (
                   <Badge variant="warning">Unsaved</Badge>
@@ -1435,8 +1553,9 @@ export default function ConsultationWorkspacePage({
               )}
             </div>
 
-            <div className="space-y-4">
+            <div className="space-y-3">
               <Textarea
+                rows={2}
                 label="Subjective: Chief Complaint & Symptoms"
                 placeholder="Patient presents with persistent cough and fever for 3 days..."
                 disabled={isClosed || !canConsult}
@@ -1447,8 +1566,9 @@ export default function ConsultationWorkspacePage({
                   setSoap({ ...soap, chiefComplaint: e.target.value });
                 }}
               />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
                 <Textarea
+                  rows={2}
                   label="History of Present Illness"
                   placeholder="Onset, duration, severity..."
                   disabled={isClosed || !canConsult}
@@ -1460,6 +1580,7 @@ export default function ConsultationWorkspacePage({
                   }}
                 />
                 <Textarea
+                  rows={2}
                   label="Past Medical / Surgical History"
                   placeholder="Relevant chronic conditions or surgeries..."
                   disabled={isClosed || !canConsult}
@@ -1472,6 +1593,7 @@ export default function ConsultationWorkspacePage({
                 />
               </div>
               <Textarea
+                rows={2}
                 label="Objective: Physical Examination Findings"
                 placeholder="Chest clear on auscultation. Pharyngeal congestion noted..."
                 disabled={isClosed || !canConsult}
@@ -1483,6 +1605,7 @@ export default function ConsultationWorkspacePage({
                 }}
               />
               <Textarea
+                rows={2}
                 label="Assessment & Clinical Management Plan"
                 placeholder="Acute upper respiratory tract infection. Advised rest, hydration, and symptomatic pharmacotherapy..."
                 disabled={isClosed || !canConsult}
@@ -1496,25 +1619,12 @@ export default function ConsultationWorkspacePage({
             </div>
           </div>
 
-          {/* Lab and scan orders for this visit */}
-          {encounter?.patientId && !isClosed && (
-            <OrderTestsPanel
-              patientId={encounter.patientId}
-              encounterId={encounterId}
-              doctorId={encounter.doctorId}
-              onOrderPlaced={() => loadEncounter(true)}
-            />
-          )}
-        </div>
-
-        {/* Right Column: Diagnoses, Prescriptions & Follow-up (1 Col) */}
-        <div className="lg:col-span-1 space-y-6">
           {/* ICD-10 Diagnoses Card */}
-          <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
+          <div className="bg-surface p-4 rounded-xl border border-border shadow-sm space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <h3 className="font-bold text-text text-sm flex items-center gap-2">
                 <Stethoscope className="w-4 h-4 text-info" />
-                ICD-10 Diagnoses
+                Diagnosis (ICD-10)
               </h3>
             </div>
 
@@ -1573,41 +1683,67 @@ export default function ConsultationWorkspacePage({
             </div>
           </div>
 
-          {/* E-Prescribing & Allergy Check Card */}
-          <div className="bg-surface p-5 rounded-xl border border-border shadow-sm space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h3 className="font-bold text-text text-sm flex items-center gap-2">
-                <Pill className="w-4 h-4 text-info" />
-                E-Prescription &amp; Pharmacy Hook
-              </h3>
-              {canPrescribe && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isClosed}
-                  onClick={() =>
-                    setPrescriptionItems((prev) => [
-                      ...prev,
-                      {
-                        medicationName: '',
-                        strength: '',
-                        dosage: '',
-                        route: '',
-                        frequency: '',
-                        duration: '',
-                        timing: '',
-                        instructions: '',
-                      },
-                    ])
-                  }
-                >
-                  <Plus className="w-3.5 h-3.5 mr-1" />
-                  Add Medicine
-                </Button>
+          {encounter.status === 'COMPLETED' && (
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-border pb-2">
+                <h3 className="text-sm font-semibold text-text">Clinical Amendments &amp; Addenda</h3>
+                <Badge variant="neutral">
+                  {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length}
+                </Badge>
+              </div>
+              {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length > 0 && (
+                <div className="space-y-2 max-h-40 overflow-y-auto">
+                  {(encounter.notes || [])
+                    .filter((n: any) => n.noteType === 'AMENDMENT')
+                    .map((n: any) => (
+                      <div key={n.id} className="p-2.5 rounded-lg border border-border bg-surface-subtle text-xs space-y-1">
+                        <div className="text-text">{n.content}</div>
+                        <div className="text-[11px] text-text-muted">
+                          {formatDateTimeIN(n.createdAt)}
+                        </div>
+                      </div>
+                    ))}
+                </div>
               )}
+              <form onSubmit={handleAddAmendment} className="space-y-2.5">
+                <Select
+                  label="Section"
+                  value={amendmentSection}
+                  onChange={(e) => setAmendmentSection(e.target.value as any)}
+                  options={[
+                    { value: 'GENERAL', label: 'General' },
+                    { value: 'SOAP', label: 'SOAP Notes' },
+                    { value: 'VITALS', label: 'Vitals' },
+                    { value: 'DIAGNOSIS', label: 'Diagnosis' },
+                    { value: 'PRESCRIPTION', label: 'Prescription' },
+                  ]}
+                />
+                <Input
+                  label="Amendment Reason *"
+                  placeholder="e.g. Clarifying allergy history after family call"
+                  value={amendmentReason}
+                  onChange={(e) => setAmendmentReason(e.target.value)}
+                  required
+                />
+                <Textarea
+                  label="Addendum Content *"
+                  placeholder="Enter clinical addendum (original signed record remains immutable)..."
+                  value={amendmentContent}
+                  onChange={(e) => setAmendmentContent(e.target.value)}
+                  rows={2}
+                />
+                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment} disabled={!canUpdateEncounter}>
+                  Append Clinical Amendment
+                </Button>
+              </form>
             </div>
+          )}
+        </div>
 
+        <div className="lg:col-span-3 lg:col-start-3 lg:row-start-2 min-w-0">
+          <div role="tabpanel" id="panel-rx" aria-labelledby="tab-rx" className={`space-y-4 ${tab === 'rx' ? '' : tab === 'notes' ? 'hidden lg:block' : 'hidden'}`}>
+          {/* E-Prescribing & Allergy Check Card */}
+          <div className="bg-surface p-4 rounded-xl border border-border shadow-sm space-y-4">
             {/* Allergy Conflict Alert Box */}
             {allergyConflictWarning && (
               <div className="p-3 bg-critical-bg border border-critical-border rounded-xl space-y-2">
@@ -1666,235 +1802,14 @@ export default function ConsultationWorkspacePage({
               </div>
             )}
 
-            {/* AI Prescription Assistant (voice dictation + photo to Rx) */}
-            <AiPrescriptionPanel
-              encounterId={encounterId}
-              initialVoiceConsent={encounter?.voiceConsent ?? null}
-              disabled={isClosed || !canPrescribe}
-              onItemsParsed={(parsed: ParsedRxItem[]) => {
-                setPrescriptionItems((prev) => [...prev, ...parsed]);
-              }}
-              onAllergyConflicts={(conflicts, alerts) => {
-                setVoiceAllergyConflicts(conflicts);
-                setVoiceSttAlerts(alerts);
-              }}
-            />
-
-            {/* Items List */}
             <div className="space-y-3">
-              {prescriptionItems.length === 0 ? (
-                <div className="p-4 text-center text-xs text-text-muted border border-dashed border-border rounded-lg">
-                  No medicines added yet. Use voice dictation above or click &ldquo;+ Add Medicine&rdquo;.
-                </div>
-              ) : (
-                prescriptionItems.map((item, idx) => {
-                  const missing = getMissingRxFields(item);
-                  const status = rowStatus(item, voiceAllergyConflicts, voiceSttAlerts);
-                  const statusConfig: Record<string, { bg: string; border: string; badge: string; label: string }> = {
-                    green: { bg: 'bg-success-bg/20', border: 'border-success-border', badge: 'success', label: 'Complete' },
-                    amber: { bg: 'bg-warning-bg/30', border: 'border-warning-border', badge: 'warning', label: 'Incomplete' },
-                    red: { bg: 'bg-critical-bg/20', border: 'border-critical-border', badge: 'critical', label: 'Clinical Alert' },
-                  };
-                  const cfg = statusConfig[status];
-                  return (
-                    <div
-                      key={idx}
-                      className={`p-3 border rounded-lg space-y-2 text-xs ${cfg.bg} ${cfg.border}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-text">Medicine #{idx + 1}</span>
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant={cfg.badge as any} size="sm">
-                            {rxNeedsCheck(item) && status !== 'red' ? 'Please check' : cfg.label}:{' '}
-                            {missing.length > 0 ? missing.join(', ') : 'All fields present'}
-                          </Badge>
-                          {status === 'red' && (
-                            <AlertTriangle className="w-3 h-3 text-critical" />
-                          )}
-                          <button
-                            type="button"
-                            disabled={isClosed}
-                            aria-label={`Remove medicine ${idx + 1}`}
-                            onClick={() =>
-                              setPrescriptionItems((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="p-1 text-text-muted hover:text-critical disabled:opacity-40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {rxNeedsCheck(item) && (
-                        <div role="alert" className="p-2 rounded-lg bg-warning-bg border border-warning-border text-warning-text space-y-2">
-                          <p>
-                            <span className="font-semibold">Please check:</span> {item.reviewReasons!.join('; ')}
-                            {item.heard ? ` (heard: "${item.heard}")` : ''}
-                          </p>
-                          {item.suggestions && item.suggestions.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span>Did you mean</span>
-                              {item.suggestions.map((s) => (
-                                <button
-                                  key={s.medicationName}
-                                  type="button"
-                                  disabled={isClosed}
-                                  title={s.genericName}
-                                  className="px-2 py-1 rounded border border-border bg-surface text-text hover:bg-surface-subtle disabled:opacity-40"
-                                  onClick={() =>
-                                    setPrescriptionItems((prev) =>
-                                      prev.map((p, i) =>
-                                        i === idx ? { ...p, medicationName: s.medicationName, genericName: s.genericName } : p
-                                      )
-                                    )
-                                  }
-                                >
-                                  {s.medicationName}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={isClosed || missing.length > 0}
-                            title={missing.length > 0 ? 'Complete the missing fields first' : undefined}
-                            onClick={() =>
-                              setPrescriptionItems((prev) =>
-                                prev.map((p, i) => (i === idx ? { ...p, reviewReasons: undefined, suggestions: undefined } : p))
-                              )
-                            }
-                          >
-                            Checked, it is correct
-                          </Button>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <div className="sm:col-span-2">
-                          <Input
-                            label="Medication Name *"
-                            disabled={isClosed}
-                            placeholder="e.g. Paracetamol"
-                            value={item.medicationName}
-                            onChange={(e) => {
-                              const updated = [...prescriptionItems];
-                              // the generic belonged to the old name
-                              updated[idx] = { ...updated[idx], medicationName: e.target.value, genericName: undefined };
-                              setPrescriptionItems(updated);
-                            }}
-                          />
-                        </div>
-                        <Input
-                          label="Strength"
-                          placeholder="e.g. 500mg"
-                          value={item.strength || ''}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], strength: e.target.value };
-                            setPrescriptionItems(updated);
-                          }}
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        <Input
-                          label="Dosage *"
-                          placeholder="e.g. 1 tablet"
-                          value={item.dosage}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], dosage: e.target.value };
-                            setPrescriptionItems(updated);
-                          }}
-                        />
-                        <Select
-                          label="Route *"
-                          value={item.route}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], route: e.target.value };
-                            setPrescriptionItems(updated);
-                          }}
-                          options={[
-                            { value: '', label: 'Select route' },
-                            { value: 'ORAL', label: 'Oral' },
-                            { value: 'IV', label: 'IV' },
-                            { value: 'IM', label: 'IM' },
-                            { value: 'TOPICAL', label: 'Topical' },
-                            { value: 'INHALATION', label: 'Inhalation' },
-                            { value: 'SUBLINGUAL', label: 'Sublingual' },
-                            { value: 'OTHER', label: 'Other' },
-                          ]}
-                        />
-                        <Input
-                          label="Frequency *"
-                          placeholder="e.g. 1-0-1 (Twice Daily)"
-                          value={item.frequency}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], frequency: e.target.value };
-                            setPrescriptionItems(updated);
-                          }}
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        <Input
-                          label="Duration *"
-                          placeholder="e.g. 5 days"
-                          value={item.duration}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], duration: e.target.value };
-                            setPrescriptionItems(updated);
-                          }}
-                        />
-                        <Input
-                          label="Quantity"
-                          type="number"
-                          placeholder="e.g. 10"
-                          value={item.quantity !== undefined ? String(item.quantity) : ''}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            const v = e.target.value;
-                            updated[idx] = {
-                              ...updated[idx],
-                              quantity: v ? parseInt(v, 10) : undefined,
-                            };
-                            setPrescriptionItems(updated);
-                          }}
-                        />
-                        <Select
-                          label="Food Timing"
-                          value={item.timing || ''}
-                          onChange={(e) => {
-                            const updated = [...prescriptionItems];
-                            updated[idx] = { ...updated[idx], timing: e.target.value as any };
-                            setPrescriptionItems(updated);
-                          }}
-                          options={[
-                            { value: '', label: 'Select timing' },
-                            { value: 'BEFORE_FOOD', label: 'Before Food' },
-                            { value: 'AFTER_FOOD', label: 'After Food' },
-                            { value: 'WITH_FOOD', label: 'With Food' },
-                          ]}
-                        />
-                      </div>
-
-                      <Input
-                        label="Additional Instructions"
-                        placeholder="e.g. If fever, with warm water"
-                        value={item.instructions || ''}
-                        onChange={(e) => {
-                          const updated = [...prescriptionItems];
-                          updated[idx] = { ...updated[idx], instructions: e.target.value };
-                          setPrescriptionItems(updated);
-                        }}
-                      />
-                    </div>
-                  );
-                })
+              {canPrescribe && (!isClosed || prescriptionItems.length > 0) && (
+                <PrescriptionPad
+                  lines={prescriptionItems}
+                  onChange={setPrescriptionItems}
+                  allergies={encounter.patient?.allergies || []}
+                  disabled={isClosed || savingPrescription}
+                />
               )}
 
               {canPrescribe ? (
@@ -1909,7 +1824,6 @@ export default function ConsultationWorkspacePage({
                     savingPrescription ||
                     prescriptionItems.length === 0 ||
                     hasIncompleteRx ||
-                    hasUncheckedRx ||
                     (Boolean(allergyConflictWarning) &&
                       (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
                     (Boolean(duplicateWarning) &&
@@ -1919,12 +1833,10 @@ export default function ConsultationWorkspacePage({
                     (Boolean(allergyConflictWarning) && (!overrideAllergyAlerts || overrideRationale.trim().length < 5)) ||
                     (Boolean(duplicateWarning) && (!overrideDuplicateAlerts || overrideRationale.trim().length < 5))
                       ? 'Confirm clinical override checkbox and enter rationale (min 5 chars) to sign'
-                      : hasUncheckedRx
-                        ? 'Check each marked medicine first'
-                        : undefined
+                      : undefined
                   }
                 >
-                  Sign &amp; Transmit E-Prescription
+                  Sign and Send to Pharmacy
                 </Button>
               ) : (
                 <p className="text-xs text-text-muted">
@@ -1933,12 +1845,12 @@ export default function ConsultationWorkspacePage({
               )}
 
               {integrationChannels.whatsapp &&
-                !hasUncheckedRx &&
+                signedRxItems.length > 0 &&
                 whatsAppLink(
                   encounter.patient?.mobile,
                   prescriptionWhatsAppMessage(
                     `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
-                    prescriptionItems
+                    signedRxItems
                   )
                 ) && (
                 <a
@@ -1946,7 +1858,7 @@ export default function ConsultationWorkspacePage({
                     encounter.patient?.mobile,
                     prescriptionWhatsAppMessage(
                       `${encounter.patient?.firstName || ''} ${encounter.patient?.lastName || ''}`.trim(),
-                      prescriptionItems
+                      signedRxItems
                     )
                   )!}
                   target="_blank"
@@ -2013,6 +1925,7 @@ export default function ConsultationWorkspacePage({
                               {it.strength ? ` ${it.strength}` : ''}
                               {it.dosage ? ` · ${it.dosage}` : ''}
                               {it.frequency ? ` · ${it.frequency}` : ''}
+                              {it.timing ? ` · ${String(it.timing).replace(/_/g, ' ').toLowerCase()}` : ''}
                               {it.duration ? ` · ${it.duration}` : ''}
                               {it.quantity ? ` (Qty ${it.quantity})` : ''}
                             </li>
@@ -2024,64 +1937,59 @@ export default function ConsultationWorkspacePage({
                 </div>
               )}
             </div>
-
-            {/* Follow-up Scheduling & History */}
-          {encounter.status === 'COMPLETED' && (
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between border-b border-border pb-2">
-                <h3 className="text-sm font-semibold text-text">Clinical Amendments &amp; Addenda</h3>
-                <Badge variant="neutral">
-                  {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length}
-                </Badge>
-              </div>
-              {(encounter.notes || []).filter((n: any) => n.noteType === 'AMENDMENT').length > 0 && (
-                <div className="space-y-2 max-h-40 overflow-y-auto">
-                  {(encounter.notes || [])
-                    .filter((n: any) => n.noteType === 'AMENDMENT')
-                    .map((n: any) => (
-                      <div key={n.id} className="p-2.5 rounded-lg border border-border bg-surface-subtle text-xs space-y-1">
-                        <div className="text-text">{n.content}</div>
-                        <div className="text-[11px] text-text-muted">
-                          {formatDateTimeIN(n.createdAt)}
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              )}
-              <form onSubmit={handleAddAmendment} className="space-y-2.5">
-                <Select
-                  label="Section"
-                  value={amendmentSection}
-                  onChange={(e) => setAmendmentSection(e.target.value as any)}
-                  options={[
-                    { value: 'GENERAL', label: 'General' },
-                    { value: 'SOAP', label: 'SOAP Notes' },
-                    { value: 'VITALS', label: 'Vitals' },
-                    { value: 'DIAGNOSIS', label: 'Diagnosis' },
-                    { value: 'PRESCRIPTION', label: 'Prescription' },
-                  ]}
-                />
-                <Input
-                  label="Amendment Reason *"
-                  placeholder="e.g. Clarifying allergy history after family call"
-                  value={amendmentReason}
-                  onChange={(e) => setAmendmentReason(e.target.value)}
-                  required
-                />
-                <Textarea
-                  label="Addendum Content *"
-                  placeholder="Enter clinical addendum (original signed record remains immutable)..."
-                  value={amendmentContent}
-                  onChange={(e) => setAmendmentContent(e.target.value)}
-                  rows={2}
-                />
-                <Button type="submit" variant="outline" size="sm" className="w-full" isLoading={savingAmendment} disabled={!canUpdateEncounter}>
-                  Append Clinical Amendment
-                </Button>
-              </form>
-            </div>
+          </div>
+          </div>
+          <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" className={`space-y-4 ${tab === 'tests' ? '' : 'hidden'}`}>
+          {/* Lab and scan orders for this visit */}
+          {encounter?.patientId && !isClosed && (
+            <OrderTestsPanel
+              patientId={encounter.patientId}
+              encounterId={encounterId}
+              doctorId={encounter.doctorId}
+              onOrderPlaced={() => loadEncounter(true)}
+            />
           )}
 
+            {/* Lab & Radiology Results Visibility */}
+            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
+              <h2 className="text-sm font-bold text-text">Ordered Investigations &amp; Results</h2>
+              {(!encounter.investigations || encounter.investigations.length === 0) ? (
+                <p className="text-xs text-text-muted">No lab or radiology orders yet for this encounter.</p>
+              ) : (
+                <div className="space-y-3">
+                  {encounter.investigations.flatMap((ord: any) => ord.items || []).map((item: any) => (
+                    <div key={item.id} className="p-3 rounded-lg border border-border bg-surface-subtle/50 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-text">{item.testName} ({item.category})</span>
+                        <Badge variant={item.status === 'COMPLETED' || item.status === 'VERIFIED' ? 'stable' : 'info'}>
+                          {item.status}
+                        </Badge>
+                      </div>
+                      {item.labSample?.results?.length > 0 && (
+                        <div className="space-y-1 pt-1 border-t border-border/60">
+                          {item.labSample.results.map((r: any) => (
+                            <div key={r.id} className="flex items-center justify-between">
+                              <span className="text-text-muted">{r.parameter?.name || r.parameterName}</span>
+                              <span className="font-mono font-medium text-text">
+                                {r.value} {r.unit || ''} {r.referenceRange ? `(${r.referenceRange})` : ''} [{r.flag}]
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {item.radiologyStudy?.report && (
+                        <div className="pt-1 border-t border-border/60 space-y-0.5">
+                          <div><strong className="text-text">Findings:</strong> {item.radiologyStudy.report.findings}</div>
+                          <div><strong className="text-text">Impression:</strong> {item.radiologyStudy.report.impression}</div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div role="tabpanel" id="panel-followup" aria-labelledby="tab-followup" className={`space-y-4 ${tab === 'followup' ? '' : 'hidden'}`}>
           {/* Follow-up Scheduling & History */}
             <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between border-b border-border pb-2">
@@ -2193,49 +2101,12 @@ export default function ConsultationWorkspacePage({
                 )}
               </div>
             </div>
-
-            {/* Lab & Radiology Results Visibility */}
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm space-y-3">
-              <h2 className="text-sm font-bold text-text">Ordered Investigations &amp; Results</h2>
-              {(!encounter.investigations || encounter.investigations.length === 0) ? (
-                <p className="text-xs text-text-muted">No lab or radiology orders yet for this encounter.</p>
-              ) : (
-                <div className="space-y-3">
-                  {encounter.investigations.flatMap((ord: any) => ord.items || []).map((item: any) => (
-                    <div key={item.id} className="p-3 rounded-lg border border-border bg-surface-subtle/50 text-xs space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-text">{item.testName} ({item.category})</span>
-                        <Badge variant={item.status === 'COMPLETED' || item.status === 'VERIFIED' ? 'stable' : 'info'}>
-                          {item.status}
-                        </Badge>
-                      </div>
-                      {item.labSample?.results?.length > 0 && (
-                        <div className="space-y-1 pt-1 border-t border-border/60">
-                          {item.labSample.results.map((r: any) => (
-                            <div key={r.id} className="flex items-center justify-between">
-                              <span className="text-text-muted">{r.parameter?.name || r.parameterName}</span>
-                              <span className="font-mono font-medium text-text">
-                                {r.value} {r.unit || ''} {r.referenceRange ? `(${r.referenceRange})` : ''} [{r.flag}]
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {item.radiologyStudy?.report && (
-                        <div className="pt-1 border-t border-border/60 space-y-0.5">
-                          <div><strong className="text-text">Findings:</strong> {item.radiologyStudy.report.findings}</div>
-                          <div><strong className="text-text">Impression:</strong> {item.radiologyStudy.report.impression}</div>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
+          </div>
+          {canConsult && (
+          <div role="tabpanel" id="panel-referral" aria-labelledby="tab-referral" className={`space-y-4 ${tab === 'referral' ? '' : 'hidden'}`}>
             {/* Referral & Admission Advice */}
             {canConsult && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
                 <form onSubmit={handleCreateReferral} className="bg-surface border border-border rounded-xl p-4 shadow-sm space-y-3">
                   <h3 className="text-sm font-bold text-text">Specialist Referral</h3>
                   <Select
@@ -2258,7 +2129,7 @@ export default function ConsultationWorkspacePage({
                     />
                   )}
                   <Input
-                    label="Referral Reason *"
+                    label="Referral Reason"
                     value={referralForm.reason}
                     onChange={(e) => setReferralForm((p) => ({ ...p, reason: e.target.value }))}
                     disabled={isClosed}
@@ -2301,7 +2172,7 @@ export default function ConsultationWorkspacePage({
                     />
                   </div>
                   <Input
-                    label="Admission Reason *"
+                    label="Admission Reason"
                     value={admissionForm.reason}
                     onChange={(e) => setAdmissionForm((p) => ({ ...p, reason: e.target.value }))}
                     disabled={isClosed}
@@ -2320,6 +2191,7 @@ export default function ConsultationWorkspacePage({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
 

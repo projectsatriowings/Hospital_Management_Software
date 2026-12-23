@@ -38,7 +38,9 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(false);
 
   // MFA state
-  const [isMfaRequired, setIsMfaRequired] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const isMfaRequired = Boolean(mfaToken);
   const [mfaCode, setMfaCode] = useState('');
 
   // Forgot / Reset password state
@@ -107,6 +109,7 @@ export default function LoginPage() {
       if (explicit && explicit.startsWith('/platform')) return explicit;
       return '/platform';
     }
+    if (user?.mustChangePassword) return '/account';
     if (explicit && !explicit.startsWith('/platform')) return explicit;
     return '/dashboard';
   };
@@ -148,8 +151,8 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      if (isMfaRequired) {
-        const res = await authApi.verifyMfa({ email, token: mfaCode });
+      if (mfaToken) {
+        const res = await authApi.verifyMfa({ mfaToken, code: mfaCode });
         persistAuthSession(res.data);
         setSuccessMessage('Authentication verified. Redirecting...');
         const target = resolveRedirectTarget(res.data?.user);
@@ -160,7 +163,9 @@ export default function LoginPage() {
         const res = await authApi.login({ email: email.trim(), password });
 
         if (res.data?.mfaRequired) {
-          setIsMfaRequired(true);
+          setMfaCode('');
+          setUseRecoveryCode(false);
+          setMfaToken(res.data.mfaToken);
           setIsLoading(false);
           return;
         }
@@ -180,6 +185,8 @@ export default function LoginPage() {
       if (err?.code === 'SUBSCRIPTION_EXPIRED' || err?.code === 'LICENSE_EXPIRED') {
         setSubscriptionExpiredMsg(err.message || "Your hospital's subscription has expired. Please consult management.");
       } else {
+        if (err?.code === 'MFA_CHALLENGE_EXPIRED') setMfaToken(null);
+        setMfaCode('');
         setErrorMessage(err.message || 'Unable to connect to authentication service.');
       }
     } finally {
@@ -488,25 +495,32 @@ export default function LoginPage() {
                     <ShieldCheck className="w-4 h-4 text-brand" aria-hidden="true" />
                     <span>Two-Factor Authentication Required</span>
                   </div>
-                  Enter the 6-digit verification code from your authenticator app.
+                  {useRecoveryCode
+                    ? 'Enter one of the recovery codes you saved when you turned this on. Each works once.'
+                    : 'Enter the 6-digit verification code from your authenticator app.'}
                 </div>
 
                 <div>
                   <label htmlFor="mfa-code" className="block text-xs font-semibold text-text mb-1">
-                    Security Passcode <span className="text-critical">*</span>
+                    {useRecoveryCode ? 'Recovery Code' : 'Security Passcode'} <span className="text-critical">*</span>
                   </label>
                   <div className="relative flex items-center">
                     <KeyRound className="w-4 h-4 absolute left-3 text-text-muted pointer-events-none" aria-hidden="true" />
                     <input
                       id="mfa-code"
                       type="text"
-                      maxLength={6}
-                      pattern="[0-9]{6}"
+                      key={useRecoveryCode ? 'recovery' : 'app'}
+                      inputMode={useRecoveryCode ? 'text' : 'numeric'}
+                      autoComplete="one-time-code"
+                      maxLength={useRecoveryCode ? 11 : 6}
+                      pattern={useRecoveryCode ? undefined : '[0-9]{6}'}
                       required
                       autoFocus
                       value={mfaCode}
-                      onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="123456"
+                      onChange={(e) =>
+                        setMfaCode(useRecoveryCode ? e.target.value.trim() : e.target.value.replace(/\D/g, ''))
+                      }
+                      placeholder={useRecoveryCode ? 'xxxxx-xxxxx' : '123456'}
                       className="w-full text-center tracking-widest text-lg font-mono rounded-md border border-border bg-surface py-2 text-text focus:outline-none focus:ring-2 focus:ring-brand"
                     />
                   </div>
@@ -514,7 +528,17 @@ export default function LoginPage() {
 
                 <button
                   type="button"
-                  onClick={() => setIsMfaRequired(false)}
+                  onClick={() => {
+                    setUseRecoveryCode((v) => !v);
+                    setMfaCode('');
+                  }}
+                  className="text-xs text-brand hover:underline block text-center w-full"
+                >
+                  {useRecoveryCode ? 'Use the authenticator app' : 'Lost your phone? Use a recovery code'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMfaToken(null)}
                   className="text-xs text-text-muted hover:text-text underline block text-center w-full"
                 >
                   &larr; Back to Email and Password

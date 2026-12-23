@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import net from 'net';
+import { prisma } from '@enterprise-hms/database';
 import { getJwtSecret } from '../services/authService';
 import { validateSafeExternalUrl } from './urlSafety';
 
@@ -214,6 +215,16 @@ function maskConfigForResponse(id: IntegrationId, cfg: Record<string, string>): 
     masked[field.key] = field.secret ? maskSecretValue(val) : val;
   }
   return masked;
+}
+
+/** The SMTP server a hospital sends email with (its own, else SMTP_* from the environment), or null. */
+export async function getTenantSmtpConfig(tenantId: string): Promise<Record<string, string> | null> {
+  const row = await prisma.systemSetting.findFirst({
+    where: { tenantId, key: `${CONFIG_KEY_PREFIX}smtp` },
+    select: { value: true },
+  });
+  const cfg = { ...loadEnvDefaults('smtp'), ...(row ? decryptIntegrationSecrets(row.value) : {}) };
+  return hasRequiredConfig('smtp', cfg) ? cfg : null;
 }
 
 export async function listTenantIntegrations(

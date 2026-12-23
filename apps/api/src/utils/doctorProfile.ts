@@ -7,6 +7,9 @@ export interface DoctorProfileInput {
   departmentId?: string | null;
   specialization?: string | null;
   licenseNumber?: string | null;
+  consultationFee?: number | null;
+  doctorType?: string | null;
+  accessAreas?: string[];
 }
 
 /**
@@ -29,7 +32,12 @@ export async function ensureDoctorProfile(
     if (!existing.isActive) updates.isActive = true;
     if (input.specialization) updates.specialization = input.specialization;
     if (input.licenseNumber) updates.licenseNumber = input.licenseNumber;
+    if (input.consultationFee !== undefined) updates.consultationFee = input.consultationFee;
     if (input.departmentId) updates.departmentId = input.departmentId;
+    if (input.doctorType) {
+      updates.doctorType = input.doctorType;
+      updates.accessAreas = input.accessAreas || [];
+    }
     if (Object.keys(updates).length === 0) return existing;
     return db.doctor.update({ where: { id: existing.id }, data: updates });
   }
@@ -48,6 +56,9 @@ export async function ensureDoctorProfile(
       departmentId: input.departmentId || staff?.departmentId || null,
       specialization: input.specialization || null,
       licenseNumber: input.licenseNumber || null,
+      consultationFee: input.consultationFee ?? null,
+      doctorType: input.doctorType || null,
+      accessAreas: input.doctorType ? input.accessAreas || [] : [],
     },
   });
 

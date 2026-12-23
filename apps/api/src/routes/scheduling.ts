@@ -600,31 +600,32 @@ router.get('/doctor-leaves', requirePermission('scheduling.appointments.read'), 
 
 router.get('/appointments', requirePermission('scheduling.appointments.read'), async (req, res, next) => {
   try {
-    // Auto-escalate past-day stale SCHEDULED, ARRIVED, and IN_CONSULTATION appointments
+    // Auto-escalate past-day stale SCHEDULED, ARRIVED, and IN_CONSULTATION appointments in parallel
     const tz = await resolveHospitalTimeZone(req).catch(() => 'Asia/Kolkata');
     const todayStartUtc = zonedWallTimeToUtc(todayInTimeZone(tz), '00:00:00', tz);
-    await req.prismaTenant.appointment
-      .updateMany({
-        where: {
-          tenantId: req.tenantId!,
-          status: { in: ['SCHEDULED', 'ARRIVED', 'IN_CONSULTATION'] },
-          appointmentDate: { lt: todayStartUtc },
-        },
-        data: { status: 'NO_SHOW' },
-      })
-      .catch(() => {});
-
     const pastScheduledCutoff = new Date(Date.now() - 30 * 60_000);
-    await req.prismaTenant.appointment
-      .updateMany({
-        where: {
-          tenantId: req.tenantId!,
-          status: 'SCHEDULED',
-          endTime: { lt: pastScheduledCutoff },
-        },
-        data: { status: 'NO_SHOW' },
-      })
-      .catch(() => {});
+    await Promise.all([
+      req.prismaTenant.appointment
+        .updateMany({
+          where: {
+            tenantId: req.tenantId!,
+            status: { in: ['SCHEDULED', 'ARRIVED', 'IN_CONSULTATION'] },
+            appointmentDate: { lt: todayStartUtc },
+          },
+          data: { status: 'NO_SHOW' },
+        })
+        .catch(() => {}),
+      req.prismaTenant.appointment
+        .updateMany({
+          where: {
+            tenantId: req.tenantId!,
+            status: 'SCHEDULED',
+            endTime: { lt: pastScheduledCutoff },
+          },
+          data: { status: 'NO_SHOW' },
+        })
+        .catch(() => {}),
+    ]);
 
     const { doctorId, patientId, branchId, date, status, type, search, q } = req.query as Record<string, string>;
     const where: any = {};
@@ -756,7 +757,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
 // Checks a proposed slot against the doctor's sessions for that day and the slot's capacity.
 // A doctor with sessions on some days is off on the others, and bookings must fall inside a
 // session. Walk-ins may be squeezed in outside sessions, but never into a full slot.
-async function assertSlotBookable(
+export async function assertSlotBookable(
   req: any,
   opts: {
     doctorId: string;

@@ -187,7 +187,8 @@ const ADMIN_ACTIONS: QuickAction[] = [
   },
 ];
 
-export default function QuickActions() {
+/** `showGreeting` is off where the page already greets the user by name. */
+export default function QuickActions({ showGreeting = true }: { showGreeting?: boolean }) {
   const [user, setUser] = useState<any>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
@@ -242,6 +243,8 @@ export default function QuickActions() {
     if (a.moduleId !== 'foundation' && (!enabledModules || !enabledModules.includes(a.moduleId))) {
       return false;
     }
+    // "Consult Patient" opens the same page for a doctor
+    if (a.id === 'opd-queue' && user?.doctorAccess) return false;
     return isSuperAdmin || a.permissions.some((p) => permissions.includes(p));
   });
 
@@ -252,16 +255,18 @@ export default function QuickActions() {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-end justify-between">
-        <div>
-          <h2 className="text-base font-bold text-text">
-            {firstName ? `Welcome, ${firstName}` : 'Quick Actions'}
-          </h2>
-          <p className="text-xs text-text-muted mt-0.5">
-            {roleLabel ? `${roleLabel} · ` : ''}Tap a task to start — no menus to dig through.
-          </p>
+      {showGreeting && (
+        <div className="flex items-end justify-between">
+          <div>
+            <h2 className="text-base font-bold text-text">
+              {firstName ? `Welcome, ${firstName}` : 'Quick Actions'}
+            </h2>
+            <p className="text-xs text-text-muted mt-0.5">
+              {roleLabel ? `${roleLabel} · ` : ''}Tap a task to start — no menus to dig through.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       <div role="group" aria-label="Quick actions" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
         {visible.map((action) => (

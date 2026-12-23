@@ -217,6 +217,12 @@ export function PlatformShell({ children }: { children: ReactNode }) {
               Theme
             </Button>
           )}
+          <Link
+            href="/platform/account"
+            className="flex-1 inline-flex items-center justify-center rounded-md border border-border text-xs font-medium text-text hover:bg-surface-subtle"
+          >
+            My Account
+          </Link>
           <Button variant="outline" size="sm" className="flex-1" onClick={handleLogout}>
             <LogOut className="w-3.5 h-3.5 shrink-0" />
             Sign Out
