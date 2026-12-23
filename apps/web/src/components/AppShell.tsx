@@ -723,6 +723,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (reqPerms.length > 0 && !userHasAnyPermission(userPermissions, currentUser?.roles, reqPerms)) {
           return false;
         }
+        const rolesUpper = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
+        const isPharmacistOnly =
+          rolesUpper.some((r: string) => r.includes('PHARMACIST')) &&
+          !rolesUpper.some((r: string) => r.includes('ADMIN'));
+        if (isPharmacistOnly && (item.id === 'patients' || item.id === 'procurement')) {
+          return false;
+        }
         return doctorMayOpen(doctorAccess, item.doctorAreas);
       });
 
