@@ -124,12 +124,17 @@ const AddDiagnosisSchema = z.object({
 function calculatePrescriptionQuantity(
   frequency?: string,
   duration?: string,
-  durationDays?: number
+  durationDays?: number,
+  dosage?: string
 ): number | null {
   const f = String(frequency || '').trim().toUpperCase();
+  // Bottles, tubes and injections are not counted per dose, and these timings are not daily
+  if (/\b(ML|DROPS?|PUFFS?|UNITS?|LAYER)\b|\d(ML|IU)\b/i.test(String(dosage || ''))) return null;
+  if (/WEEK|ALTERNATE|SOS|WHEN NEEDED/.test(f)) return null;
   let perDay = 0;
-  if (/^\d+\s*-\s*\d+\s*-\s*\d+$/.test(f)) {
-    perDay = f.split('-').reduce((sum, part) => sum + (parseInt(part.trim(), 10) || 0), 0);
+  const pattern = f.match(/^\d+(?:\s*-\s*\d+){2,3}(?=$|\s*\()/);
+  if (pattern) {
+    perDay = pattern[0].split('-').reduce((sum, part) => sum + (parseInt(part.trim(), 10) || 0), 0);
   } else if (/\b(QID|FOUR TIMES|4 TIMES)\b/.test(f)) {
     perDay = 4;
   } else if (/\b(TID|TDS|THRICE|3 TIMES)\b/.test(f)) {
@@ -255,6 +260,67 @@ const CreateCertificateSchema = z
 // All routes require authentication and opd module entitlement
 router.use(authenticateToken);
 router.use(requireModule('opd'));
+
+// GET /api/v1/opd/medicines?q= (medicine search for the prescription pad, with this hospital's pharmacy stock)
+router.get('/medicines', requirePermission('opd.prescriptions.create'), async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().slice(0, 80);
+    const contains = { contains: q, mode: 'insensitive' as const };
+    const products = await req.prismaTenant.product.findMany({
+      where: {
+        tenantId: req.tenantId!,
+        isActive: true,
+        ...(q ? { OR: [{ name: contains }, { generic: { is: { name: contains } } }] } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        dosageForm: true,
+        strength: true,
+        category: { select: { name: true } },
+        generic: { select: { name: true } },
+        batches: {
+          where: {
+            availableQty: { gt: 0 },
+            expiryDate: { gt: new Date() },
+            status: 'ACTIVE',
+            location: {
+              is: { type: 'PHARMACY', isActive: true, ...(req.hospitalId ? { hospitalId: req.hospitalId } : {}) },
+            },
+          },
+          select: { availableQty: true },
+        },
+      },
+      orderBy: { name: 'asc' },
+      take: 200,
+    });
+
+    const lower = q.toLowerCase();
+    const scopedSuffix = `-${req.tenantId!.slice(0, 6)}`; // starter lists store generics as "Paracetamol-1a2b3c"
+    const medicines = products
+      // Gloves, syringes and other stores items are not prescribed
+      .filter(
+        (p: any) =>
+          p.dosageForm || p.generic || !/suppl|consumable|surgical|equipment|stationery|linen/i.test(p.category?.name || '')
+      )
+      .map((p: any) => {
+        const generic = String(p.generic?.name || '');
+        return {
+          id: p.id,
+          name: p.name,
+          genericName: (generic.endsWith(scopedSuffix) ? generic.slice(0, -scopedSuffix.length) : generic) || null,
+          strength: p.strength,
+          dosageForm: p.dosageForm,
+          stock: p.batches.reduce((sum: number, b: any) => sum + b.availableQty, 0),
+        };
+      });
+    const rank = (m: any) => (m.name.toLowerCase().startsWith(lower) ? 0 : 1);
+    medicines.sort((a: any, b: any) => Number(b.stock > 0) - Number(a.stock > 0) || rank(a) - rank(b));
+    res.json({ success: true, data: medicines.slice(0, 30) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // ==========================================
 // ENCOUNTERS
@@ -1797,7 +1863,7 @@ router.post('/encounters/:id/prescriptions', requirePermission('opd.prescription
             duration: item.duration,
             quantity:
               item.quantity ??
-              calculatePrescriptionQuantity(item.frequency, item.duration, item.durationDays) ??
+              calculatePrescriptionQuantity(item.frequency, item.duration, item.durationDays, item.dosage) ??
               null,
             instructions: item.instructions || null,
             timing: item.timing || null,
@@ -2355,6 +2421,19 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
       sourceModule: 'OPD',
       sourceReferenceId: encounter.id,
       createdById: req.user!.userId,
+    });
+
+    await req.prismaTenant.auditLog.create({
+      data: {
+        userId: req.user?.userId,
+        action: 'OPD_CONSULTATION_COMPLETED',
+        entity: 'Encounter',
+        entityId: encounter.id,
+        before: { status: encounter.status },
+        after: { status: 'COMPLETED', ...(overrideReason ? { overrideReason } : {}) },
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
     });
 
     // 4. Emit encounter.closed event

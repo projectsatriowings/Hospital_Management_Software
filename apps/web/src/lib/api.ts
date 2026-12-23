@@ -841,6 +841,11 @@ export const opdApi = {
     });
   },
 
+  /** Medicines of this hospital's pharmacy, with stock, for the prescription pad. */
+  searchMedicines: async (q: string, signal?: AbortSignal) => {
+    return request('/opd/medicines?q=' + encodeURIComponent(q), { signal });
+  },
+
   createPrescription: async (
     encounterId: string,
     data: {

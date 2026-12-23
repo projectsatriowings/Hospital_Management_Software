@@ -157,7 +157,7 @@ function assertAdmissionActive(admission: any, action: string) {
   }
 }
 
-function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZone = DEFAULT_HOSPITAL_TIMEZONE): Date[] {
+export function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZone = DEFAULT_HOSPITAL_TIMEZONE): Date[] {
   const now = new Date();
   const todayStr = todayInTimeZone(timeZone, now);
   if (customTimes && customTimes.length > 0) {
@@ -178,8 +178,20 @@ function resolveScheduledTimes(frequency: string, customTimes?: string[], timeZo
     return [];
   }
   let hours: number[];
-  if (freq === 'STAT' || freq === 'ONCE') {
+  // "1-0-1 (MORNING, NIGHT)" or "1-1-1-1": morning, afternoon, (evening,) night
+  const pattern = freq.match(/^[\d.½¼¾]+(?:\s*-\s*[\d.½¼¾]+){2,3}(?=$|\s*\()/);
+  if (/^STAT\b/.test(freq) || freq === 'ONCE') {
     return [now];
+  } else if (pattern) {
+    const doses = pattern[0].split('-').map((d) => d.trim() !== '0');
+    const slotHours = doses.length === 4 ? [8, 13, 18, 22] : [9, 14, 21];
+    hours = slotHours.filter((_, i) => doses[i]);
+  } else if (/\b(WEEK|ALTERNATE)\b/.test(freq)) {
+    hours = [9];
+  } else if (/^EVERY 6 HOURS/.test(freq)) {
+    hours = [0, 6, 12, 18];
+  } else if (/^EVERY 8 HOURS/.test(freq)) {
+    hours = [6, 14, 22];
   } else if (freq === 'OD' || freq === 'QD' || freq === 'DAILY') {
     hours = [9];
   } else if (freq === 'BD' || freq === 'BID') {
