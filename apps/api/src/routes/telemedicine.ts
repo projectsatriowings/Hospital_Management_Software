@@ -3,9 +3,11 @@ import { z } from 'zod';
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
-import { authRateLimiter } from '../middleware/rateLimit';
+import { authRateLimiter, videoCallRateLimiter } from '../middleware/rateLimit';
 import { entitlementService } from '../services/entitlementService';
+import { CLEARED_SIGNALS, syncVideoCall, videoFields, VideoCallSyncSchema } from '../services/videoCall';
 import { AppError } from '../utils/errors';
+import { assertSlotBookable } from './scheduling';
 
 const router = Router();
 const JOIN_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -46,7 +48,7 @@ export async function autoCloseStaleTelemedicineSessions(db: any, tenantId?: str
     const durationSeconds = s.startedAt ? Math.max(0, Math.floor((now.getTime() - new Date(s.startedAt).getTime()) / 1000)) : null;
     await db.telemedicineSession.updateMany({
       where: { id: s.id, status: 'IN_PROGRESS' },
-      data: { status: 'COMPLETED', endedAt: now, durationSeconds },
+      data: { status: 'COMPLETED', endedAt: now, durationSeconds, ...CLEARED_SIGNALS },
     });
     if (s.encounterId) {
       await db.encounter.updateMany({
@@ -63,7 +65,7 @@ export async function autoCloseStaleTelemedicineSessions(db: any, tenantId?: str
   for (const s of staleScheduled) {
     await db.telemedicineSession.updateMany({
       where: { id: s.id, status: 'SCHEDULED' },
-      data: { status: 'NO_SHOW' },
+      data: { status: 'NO_SHOW', ...CLEARED_SIGNALS },
     });
     await db.appointment.updateMany({
       where: { id: s.appointmentId, status: 'SCHEDULED' },
@@ -102,9 +104,21 @@ async function validatePublicJoinSession(token: string) {
   return session;
 }
 
-// Video runs on free Jitsi Meet fallback unless TELEMEDICINE_VIDEO_BASE_URL is configured.
-const VIDEO_PROVIDER_CONFIGURED = Boolean(process.env.TELEMEDICINE_VIDEO_BASE_URL?.trim());
-const VIDEO_BASE_URL = process.env.TELEMEDICINE_VIDEO_BASE_URL?.trim() || 'https://meet.jit.si';
+// The patient may enter after giving consent, from 15 minutes before the slot or once the doctor has started.
+function assertPatientMayEnter(session: any) {
+  if (['CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(session.status)) {
+    throw AppError.badRequest('This consultation is no longer active');
+  }
+  if (!session.consentGiven) {
+    throw AppError.badRequest('Patient consent is required before joining the consultation');
+  }
+  if (session.status !== 'IN_PROGRESS' && session.appointment?.startTime) {
+    const openAtMs = new Date(session.appointment.startTime).getTime() - 15 * 60 * 1000;
+    if (Date.now() < openAtMs) {
+      throw AppError.badRequest('Video room opens 15 minutes before the scheduled appointment time');
+    }
+  }
+}
 
 const RescheduleSessionSchema = z.object({
   appointmentDate: z.string().min(4),
@@ -163,9 +177,7 @@ function mapSession(s: any) {
     durationSeconds: s.durationSeconds,
     notes: s.notes,
     appointment: s.appointment,
-    videoUrl: `${VIDEO_BASE_URL}/${s.roomName}`,
-    videoConfigured: VIDEO_PROVIDER_CONFIGURED,
-    videoProvider: VIDEO_PROVIDER_CONFIGURED ? 'Configured Video Gateway' : 'Not Configured (Built-in Jitsi Fallback)',
+    ...videoFields(s.roomName),
     joinPath: `/telemedicine/join/${s.joinToken}`,
     joinExpiresAt: joinExpiresAt.toISOString(),
     isExpired: Date.now() > joinExpiresAt.getTime(),
@@ -199,9 +211,7 @@ router.get('/join/:token', authRateLimiter, async (req, res, next) => {
         specialization: session.doctor?.specialization,
         appointmentDate: session.appointment?.appointmentDate,
         startTime: session.appointment?.startTime,
-        videoUrl: `${VIDEO_BASE_URL}/${session.roomName}`,
-        videoConfigured: VIDEO_PROVIDER_CONFIGURED,
-        videoProvider: VIDEO_PROVIDER_CONFIGURED ? 'CUSTOM' : 'JITSI_FALLBACK',
+        ...videoFields(session.roomName),
       },
     });
   } catch (err) {
@@ -256,18 +266,7 @@ router.post('/join/:token/consent', authRateLimiter, async (req, res, next) => {
 router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
   try {
     const session = await validatePublicJoinSession(req.params.token);
-    if (session.status === 'CANCELLED' || session.status === 'COMPLETED' || session.status === 'NO_SHOW') {
-      return next(AppError.badRequest('This consultation is no longer active'));
-    }
-    if (!session.consentGiven) {
-      return next(AppError.badRequest('Patient consent is required before joining the consultation'));
-    }
-    if (session.appointment?.startTime) {
-      const openAtMs = new Date(session.appointment.startTime).getTime() - 15 * 60 * 1000;
-      if (Date.now() < openAtMs) {
-        return next(AppError.badRequest('Video room opens 15 minutes before the scheduled appointment time'));
-      }
-    }
+    assertPatientMayEnter(session);
 
     const updated = await prisma.telemedicineSession.update({
       where: { id: session.id },
@@ -275,6 +274,19 @@ router.post('/join/:token/joined', authRateLimiter, async (req, res, next) => {
     });
 
     res.json({ success: true, data: { status: updated.status, patientJoinedAt: updated.patientJoinedAt } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/telemedicine/join/:token/call - Patient's call screen checks in
+router.post('/join/:token/call', videoCallRateLimiter, async (req, res, next) => {
+  try {
+    const body = VideoCallSyncSchema.parse(req.body);
+    const session = await validatePublicJoinSession(req.params.token);
+    // A closed session is reported by the sync itself, so the screen can say the consult ended
+    if (!['CANCELLED', 'COMPLETED', 'NO_SHOW'].includes(session.status)) assertPatientMayEnter(session);
+    res.json({ success: true, data: await syncVideoCall(prisma, session, 'patient', body) });
   } catch (err) {
     next(err);
   }
@@ -360,7 +372,7 @@ router.get('/', requireAnyPermission(['telemedicine.consult', 'telemedicine.crea
       take: 100,
     });
 
-    res.json({ success: true, data: sessions.map(mapSession), meta: { videoConfigured: VIDEO_PROVIDER_CONFIGURED } });
+    res.json({ success: true, data: sessions.map(mapSession) });
   } catch (err) {
     next(err);
   }
@@ -468,6 +480,26 @@ router.post('/:id/start', requirePermission('telemedicine.consult'), async (req,
   }
 });
 
+// POST /api/v1/telemedicine/:id/call - Doctor's call screen checks in
+router.post('/:id/call', requirePermission('telemedicine.consult'), async (req, res, next) => {
+  try {
+    const body = VideoCallSyncSchema.parse(req.body);
+    const session = await req.prismaTenant.telemedicineSession.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, status: true, doctorSignal: true, patientSignal: true },
+    });
+    if (!session) {
+      return next(AppError.notFound('Telemedicine session not found'));
+    }
+    if (session.status === 'SCHEDULED' || session.status === 'WAITING') {
+      return next(AppError.badRequest('Start the consult before opening the video'));
+    }
+    res.json({ success: true, data: await syncVideoCall(req.prismaTenant, session, 'doctor', body) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/v1/telemedicine/:id/end - Doctor ends the consult
 router.post('/:id/end', requirePermission('telemedicine.consult'), async (req, res, next) => {
   try {
@@ -500,7 +532,7 @@ router.post('/:id/end', requirePermission('telemedicine.consult'), async (req, r
 
     const updated = await req.prismaTenant.telemedicineSession.update({
       where: { id: session.id },
-      data: { status: 'COMPLETED', endedAt, durationSeconds },
+      data: { status: 'COMPLETED', endedAt, durationSeconds, ...CLEARED_SIGNALS },
       include: sessionInclude,
     });
 
@@ -543,7 +575,7 @@ router.post('/:id/cancel', requirePermission('telemedicine.update'), async (req,
       }
       return tx.telemedicineSession.update({
         where: { id: session.id },
-        data: { status: 'CANCELLED' },
+        data: { status: 'CANCELLED', ...CLEARED_SIGNALS },
         include: sessionInclude,
       });
     });
@@ -574,6 +606,26 @@ router.post('/:id/reschedule', requirePermission('telemedicine.update'), async (
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || Number.isNaN(apptDate.getTime()) || end <= start) {
       return next(AppError.badRequest('Valid appointmentDate, startTime, and endTime are required'));
     }
+    if (end.getTime() <= Date.now()) {
+      return next(AppError.badRequest('Choose a time that has not passed yet'));
+    }
+
+    // Same doctor-hours and double-booking rules as a normal appointment
+    const appointment = await req.prismaTenant.appointment.findFirst({
+      where: { id: session.appointmentId },
+      select: { id: true, doctorId: true, branchId: true },
+    });
+    if (!appointment) {
+      return next(AppError.badRequest('Linked appointment not found'));
+    }
+    await assertSlotBookable(req, {
+      doctorId: appointment.doctorId,
+      branchId: appointment.branchId,
+      dateKey: apptDate.toISOString().slice(0, 10),
+      slotStart: start,
+      slotEnd: end,
+      excludeAppointmentId: appointment.id,
+    });
 
     await req.prismaTenant.appointment.update({
       where: { id: session.appointmentId },
@@ -617,7 +669,7 @@ router.post('/:id/no-show', requirePermission('telemedicine.update'), async (req
 
     const updated = await req.prismaTenant.telemedicineSession.update({
       where: { id: session.id },
-      data: { status: 'NO_SHOW' },
+      data: { status: 'NO_SHOW', ...CLEARED_SIGNALS },
       include: sessionInclude,
     });
 

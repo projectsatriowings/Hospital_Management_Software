@@ -6,6 +6,7 @@ import { Button, Badge, Skeleton } from '@enterprise-hms/ui';
 import { Video, CheckCircle2, AlertTriangle, Clock, Stethoscope } from 'lucide-react';
 import { telemedicineApi } from '@/lib/api';
 import { formatDateTimeIN } from '@/lib/dateFormat';
+import VideoCall from '@/components/VideoCall';
 
 function formatDateTime(value?: string) {
   return formatDateTimeIN(value, '-');
@@ -18,6 +19,7 @@ export default function PatientJoinPage() {
   const [info, setInfo] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
   const [consenting, setConsenting] = useState(false);
   const [joined, setJoined] = useState(false);
@@ -48,16 +50,19 @@ export default function PatientJoinPage() {
     return () => clearInterval(timer);
   }, []);
 
-  const loadInfo = useCallback(async () => {
+  const loadInfo = useCallback(async (background = false) => {
     try {
-      setLoading(true);
-      setError(null);
+      if (!background) {
+        setLoading(true);
+        setError(null);
+      }
       const res = await telemedicineApi.getJoinInfo(token);
-      setInfo(res.data);
+      const doctorName = String(res.data?.doctorName || '').replace(/^Dr\.?\s+/i, '');
+      setInfo({ ...res.data, doctorName });
     } catch (err: any) {
-      setError(err.message || 'This consultation link is not valid');
+      if (!background) setError(err.message || 'This consultation link is not valid');
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, [token]);
 
@@ -65,13 +70,21 @@ export default function PatientJoinPage() {
     if (token) loadInfo();
   }, [token, loadInfo]);
 
+  // While waiting, pick up a reschedule, a cancellation or the doctor starting early
+  useEffect(() => {
+    if (!token || joined) return;
+    const timer = setInterval(() => document.visibilityState === 'visible' && loadInfo(true), 15000);
+    return () => clearInterval(timer);
+  }, [token, joined, loadInfo]);
+
   const handleConsent = async () => {
     try {
       setConsenting(true);
+      setActionError(null);
       await telemedicineApi.giveConsent(token);
-      await loadInfo();
+      await loadInfo(true);
     } catch (err: any) {
-      setError(err.message || 'Could not record consent. Please try again.');
+      setActionError(err.message || 'Could not record consent. Please try again.');
     } finally {
       setConsenting(false);
     }
@@ -79,11 +92,13 @@ export default function PatientJoinPage() {
 
   const handleJoin = async () => {
     try {
+      setActionError(null);
       await telemedicineApi.markJoined(token);
       setJoined(true);
     } catch (err: any) {
       if (err?.status === 400) {
-        setError(err.message || 'Cannot join video call yet.');
+        setActionError(err.message || 'Cannot join video call yet.');
+        void loadInfo(true);
         return;
       }
       // Joining the video matters more than a transient tracking failure
@@ -118,7 +133,7 @@ export default function PatientJoinPage() {
 
   const isClosed = info.status === 'COMPLETED' || info.status === 'CANCELLED' || info.status === 'NO_SHOW';
   const slotOpenMs = info.startTime ? new Date(info.startTime).getTime() - 15 * 60 * 1000 : 0;
-  const isNearSlotTime = !info.startTime || nowMs >= slotOpenMs;
+  const isNearSlotTime = !info.startTime || info.status === 'IN_PROGRESS' || nowMs >= slotOpenMs;
 
   return (
     <div className="min-h-screen p-4 sm:p-8">
@@ -143,6 +158,12 @@ export default function PatientJoinPage() {
           </p>
         </div>
 
+        {actionError && (
+          <div role="alert" className="p-3 rounded-xl bg-critical-bg text-critical-text border border-critical-border text-sm">
+            {actionError}
+          </div>
+        )}
+
         {isClosed ? (
           <div className="p-6 bg-surface border border-border rounded-2xl text-center space-y-3">
             <CheckCircle2 className="w-10 h-10 mx-auto text-stable" />
@@ -166,12 +187,25 @@ export default function PatientJoinPage() {
                 Dr. {info.doctorName}
               </span>
             </div>
-            <iframe
-              src={info.videoUrl}
-              className="w-full h-[70vh] rounded-2xl border border-border"
-              allow="camera; microphone; fullscreen; display-capture"
-              title="Video consultation"
-            />
+            {info.videoMode === 'EXTERNAL' ? (
+              <iframe
+                src={info.videoUrl}
+                className="w-full h-[70vh] rounded-2xl border border-border"
+                allow="camera; microphone; fullscreen; display-capture"
+                title="Video consultation"
+              />
+            ) : (
+              <VideoCall
+                role="patient"
+                otherName={`Dr. ${info.doctorName}`}
+                sync={(body, options) => telemedicineApi.syncPatientCall(token, body, options)}
+                onClosed={() => {
+                  setJoined(false);
+                  void loadInfo(true);
+                }}
+                onLeave={() => setJoined(false)}
+              />
+            )}
             <p className="text-xs text-text-muted text-center">
               If the doctor has not joined yet, please wait on this screen. Keep your
               camera and microphone allowed.

@@ -756,7 +756,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
 // Checks a proposed slot against the doctor's sessions for that day and the slot's capacity.
 // A doctor with sessions on some days is off on the others, and bookings must fall inside a
 // session. Walk-ins may be squeezed in outside sessions, but never into a full slot.
-async function assertSlotBookable(
+export async function assertSlotBookable(
   req: any,
   opts: {
     doctorId: string;

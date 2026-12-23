@@ -591,11 +591,13 @@ router.get('/sidebar-badges', async (req, res, next) => {
   try {
     const tenantId = req.tenantId!;
     const branchId = req.branchId || (req.user as any)?.branchId;
+    // A doctor with a doctor type sees their own waiting patients, like the queue page they open
+    const ownQueueUserId = req.doctorAccess ? req.user!.userId : null;
 
     const { data: payload } = await getOrSetTenantCache({
       tenantId,
       namespace: 'dashboard:sidebar-badges',
-      key: String(branchId || 'all'),
+      key: `${branchId || 'all'}${ownQueueUserId ? `:doctor:${ownQueueUserId}` : ''}`,
       ttlSeconds: CACHE_TTL.SIDEBAR_BADGES_SECONDS,
       loader: async () => {
         const queuePromise = resolveHospitalTimeZone(req, branchId)
@@ -606,6 +608,7 @@ router.get('/sidebar-badges', async (req, res, next) => {
               queueDate: today,
             };
             if (branchId) whereClause.branchId = branchId;
+            if (ownQueueUserId) whereClause.doctor = { userId: ownQueueUserId };
             return req.prismaTenant.queue.count({ where: whereClause });
           })
           .catch((err: any) => {

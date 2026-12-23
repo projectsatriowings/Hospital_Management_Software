@@ -114,11 +114,23 @@ export default function QueueBoardPage() {
   const [canManageQueue, setCanManageQueue] = useState(true);
   const [canConsult, setCanConsult] = useState(true);
   const [canRecordVitals, setCanRecordVitals] = useState(false);
+  // A doctor with a doctor type opens this page on their own patients, without the front-desk tools
+  const [isDoctorView, setIsDoctorView] = useState(false);
+  const [myDoctorId, setMyDoctorId] = useState('');
+  const [viewReady, setViewReady] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    authApi
+    let doctorLogin = false;
+    try {
+      doctorLogin = Array.isArray(JSON.parse(localStorage.getItem('hms_user') || '{}').doctorAccess);
+    } catch {}
+    // Everyone else sees the whole queue straight away
+    if (!doctorLogin) setViewReady(true);
+    setIsDoctorView(doctorLogin);
+
+    const meRequest = authApi
       .getMe()
       .then((res: any) => {
         const perms: string[] = res?.data?.permissions || [];
@@ -126,15 +138,27 @@ export default function QueueBoardPage() {
         setCanManageQueue(hasPerm(perms, roles, 'scheduling.queue.manage'));
         setCanConsult(hasPerm(perms, roles, 'opd.consultation.create'));
         setCanRecordVitals(hasPerm(perms, roles, 'opd.vitals.create'));
+        return res?.data;
       })
-      .catch(() => {});
+      .catch(() => null);
 
-    schedulingApi
+    const doctorsRequest = schedulingApi
       .getDoctors()
       .then((res: any) => {
         if (res?.data) setDoctorsList(res.data);
+        return res?.data || [];
       })
-      .catch(() => {});
+      .catch(() => []);
+
+    Promise.all([meRequest, doctorsRequest]).then(([me, doctors]: [any, any[]]) => {
+      if (me) setIsDoctorView(Array.isArray(me.doctorAccess));
+      const mine = Array.isArray(me?.doctorAccess) ? doctors.find((d) => d.userId === me.id) : undefined;
+      if (mine) {
+        setMyDoctorId(mine.id);
+        setDoctorFilter(mine.id);
+      }
+      setViewReady(true);
+    });
   }, []);
 
   const loadQueue = useCallback(async (silent = false) => {
@@ -164,10 +188,11 @@ export default function QueueBoardPage() {
   }, [dateFilter, statusFilter, doctorFilter, showToast]);
 
   useEffect(() => {
+    if (!viewReady) return;
     loadQueue();
     const interval = setInterval(() => document.visibilityState === 'visible' && loadQueue(true), 15000);
     return () => clearInterval(interval);
-  }, [loadQueue]);
+  }, [loadQueue, viewReady]);
 
   const handleUpdateStatus = async (id: string, status: string) => {
     if (updatingId) return;
@@ -308,45 +333,63 @@ export default function QueueBoardPage() {
     }
   };
 
+  // Every row is the doctor's own patient, so the doctor column would only repeat their name
+  const showDoctorColumn = !(isDoctorView && myDoctorId && doctorFilter === myDoctorId);
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-text">
-            OPD Queue &amp; Token Board
+            {isDoctorView ? 'My Queue' : <>OPD Queue &amp; Token Board</>}
           </h1>
           <p className="text-sm text-text-muted mt-1">
-            Real-time outpatient consultation token calling and waiting room display monitor.
+            {isDoctorView
+              ? 'Your checked-in patients. Call the next one, or start the consultation.'
+              : 'Real-time outpatient consultation token calling and waiting room display monitor.'}
           </p>
-          <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs text-text-muted">
-            <span className="font-semibold text-text">Workflow:</span>
-            <span>Check-in creates a token</span>
-            <span>&rarr;</span>
-            <span className="text-info font-medium">Call</span>
-            <span>&rarr;</span>
-            <span className="text-brand font-medium">Start Consultation</span>
-            <span>&rarr;</span>
-            <span className="text-stable font-medium">Complete</span>
-          </div>
+          {!isDoctorView && (
+            <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-surface-subtle border border-border text-xs text-text-muted">
+              <span className="font-semibold text-text">Workflow:</span>
+              <span>Check-in creates a token</span>
+              <span>&rarr;</span>
+              <span className="text-info font-medium">Call</span>
+              <span>&rarr;</span>
+              <span className="text-brand font-medium">Start Consultation</span>
+              <span>&rarr;</span>
+              <span className="text-stable font-medium">Complete</span>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => loadQueue()} isLoading={loading}>
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Refresh Queue
           </Button>
-          <Link href="/queue/display" target="_blank" rel="noopener noreferrer">
-            <Button variant="outline" size="sm">
-              <Monitor className="w-3.5 h-3.5 mr-1" />
-              TV Display
-            </Button>
-          </Link>
-          <Link href="/appointments">
-            <Button variant="primary" size="sm">
-              <Users className="w-4 h-4 mr-1.5" />
-              Check In Next Patient
-            </Button>
-          </Link>
+          {isDoctorView ? (
+            <Link href="/opd">
+              <Button variant="outline" size="sm">
+                <Stethoscope className="w-3.5 h-3.5 mr-1" />
+                All Consultations
+              </Button>
+            </Link>
+          ) : (
+            <>
+              <Link href="/queue/display" target="_blank" rel="noopener noreferrer">
+                <Button variant="outline" size="sm">
+                  <Monitor className="w-3.5 h-3.5 mr-1" />
+                  TV Display
+                </Button>
+              </Link>
+              <Link href="/appointments">
+                <Button variant="primary" size="sm">
+                  <Users className="w-4 h-4 mr-1.5" />
+                  Check In Next Patient
+                </Button>
+              </Link>
+            </>
+          )}
         </div>
       </div>
 
@@ -378,7 +421,7 @@ export default function QueueBoardPage() {
       )}
 
       {/* Large Live Display Board Banner */}
-      {!error && (
+      {!error && !isDoctorView && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 p-6 bg-surface text-brand-foreground rounded-2xl shadow-lg border border-border space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
@@ -500,13 +543,13 @@ export default function QueueBoardPage() {
           ]}
         />
         <div>
-          {(statusFilter || doctorFilter) && (
+          {(statusFilter || doctorFilter !== myDoctorId) && (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setStatusFilter('');
-                setDoctorFilter('');
+                setDoctorFilter(myDoctorId);
               }}
             >
               Clear Filters
@@ -517,7 +560,7 @@ export default function QueueBoardPage() {
 
       {/* Operator Queue Control Table */}
       <div className="bg-surface rounded-xl border border-border shadow-sm p-5 space-y-4">
-        <h3 className="font-bold text-text text-base">Queue Operator Management Table</h3>
+        <h3 className="font-bold text-text text-base">{isDoctorView ? 'Patients' : 'Queue Operator Management Table'}</h3>
 
         {loading && queueItems.length === 0 ? (
           <TableSkeletonRows rows={4} cols={7} />
@@ -538,7 +581,7 @@ export default function QueueBoardPage() {
                 <tr>
                   <th className="px-4 py-3">Token</th>
                   <th className="px-4 py-3">Patient</th>
-                  <th className="px-4 py-3">Doctor &amp; Dept</th>
+                  {showDoctorColumn && <th className="px-4 py-3">Doctor &amp; Dept</th>}
                   <th className="px-4 py-3">Timestamps</th>
                   <th className="px-4 py-3">Priority</th>
                   <th className="px-4 py-3">Status</th>
@@ -568,14 +611,16 @@ export default function QueueBoardPage() {
                         </Link>
                         <p className="text-xs text-text-muted font-mono">{item.patient?.mrn}</p>
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="text-text">
-                          Dr. {item.doctor?.user?.firstName} {item.doctor?.user?.lastName}
-                        </div>
-                        <div className="text-xs text-text-muted">
-                          {item.department?.name || 'OPD'}
-                        </div>
-                      </td>
+                      {showDoctorColumn && (
+                        <td className="px-4 py-3">
+                          <div className="text-text">
+                            Dr. {item.doctor?.user?.firstName} {item.doctor?.user?.lastName}
+                          </div>
+                          <div className="text-xs text-text-muted">
+                            {item.department?.name || 'OPD'}
+                          </div>
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-[11px] tabular-nums text-text-muted space-y-0.5">
                         <div>In: {formatTime(item.checkInTime)}</div>
                         {item.calledTime && <div>Called: {formatTime(item.calledTime)}</div>}
@@ -850,7 +895,7 @@ export default function QueueBoardPage() {
       )}
       {canRecordVitals && (
         <div className="mt-6">
-          <VitalsWorkflowPanel mode="NURSE" />
+          <VitalsWorkflowPanel mode={isDoctorView ? 'DOCTOR' : 'NURSE'} />
         </div>
       )}
     </div>
