@@ -3079,6 +3079,7 @@ export const dischargeSummaryApi = {
 };
 
 export const patientPortalApi = {
+  listHospitals: async () => request('/patient-portal/public/hospitals'),
   getHospitalInfo: async (tenantCode?: string) => {
     const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';
     return request(`/patient-portal/public/hospital-info${qs}`);

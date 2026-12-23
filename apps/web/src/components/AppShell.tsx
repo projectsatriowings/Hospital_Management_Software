@@ -339,6 +339,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [userPermissions, setUserPermissions] = useState<string[]>([]);
   const [isPlatformTenant, setIsPlatformTenant] = useState<boolean>(false);
   const [sessionReady, setSessionReady] = useState<boolean>(false);
+  const [copiedPortalLink, setCopiedPortalLink] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -2065,6 +2067,31 @@ export function AppShell({ children }: { children: ReactNode }) {
               })()}
             </div>
 
+            {currentUser?.tenantCode &&
+              (currentUser?.roles?.includes('Hospital Admin') || currentUser?.roles?.includes('Receptionist')) && (
+                <div className="flex items-center gap-1.5">
+                  <a
+                    href={`/hospital=${encodeURIComponent(currentUser.tenantCode)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Open Patient Portal: /hospital=${currentUser.tenantCode}`}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-text-muted hover:text-text bg-surface-subtle hover:bg-surface-raised border border-border transition-colors cursor-pointer"
+                  >
+                    <span>Patient Portal</span>
+                  </a>
+                  {currentUser?.roles?.includes('Receptionist') && (
+                    <button
+                      type="button"
+                      onClick={() => setQrModalOpen(true)}
+                      title="Print Patient Portal QR Code"
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-brand bg-brand/10 hover:bg-brand/20 border border-brand/30 transition-colors cursor-pointer"
+                    >
+                      <span>Print QR</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
             {/* Theme Toggle in Topbar: Icon + Text label, Keyboard accessible */}
             <button
               type="button"
@@ -2247,6 +2274,43 @@ export function AppShell({ children }: { children: ReactNode }) {
         isSearching={isPaletteSearching}
         placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
+      {qrModalOpen && currentUser?.tenantCode && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-surface border border-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
+            <h3 className="text-base font-bold text-text">Patient Portal QR Code</h3>
+            <p className="text-xs text-text-muted font-mono break-all">
+              {typeof window !== 'undefined' ? `${window.location.origin}/hospital=${currentUser.tenantCode}` : `/hospital=${currentUser.tenantCode}`}
+            </p>
+            <div className="flex justify-center p-3 bg-white rounded-lg border border-border">
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/hospital=${currentUser.tenantCode}`
+                    : `/hospital=${currentUser.tenantCode}`
+                )}`}
+                alt="Patient Portal QR"
+                className="w-48 h-48"
+              />
+            </div>
+            <div className="flex justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border text-text hover:bg-surface-subtle"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-brand text-white hover:bg-brand-hover"
+              >
+                Print QR
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
