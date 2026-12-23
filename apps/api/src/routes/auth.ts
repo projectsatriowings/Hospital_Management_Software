@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
@@ -17,6 +17,17 @@ import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
 import { doctorAccessOf } from '../utils/doctorAccess';
+import { sendEmail } from '../services/mailer';
+import {
+  createMfaChallenge,
+  enableMfa,
+  getMfaStatus,
+  isMfaEnabled,
+  readMfaChallenge,
+  removeMfa,
+  startMfaSetup,
+  verifyMfaCode,
+} from '../services/mfaService';
 import {
   isPlatformTenant,
   isPlatformTenantCode,
@@ -74,6 +85,144 @@ function buildRolePermissions(user: any): { roles: string[]; permissions: string
   );
 }
 
+const LOGIN_USER_INCLUDE = {
+  tenant: true,
+  roles: {
+    include: {
+      role: {
+        include: {
+          permissions: {
+            include: {
+              permission: true,
+            },
+          },
+        },
+      },
+    },
+  },
+  staffRecord: {
+    include: {
+      branch: true,
+    },
+  },
+  doctorRecord: { select: { doctorType: true, accessAreas: true } },
+} as const;
+
+// Wrong codes are counted apart from wrong passwords, so a correct password never clears them.
+const mfaLockKey = (email: string) => `mfa:${email}`;
+const resetLockKey = (email: string) => `reset:${email}`;
+
+function isAdminRoleList(roles: string[]): boolean {
+  return (
+    roles.includes('Hospital Admin') || roles.includes('System Administrator') || roles.includes('Super Admin')
+  );
+}
+
+/** Opens the session once every login step has passed. */
+async function completeLogin(
+  req: Request,
+  res: Response,
+  user: any,
+  access: { roles: string[]; permissions: string[]; subscriptionExpired: boolean }
+) {
+  const { roles, permissions, subscriptionExpired } = access;
+  const accessToken = authService.generateAccessToken(
+    {
+      userId: user.id,
+      tenantId: user.tenantId,
+      email: user.email,
+      roles,
+      permissions,
+      hospitalId: user.staffRecord?.branch?.hospitalId,
+      branchId: user.staffRecord?.branchId,
+      tokenVersion: (user as any).tokenVersion ?? 1,
+    },
+    { compactPermissions: true }
+  );
+
+  const refreshToken = authService.generateRefreshToken();
+  const [, enabledModules] = await Promise.all([
+    authService.createSession(user.id, refreshToken),
+    entitlementService.getTenantModules(user.tenantId),
+    prisma.user
+      .update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      })
+      .catch(() => {}),
+    authService
+      .logSecurityEvent(
+        user.tenantId,
+        'auth.login.success',
+        user.id,
+        req.ip,
+        req.headers['user-agent'] as string
+      )
+      .catch(() => {}),
+  ]);
+
+  setSessionCookies(res, accessToken, refreshToken);
+  const transportMode = resolveAuthTransportMode(req);
+
+  res.json({
+    success: true,
+    data: {
+      ...(transportMode === 'machine' ? { accessToken, refreshToken } : {}),
+      expiresIn: 900, // 15 minutes in seconds
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        tenantId: user.tenantId,
+        tenantName: user.tenant.name,
+        tenantCode: user.tenant.code,
+        organizationType: (user.tenant as any).organizationType || 'HOSPITAL',
+        isPlatformTenant: isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles),
+        roles,
+        permissions,
+        hospitalId: user.staffRecord?.branch?.hospitalId,
+        branchId: user.staffRecord?.branchId,
+        subscriptionExpired,
+        mustChangePassword: user.mustChangePassword,
+        doctorAccess: roles.every((r) => r === 'Doctor') ? doctorAccessOf(user.doctorRecord) : null,
+      },
+      enabledModules: subscriptionExpired ? [] : enabledModules,
+    },
+  });
+}
+
+const MfaCodeSchema = z.string().trim().min(6, 'Enter the 6-digit code').max(20);
+
+async function assertMfaCode(req: Request, user: { id: string; email: string; tenantId: string }, code: string) {
+  const lockKey = mfaLockKey(user.email);
+  authService.checkAccountLockout(lockKey);
+  if (!(await verifyMfaCode(user.id, code))) {
+    await authService.logSecurityEvent(user.tenantId, 'auth.mfa.failed', user.id, req.ip, req.headers['user-agent'] as string);
+    authService.recordFailedLogin(lockKey);
+    throw AppError.badRequest(
+      'That code is wrong or was already used. Wait for the next code in your app and try again.',
+      'MFA_CODE_INVALID'
+    );
+  }
+  authService.resetFailedAttempts(lockKey);
+}
+
+async function assertOwnPassword(req: Request, password: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.userId },
+    select: { id: true, email: true, tenantId: true, passwordHash: true },
+  });
+  if (!user) throw AppError.notFound('User not found');
+  authService.checkAccountLockout(user.email);
+  if (!(await authService.verifyPassword(password, user.passwordHash))) {
+    authService.recordFailedLogin(user.email);
+    throw AppError.badRequest('Password does not match');
+  }
+  authService.resetFailedAttempts(user.email);
+  return user;
+}
+
 // Demo login signs in without a password, so it must be switched on explicitly
 // (never by default) and can never run in production.
 export function isDemoLoginEnabled(): boolean {
@@ -90,28 +239,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
 
     const user = await prisma.user.findUnique({
       where: { email },
-      include: {
-        tenant: true,
-        roles: {
-          include: {
-            role: {
-              include: {
-                permissions: {
-                  include: {
-                    permission: true,
-                  },
-                },
-              },
-            },
-          },
-        },
-        staffRecord: {
-          include: {
-            branch: true,
-          },
-        },
-        doctorRecord: { select: { doctorType: true, accessAreas: true } },
-      },
+      include: LOGIN_USER_INCLUDE,
     });
 
     if (!user || !user.isActive || !user.tenant?.isActive) {
@@ -145,12 +273,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
     authService.resetFailedAttempts(email);
 
     const { roles, permissions } = buildRolePermissions(user);
-    const isHospitalAdmin =
-      roles.includes('Hospital Admin') ||
-      roles.includes('System Administrator') ||
-      roles.includes('Super Admin');
-
-    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant, isHospitalAdmin);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant, isAdminRoleList(roles));
 
     // Auto-upgrade legacy password hash to Argon2id if needed
     if (!user.passwordHash.startsWith('$argon2')) {
@@ -161,70 +284,15 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
       }).catch(() => {});
     }
 
-    // Generate tokens
-    const accessToken = authService.generateAccessToken(
-      {
-        userId: user.id,
-        tenantId: user.tenantId,
-        email: user.email,
-        roles,
-        permissions,
-        hospitalId: user.staffRecord?.branch?.hospitalId,
-        branchId: user.staffRecord?.branchId,
-        tokenVersion: (user as any).tokenVersion ?? 1,
-      },
-      { compactPermissions: true }
-    );
+    if (await isMfaEnabled(user.id)) {
+      authService.checkAccountLockout(mfaLockKey(user.email));
+      return res.json({
+        success: true,
+        data: { mfaRequired: true, mfaToken: createMfaChallenge(user) },
+      });
+    }
 
-    const refreshToken = authService.generateRefreshToken();
-    const [, enabledModules] = await Promise.all([
-      authService.createSession(user.id, refreshToken),
-      entitlementService.getTenantModules(user.tenantId),
-      prisma.user
-        .update({
-          where: { id: user.id },
-          data: { lastLoginAt: new Date() },
-        })
-        .catch(() => {}),
-      authService
-        .logSecurityEvent(
-          user.tenantId,
-          'auth.login.success',
-          user.id,
-          req.ip,
-          req.headers['user-agent'] as string
-        )
-        .catch(() => {}),
-    ]);
-
-    setSessionCookies(res, accessToken, refreshToken);
-    const transportMode = resolveAuthTransportMode(req);
-
-    res.json({
-      success: true,
-      data: {
-        ...(transportMode === 'machine' ? { accessToken, refreshToken } : {}),
-        expiresIn: 900, // 15 minutes in seconds
-        user: {
-          id: user.id,
-          email: user.email,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          tenantId: user.tenantId,
-          tenantName: user.tenant.name,
-          tenantCode: user.tenant.code,
-          organizationType: (user.tenant as any).organizationType || 'HOSPITAL',
-          isPlatformTenant: isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles),
-          roles,
-          permissions,
-          hospitalId: user.staffRecord?.branch?.hospitalId,
-          branchId: user.staffRecord?.branchId,
-          subscriptionExpired,
-          doctorAccess: roles.every((r) => r === 'Doctor') ? doctorAccessOf(user.doctorRecord) : null,
-        },
-        enabledModules: subscriptionExpired ? [] : enabledModules,
-      },
-    });
+    await completeLogin(req, res, user, { roles, permissions, subscriptionExpired });
   } catch (err) {
     next(err);
   }
@@ -262,7 +330,7 @@ router.post('/refresh', authRateLimiter, async (req, res, next) => {
       clearSessionCookies(res);
       throw AppError.unauthorized('User account is inactive');
     }
-    await assertTenantCanAccess(user.tenant);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant);
 
     const { roles, permissions } = buildRolePermissions(user);
 
@@ -414,6 +482,7 @@ router.get('/me', authenticateToken, async (req, res, next) => {
         hospitalId: user.staffRecord?.branch?.hospitalId || user.doctorRecord?.branch?.hospitalId,
         branchId: user.staffRecord?.branchId || user.doctorRecord?.branchId,
         doctorAccess: req.doctorAccess ?? null,
+        mustChangePassword: Boolean(req.mustChangePassword),
       },
     });
   } catch (err) {
@@ -505,12 +574,15 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
     if (!isValid) {
       throw AppError.badRequest('Current password does not match');
     }
+    if (newPassword === currentPassword) {
+      throw AppError.badRequest('Choose a password different from the current one');
+    }
 
     const modernHash = await authService.hashPassword(newPassword);
 
     await prisma.user.update({
       where: { id: user.id },
-      data: { passwordHash: modernHash, tokenVersion: { increment: 1 } },
+      data: { passwordHash: modernHash, mustChangePassword: false, tokenVersion: { increment: 1 } },
     });
     await prisma.session.deleteMany({ where: { userId: user.id } }).catch(() => {});
     authService.revokeUserTokens(user.id);
@@ -528,6 +600,88 @@ router.post('/change-password', authenticateToken, async (req, res, next) => {
       success: true,
       message: 'Password changed successfully',
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/mfa/verify — second login step: the code from the authenticator app
+router.post('/mfa/verify', authRateLimiter, async (req, res, next) => {
+  try {
+    const { mfaToken, code } = z
+      .object({ mfaToken: z.string().min(1), code: MfaCodeSchema })
+      .parse(req.body);
+    const challenge = readMfaChallenge(mfaToken);
+
+    const user = await prisma.user.findUnique({
+      where: { id: challenge.userId },
+      include: LOGIN_USER_INCLUDE,
+    });
+    // A password change or sign-out-everywhere after the first step cancels it
+    if (!user || !user.isActive || !user.tenant?.isActive || user.tokenVersion !== challenge.tokenVersion) {
+      throw AppError.unauthorized('This login step has expired. Please sign in again.', 'MFA_CHALLENGE_EXPIRED');
+    }
+
+    await assertMfaCode(req, user, code);
+
+    const { roles, permissions } = buildRolePermissions(user);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant, isAdminRoleList(roles));
+    await completeLogin(req, res, user, { roles, permissions, subscriptionExpired });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/v1/auth/mfa — is two-step login on for the signed-in user
+router.get('/mfa', authenticateToken, async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await getMfaStatus(req.user!.userId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/mfa/setup — new QR code to scan (login does not change until it is confirmed)
+router.post('/mfa/setup', authRateLimiter, authenticateToken, async (req, res, next) => {
+  try {
+    const { password } = z.object({ password: z.string().min(1, 'Password is required') }).parse(req.body);
+    const user = await assertOwnPassword(req, password);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data: await startMfaSetup(user.id, user.email) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/mfa/enable — confirm the first code, then ask for one at every login
+router.post('/mfa/enable', authRateLimiter, authenticateToken, async (req, res, next) => {
+  try {
+    const { code } = z.object({ code: MfaCodeSchema }).parse(req.body);
+    const userId = req.user!.userId;
+    if (await isMfaEnabled(userId)) {
+      throw AppError.conflict('Two-step login is already on.');
+    }
+    await assertMfaCode(req, { id: userId, email: req.user!.email, tenantId: req.tenantId! }, code);
+    const recoveryCodes = await enableMfa(userId);
+    await authService.logSecurityEvent(req.tenantId!, 'auth.mfa.enabled', userId, req.ip, req.headers['user-agent'] as string);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data: { recoveryCodes } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/v1/auth/mfa/disable — needs both the password and a code
+router.post('/mfa/disable', authRateLimiter, authenticateToken, async (req, res, next) => {
+  try {
+    const { password, code } = z
+      .object({ password: z.string().min(1, 'Password is required'), code: MfaCodeSchema })
+      .parse(req.body);
+    const user = await assertOwnPassword(req, password);
+    await assertMfaCode(req, user, code);
+    await removeMfa(user.id);
+    await authService.logSecurityEvent(user.tenantId, 'auth.mfa.disabled', user.id, req.ip, req.headers['user-agent'] as string);
+    res.json({ success: true, message: 'Two-step login is off.' });
   } catch (err) {
     next(err);
   }
@@ -661,6 +815,10 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
     const { roles, permissions } = buildRolePermissions(user);
     const isPlat = isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles);
 
+    if (await isMfaEnabled(user.id)) {
+      throw AppError.forbidden('This account uses two-step login. Sign in with its password and code.', 'MFA_REQUIRED');
+    }
+
     if (type === 'platform_admin' && !isPlat) {
       throw AppError.forbidden(
         'Platform Super Admin demo account is not configured for the platform tenant.',
@@ -775,19 +933,17 @@ router.post('/forgot-password', authRateLimiter, async (req, res, next) => {
         await prisma.systemSetting.create({ data: { tenantId: user.tenantId, key, value: payload } });
       }
 
-      if (process.env.EMAIL_WEBHOOK_URL) {
-        fetch(process.env.EMAIL_WEBHOOK_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            type: 'PASSWORD_RESET',
-            to: user.email,
-            firstName: user.firstName,
-            code,
-            expiresAt,
-          }),
-        }).catch(() => {});
-      }
+      // Not awaited: the reply must take the same time whether or not the account exists
+      void sendEmail(user.tenantId, {
+        to: user.email,
+        subject: 'Your HMS password reset code',
+        text: `Hello ${user.firstName},\n\nYour password reset code is ${code}. It works for 15 minutes.\n\nIf you did not ask for this, ignore this email; your password has not changed.`,
+        webhookPayload: { type: 'PASSWORD_RESET', to: user.email, firstName: user.firstName, code, expiresAt },
+      })
+        .then((sent) => {
+          if (!sent) console.warn('[AUTH] Password reset email not sent: no email server is set up for this hospital.');
+        })
+        .catch((err) => console.error('[AUTH] Password reset email failed:', err?.message));
 
       await authService.logSecurityEvent(
         user.tenantId,
@@ -800,10 +956,8 @@ router.post('/forgot-password', authRateLimiter, async (req, res, next) => {
 
     res.json({
       success: true,
-      message: 'If an active account exists for that email, a 6-digit password reset code has been sent (valid for 15 minutes).',
-      data: {
-        emailSent: Boolean(process.env.EMAIL_WEBHOOK_URL),
-      },
+      message:
+        'If an active account exists for that email, a 6-digit code is on its way (valid for 15 minutes). If nothing arrives, ask your hospital admin to reset your password.',
     });
   } catch (err) {
     next(err);
@@ -815,6 +969,7 @@ router.post('/reset-password', authRateLimiter, async (req, res, next) => {
   try {
     const { email, code, newPassword } = ResetPasswordSchema.parse(req.body);
     const normalizedEmail = email.toLowerCase();
+    authService.checkAccountLockout(resetLockKey(normalizedEmail));
     const user = await prisma.user.findFirst({
       where: { email: normalizedEmail, isActive: true },
       select: { id: true, tenantId: true, email: true },
@@ -846,6 +1001,7 @@ router.post('/reset-password', authRateLimiter, async (req, res, next) => {
 
     const submittedHash = crypto.createHash('sha256').update(code.trim()).digest('hex');
     if (submittedHash !== parsed.codeHash) {
+      authService.recordFailedLogin(resetLockKey(normalizedEmail));
       throw AppError.badRequest('Invalid password reset code');
     }
 
@@ -853,12 +1009,16 @@ router.post('/reset-password', authRateLimiter, async (req, res, next) => {
     await prisma.$transaction([
       prisma.user.update({
         where: { id: user.id },
-        data: { passwordHash },
+        data: { passwordHash, mustChangePassword: false },
       }),
       prisma.systemSetting.delete({ where: { id: setting.id } }),
     ]);
 
+    // Whoever was signed in with the old password is signed out
+    await authService.revokeUserTokensPersistent(user.id);
+    invalidateAuthCaches({ userId: user.id });
     authService.resetFailedAttempts(user.email);
+    authService.resetFailedAttempts(resetLockKey(normalizedEmail));
     await authService.logSecurityEvent(
       user.tenantId,
       'auth.password_reset.completed',

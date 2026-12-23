@@ -65,6 +65,7 @@ import telemedicineRoutes from './routes/telemedicine';
 import patientPortalRoutes from './routes/patientPortal';
 import approvalsRoutes from './routes/approvals';
 import { startLocalVoiceRx } from './services/voiceRxProcess';
+import { stripSecretFields } from './utils/secretFields';
 
 const env = getEnv();
 getJwtSecret();
@@ -77,6 +78,7 @@ if (process.env.NODE_ENV === 'production' && !getTrustedLicensePublicKey()) {
   );
 }
 export const app = express();
+app.set('json replacer', stripSecretFields);
 
 app.use(helmet());
 app.use(

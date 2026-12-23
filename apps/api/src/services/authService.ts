@@ -66,6 +66,17 @@ export class AuthService {
     });
   }
 
+  /** Random one-time password for a new staff login. Leaves out characters that are easy to misread. */
+  generateTemporaryPassword(): string {
+    const pick = (set: string, n: number) =>
+      Array.from({ length: n }, () => set[crypto.randomInt(set.length)]).join('');
+    return [
+      pick('ABCDEFGHJKLMNPQRSTUVWXYZ', 1) + pick('abcdefghjkmnpqrstuvwxyz', 3),
+      pick('23456789', 4),
+      pick('abcdefghjkmnpqrstuvwxyz', 4),
+    ].join('-');
+  }
+
   async verifyPassword(password: string, hash: string): Promise<boolean> {
     // 1. Argon2 verification
     if (hash.startsWith('$argon2')) {

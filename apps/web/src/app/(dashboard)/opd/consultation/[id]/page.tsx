@@ -112,6 +112,54 @@ export default function ConsultationWorkspacePage({
   const [prescriptionItems, setPrescriptionItems] = useState<ParsedRxItem[]>([]);
   const rxDraftHydratedRef = useRef(false);
   const rxDraftStorageKey = `hms_rx_draft_${encounterId}`;
+  const vitalsDraftKey = `hms_vitals_draft_${encounterId}`;
+  const soapDraftKey = `hms_soap_draft_${encounterId}`;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      const rawV = sessionStorage.getItem(vitalsDraftKey);
+      if (rawV) {
+        const parsed = JSON.parse(rawV);
+        if (parsed && typeof parsed === 'object') {
+          setVitals(parsed);
+          dirtyVitalsRef.current = true;
+          setDirtyVitals(true);
+        }
+      }
+      const rawS = sessionStorage.getItem(soapDraftKey);
+      if (rawS) {
+        const parsedS = JSON.parse(rawS);
+        if (parsedS && typeof parsedS === 'object') {
+          setSoap(parsedS);
+          dirtySoapRef.current = true;
+          setDirtySoap(true);
+        }
+      }
+    } catch {}
+  }, [encounterId, vitalsDraftKey, soapDraftKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      if (dirtyVitals) {
+        sessionStorage.setItem(vitalsDraftKey, JSON.stringify(vitals));
+      } else {
+        sessionStorage.removeItem(vitalsDraftKey);
+      }
+    } catch {}
+  }, [dirtyVitals, vitals, encounterId, vitalsDraftKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !encounterId) return;
+    try {
+      if (dirtySoap) {
+        sessionStorage.setItem(soapDraftKey, JSON.stringify(soap));
+      } else {
+        sessionStorage.removeItem(soapDraftKey);
+      }
+    } catch {}
+  }, [dirtySoap, soap, encounterId, soapDraftKey]);
   const [voiceAllergyConflicts, setVoiceAllergyConflicts] = useState<AllergyConflict[]>([]);
   const [voiceSttAlerts, setVoiceSttAlerts] = useState<SttAlert[]>([]);
   const [overrideRationale, setOverrideRationale] = useState('');
@@ -340,6 +388,7 @@ export default function ConsultationWorkspacePage({
       const vitalsRes = await opdApi.recordVitals(encounterId, vitals);
       dirtyVitalsRef.current = false;
       setDirtyVitals(false);
+      try { sessionStorage.removeItem(vitalsDraftKey); } catch {}
       if (vitalsRes?.data) {
         setEncounter((prev: any) =>
           prev
@@ -385,6 +434,7 @@ export default function ConsultationWorkspacePage({
       const saveRes = await opdApi.recordSoap(encounterId, soap);
       dirtySoapRef.current = false;
       setDirtySoap(false);
+      try { sessionStorage.removeItem(soapDraftKey); } catch {}
       if (saveRes?.data) {
         setEncounter((prev: any) =>
           prev

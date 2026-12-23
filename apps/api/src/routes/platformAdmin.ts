@@ -43,6 +43,7 @@ import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
+import { messageWebhookUrl } from '../utils/messageTargets';
 
 const router = Router();
 const resolver = new ModuleResolver();
@@ -1441,9 +1442,11 @@ router.post('/customers/:tenantId/deactivate', async (req, res, next) => {
 router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res, next) => {
   try {
     const { tenantId, userId } = req.params;
-    const { password } = z
+    const { password, resetMfa } = z
       .object({
         password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+        // For an admin who also lost the phone used for two-step login
+        resetMfa: z.boolean().default(false),
       })
       .parse(req.body);
 
@@ -1470,6 +1473,7 @@ router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res
         data: { passwordHash },
       });
       await tx.session.deleteMany({ where: { userId: existing.id } });
+      if (resetMfa) await tx.userMfa.deleteMany({ where: { userId: existing.id } });
       await tx.auditLog.create({
         data: {
           tenantId,
@@ -1477,7 +1481,7 @@ router.post('/customers/:tenantId/users/:userId/reset-password', async (req, res
           action: 'PLATFORM_RESET_USER_PASSWORD',
           entity: 'User',
           entityId: existing.id,
-          after: { targetEmail: existing.email, resetByPlatformAdmin: true },
+          after: { targetEmail: existing.email, resetByPlatformAdmin: true, mfaReset: resetMfa },
           ipAddress: req.ip || null,
           userAgent: (req.headers['user-agent'] as string) || null,
         },
@@ -2137,8 +2141,8 @@ router.get('/privacy/overview', async (_req, res, next) => {
         webhookStatus,
         deliveryChannels: {
           webhookConfigured: Boolean((process.env.DPDP_INCIDENT_WEBHOOK_URL || process.env.DPDP_WEBHOOK_URL)?.trim()),
-          emailConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL?.trim()),
-          smsConfigured: Boolean(process.env.SMS_WEBHOOK_URL?.trim()),
+          emailConfigured: Boolean(messageWebhookUrl('EMAIL')),
+          smsConfigured: Boolean(messageWebhookUrl('SMS')),
         },
       },
     });

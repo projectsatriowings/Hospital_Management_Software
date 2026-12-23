@@ -28,6 +28,7 @@ const userAuthCache = new Map<
       isActive: boolean;
       tenantId: string;
       tokenVersion: number;
+      mustChangePassword: boolean;
       staffRecord: { branchId: string; isActive: boolean; branch: { hospitalId: string; isActive: boolean } } | null;
       doctorRecord: {
         branchId: string;
@@ -96,6 +97,8 @@ declare global {
       prismaTenant?: any;
       /** Work areas this doctor is limited to; null or missing = not a restricted doctor. */
       doctorAccess?: string[] | null;
+      /** Signed in with a temporary password; only the auth routes work until it is changed. */
+      mustChangePassword?: boolean;
     }
   }
 }
@@ -175,6 +178,7 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
               isActive: true,
               tenantId: true,
               tokenVersion: true,
+              mustChangePassword: true,
               staffRecord: {
                 select: {
                   branchId: true,
@@ -252,6 +256,12 @@ export async function authenticateToken(req: Request, res: Response, next: NextF
     // stops working as soon as the user's sessions are revoked once.
     if ((userRecord.tokenVersion ?? 1) !== (payload.tokenVersion ?? 1)) {
       return next(AppError.unauthorized('Session has been revoked. Please sign in again.', 'TOKEN_REVOKED'));
+    }
+    req.mustChangePassword = userRecord.mustChangePassword;
+    if (userRecord.mustChangePassword && !req.originalUrl.startsWith('/api/v1/auth/')) {
+      return next(
+        AppError.forbidden('Choose your own password before you continue.', 'PASSWORD_CHANGE_REQUIRED')
+      );
     }
 
     const trustedHospitalId = isPlatformTenantCode(tenant.code)
