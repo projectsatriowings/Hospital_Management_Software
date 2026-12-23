@@ -12,6 +12,7 @@ import { authenticateToken, requirePermission } from '../middleware/auth';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getCookieValue } from '../utils/sessionCookies';
 import { isPlatformTenantCode } from '../utils/platformTenant';
+import { getGuide, GuideEventSchema, saveGuide } from '../services/guideService';
 
 const router = Router();
 
@@ -641,6 +642,32 @@ async function resolveAuthorizedPatientId(
   }
   return requestedPatientId;
 }
+
+// First-time guide of the portal: whether it should start for this patient, and what it has shown
+router.get('/me/guide', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const { tenantId, patientId }: PatientJwtPayload = req.patientPortal;
+    const account = await prisma.systemSetting.findUnique({
+      where: { tenantId_key: { tenantId, key: `portal_acct_${patientId}` } },
+      select: { createdAt: true },
+    });
+    const owner = { tenantId, kind: 'patient' as const, id: patientId };
+    res.json({ success: true, data: await getGuide(owner, account || { createdAt: null }) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/me/guide', authenticatePatient, async (req: any, res, next) => {
+  try {
+    const { tenantId, patientId }: PatientJwtPayload = req.patientPortal;
+    const event = GuideEventSchema.parse(req.body);
+    const owner = { tenantId, kind: 'patient' as const, id: patientId };
+    res.json({ success: true, data: await saveGuide(owner, event) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // GET /api/v1/patient-portal/me/dashboard (Authenticated Patient Dashboard — Verified Results Only)
 router.get('/me/dashboard', authenticatePatient, async (req: any, res, next) => {

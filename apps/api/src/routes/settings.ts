@@ -7,6 +7,7 @@ import { invalidateHospitalTimeZoneCache } from '../utils/hospitalTime';
 import { getOrSetTenantCache, invalidateTenantCache } from '../utils/tenantCache';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
 import { entitlementService } from '../services/entitlementService';
+import { GUIDE_KEY_PREFIX } from '../services/guideService';
 import { prisma } from '@enterprise-hms/database';
 import { getSystemHealthSnapshot } from '../utils/systemHealth';
 import {
@@ -46,7 +47,10 @@ async function listSettings(req: any, scope: 'system' | 'hospital') {
       orderBy: { key: 'asc' },
     });
   }
-  return req.prismaTenant.systemSetting.findMany({ orderBy: { key: 'asc' } });
+  return req.prismaTenant.systemSetting.findMany({
+    where: { NOT: { key: { startsWith: GUIDE_KEY_PREFIX } } },
+    orderBy: { key: 'asc' },
+  });
 }
 
 async function upsertSetting(req: any, scope: 'system' | 'hospital', key: string, value: string) {
@@ -92,6 +96,7 @@ async function upsertSetting(req: any, scope: 'system' | 'hospital', key: string
 }
 
 const SENSITIVE_SETTING_PREFIXES = [
+  GUIDE_KEY_PREFIX,
   'portal_acct_',
   'portal_guardian_',
   'portal_support_',

@@ -26,6 +26,10 @@ import {
 } from 'lucide-react';
 import { patientPortalApi } from '@/lib/api';
 import { Button, Badge, DateInput, Input, Select } from '@enterprise-hms/ui';
+import { GuideTour, showGuide } from '@/components/GuideTour';
+import { PORTAL_END, PORTAL_GUIDES, PORTAL_START } from '@/lib/tour/portalGuides';
+
+const GUIDE_CONTEXT = { can: () => true, overview: false, isAdmin: false };
 
 type PortalTab = 'overview' | 'profile' | 'appointments' | 'history' | 'reports' | 'billing';
 
@@ -775,6 +779,20 @@ export default function PatientPortalPage() {
 
   return (
     <div className="min-h-screen bg-surface-subtle flex flex-col">
+      <GuideTour
+        ready={Boolean(portalToken && dashboard)}
+        route={`/portal#${activeTab}`}
+        home="/portal#overview"
+        start={PORTAL_START}
+        end={PORTAL_END}
+        pages={PORTAL_GUIDES}
+        context={GUIDE_CONTEXT}
+        mayOpen={() => true}
+        goTo={(route) => setActiveTab(route.split('#')[1] as PortalTab)}
+        load={async () => (await patientPortalApi.guide(portalToken!)).data}
+        save={async (event) => (await patientPortalApi.guide(portalToken!, event)).data.first}
+        wholeScreen
+      />
       {/* Top Portal Header */}
       <header className="bg-surface border-b border-border sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -803,6 +821,10 @@ export default function PatientPortalPage() {
             >
               <Plus className="w-4 h-4 mr-1" />
               Book Appointment
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => showGuide('all')} aria-label="Guide">
+              <HelpCircle className="w-4 h-4 sm:mr-1" />
+              <span className="hidden sm:inline">Guide</span>
             </Button>
             <Button variant="outline" size="sm" onClick={handleSignOut}>
               <LogOut className="w-4 h-4 mr-1" />
