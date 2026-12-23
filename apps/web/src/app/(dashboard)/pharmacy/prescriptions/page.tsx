@@ -408,6 +408,17 @@ export default function PrescriptionQueuePage() {
         await pharmacyApi.completePrescription(selectedRx.id);
         newRxStatus = 'DISPENSED';
       }
+      if (validExtraItems.length > 0) {
+        await pharmacyApi.dispense({
+          patientId: selectedRx.patientId,
+          locationId: selectedLocationId,
+          items: validExtraItems.map((ex) => ({
+            productId: ex.productId,
+            batchId: ex.batchId || undefined,
+            quantity: parseInt(String(ex.quantity), 10),
+          })),
+        });
+      }
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
           ? prev.filter((r) => r.id !== selectedRx.id)

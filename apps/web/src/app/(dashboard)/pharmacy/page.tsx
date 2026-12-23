@@ -151,6 +151,7 @@ export default function PharmacyDashboard() {
   const [posError, setPosError] = useState<string | null>(null);
   const [gstPercent, setGstPercent] = useState<number>(0);
   const [returnTarget, setReturnTarget] = useState<any | null>(null);
+  const [viewBillTarget, setViewBillTarget] = useState<any | null>(null);
   const [returnReason, setReturnReason] = useState('Patient medication return');
   const [isReturning, setIsReturning] = useState(false);
   
@@ -524,24 +525,8 @@ export default function PharmacyDashboard() {
                   </div>
                 </div>
 
-                <div className="text-right flex items-center gap-3">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const ok = openPharmacyDispensingPrintWindow(disp, hospitalName, false, hospitalGstin);
-                      if (!ok) addToast({ title: 'Popup Blocked', description: 'Allow popups to print receipt.', variant: 'error' });
-                    }}
-                  >
-                    <Printer className="w-3.5 h-3.5 mr-1" />
-                    Print
-                  </Button>
-                  {canDispense && disp.status === 'COMPLETED' && disp.items?.length > 0 && (
-                    <Button size="sm" variant="secondary" onClick={() => setReturnTarget(disp)}>
-                      Return
-                    </Button>
-                  )}
-                  <div>
+                <div className="flex items-center gap-4 shrink-0">
+                  <div className="text-right">
                     <Badge variant={disp.status === 'COMPLETED' ? 'stable' : 'warning'}>
                       {disp.status}
                     </Badge>
@@ -549,6 +534,9 @@ export default function PharmacyDashboard() {
                       ₹{(disp.totalAmount || 0).toFixed(2)}
                     </div>
                   </div>
+                  <Button size="sm" variant="outline" onClick={() => setViewBillTarget(disp)}>
+                    View
+                  </Button>
                 </div>
               </div>
             ))}
@@ -557,6 +545,102 @@ export default function PharmacyDashboard() {
       )}
 
       {/* Return Medication Modal */}
+      {/* View Bill of Supply Modal */}
+      <Dialog isOpen={Boolean(viewBillTarget)} onClose={() => setViewBillTarget(null)} title="Bill of Supply" maxWidth="3xl">
+        {viewBillTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="border-[1.5px] border-black bg-white text-black font-sans">
+              <div className="grid grid-cols-12 border-b border-black">
+                <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-black">
+                  <div className="w-12 h-12 rounded-full bg-[#7a162e] text-white flex items-center justify-center font-bold text-lg shrink-0">
+                    Rx
+                  </div>
+                  <div className="leading-tight">
+                    <h2 className="text-base font-bold uppercase tracking-wide">{hospitalName || 'Hospital Pharmacy'}</h2>
+                    <p className="text-[11px] text-gray-700">Main Branch Dispensary</p>
+                    <p className="text-[11px] text-gray-700">GSTIN: {hospitalGstin || '-'}</p>
+                  </div>
+                </div>
+                <div className="col-span-4 flex flex-col">
+                  <div className="bg-gray-200 border-b border-black py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
+                    Bill of Supply
+                  </div>
+                  <div className="p-2 flex-1 flex flex-col justify-center space-y-1 text-[11px]">
+                    <div className="flex justify-between">
+                      <span className="text-gray-600">Bill No.</span>
+                      <span className="font-bold">SCH-{String(viewBillTarget.id || '').slice(0, 6).toUpperCase()}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-600">Date</span>
+                      <span className="font-semibold">{formatDateTimeIN(viewBillTarget.createdAt)}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-12 border-b border-black text-[11px]">
+                <div className="col-span-6 p-2 border-r border-black space-y-0.5">
+                  <div className="flex gap-3">
+                    <span className="text-gray-600 w-12">Patient</span>
+                    <span className="font-bold">{viewBillTarget.patient?.firstName} {viewBillTarget.patient?.lastName}</span>
+                  </div>
+                  <div className="flex gap-3">
+                    <span className="text-gray-600 w-12">MRN</span>
+                    <span className="font-bold">{viewBillTarget.patient?.mrn || '-'}</span>
+                  </div>
+                </div>
+                <div className="col-span-6 p-2 space-y-0.5">
+                  <div className="flex gap-3">
+                    <span className="text-gray-600 w-14">Status</span>
+                    <span className="font-bold">{viewBillTarget.status}</span>
+                  </div>
+                  <div className="flex gap-3">
+                    <span className="text-gray-600 w-14">Billed By</span>
+                    <span className="font-bold">{viewBillTarget.dispensedBy ? `${viewBillTarget.dispensedBy.firstName} ${viewBillTarget.dispensedBy.lastName}` : 'Pharmacist'}</span>
+                  </div>
+                </div>
+              </div>
+              <table className="w-full border-collapse text-[11px]">
+                <thead>
+                  <tr className="bg-gray-200 border-b border-black">
+                    <th className="border-r border-black py-1 px-1.5 text-center w-8">#</th>
+                    <th className="border-r border-black py-1 px-2 text-left">MEDICINE</th>
+                    <th className="border-r border-black py-1 px-1.5 text-left w-24">BATCH</th>
+                    <th className="border-r border-black py-1 px-1.5 text-center w-14">QTY</th>
+                    <th className="border-r border-black py-1 px-1.5 text-right w-20">RATE</th>
+                    <th className="py-1 px-2 text-right w-24">AMOUNT</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(viewBillTarget.items || []).map((it: any, i: number) => {
+                    const qty = Number(it.quantity || 0);
+                    const rate = Number(it.unitPrice || it.sellingPrice || (qty > 0 ? (it.totalPrice || 0) / qty : 0));
+                    const amt = Number(it.totalPrice || rate * qty);
+                    return (
+                      <tr key={i} className="border-b border-dashed border-gray-300">
+                        <td className="border-r border-black py-1.5 px-1.5 text-center">{i + 1}</td>
+                        <td className="border-r border-black py-1.5 px-2 font-bold uppercase">{it.product?.name || it.medicationName || 'Medicine'}</td>
+                        <td className="border-r border-black py-1.5 px-1.5">{it.batch?.batchNumber || '-'}</td>
+                        <td className="border-r border-black py-1.5 px-1.5 text-center">{qty}</td>
+                        <td className="border-r border-black py-1.5 px-1.5 text-right">{rate.toFixed(2)}</td>
+                        <td className="py-1.5 px-2 text-right font-bold">{amt.toFixed(2)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <div className="flex justify-between items-center px-3 py-2 bg-gray-200 border-t border-black font-bold text-xs">
+                <span>Items: {(viewBillTarget.items || []).length}</span>
+                <span>NET PAYABLE: Rs. {Number(viewBillTarget.totalAmount || 0).toFixed(2)}</span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setViewBillTarget(null)}>Close</Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      {/* Return Modal */}
       <Dialog
         isOpen={Boolean(returnTarget)}
         onClose={() => setReturnTarget(null)}
