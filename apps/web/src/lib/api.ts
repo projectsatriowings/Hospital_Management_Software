@@ -224,7 +224,7 @@ export async function request<T = any>(
 
   const method = (fetchOptions.method || 'GET').toUpperCase();
   const isMutation = method !== 'GET' && method !== 'HEAD';
-  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 25_000 : 15_000);
+  const effectiveTimeoutMs = timeoutMs ?? (isFormData ? 60_000 : isMutation ? 35_000 : 30_000);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   let timedOut = false;
   const externalSignal = fetchOptions.signal;
@@ -726,7 +726,7 @@ export const schedulingApi = {
     }
     const searchParams = new URLSearchParams(cleanParams);
     const qs = searchParams.toString();
-    return request('/scheduling/appointments' + (qs ? '?' + qs : ''), { timeoutMs: 10_000 });
+    return request('/scheduling/appointments' + (qs ? '?' + qs : ''), { timeoutMs: 30_000 });
   },
 
   bookAppointment: async (data: any) => {
@@ -774,27 +774,27 @@ export const schedulingApi = {
   checkIn: async (appointmentId: string) => {
     return request('/scheduling/appointments/' + appointmentId + '/check-in', {
       method: 'POST',
-      timeoutMs: 10_000,
+      timeoutMs: 30_000,
     });
   },
 
   getQueue: async (params?: { branchId?: string; doctorId?: string; status?: string; date?: string }) => {
     const searchParams = new URLSearchParams(toCleanParams(params));
     const qs = searchParams.toString();
-    return request('/scheduling/queue' + (qs ? '?' + qs : ''), { timeoutMs: 10_000 });
+    return request('/scheduling/queue' + (qs ? '?' + qs : ''), { timeoutMs: 30_000 });
   },
 
   updateQueueStatus: async (id: string, status: string) => {
     return request('/scheduling/queue/' + id + '/status', {
       method: 'PUT',
       body: JSON.stringify({ status }),
-      timeoutMs: 10_000,
+      timeoutMs: 30_000,
     });
   },
 
   getDisplayBoard: async (branchId?: string) => {
     const qs = branchId ? '?branchId=' + branchId : '';
-    return request('/scheduling/queue/display' + qs, { timeoutMs: 10_000 });
+    return request('/scheduling/queue/display' + qs, { timeoutMs: 30_000 });
   },
 };
 
@@ -817,7 +817,7 @@ export const opdApi = {
   },
 
   getEncounter: async (id: string) => {
-    return request('/opd/encounters/' + id);
+    return request('/opd/encounters/' + id, { timeoutMs: 30_000 });
   },
 
   recordVitals: async (encounterId: string, data: any) => {
@@ -839,6 +839,11 @@ export const opdApi = {
       method: 'POST',
       body: JSON.stringify(data),
     });
+  },
+
+  /** Medicines of this hospital's pharmacy, with stock, for the prescription pad. */
+  searchMedicines: async (q: string, signal?: AbortSignal) => {
+    return request('/opd/medicines?q=' + encodeURIComponent(q), { signal });
   },
 
   createPrescription: async (
@@ -3197,6 +3202,8 @@ export const patientPortalApi = {
     branchId?: string;
     mobile: string;
     email: string;
+    dateOfBirth?: string;
+    gender?: string;
     password: string;
   }) =>
     request('/patient-portal/auth/register', {
@@ -3264,6 +3271,53 @@ export const patientPortalApi = {
     const json = await res.json();
     if (!res.ok) throw new Error(json?.error?.message || 'Failed to load slots');
     return json;
+  },
+  listDocuments: async (portalToken: string, patientId?: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const qs = patientId ? `?patientId=${encodeURIComponent(patientId)}` : '';
+    const res = await fetch(`${base}/patient-portal/me/documents${qs}`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+      cache: 'no-store',
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to load documents');
+    return json;
+  },
+  uploadDocument: async (portalToken: string, formData: FormData) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${portalToken}` },
+      body: formData,
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || 'Failed to upload document');
+    return json;
+  },
+  downloadDocument: async (portalToken: string, docId: string, filename: string) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/documents/${encodeURIComponent(docId)}/download`, {
+      headers: { Authorization: `Bearer ${portalToken}` },
+    });
+    if (!res.ok) {
+      let msg = 'Failed to download document';
+      try {
+        const json = await res.json();
+        msg = json?.error?.message || msg;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'medical-document';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
   },
   bookAppointment: async (
     portalToken: string,
