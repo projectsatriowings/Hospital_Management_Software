@@ -268,7 +268,7 @@ export default function QuickActions({ showGreeting = true }: { showGreeting?: b
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+      <div role="group" aria-label="Quick actions" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
         {visible.map((action) => (
           <Link
             key={action.id}
