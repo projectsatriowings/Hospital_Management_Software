@@ -2315,7 +2315,24 @@ export const analyticsApi = {
         id: string;
         title: string;
         href: string;
-        items: Array<{ label: string; value: number; href?: string; tone?: string }>;
+        items: Array<{ label: string; value: number | string; href?: string; tone?: string }>;
+      }>;
+      /** Only for a doctor whose admin chose a doctor type */
+      lists?: Array<{
+        id: string;
+        title: string;
+        href: string;
+        emptyText: string;
+        total: number;
+        rows: Array<{
+          id: string;
+          time?: string;
+          title: string;
+          detail: string;
+          status: string;
+          tone?: 'critical' | 'warning' | 'stable' | 'info';
+          href?: string;
+        }>;
       }>;
       upcomingAppointments: Array<{
         id: string;
@@ -2514,12 +2531,20 @@ export const userApi = {
     designation?: string;
     specialization?: string;
     licenseNumber?: string;
+    doctorType?: string;
+    accessAreas?: string[];
   }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: async (id: string, data: {
     firstName?: string;
     lastName?: string;
     isActive?: boolean;
     roleIds?: string[];
+    // Doctor details (role Doctor only)
+    departmentId?: string;
+    specialization?: string;
+    licenseNumber?: string;
+    doctorType?: string;
+    accessAreas?: string[];
   }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   updateUserStatus: async (id: string, isActive: boolean) =>
     request(`/users/${id}/status`, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
@@ -2657,6 +2682,8 @@ export const telemedicineApi = {
     request('/telemedicine', { method: 'POST', body: JSON.stringify(data) }),
   startSession: async (id: string) =>
     request(`/telemedicine/${id}/start`, { method: 'POST' }),
+  syncCall: async (id: string, body: object, options?: { keepalive?: boolean }) =>
+    request(`/telemedicine/${id}/call`, { method: 'POST', body: JSON.stringify(body), ...options }),
   endSession: async (id: string) =>
     request(`/telemedicine/${id}/end`, { method: 'POST' }),
   cancelSession: async (id: string) =>
@@ -2672,6 +2699,8 @@ export const telemedicineApi = {
     request(`/telemedicine/join/${token}/consent`, { method: 'POST' }),
   markJoined: async (token: string) =>
     request(`/telemedicine/join/${token}/joined`, { method: 'POST' }),
+  syncPatientCall: async (token: string, body: object, options?: { keepalive?: boolean }) =>
+    request(`/telemedicine/join/${token}/call`, { method: 'POST', body: JSON.stringify(body), ...options }),
 };
 
 // ==========================================
