@@ -18,6 +18,19 @@ export interface ParsedRxItem {
   timing: FoodTiming;
   instructions?: string;
   incompleteFields?: string[];
+  /** Drafted by voice/AI: only the Sign button may send it, never closing the consultation. */
+  fromVoice?: boolean;
+  /** Generic name of a recognised brand, for the allergy check. */
+  genericName?: string;
+  /** Why the doctor must check this line. Cleared when the doctor confirms it. */
+  reviewReasons?: string[];
+  suggestions?: Array<{ medicationName: string; genericName: string }>;
+  heard?: string;
+}
+
+/** True while a doubtful dictated line has not been confirmed by the doctor. */
+export function rxNeedsCheck(item: Partial<ParsedRxItem>): boolean {
+  return Boolean(item.reviewReasons?.length);
 }
 
 const FREQUENCY_LABELS: Record<string, string> = {

@@ -648,16 +648,21 @@ export function AppShell({ children }: { children: ReactNode }) {
           platformServiceApi.getNotifications().catch(() => null),
         ]);
         if (res?.data && isMounted) {
-          setBadges({
+          const nextBadges = {
             queue: Number(res.data.queue) || 0,
             lab: Number(res.data.lab) || 0,
             emergency: Number(res.data.emergency) || 0,
             criticalAlerts: Number(res.data.criticalAlerts) || 0,
             alertItems: Array.isArray(res.data.alertItems) ? res.data.alertItems : [],
-          });
+          };
+          setBadges((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextBadges) ? prev : nextBadges
+          );
         }
         if (Array.isArray(notifRes?.data) && isMounted) {
-          setInAppNotifs(notifRes.data);
+          setInAppNotifs((prev) =>
+            JSON.stringify(prev) === JSON.stringify(notifRes.data) ? prev : notifRes.data
+          );
         }
       } catch {}
     }
