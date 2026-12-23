@@ -106,24 +106,31 @@ export function ChunkRecovery() {
       }
     };
 
+    // Never auto-reload on version mismatch in development, and never repeat-reload for the same targetCommit
+    const isDev = process.env.NODE_ENV !== 'production';
     let checking = false;
     const checkServerBuild = async () => {
-      if (checking || !clientCommit || clientCommit === 'dev' || clientCommit === 'unknown') return;
+      if (isDev || checking || !clientCommit || clientCommit === 'dev' || clientCommit === 'unknown') return;
       checking = true;
       try {
         const res = await fetch('/api/v1/version', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
         const serverCommit = String(data?.commit || '').trim();
+        const isDev = process.env.NODE_ENV !== 'production';
+        const alreadyReloadedForTarget = sessionStorage.getItem(RELOAD_TARGET_KEY) === serverCommit;
+        const activeTag = document.activeElement?.tagName?.toUpperCase();
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+        const isInVideoCall = Boolean(document.querySelector('[data-call-state]'));
         if (
+          !isDev &&
           serverCommit &&
           serverCommit !== 'unknown' &&
           serverCommit !== 'dev' &&
           serverCommit !== clientCommit &&
-          // Reload once per new build: if the versions still differ after that, another reload cannot help
-          sessionStorage.getItem(RELOAD_TARGET_KEY) !== serverCommit &&
-          // Never cut a video call; the next check after the call picks the new build up
-          !document.querySelector('[data-call-state]')
+          !alreadyReloadedForTarget &&
+          !isTyping &&
+          !isInVideoCall
         ) {
           triggerChunkHardReload(serverCommit);
         }
@@ -157,7 +164,7 @@ export function ChunkRecovery() {
       document.removeEventListener('visibilitychange', onFocus);
       window.clearInterval(intervalId);
     };
-  }, [pathname]);
+  }, []);
 
   return null;
 }
