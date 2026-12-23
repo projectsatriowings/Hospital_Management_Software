@@ -18,7 +18,8 @@ import {
   AlertCircle,
   Eye,
 } from 'lucide-react';
-import { parsePrescriptionText, ParsedRxItem, getMissingRxFields } from '@/lib/rxParser';
+import { parsePrescriptionText, ParsedRxItem, getMissingRxFields, rxNeedsCheck } from '@/lib/rxParser';
+import { toWav, listMics, openMic, savedMicId, saveMicId, watchLevel, SILENT_PEAK } from '@/lib/voiceAudio';
 import { opdApi, ApiClientError } from '@/lib/api';
 
 export interface VoiceConsentInfo {
@@ -68,9 +69,6 @@ interface TimingMs {
   total: number;
 }
 
-// English (India) only. Tamil dictation is out of scope for now.
-const DICTATION_LANG = 'en-IN';
-
 type Mode = 'voice' | 'photo';
 type VoiceStage = 'idle' | 'listening' | 'review';
 
@@ -97,7 +95,7 @@ function rowStatus(item: ParsedRxItem, conflicts: AllergyConflict[], sttAlerts: 
   const hasConflict = conflicts.some((c) => c.medicationName.toLowerCase() === item.medicationName.toLowerCase());
   const hasAlert = sttAlerts.some((a) => a.severity === 'high');
   if (hasConflict || hasAlert) return 'red';
-  if (missing.length > 0) return 'amber';
+  if (missing.length > 0 || rxNeedsCheck(item)) return 'amber';
   return 'green';
 }
 
@@ -130,6 +128,9 @@ export default function AiPrescriptionPanel({
   const [sttAlerts, setSttAlerts] = useState<SttAlert[]>([]);
   const [timingMs, setTimingMs] = useState<TimingMs | null>(null);
   const [aiFallback, setAiFallback] = useState(false);
+  const [mics, setMics] = useState<Array<{ id: string; name: string }>>([]);
+  const [micId, setMicId] = useState('');
+  const [silentMic, setSilentMic] = useState<string | null>(null);
 
   const recognitionRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -160,6 +161,23 @@ export default function AiPrescriptionPanel({
   useEffect(() => {
     setSpeechSupported(typeof MediaRecorder !== 'undefined' && chooseMimeType() !== '');
   }, []);
+
+  const refreshMics = useCallback(async () => {
+    try {
+      const found = await listMics();
+      setMics(found);
+      const saved = savedMicId();
+      setMicId(found.some((m) => m.id === saved) ? saved : found[0]?.id ?? '');
+    } catch {
+      // ignore: the default microphone is used
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMics();
+    navigator.mediaDevices?.addEventListener?.('devicechange', refreshMics);
+    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', refreshMics);
+  }, [refreshMics]);
 
   // Hydrate persisted encounter consent on load/reload (stays unchecked unless consented for this encounter)
   useEffect(() => {
@@ -235,7 +253,8 @@ export default function AiPrescriptionPanel({
     const durationDays = typeof raw.durationDays === 'number' && raw.durationDays > 0 ? raw.durationDays : undefined;
     const explicitQty = typeof raw.quantity === 'number' && raw.quantity > 0 ? Math.round(raw.quantity) : undefined;
     const item: ParsedRxItem = {
-      medicationName: [raw.medicationName, raw.strength].filter(Boolean).join(' ').trim(),
+      // Strength has its own field: joined into the name it would stay there when the doctor changes it.
+      medicationName: String(raw.medicationName || '').trim(),
       strength: raw.strength || undefined,
       dosage: raw.dosage || '',
       route: raw.route || '',
@@ -245,6 +264,11 @@ export default function AiPrescriptionPanel({
       quantity: explicitQty,
       timing: raw.timing || '',
       instructions: raw.instructions || undefined,
+      fromVoice: true,
+      genericName: raw.genericName || undefined,
+      reviewReasons: raw.reviewReasons?.length ? raw.reviewReasons : undefined,
+      suggestions: raw.suggestions?.length ? raw.suggestions : undefined,
+      heard: raw.source_snippet || undefined,
     };
     item.incompleteFields = getMissingRxFields(item);
     return item;
@@ -269,27 +293,31 @@ export default function AiPrescriptionPanel({
     setTimingMs(null);
     setAiFallback(false);
 
-    // Build audio blob from the recorded chunks if we have them.
-    const audioBlob = audioChunksRef.current.length > 0
+    // Only a dictation that just ended sends audio. Re-parse must use the edited transcript,
+    // not the old recording.
+    const audioBlob = fromAutoStop && audioChunksRef.current.length > 0
       ? new Blob(audioChunksRef.current, { type: chooseMimeType() || 'audio/webm' })
       : null;
+    audioChunksRef.current = [];
 
-    // Preferred path: server-side single-hop voice-to-rx (STT + NVIDIA NIM + allergy check).
+    // Preferred path: server-side single-hop voice-to-rx (speech service + allergy check).
     // FIX: audio alone (no typed text) is a valid voice dictation — don't skip the server.
     if (encounterId && (sourceText.trim() || audioBlob)) {
       setAiBusy(true);
       try {
         let serverData: any = null;
         if (audioBlob) {
-          serverData = await opdApi.voiceToRx(encounterId, audioBlob);
+          serverData = await opdApi.voiceToRx(encounterId, await toWav(audioBlob).catch(() => audioBlob));
         } else {
           // No audio captured (e.g. manual text): fall back to voice-parse endpoint
           serverData = await opdApi.voiceParsePrescription(encounterId, sourceText);
         }
 
         const data = serverData.data || serverData;
-        const aiItems = (data.items || []).map(toParsedItem);
-        setAllergyConflicts(data.allergy_conflicts || []);
+        const aiItems: ParsedRxItem[] = (data.items || []).map(toParsedItem);
+        // voice-parse (typed text) names this field differently from voice-to-rx
+        const conflicts: AllergyConflict[] = data.allergy_conflicts || data.allergyConflicts || [];
+        setAllergyConflicts(conflicts);
         setSttCorrections(data.corrections || []);
         setSttAlerts(data.stt_alerts || []);
         setTimingMs(data.timing_ms || null);
@@ -298,7 +326,7 @@ export default function AiPrescriptionPanel({
 
         // Propagate conflicts/alerts to parent for row color-coding
         if (onAllergyConflicts) {
-          onAllergyConflicts(data.allergy_conflicts || [], data.stt_alerts || []);
+          onAllergyConflicts(conflicts, data.stt_alerts || []);
         }
 
         // Populate transcript with verified_text (or raw text from voice-parse)
@@ -310,7 +338,7 @@ export default function AiPrescriptionPanel({
         // pretend the AI found no medicines when nothing was transcribed at all.
         if (!verifiedText.trim()) {
           setError(
-            'No transcript came back from the local speech-to-text service. Check that it is running at LOCAL_STT_URL, or type the prescription in the text box below and use Re-parse.'
+            'No speech was heard in the recording. Check that the right microphone is selected and dictate again, or type the prescription in the text box below and use Re-parse.'
           );
           setStage('review');
           return;
@@ -323,13 +351,17 @@ export default function AiPrescriptionPanel({
         }
         onItemsParsed(aiItems);
         setStage('review');
+        const doubtful = aiItems.filter(rxNeedsCheck).length;
         setMessage(
-          `AI drafted ${aiItems.length} medicine${aiItems.length > 1 ? 's' : ''} below. Review and complete any missing fields before signing.`
+          `AI drafted ${aiItems.length} medicine${aiItems.length > 1 ? 's' : ''} below. ` +
+            (doubtful > 0 ? `${doubtful} must be checked and confirmed. ` : '') +
+            'Review and complete any missing fields before signing.'
         );
         return;
       } catch (err) {
         const code = err instanceof ApiClientError ? err.code : '';
-        if (code === 'ENCOUNTER_CLOSED' || code === 'VALIDATION_ERROR' || code === 'FORBIDDEN') {
+        // With audio there is no transcript to fall back on, so the doctor must see the real reason.
+        if (audioBlob || code === 'ENCOUNTER_CLOSED' || code === 'VALIDATION_ERROR' || code === 'FORBIDDEN') {
           setError((err as Error).message);
           setStage('review');
           return;
@@ -383,11 +415,24 @@ export default function AiPrescriptionPanel({
     setError(null);
     setMessage(null);
     setInterimText('');
+    setSilentMic(null);
     audioChunksRef.current = [];
     pendingAutoConvertRef.current = true;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await openMic();
+      void refreshMics();
+      const micName = stream.getAudioTracks()[0]?.label || 'this microphone';
+      const level = watchLevel(stream);
+      const startedAt = Date.now();
+      const silenceCheck = setInterval(() => {
+        setSilentMic(level.peak() < SILENT_PEAK && Date.now() - startedAt > 3000 ? micName : null);
+      }, 500);
+      const stopLevel = () => {
+        clearInterval(silenceCheck);
+        level.stop();
+        setSilentMic(null);
+      };
       const mediaRecorder = new MediaRecorder(stream, { mimeType });
       recognitionRef.current = mediaRecorder;
 
@@ -406,6 +451,8 @@ export default function AiPrescriptionPanel({
       mediaRecorder.onstop = () => {
         setListening(false);
         stopRecordingTimer();
+        const heardNothing = level.peak() < SILENT_PEAK;
+        stopLevel();
         // Stop all tracks to release the mic
         stream.getTracks().forEach((t) => t.stop());
         if (recognitionRef.current === mediaRecorder) {
@@ -417,7 +464,11 @@ export default function AiPrescriptionPanel({
         if (pendingAutoConvertRef.current) {
           pendingAutoConvertRef.current = false;
           const hasAudio = audioChunksRef.current.length > 0;
-          if (hasAudio) {
+          if (heardNothing) {
+            audioChunksRef.current = [];
+            setError(`No sound came from "${micName}". Choose another microphone and dictate again.`);
+            setStage('idle');
+          } else if (hasAudio) {
             void applyParsedItems(textRef.current, true);
           } else if (textRef.current.trim()) {
             void applyParsedItems(textRef.current, true);
@@ -431,6 +482,7 @@ export default function AiPrescriptionPanel({
       mediaRecorder.onerror = () => {
         setListening(false);
         stopRecordingTimer();
+        stopLevel();
         stream.getTracks().forEach((t) => t.stop());
         setError('Voice input error. Please check your microphone and try again.');
         recognitionRef.current = null;
@@ -502,7 +554,7 @@ export default function AiPrescriptionPanel({
 
   return (
     <div className="p-3 bg-surface-subtle border border-border rounded-lg space-y-3 text-xs">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-text flex items-center gap-1.5">
           <Sparkles className="w-4 h-4 text-info" />
           Voice &amp; AI Prescription Assistant
@@ -516,21 +568,16 @@ export default function AiPrescriptionPanel({
               {stage === 'listening' ? 'Recording' : 'Review Draft'}
             </Badge>
           )}
+          {/* One switch to the other mode, so voice mode shows a single microphone button. Locked while
+              recording, because switching would hide the Stop button. */}
           <Button
-            variant={mode === 'voice' ? 'primary' : 'outline'}
+            variant="outline"
             size="sm"
-            onClick={() => setMode('voice')}
+            disabled={listening}
+            onClick={() => setMode(mode === 'voice' ? 'photo' : 'voice')}
           >
-            <Mic className="w-3.5 h-3.5 mr-1" />
-            Voice
-          </Button>
-          <Button
-            variant={mode === 'photo' ? 'primary' : 'outline'}
-            size="sm"
-            onClick={() => setMode('photo')}
-          >
-            <Camera className="w-3.5 h-3.5 mr-1" />
-            Photo
+            {mode === 'voice' ? <Camera className="w-3.5 h-3.5 mr-1" /> : <Mic className="w-3.5 h-3.5 mr-1" />}
+            {mode === 'voice' ? 'Photo' : 'Voice'}
           </Button>
         </div>
       </div>
@@ -539,7 +586,7 @@ export default function AiPrescriptionPanel({
         <div className="space-y-2">
           {speechSupported ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-text-muted">English (India)</span>
+              <span className="text-text-muted">Tamil + English</span>
               {listening ? (
                 <>
                   <Button variant="destructive" size="sm" onClick={stopListening} disabled={aiBusy}>
@@ -567,11 +614,35 @@ export default function AiPrescriptionPanel({
                   Start Dictation
                 </Button>
               )}
+              {mics.length > 1 && (
+                <select
+                  aria-label="Microphone"
+                  className="max-w-[220px] px-2 py-1 rounded-md border border-border bg-surface text-text text-xs disabled:opacity-60"
+                  value={micId}
+                  disabled={disabled || listening || aiBusy}
+                  onChange={(e) => {
+                    saveMicId(e.target.value);
+                    setMicId(e.target.value);
+                  }}
+                >
+                  {mics.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           ) : (
             <p className="text-text-muted">
               Voice input is not supported in this browser. Please use Chrome/Edge/Firefox/Safari,
               or type the prescription text below.
+            </p>
+          )}
+
+          {listening && silentMic && (
+            <p role="alert" className="p-2 rounded-md bg-critical-bg text-critical-text border border-critical-border">
+              No sound is coming from &ldquo;{silentMic}&rdquo;. Stop, choose another microphone, and start again.
             </p>
           )}
 
