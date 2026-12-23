@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
   Button,
@@ -26,6 +26,7 @@ import {
 import { telemedicineApi, schedulingApi } from '@/lib/api';
 import { formatDateTimeIN, formatStatusLabel } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
+import VideoCall from '@/components/VideoCall';
 
 const STATUS_VARIANT: Record<string, string> = {
   SCHEDULED: 'info',
@@ -35,6 +36,9 @@ const STATUS_VARIANT: Record<string, string> = {
   CANCELLED: 'critical',
   NO_SHOW: 'critical',
 };
+
+// Remembers the open call for this tab, so it comes back after a page refresh
+const OPEN_CALL_KEY = 'hms_open_video_call';
 
 function formatDateTime(value?: string) {
   return formatDateTimeIN(value, '-');
@@ -48,9 +52,20 @@ export default function TelemedicinePage() {
   const [sessions, setSessions] = useState<any[]>([]);
   const [appointments, setAppointments] = useState<any[]>([]);
   const [selectedAppointment, setSelectedAppointment] = useState('');
-  const [activeSession, setActiveSession] = useState<any>(null);
+  const [activeSession, setActive] = useState<any>(null);
+  const restoredCallRef = useRef(false);
+  const setActiveSession = useCallback((session: any) => {
+    try {
+      if (session) sessionStorage.setItem(OPEN_CALL_KEY, session.id);
+      else sessionStorage.removeItem(OPEN_CALL_KEY);
+    } catch {
+      // Private browsing: the call works, it just does not reopen after a refresh
+    }
+    setActive(session);
+  }, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [videoConfigured, setVideoConfigured] = useState<boolean>(true);
+  // A link copied from a local address cannot be opened on the patient's phone
+  const [isLocalAddress, setIsLocalAddress] = useState(false);
   const [rescheduleTarget, setRescheduleTarget] = useState<any | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleStart, setRescheduleStart] = useState('10:00');
@@ -76,10 +91,16 @@ export default function TelemedicinePage() {
           !existingAppointmentIds.has(a.id)
       );
       setSessions(sessionList);
-      setAppointments(eligibleAppointments);
-      if (typeof sRes?.meta?.videoConfigured === 'boolean') {
-        setVideoConfigured(sRes.meta.videoConfigured);
+      if (!restoredCallRef.current) {
+        restoredCallRef.current = true;
+        let openCallId: string | null = null;
+        try {
+          openCallId = sessionStorage.getItem(OPEN_CALL_KEY);
+        } catch {}
+        const openCall = sessionList.find((s: any) => s.id === openCallId && s.status === 'IN_PROGRESS');
+        if (openCall) setActive(openCall);
       }
+      setAppointments(eligibleAppointments);
     } catch (err: any) {
       if (!background) setError(err.message || 'Failed to load telemedicine sessions');
     } finally {
@@ -88,6 +109,7 @@ export default function TelemedicinePage() {
   }, []);
 
   useEffect(() => {
+    setIsLocalAddress(['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname));
     loadData(false);
     const interval = setInterval(() => document.visibilityState === 'visible' && loadData(true), 20000);
     return () => clearInterval(interval);
@@ -184,9 +206,10 @@ export default function TelemedicinePage() {
         </div>
       )}
 
-      {!videoConfigured && (
+      {isLocalAddress && (
         <div className="p-3 rounded-xl bg-warning-bg text-warning-text border border-warning-border text-xs">
-          Dedicated video gateway keys are <strong>Not Configured</strong> (<code className="font-mono">TELEMEDICINE_VIDEO_BASE_URL</code> unset). Sessions use built-in Jitsi Meet fallback links.
+          HMS is open on this computer&apos;s own address, so patient links copied here open only on this computer.
+          Patients can join from home when HMS is opened on its public https:// address.
         </div>
       )}
 
@@ -203,7 +226,7 @@ export default function TelemedicinePage() {
             </div>
             <div className="flex items-center gap-2">
               {activeSession.encounterId && (
-                <Link href={`/opd/consultation/${activeSession.encounterId}`}>
+                <Link href={`/opd/consultation/${activeSession.encounterId}`} target="_blank" title="Opens in a new tab, so the call continues">
                   <Button variant="outline" size="sm">
                     <Stethoscope className="w-3.5 h-3.5 mr-1" />
                     Open Consultation
@@ -216,12 +239,25 @@ export default function TelemedicinePage() {
               </Button>
             </div>
           </div>
-          <iframe
-            src={activeSession.videoUrl}
-            className="w-full h-[480px] rounded-xl border border-border"
-            allow="camera; microphone; fullscreen; display-capture"
-            title="Telemedicine video consultation"
-          />
+          {activeSession.videoMode === 'EXTERNAL' ? (
+            <iframe
+              src={activeSession.videoUrl}
+              className="w-full h-[480px] rounded-xl border border-border"
+              allow="camera; microphone; fullscreen; display-capture"
+              title="Telemedicine video consultation"
+            />
+          ) : (
+            <VideoCall
+              key={activeSession.id}
+              role="doctor"
+              otherName={activeSession.patientName || 'the patient'}
+              sync={(body, options) => telemedicineApi.syncCall(activeSession.id, body, options)}
+              onClosed={() => {
+                setActiveSession(null);
+                void loadData(true);
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -351,7 +387,7 @@ export default function TelemedicinePage() {
                         </Button>
                       )}
                       {s.encounterId && (
-                        <Link href={`/opd/consultation/${s.encounterId}`}>
+                        <Link href={`/opd/consultation/${s.encounterId}`} target="_blank" title="Opens in a new tab, so the call continues">
                           <Button variant="outline" size="sm">
                             <Stethoscope className="w-3.5 h-3.5 mr-1" />
                             Consultation
@@ -439,7 +475,7 @@ export default function TelemedicinePage() {
                     variant="primary"
                     onClick={() => {
                       if (!/^\d{4}-\d{2}-\d{2}$/.test(rescheduleDate) || !rescheduleStart) {
-                        setError('Enter a valid reschedule date (dd/mm/yyyy) and start time (IST).');
+                        setActionError('Enter a valid reschedule date (dd/mm/yyyy) and start time (IST).');
                         return;
                       }
                       const startIso = `${rescheduleDate}T${rescheduleStart}:00+05:30`;

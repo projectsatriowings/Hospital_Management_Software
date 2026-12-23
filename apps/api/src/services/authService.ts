@@ -206,6 +206,7 @@ export class AuthService {
                 branch: true,
               },
             },
+            doctorRecord: { select: { doctorType: true, accessAreas: true } },
           },
         },
       },

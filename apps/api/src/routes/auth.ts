@@ -16,6 +16,7 @@ import { getOrSetTenantCache } from '../utils/tenantCache';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { getTenantLicenseBlock } from '../utils/licenseQuota';
 import { AppError } from '../utils/errors';
+import { doctorAccessOf } from '../utils/doctorAccess';
 import {
   isPlatformTenant,
   isPlatformTenantCode,
@@ -66,7 +67,11 @@ async function assertTenantCanAccess(tenant: any, isHospitalAdmin = false): Prom
 }
 
 function buildRolePermissions(user: any): { roles: string[]; permissions: string[] } {
-  return resolveUserRolesAndPermissions(user.roles, isPlatformTenantCode(user.tenant?.code));
+  return resolveUserRolesAndPermissions(
+    user.roles,
+    isPlatformTenantCode(user.tenant?.code),
+    doctorAccessOf(user.doctorRecord)
+  );
 }
 
 // Demo login signs in without a password, so it must be switched on explicitly
@@ -105,6 +110,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
             branch: true,
           },
         },
+        doctorRecord: { select: { doctorType: true, accessAreas: true } },
       },
     });
 
@@ -214,6 +220,7 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
           hospitalId: user.staffRecord?.branch?.hospitalId,
           branchId: user.staffRecord?.branchId,
           subscriptionExpired,
+          doctorAccess: roles.every((r) => r === 'Doctor') ? doctorAccessOf(user.doctorRecord) : null,
         },
         enabledModules: subscriptionExpired ? [] : enabledModules,
       },
@@ -406,6 +413,7 @@ router.get('/me', authenticateToken, async (req, res, next) => {
         permissions: req.user!.permissions,
         hospitalId: user.staffRecord?.branch?.hospitalId || user.doctorRecord?.branch?.hospitalId,
         branchId: user.staffRecord?.branchId || user.doctorRecord?.branchId,
+        doctorAccess: req.doctorAccess ?? null,
       },
     });
   } catch (err) {
@@ -637,6 +645,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
           },
         },
         staffRecord: { include: { branch: true } },
+        doctorRecord: { select: { doctorType: true, accessAreas: true } },
       },
     });
 
@@ -647,7 +656,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
       );
     }
 
-    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant);
+    const { subscriptionExpired } = await assertTenantCanAccess(user.tenant, type === 'hospital_admin');
 
     const { roles, permissions } = buildRolePermissions(user);
     const isPlat = isPlatformTenantCode(user.tenant.code) && isPlatformAdminRole(roles);
@@ -720,6 +729,7 @@ router.post('/demo-login', authRateLimiter, async (req, res, next) => {
           hospitalId: user.staffRecord?.branch?.hospitalId,
           branchId: user.staffRecord?.branchId,
           subscriptionExpired,
+          doctorAccess: roles.every((r) => r === 'Doctor') ? doctorAccessOf(user.doctorRecord) : null,
         },
         enabledModules: subscriptionExpired ? [] : enabledModules,
       },

@@ -6,6 +6,7 @@ import { ArrowRight, Calendar, Clock, RefreshCw } from 'lucide-react';
 import { Badge, Button, ErrorState, Skeleton } from '@enterprise-hms/ui';
 import { analyticsApi } from '@/lib/api';
 import { formatDateIN, formatTimeIN } from '@/lib/dateFormat';
+import MyDayList from '@/components/MyDayList';
 import QuickActions from '@/components/QuickActions';
 
 type MyDay = Awaited<ReturnType<typeof analyticsApi.getMyDay>>['data'];
@@ -83,6 +84,10 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
   }
 
   const roleLabel = data.roles.filter(Boolean).join(', ');
+  // The list for this doctor's main work (the first card) goes above the cards
+  const lists = data.lists ?? [];
+  const mainLists = lists.filter((list) => list.id === data.sections[0]?.id);
+  const otherLists = lists.filter((list) => !mainLists.includes(list));
 
   return (
     <div className="space-y-6">
@@ -106,7 +111,11 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
         </Button>
       </div>
 
-      <QuickActions />
+      <QuickActions showGreeting={false} />
+
+      {mainLists.map((list) => (
+        <MyDayList key={list.id} list={list} today={data.date} />
+      ))}
 
       {data.sections.length === 0 ? (
         <div className="p-6 text-center text-sm text-text-muted border border-dashed border-border rounded-lg">
@@ -139,6 +148,10 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
           ))}
         </div>
       )}
+
+      {otherLists.map((list) => (
+        <MyDayList key={list.id} list={list} today={data.date} />
+      ))}
 
       {data.sections.some((s) => s.id === 'appointments') && (
         <div className="bg-surface border border-border rounded-xl">

@@ -7,6 +7,7 @@ import { authService } from '../services/authService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
+import { DOCTOR_AREAS, DOCTOR_TYPES, DOCTOR_TYPE_DEFAULT_AREAS } from '../utils/doctorAccess';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 
@@ -29,6 +30,9 @@ const CreateUserSchema = z.object({
   // Used when the Doctor role is assigned
   specialization: z.string().trim().max(120).optional(),
   licenseNumber: z.string().trim().max(60).optional(),
+  doctorType: z.enum(DOCTOR_TYPES).optional(),
+  // Left out: the usual areas of the chosen type
+  accessAreas: z.array(z.enum(DOCTOR_AREAS)).optional(),
 });
 
 const UpdateUserSchema = z.object({
@@ -36,7 +40,24 @@ const UpdateUserSchema = z.object({
   lastName: z.string().min(1).max(100).optional(),
   isActive: z.boolean().optional(),
   roleIds: z.array(z.string().uuid()).optional(),
+  // Doctor details: only for a user whose role is Doctor
+  departmentId: z.string().uuid().optional(),
+  specialization: z.string().trim().max(120).optional(),
+  licenseNumber: z.string().trim().max(60).optional(),
+  doctorType: z.enum(DOCTOR_TYPES).optional(),
+  accessAreas: z.array(z.enum(DOCTOR_AREAS)).optional(),
 });
+
+const DOCTOR_DETAIL_FIELDS = ['departmentId', 'specialization', 'licenseNumber', 'doctorType', 'accessAreas'] as const;
+
+const DOCTOR_DETAIL_SELECT = {
+  branchId: true,
+  departmentId: true,
+  specialization: true,
+  licenseNumber: true,
+  doctorType: true,
+  accessAreas: true,
+};
 
 function mapUser(u: any) {
   return {
@@ -51,6 +72,17 @@ function mapUser(u: any) {
     branchName: u.staffRecord?.branch?.name,
     roles: u.roles ? u.roles.map((r: any) => r.role?.name || 'STAFF') : [],
     roleIds: u.roles ? u.roles.map((r: any) => r.roleId) : [],
+    doctor:
+      u.doctorRecord && u.roles?.some((r: any) => r.role?.name === DOCTOR_ROLE_NAME)
+        ? {
+            branchId: u.doctorRecord.branchId,
+            departmentId: u.doctorRecord.departmentId,
+            specialization: u.doctorRecord.specialization,
+            licenseNumber: u.doctorRecord.licenseNumber,
+            doctorType: u.doctorRecord.doctorType,
+            accessAreas: u.doctorRecord.accessAreas,
+          }
+        : null,
   };
 }
 
@@ -125,6 +157,7 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
           },
           doctorRecord: {
             select: {
+              ...DOCTOR_DETAIL_SELECT,
               branch: { select: { hospitalId: true } },
             },
           },
@@ -210,6 +243,13 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       }
     }
 
+    if (!isDoctor && (body.doctorType || body.accessAreas)) {
+      throw AppError.badRequest('Doctor type and access apply only to the Doctor role', 'NOT_A_DOCTOR');
+    }
+    if (body.accessAreas && !body.doctorType) {
+      throw AppError.badRequest('Choose a doctor type before choosing their access', 'DOCTOR_TYPE_REQUIRED');
+    }
+
     if (isDoctor && !body.departmentId) {
       throw AppError.badRequest('Department is required when creating a doctor', 'DEPARTMENT_REQUIRED');
     }
@@ -254,6 +294,10 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
             departmentId: body.departmentId,
             specialization: body.specialization,
             licenseNumber: body.licenseNumber,
+            doctorType: body.doctorType,
+            accessAreas: body.doctorType
+              ? body.accessAreas ?? DOCTOR_TYPE_DEFAULT_AREAS[body.doctorType]
+              : undefined,
           },
           req.branchId
         );
@@ -264,6 +308,7 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
         include: {
           roles: { include: { role: true } },
           staffRecord: { include: { branch: { select: { id: true, name: true } } } },
+          doctorRecord: { select: DOCTOR_DETAIL_SELECT },
         },
       });
     });
@@ -280,7 +325,12 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
           action: 'USER_CREATED',
           entity: 'User',
           entityId: created!.id,
-          after: { email: emailLower, roleIds: body.roleIds || [], branchId: body.branchId },
+          after: {
+            email: emailLower,
+            roleIds: body.roleIds || [],
+            branchId: body.branchId,
+            ...(isDoctor ? { doctor: created!.doctorRecord } : {}),
+          },
           ipAddress: req.ip,
           userAgent: req.headers['user-agent'] as string,
         },
@@ -351,6 +401,14 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
       nextIsDoctor = roles.some((r: any) => r.name === DOCTOR_ROLE_NAME);
     }
 
+    const changesDoctorDetails = DOCTOR_DETAIL_FIELDS.some((field) => body[field] !== undefined);
+    if (changesDoctorDetails && !nextIsDoctor) {
+      throw AppError.badRequest('Doctor type and access apply only to the Doctor role', 'NOT_A_DOCTOR');
+    }
+    if (body.accessAreas && !body.doctorType && !targetUser.doctorRecord?.doctorType) {
+      throw AppError.badRequest('Choose a doctor type before choosing their access', 'DOCTOR_TYPE_REQUIRED');
+    }
+
     const currentlyHasHospitalAdmin = targetUser.roles?.some(
       (ur: any) => ur.role?.name === 'Hospital Admin'
     );
@@ -394,6 +452,33 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
         }
       }
 
+      if (changesDoctorDetails) {
+        const doctor = await ensureDoctorProfile(tx, req.params.id, {}, req.branchId);
+        if (body.departmentId) {
+          const dept = await tx.department.findFirst({
+            where: { id: body.departmentId, branchId: doctor.branchId },
+            select: { id: true },
+          });
+          if (!dept) throw AppError.badRequest("Department not found in this doctor's branch");
+          await tx.staff.updateMany({
+            where: { userId: req.params.id },
+            data: { departmentId: body.departmentId },
+          });
+        }
+        const accessAreas =
+          body.accessAreas ?? (body.doctorType ? DOCTOR_TYPE_DEFAULT_AREAS[body.doctorType] : undefined);
+        await tx.doctor.update({
+          where: { id: doctor.id },
+          data: {
+            ...(body.departmentId ? { departmentId: body.departmentId } : {}),
+            ...(body.specialization !== undefined ? { specialization: body.specialization || null } : {}),
+            ...(body.licenseNumber !== undefined ? { licenseNumber: body.licenseNumber || null } : {}),
+            ...(body.doctorType ? { doctorType: body.doctorType } : {}),
+            ...(accessAreas ? { accessAreas } : {}),
+          },
+        });
+      }
+
       if (body.isActive === false || body.roleIds !== undefined) {
         await tx.session.deleteMany({ where: { userId: req.params.id } });
       }
@@ -403,12 +488,18 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
         include: {
           roles: { include: { role: true } },
           staffRecord: { include: { branch: { select: { id: true, name: true } } } },
+          doctorRecord: { select: DOCTOR_DETAIL_SELECT },
         },
       });
     });
 
     if (body.isActive === false || body.roleIds !== undefined) {
       await authService.revokeUserTokensPersistent(req.params.id);
+    }
+    if (changesDoctorDetails) {
+      // The doctor stays signed in; the API applies the new access from their next request
+      invalidateAuthCaches({ userId: req.params.id });
+      await invalidateTenantCache(req.tenantId!, 'masters:departments');
     }
 
     await prisma.auditLog
@@ -419,7 +510,18 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
           action: body.isActive === false ? 'USER_DEACTIVATED' : 'USER_UPDATED',
           entity: 'User',
           entityId: req.params.id,
-          after: { isActive: body.isActive, roleIds: body.roleIds },
+          ...(changesDoctorDetails && targetUser.doctorRecord
+            ? {
+                before: {
+                  doctor: Object.fromEntries(DOCTOR_DETAIL_FIELDS.map((f) => [f, targetUser.doctorRecord[f]])),
+                },
+              }
+            : {}),
+          after: {
+            isActive: body.isActive,
+            roleIds: body.roleIds,
+            ...(changesDoctorDetails ? { doctor: updated!.doctorRecord } : {}),
+          },
           ipAddress: req.ip,
           userAgent: req.headers['user-agent'] as string,
         },
@@ -489,6 +591,7 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
         include: {
           roles: { include: { role: true } },
           staffRecord: { include: { branch: { select: { id: true, name: true } } } },
+          doctorRecord: { select: DOCTOR_DETAIL_SELECT },
         },
       });
 

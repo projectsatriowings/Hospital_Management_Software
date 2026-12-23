@@ -119,7 +119,11 @@ export function ChunkRecovery() {
           serverCommit &&
           serverCommit !== 'unknown' &&
           serverCommit !== 'dev' &&
-          serverCommit !== clientCommit
+          serverCommit !== clientCommit &&
+          // Reload once per new build: if the versions still differ after that, another reload cannot help
+          sessionStorage.getItem(RELOAD_TARGET_KEY) !== serverCommit &&
+          // Never cut a video call; the next check after the call picks the new build up
+          !document.querySelector('[data-call-state]')
         ) {
           triggerChunkHardReload(serverCommit);
         }

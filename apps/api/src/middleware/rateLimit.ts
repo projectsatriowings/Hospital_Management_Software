@@ -137,6 +137,15 @@ export const publicFeedbackRateLimiter = createRateLimiter({
   message: 'Too many feedback requests. Please try again later.',
 });
 
+// Patient side of a video call (no login): the call screen checks in every 2 seconds, per join link.
+export const videoCallRateLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 120,
+  keyPrefix: 'video_call',
+  keyGenerator: (req) => String(req.params.token),
+  message: 'Too many video call requests. Please wait a moment.',
+});
+
 export const publicReportRateLimiter = createRateLimiter({
   windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
   max: Number(process.env.RATE_LIMIT_PUBLIC_MAX || 60),
