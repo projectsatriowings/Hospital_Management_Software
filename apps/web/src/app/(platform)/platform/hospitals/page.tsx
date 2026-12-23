@@ -67,6 +67,7 @@ export default function PlatformHospitalsPage() {
   const [resetUserTarget, setResetUserTarget] = useState<any>(null);
   const [resetPassword, setResetPassword] = useState('');
   const [resetPasswordConfirm, setResetPasswordConfirm] = useState('');
+  const [resetUserMfa, setResetUserMfa] = useState(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
   const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
@@ -792,8 +793,10 @@ export default function PlatformHospitalsPage() {
                   const res = await platformAdminApi.resetCustomerUserPassword(
                     detailCustomer.tenantId,
                     resetUserTarget.id,
-                    resetPassword
+                    resetPassword,
+                    resetUserMfa
                   );
+                  setResetUserMfa(false);
                   setResetPasswordSuccess(res?.message || 'Password reset successfully.');
                   setResetPassword('');
                   setResetPasswordConfirm('');
@@ -831,6 +834,15 @@ export default function PlatformHospitalsPage() {
                 placeholder="Re-enter password"
                 required
               />
+              <label className="flex items-start gap-2 text-xs text-text">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={resetUserMfa}
+                  onChange={(e) => setResetUserMfa(e.target.checked)}
+                />
+                They lost their phone: turn off two-step login too
+              </label>
               <div className="flex justify-end gap-2 pt-2 border-t border-border">
                 <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)}>
                   Close

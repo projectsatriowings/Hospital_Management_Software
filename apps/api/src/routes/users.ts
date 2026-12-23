@@ -4,6 +4,7 @@ import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, invalidateAuthCaches, requireAnyPermission, requirePermission } from '../middleware/auth';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { authService } from '../services/authService';
+import { removeMfa } from '../services/mfaService';
 import { isPlatformTenant } from '../utils/platformTenant';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
@@ -68,6 +69,7 @@ function mapUser(u: any) {
     mobile: u.mobile,
     isActive: u.isActive,
     lastLoginAt: u.lastLoginAt,
+    mfaEnabled: Boolean(u.mfa?.enabledAt),
     branchId: u.staffRecord?.branchId,
     branchName: u.staffRecord?.branch?.name,
     roles: u.roles ? u.roles.map((r: any) => r.role?.name || 'STAFF') : [],
@@ -143,6 +145,7 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
           email: true,
           isActive: true,
           lastLoginAt: true,
+          mfa: { select: { enabledAt: true } },
           roles: {
             select: {
               roleId: true,
@@ -632,6 +635,61 @@ router.patch('/:id/status', requirePermission('staff.update'), async (req: Reque
   }
 });
 
+/** The staff member a login reset is aimed at, if this admin may touch their account. */
+async function findResettableUser(req: Request) {
+  const existing = await req.prismaTenant.user.findUnique({
+    where: { id: req.params.id },
+    include: {
+      roles: { include: { role: true } },
+      staffRecord: { include: { branch: { select: { hospitalId: true } } } },
+      doctorRecord: { include: { branch: { select: { hospitalId: true } } } },
+    },
+  });
+  if (!existing) throw AppError.notFound('User not found');
+
+  const existingHospitalId =
+    existing.staffRecord?.branch?.hospitalId || existing.doctorRecord?.branch?.hospitalId;
+  if (req.hospitalId && existingHospitalId && existingHospitalId !== req.hospitalId) {
+    throw AppError.notFound('User not found');
+  }
+  if (
+    !(await isPlatformTenant(req.tenantId!)) &&
+    existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))
+  ) {
+    throw AppError.forbidden('Cannot modify platform administrator accounts');
+  }
+  return existing;
+}
+
+// POST /api/v1/users/:id/reset-mfa
+// For a staff member who lost their phone and recovery codes: the next login needs only the password.
+router.post('/:id/reset-mfa', requirePermission('staff.update'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (req.params.id === req.user?.userId) {
+      throw AppError.badRequest('Turn off your own two-step login from My Account');
+    }
+    const existing = await findResettableUser(req);
+    if (!(await removeMfa(existing.id))) {
+      throw AppError.badRequest('Two-step login is not on for this user');
+    }
+    authService.resetFailedAttempts(`mfa:${existing.email}`);
+    await prisma.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user?.userId,
+        action: 'USER_MFA_RESET',
+        entity: 'User',
+        entityId: existing.id,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'] as string,
+      },
+    });
+    res.json({ success: true, data: { id: existing.id, email: existing.email } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/v1/users/:id/reset-password
 // Hospital admin sets a new temporary password for a staff member who forgot theirs.
 // Signs the person out everywhere, clears any lockout, and records who did it (never the password).
@@ -644,31 +702,12 @@ router.post('/:id/reset-password', requirePermission('staff.update'), async (req
       throw AppError.badRequest('Use your own profile to change your password, not the staff reset');
     }
 
-    const existing = await req.prismaTenant.user.findUnique({
-      where: { id: req.params.id },
-      include: {
-        roles: { include: { role: true } },
-        staffRecord: { include: { branch: { select: { hospitalId: true } } } },
-        doctorRecord: { include: { branch: { select: { hospitalId: true } } } },
-      },
-    });
-    if (!existing) throw AppError.notFound('User not found');
-
-    const existingHospitalId =
-      existing.staffRecord?.branch?.hospitalId || existing.doctorRecord?.branch?.hospitalId;
-    if (req.hospitalId && existingHospitalId && existingHospitalId !== req.hospitalId) {
-      throw AppError.notFound('User not found');
-    }
-
-    const isPlat = await isPlatformTenant(req.tenantId!);
-    if (!isPlat) {
+    const existing = await findResettableUser(req);
+    if (!(await isPlatformTenant(req.tenantId!))) {
       const activeUsersCount = await prisma.user.count({
         where: { tenantId: req.tenantId!, isActive: true },
       });
       await enforceLicenseQuota(req.tenantId!, 'users', activeUsersCount);
-    }
-    if (!isPlat && existing.roles?.some((ur: any) => PROTECTED_PLATFORM_ROLES.has(ur.role?.name))) {
-      throw AppError.forbidden('Cannot modify platform administrator accounts');
     }
 
     const passwordHash = await authService.hashPassword(password);

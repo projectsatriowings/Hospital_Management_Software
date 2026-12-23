@@ -353,6 +353,10 @@ export default function LaboratoryWorklist() {
     return 'NORMAL';
   };
 
+  const [reportFile, setReportFile] = useState<File | null>(null);
+  const [reportNotes, setReportNotes] = useState('');
+  const [uploadingReport, setUploadingReport] = useState(false);
+
   const handleOpenResult = (item: any) => {
     setSelectedItem(item);
     const panels: any[] = item.service?.panels || [];
@@ -793,7 +797,7 @@ export default function LaboratoryWorklist() {
                               )}
                               {can('laboratory.results.enter') && (
                                 <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
-                                  Enter Result
+                                  Upload Report
                                 </Button>
                               )}
                               {sample.results?.length > 0 && can('laboratory.validate') && (
@@ -887,156 +891,54 @@ export default function LaboratoryWorklist() {
         </form>
       </Dialog>
 
-      {/* Enter Result Modal */}
-      <Dialog isOpen={isResultOpen} onClose={() => setIsResultOpen(false)} title="Enter Test Parameter Result">
-        <form onSubmit={handleEnterResult} className="space-y-4">
-          {selectedItem && (selectedItem.criticalResults || []).some((c: any) => c.status === 'PENDING') && (
-            <div className="p-3 rounded-lg border border-danger/30 bg-danger/10 flex items-center justify-between gap-3">
-              <div className="text-xs text-danger font-semibold">
-                Pending critical panic alert must be acknowledged before validation.
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="destructive"
-                onClick={() => {
-                  setAckMethod('PHONE');
-                  setAckNotes('Notified treating clinician and documented panic value');
-                  setAckTargetItem(selectedItem);
-                }}
-              >
-                Ack Critical
-              </Button>
-            </div>
-          )}
-          {panelRows.length > 0 ? (
-            <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-              {panelRows.map((row, idx) => (
-                <div key={row.parameterId || idx} className="grid grid-cols-12 gap-2 items-end p-2.5 rounded-lg border border-border bg-surface-subtle/40">
-                  <div className="col-span-4">
-                    <label className="block text-[11px] font-semibold text-text mb-1">{row.parameterName}</label>
-                    <Input
-                      value={row.value}
-                      placeholder="Value"
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        setPanelRows((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? { ...r, value: nextVal, flag: computeAutoFlag(nextVal, r.referenceRange) }
-                              : r
-                          )
-                        );
-                      }}
-                    />
-                  </div>
-                  <div className="col-span-2">
-                    <label className="block text-[11px] text-text-muted mb-1">Unit</label>
-                    <Input
-                      value={row.unit}
-                      onChange={(e) =>
-                        setPanelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r)))
-                      }
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <label className="block text-[11px] text-text-muted mb-1">Range</label>
-                    <Input
-                      value={row.referenceRange}
-                      onChange={(e) => {
-                        const nextRange = e.target.value;
-                        setPanelRows((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? { ...r, referenceRange: nextRange, flag: computeAutoFlag(r.value, nextRange) }
-                              : r
-                          )
-                        );
-                      }}
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <label className="block text-[11px] text-text-muted mb-1">Flag</label>
-                    <Select
-                      className="w-full px-2 py-2 border border-border rounded-lg text-xs bg-surface"
-                      value={row.flag}
-                      onChange={(e: any) =>
-                        setPanelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, flag: e.target.value } : r)))
-                      }
-                    >
-                      <option value="NORMAL">Normal</option>
-                      <option value="LOW">Low</option>
-                      <option value="HIGH">High</option>
-                      <option value="CRITICAL">Critical</option>
-                    </Select>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <>
-              <div>
-                <label className="block text-sm font-semibold text-text mb-1.5">Parameter Name *</label>
-                <Input value={paramName} onChange={(e) => setParamName(e.target.value)} required />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-text mb-1.5">Observed Value *</label>
-                  <Input
-                    value={paramVal}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setParamVal(nextVal);
-                      setParamFlag(computeAutoFlag(nextVal, paramRange));
-                    }}
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-text mb-1.5">Unit</label>
-                  <Input value={paramUnit} onChange={(e) => setParamUnit(e.target.value)} />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-semibold text-text mb-1.5">Reference Range</label>
-                  <Input
-                    value={paramRange}
-                    onChange={(e) => {
-                      const nextRange = e.target.value;
-                      setParamRange(nextRange);
-                      setParamFlag(computeAutoFlag(paramVal, nextRange));
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-semibold text-text mb-1.5">Flag</label>
-                  <Select
-                    className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-surface focus:outline-none focus:ring-2 focus:ring-brand"
-                    value={paramFlag}
-                    onChange={(e: any) => setParamFlag(e.target.value)}
-                  >
-                    <option value="NORMAL">Normal</option>
-                    <option value="LOW">Low</option>
-                    <option value="HIGH">High</option>
-                    <option value="CRITICAL">Critical / Panic Value</option>
-                  </Select>
-                </div>
-              </div>
-            </>
-          )}
-
-          <div className="flex justify-end space-x-3 pt-4 border-t border-border mt-2">
-            <Button variant="secondary" type="button" onClick={() => setIsResultOpen(false)}>
+      {/* Upload Lab Report Modal */}
+      <Dialog isOpen={isResultOpen} onClose={() => setIsResultOpen(false)} title="Upload Lab Report">
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!selectedItem?.sample?.id || !reportFile) return;
+            setUploadingReport(true);
+            try {
+              const fd = new FormData();
+              fd.append('file', reportFile);
+              if (reportNotes.trim()) fd.append('notes', reportNotes.trim());
+              await laboratoryApi.uploadReport(selectedItem.sample.id, fd);
+              setIsResultOpen(false);
+              setReportFile(null);
+              setReportNotes('');
+              await loadWorklist();
+            } catch (err: any) {
+              alert(err?.message || 'Failed to upload report');
+            } finally {
+              setUploadingReport(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">
+              Report File * (PDF, JPG, PNG, DOC, DOCX)
+            </label>
+            <input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+              onChange={(e) => setReportFile(e.target.files?.[0] || null)}
+              className="block w-full text-xs border border-border rounded-lg p-2"
+              required
+            />
+          </div>
+          <Input
+            label="Remarks / Notes (Optional)"
+            value={reportNotes}
+            onChange={(e) => setReportNotes(e.target.value)}
+            placeholder="Optional clinical remarks..."
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => setIsResultOpen(false)}>
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={isSubmittingResult || (panelRows.length > 0 ? !panelRows.some((r) => r.value.trim()) : !paramVal)}
-            >
-              {isSubmittingResult ? 'Saving...' : 'Save Result'}
+            <Button type="submit" disabled={uploadingReport || !reportFile}>
+              {uploadingReport ? 'Uploading...' : 'Upload & Verify Report'}
             </Button>
           </div>
         </form>

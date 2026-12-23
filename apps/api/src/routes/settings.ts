@@ -95,6 +95,8 @@ const SENSITIVE_SETTING_PREFIXES = [
   'portal_acct_',
   'portal_guardian_',
   'portal_support_',
+  'pwd_reset_',
+  'dpdp_webhook_config',
   'webhook_evt_',
   'license_signed_json',
   'int_log_',

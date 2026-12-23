@@ -74,6 +74,7 @@ import {
 } from '@enterprise-hms/ui';
 import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, laboratoryApi, clearClientSessionState, invalidateClientGetCache } from '@/lib/api';
 import { useHospitalProfile } from '@/lib/hospitalProfile';
+import { buildBreadcrumbs } from '@/lib/breadcrumbs';
 import { doctorMayOpen, tidyDoctorMenu } from '@/lib/doctorAccess';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
@@ -557,6 +558,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             if (meRes.data.id) sessionStorage.setItem('hms_tab_user_id', meRes.data.id);
             if (meRes.data.tenantId) sessionStorage.setItem('hms_tab_tenant_id', meRes.data.tenantId);
           } catch {}
+          if (meRes.data.mustChangePassword && window.location.pathname !== '/account') {
+            window.location.href = '/account';
+            return;
+          }
           setCurrentUser(meRes.data);
           if (meRes.data.permissions) setUserPermissions(meRes.data.permissions);
           if (typeof meRes.data.isPlatformTenant === 'boolean') {
@@ -1117,37 +1122,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return items;
   }, [visibleNavSections, allVisibleItems, userPermissions, currentUser, palettePatients]);
 
-  // Breadcrumbs (humanize UUID path segments so raw IDs never leak into the UI)
-  const breadcrumbs = useMemo(() => {
-    const parts = pathname.split('/').filter(Boolean);
-    if (parts.length === 0) return [{ label: 'Dashboard', href: '/dashboard', isCurrent: true }];
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    return parts.map((part, index) => {
-      const href = '/' + parts.slice(0, index + 1).join('/');
-      const prev = parts[index - 1] || '';
-      const label = uuidRegex.test(part)
-        ? prev === 'consultation'
-          ? 'Consultation Details'
-          : prev === 'patients'
-          ? 'Patient Profile'
-          : 'Record Details'
-        : part
-            .split('-')
-            .map((w) => {
-              const upper = w.toUpperCase();
-              if (['ICU', 'OPD', 'IPD', 'ER', 'OT', 'MAR', 'HR', 'DPDP', 'POS', 'GST'].includes(upper)) {
-                return upper;
-              }
-              return w.charAt(0).toUpperCase() + w.slice(1);
-            })
-            .join(' ');
-      return {
-        label,
-        href,
-        isCurrent: index === parts.length - 1,
-      };
-    });
-  }, [pathname]);
+  const breadcrumbs = useMemo(() => buildBreadcrumbs(pathname), [pathname]);
 
   const displayName = currentUser?.firstName
     ? `${currentUser.firstName} ${currentUser.lastName || ''}`.trim()
@@ -1704,6 +1679,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </Link>
               )}
 
+              <Link
+                href="/account"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle"
+                onClick={() => setIsUserMenuOpen(false)}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                <span>My Account</span>
+              </Link>
+
               {/* Theme selection */}
               <div className="px-2 py-1.5 space-y-1.5 border-t border-border">
                 <div className="flex items-center justify-between text-[11px] font-medium text-text-muted">
@@ -2167,6 +2151,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <span className="font-semibold text-text" aria-current="page">
                       {item.label}
                     </span>
+                  ) : !item.href ? (
+                    <span>{item.label}</span>
                   ) : (
                     <Link
                       href={item.href}
