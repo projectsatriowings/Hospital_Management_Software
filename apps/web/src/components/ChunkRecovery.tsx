@@ -106,21 +106,25 @@ export function ChunkRecovery() {
       }
     };
 
+    // Never auto-reload on version mismatch in development, and never repeat-reload for the same targetCommit
+    const isDev = process.env.NODE_ENV !== 'production';
     let checking = false;
     const checkServerBuild = async () => {
-      if (checking || !clientCommit || clientCommit === 'dev' || clientCommit === 'unknown') return;
+      if (isDev || checking || !clientCommit || clientCommit === 'dev' || clientCommit === 'unknown') return;
       checking = true;
       try {
         const res = await fetch('/api/v1/version', { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
         const serverCommit = String(data?.commit || '').trim();
-        if (
-          serverCommit &&
-          serverCommit !== 'unknown' &&
-          serverCommit !== 'dev' &&
-          serverCommit !== clientCommit
-        ) {
+        if (!serverCommit || serverCommit === 'unknown' || serverCommit === 'dev' || serverCommit === clientCommit) {
+          return;
+        }
+        // Only auto-reload once per new serverCommit, and never interrupt active form typing
+        const alreadyReloadedForTarget = sessionStorage.getItem(RELOAD_TARGET_KEY) === serverCommit;
+        const activeTag = document.activeElement?.tagName?.toUpperCase();
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+        if (!alreadyReloadedForTarget && !isTyping) {
           triggerChunkHardReload(serverCommit);
         }
       } catch {
@@ -153,7 +157,7 @@ export function ChunkRecovery() {
       document.removeEventListener('visibilitychange', onFocus);
       window.clearInterval(intervalId);
     };
-  }, [pathname]);
+  }, []);
 
   return null;
 }
