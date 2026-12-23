@@ -105,6 +105,7 @@ export default function UsersPage() {
     departmentId: '',
     specialization: '',
     licenseNumber: '',
+    consultationFee: '',
     doctorType: '',
     accessAreas: [] as string[],
     roleIds: [] as string[],
@@ -323,6 +324,12 @@ export default function UsersPage() {
         setCreateUserError('Choose a doctor type. It decides which pages this doctor sees.');
         return;
       }
+      const feeTrimmed = newUser.consultationFee.trim();
+      const parsedFee = feeTrimmed === '' ? undefined : Number(feeTrimmed);
+      if (isDoctorSelected && parsedFee !== undefined && (!Number.isFinite(parsedFee) || parsedFee < 0)) {
+        setCreateUserError('Consultation fee must be a valid non-negative amount.');
+        return;
+      }
       await userApi.createUser({
         firstName: newUser.firstName,
         lastName: newUser.lastName,
@@ -332,6 +339,7 @@ export default function UsersPage() {
         ...(newUser.departmentId ? { departmentId: newUser.departmentId } : {}),
         ...(isDoctorSelected && newUser.specialization ? { specialization: newUser.specialization } : {}),
         ...(isDoctorSelected && newUser.licenseNumber ? { licenseNumber: newUser.licenseNumber } : {}),
+        ...(isDoctorSelected && parsedFee !== undefined ? { consultationFee: parsedFee } : {}),
         ...(isDoctorSelected ? { doctorType: newUser.doctorType, accessAreas: newUser.accessAreas } : {}),
         roleIds: newUser.roleIds,
       });
@@ -1159,6 +1167,18 @@ export default function UsersPage() {
                     value={newUser.licenseNumber}
                     placeholder="Medical council reg. no."
                     onChange={(e) => setNewUser({ ...newUser, licenseNumber: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-text mb-1">Consultation Fee (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={newUser.consultationFee}
+                    placeholder="Hospital default (leave blank to use Hospital Settings)"
+                    onChange={(e) => setNewUser({ ...newUser, consultationFee: e.target.value })}
                     className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
                   />
                 </div>

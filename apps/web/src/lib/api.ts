@@ -2549,6 +2549,7 @@ export const userApi = {
     designation?: string;
     specialization?: string;
     licenseNumber?: string;
+    consultationFee?: number | null;
     doctorType?: string;
     accessAreas?: string[];
   }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
@@ -2561,6 +2562,7 @@ export const userApi = {
     departmentId?: string;
     specialization?: string;
     licenseNumber?: string;
+    consultationFee?: number | null;
     doctorType?: string;
     accessAreas?: string[];
   }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),

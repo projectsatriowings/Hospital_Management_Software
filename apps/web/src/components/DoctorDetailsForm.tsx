@@ -10,6 +10,7 @@ export interface DoctorDetails {
   departmentId?: string | null;
   specialization?: string | null;
   licenseNumber?: string | null;
+  consultationFee?: number | null;
   doctorType?: string | null;
   accessAreas?: string[];
 }
@@ -30,6 +31,7 @@ export default function DoctorDetailsForm({
     departmentId: doctor.departmentId || '',
     specialization: doctor.specialization || '',
     licenseNumber: doctor.licenseNumber || '',
+    consultationFee: doctor.consultationFee != null ? String(doctor.consultationFee) : '',
     doctorType: doctor.doctorType || '',
     accessAreas: doctor.accessAreas || [],
   });
@@ -62,11 +64,19 @@ export default function DoctorDetailsForm({
     if (saving) return;
     setSaving(true);
     setMessage(null);
+    const feeTrimmed = form.consultationFee.trim();
+    const feeVal = feeTrimmed === '' ? null : Number(feeTrimmed);
+    if (feeVal !== null && (!Number.isFinite(feeVal) || feeVal < 0)) {
+      setMessage({ ok: false, text: 'Consultation fee must be a valid non-negative amount.' });
+      setSaving(false);
+      return;
+    }
     try {
       const res: any = await userApi.updateUser(userId, {
         ...(form.departmentId ? { departmentId: form.departmentId } : {}),
         specialization: form.specialization.trim(),
         licenseNumber: form.licenseNumber.trim(),
+        consultationFee: feeVal,
         doctorType: form.doctorType,
         accessAreas: form.accessAreas,
       });
@@ -140,6 +150,21 @@ export default function DoctorDetailsForm({
             maxLength={60}
             placeholder="Medical council reg. no."
             onChange={(e) => update({ licenseNumber: e.target.value })}
+            className={inputClass}
+          />
+        </div>
+        <div className="col-span-2">
+          <label htmlFor="edit-doctor-fee" className="block text-xs font-medium text-text mb-1">
+            Consultation Fee (₹)
+          </label>
+          <input
+            id="edit-doctor-fee"
+            type="number"
+            min="0"
+            step="0.01"
+            value={form.consultationFee}
+            placeholder="Hospital default (leave blank to use Hospital Settings)"
+            onChange={(e) => update({ consultationFee: e.target.value })}
             className={inputClass}
           />
         </div>
