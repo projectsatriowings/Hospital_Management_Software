@@ -265,11 +265,11 @@ router.get('/worklist', requirePermission('radiology.worklist.read'), async (req
               reportedByName: s.report.reportedBy
                 ? `${s.report.reportedBy.firstName} ${s.report.reportedBy.lastName}`.trim()
                 : null,
-              reportedByRole: s.report.reportedBy ? 'Radiographer / Reporter' : null,
+              reportedByRole: s.report.reportedBy ? 'Lab Technician / Reporter' : null,
               verifiedByName: s.report.verifiedBy
-                ? `Dr. ${s.report.verifiedBy.firstName} ${s.report.verifiedBy.lastName}`.trim()
+                ? `${s.report.verifiedBy.firstName} ${s.report.verifiedBy.lastName}`.trim()
                 : null,
-              verifiedByRole: s.report.verifiedBy ? 'Radiologist' : null,
+              verifiedByRole: s.report.verifiedBy ? 'Doctor / Verifier' : null,
             }
           : null,
         images: (s.images || []).map((img: any) => ({
@@ -770,11 +770,11 @@ router.post('/studies/:id/verify', requirePermission('radiology.report.verify'),
     const userId = req.user!.userId;
     const callerRoles: string[] = Array.isArray((req.user as any)?.roles) ? (req.user as any).roles : [];
     const isRadiologistOrAdmin = callerRoles.some((r) =>
-      ['Radiologist', 'Doctor', 'Hospital Admin', 'Super Admin', 'System Administrator'].includes(r)
+      ['Lab Technician', 'Radiologist', 'Doctor', 'Hospital Admin', 'Super Admin', 'System Administrator'].includes(r)
     );
     if (callerRoles.length > 0 && !isRadiologistOrAdmin) {
       throw AppError.forbidden(
-        'Only a credentialed Radiologist (or Super Admin) may verify and sign off radiology reports.',
+        'Only a Doctor, Lab Technician, or Admin may verify and sign off radiology reports.',
         'RADIOLOGIST_SIGN_OFF_REQUIRED'
       );
     }
