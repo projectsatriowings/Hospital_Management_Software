@@ -75,10 +75,13 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
       try {
         const staffDecoded = jwt.verify(staffJwt, getJwtSecret()) as {
           tenantId?: string;
+          roles?: string[];
           permissions?: string[];
         };
         const perms = Array.isArray(staffDecoded.permissions) ? staffDecoded.permissions : [];
+        const roles = Array.isArray(staffDecoded.roles) ? staffDecoded.roles : [];
         const allowed =
+          roles.length > 0 ||
           perms.includes('*') ||
           perms.includes('laboratory.results.read') ||
           perms.includes('laboratory.worklist.read') ||
@@ -137,6 +140,24 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
     } catch {
       // keep default
     }
+    let uploadedReport: { sampleId: string; fileName: string; mimeType: string; fileUrl: string } | null = null;
+    try {
+      const uploadedSetting = await prisma.systemSetting.findFirst({
+        where: { tenantId: resolvedTenantId, key: `lab_report_file_${sample.id}` },
+      });
+      if (uploadedSetting) {
+        const info = JSON.parse(uploadedSetting.value);
+        uploadedReport = {
+          sampleId: sample.id,
+          fileName: info.fileName,
+          mimeType: info.mimeType,
+          fileUrl: `/api/v1/laboratory/samples/${encodeURIComponent(sample.id)}/report-file`,
+        };
+      }
+    } catch {
+      // ignore
+    }
+
     res.json({
       success: true,
       data: {
@@ -146,6 +167,7 @@ router.get('/report/public/:sampleId', publicReportRateLimiter, async (req, res,
         collectionTime: sample.collectionTime,
         verifiedAt: sample.updatedAt,
         testName: (sample.orderItem as any)?.testName || 'Laboratory Test',
+        uploadedReport,
         patient: {
           firstName: sample.patient?.firstName,
           mrnMasked: maskMrn(sample.patient?.mrn),
