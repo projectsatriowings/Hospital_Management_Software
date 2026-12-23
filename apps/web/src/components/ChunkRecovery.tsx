@@ -117,14 +117,21 @@ export function ChunkRecovery() {
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
         const serverCommit = String(data?.commit || '').trim();
-        if (!serverCommit || serverCommit === 'unknown' || serverCommit === 'dev' || serverCommit === clientCommit) {
-          return;
-        }
-        // Only auto-reload once per new serverCommit, and never interrupt active form typing
+        const isDev = process.env.NODE_ENV !== 'production';
         const alreadyReloadedForTarget = sessionStorage.getItem(RELOAD_TARGET_KEY) === serverCommit;
         const activeTag = document.activeElement?.tagName?.toUpperCase();
         const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-        if (!alreadyReloadedForTarget && !isTyping) {
+        const isInVideoCall = Boolean(document.querySelector('[data-call-state]'));
+        if (
+          !isDev &&
+          serverCommit &&
+          serverCommit !== 'unknown' &&
+          serverCommit !== 'dev' &&
+          serverCommit !== clientCommit &&
+          !alreadyReloadedForTarget &&
+          !isTyping &&
+          !isInVideoCall
+        ) {
           triggerChunkHardReload(serverCommit);
         }
       } catch {

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticateToken, requireModule, requireAnyPermission } from '../middleware/auth';
+import { authenticateToken, requireModule, requireAnyPermission, requireDoctorArea } from '../middleware/auth';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { calculateNews2 } from './ipd';
 
@@ -8,6 +8,7 @@ const router = Router();
 
 router.use(authenticateToken);
 router.use(requireModule('icu'));
+router.use(requireDoctorArea('ICU'));
 
 export const CreateICUFlowsheetSchema = z.object({
   encounterId: z.string().min(1),
