@@ -2425,15 +2425,17 @@ router.post('/encounters/:id/close', requirePermission('opd.consultation.update'
         : Promise.resolve(null),
     ]);
     const hospFee = Number(hospFeeSetting?.value ?? 0);
+    const hasCustomDocFee =
+      docProfile?.consultationFee !== null &&
+      docProfile?.consultationFee !== undefined &&
+      Number.isFinite(Number(docProfile.consultationFee)) &&
+      Number(docProfile.consultationFee) > 0;
     const docFee = Number(docProfile?.consultationFee ?? 0);
-    const configuredFee =
-      Number.isFinite(hospFee) && hospFee > 0 && (!Number.isFinite(docFee) || docFee <= 0 || docFee === 150)
+    const configuredFee = hasCustomDocFee
+      ? docFee
+      : Number.isFinite(hospFee) && hospFee > 0
         ? hospFee
-        : Number.isFinite(docFee) && docFee > 0
-          ? docFee
-          : hospFee > 0
-            ? hospFee
-            : 150.0;
+        : 150.0;
     const consultFeeAmount = Number.isFinite(configuredFee) && configuredFee > 0 ? configuredFee : 150.0;
     const doctorLabel = encounter.doctor?.user
       ? `Dr. ${encounter.doctor.user.firstName} ${encounter.doctor.user.lastName}`
