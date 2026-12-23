@@ -1225,6 +1225,9 @@ export const pharmacyApi = {
     return request('/pharmacy/prescriptions/' + id, opts);
   },
 
+  completePrescription: async (id: string) => {
+    return request(`/pharmacy/prescriptions/${id}/complete`, { method: 'POST', body: JSON.stringify({}) });
+  },
   dispense: async (data: any, idempotencyKey?: string) => {
     return request('/pharmacy/dispense', {
       method: 'POST',

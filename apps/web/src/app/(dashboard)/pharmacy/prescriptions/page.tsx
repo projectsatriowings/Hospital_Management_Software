@@ -171,6 +171,7 @@ export default function PrescriptionQueuePage() {
   // Dispensing Modal State
   const [isDispenseOpen, setIsDispenseOpen] = useState(false);
   const [dismissedItemIds, setDismissedItemIds] = useState<string[]>([]);
+  const [openExtraItemIdx, setOpenExtraItemIdx] = useState<number | null>(null);
   const [extraItems, setExtraItems] = useState<Array<{ productId: string; batchId: string; quantity: string }>>([]);
   const [billPreview, setBillPreview] = useState<any | null>(null);
   const [openingDispenseId, setOpeningDispenseId] = useState<string | null>(null);
@@ -403,6 +404,9 @@ export default function PrescriptionQueuePage() {
         );
 
         newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
+      } else {
+        await pharmacyApi.completePrescription(selectedRx.id);
+        newRxStatus = 'DISPENSED';
       }
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
@@ -1025,22 +1029,61 @@ export default function PrescriptionQueuePage() {
                 const batches = (prod?.batches || []).filter((b: any) => !selectedLocationId || b.locationId === selectedLocationId);
                 return (
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end bg-surface-subtle p-2 rounded border border-border">
-                    <Select
-                      label="Item"
-                      value={ex.productId}
-                      onChange={(e) => {
-                        const pid = e.target.value;
-                        const p = products.find((x: any) => x.id === pid);
-                        const firstBatch = (p?.batches || []).find((b: any) => !selectedLocationId || b.locationId === selectedLocationId);
-                        setExtraItems((prev) =>
-                          prev.map((row, i) => (i === idx ? { ...row, productId: pid, batchId: firstBatch?.id || '' } : row))
-                        );
-                      }}
-                      options={[
-                        { value: '', label: 'Select item...' },
-                        ...products.map((p: any) => ({ value: p.id, label: p.name })),
-                      ]}
-                    />
+                    <div className="relative">
+                      <Input
+                        label="Item"
+                        placeholder="Search & select item..."
+                        value={prod ? prod.name : (ex as any).searchText || ''}
+                        onFocus={() => setOpenExtraItemIdx(idx)}
+                        onBlur={() => setTimeout(() => setOpenExtraItemIdx((cur) => (cur === idx ? null : cur)), 150)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setOpenExtraItemIdx(idx);
+                          const matched = products.find((p: any) => p.name.toLowerCase() === val.trim().toLowerCase());
+                          const firstBatch = matched
+                            ? (matched.batches || []).find((b: any) => !selectedLocationId || b.locationId === selectedLocationId)
+                            : null;
+                          setExtraItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? { ...row, searchText: val, productId: matched?.id || '', batchId: firstBatch?.id || '' }
+                                : row
+                            )
+                          );
+                        }}
+                      />
+                      {openExtraItemIdx === idx && (
+                        <div className="absolute z-50 left-0 right-0 bottom-full mb-1 max-h-48 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                          {products
+                            .filter((p: any) =>
+                              p.name.toLowerCase().includes(String((ex as any).searchText || '').trim().toLowerCase())
+                            )
+                            .map((p: any) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  const firstBatch = (p.batches || []).find(
+                                    (b: any) => !selectedLocationId || b.locationId === selectedLocationId
+                                  );
+                                  setExtraItems((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx
+                                        ? { ...row, searchText: p.name, productId: p.id, batchId: firstBatch?.id || '' }
+                                        : row
+                                    )
+                                  );
+                                  setOpenExtraItemIdx(null);
+                                }}
+                                className="w-full text-left px-3 py-1.5 text-xs text-text hover:bg-surface-subtle transition-colors"
+                              >
+                                {p.name}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
                     <Select
                       label="Batch"
                       value={ex.batchId}

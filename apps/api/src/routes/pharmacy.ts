@@ -346,6 +346,25 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
   }
 });
 
+// POST /api/v1/pharmacy/prescriptions/:id/complete (Mark prescription completed when items are bought outside / skipped)
+router.post('/prescriptions/:id/complete', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { id } = req.params;
+    const rx = await prisma.prescription.findFirst({ where: { id, tenantId } });
+    if (!rx) {
+      return res.status(404).json({ success: false, message: 'Prescription not found' });
+    }
+    const updated = await prisma.prescription.update({
+      where: { id: rx.id },
+      data: { status: 'DISPENSED' },
+    });
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // POST /api/v1/pharmacy/dispense (Transactional FEFO Batch Picking, Concurrency Safe & Charge Capture)
 router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res, next) => {
   try {
