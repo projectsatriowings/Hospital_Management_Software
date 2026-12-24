@@ -733,6 +733,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (isPharmacistOnly && (item.id === 'patients' || item.id === 'procurement')) {
           return false;
         }
+        const isDoctorSidebarOnly =
+          rolesUpper.some((r: string) => r.includes('DOCTOR')) &&
+          !rolesUpper.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION') || r.includes('NURSE'));
+        if (isDoctorSidebarOnly && item.id === 'medical-documents') {
+          return false;
+        }
         return doctorMayOpen(doctorAccess, item.doctorAreas);
       });
 
