@@ -270,7 +270,7 @@ export default function InventoryDashboard() {
       });
       const createdId = itemRes?.data?.id;
       if (createdId && productForm.batchNumber && productForm.expiryDate && productForm.quantity && locations[0]?.id) {
-        await inventoryApi.receiveStock({
+        await inventoryApi.receiveBatch({
           productId: createdId,
           locationId: locations[0].id,
           batchNumber: productForm.batchNumber,
