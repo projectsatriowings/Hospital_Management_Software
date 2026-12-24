@@ -16,7 +16,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
+import { Button, ErrorState, Badge, ToastContainer, ToastMessage } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
 import { doctorTypeLabel } from '@/lib/doctorAccess';
 import DoctorAccessFields from '@/components/DoctorAccessFields';
@@ -46,6 +46,150 @@ const KNOWN_MODULE_CATEGORIES = new Set([
   'ambulance', 'hr', 'finance', 'assets', 'crm', 'analytics',
   'telemedicine', 'enterprise', 'integrations', 'dialysis', 'physiotherapy',
 ]);
+
+const CATEGORY_LABELS: Record<string, string> = {
+  patients: 'Patients & Registration',
+  scheduling: 'Appointments & Queue',
+  'scheduling.appointments': 'Appointments',
+  'scheduling.queue': 'OPD Queue',
+  'scheduling.schedules': 'Doctor Schedules',
+  opd: 'OPD Consultations & Vitals',
+  'opd.consultation': 'OPD Consultations',
+  'opd.vitals': 'Vitals',
+  emergency: 'Emergency (ER)',
+  ipd: 'Inpatient Wards (IPD)',
+  'ipd.admissions': 'IPD Admissions',
+  'ipd.beds': 'Bed Board',
+  'ipd.wards': 'Wards',
+  'ipd.nursing': 'Nursing Care',
+  'ipd.medication': 'Inpatient MAR',
+  'ipd.rounds': 'Doctor Rounds',
+  icu: 'Intensive Care (ICU)',
+  ot: 'Operation Theatre (OT)',
+  'ot.requests': 'Surgery Requests',
+  'ot.schedules': 'OT Schedules',
+  'ot.notes': 'Operative Notes',
+  'ot.implants': 'OT Implants',
+  'ot.theatres': 'Operation Theatres',
+  laboratory: 'Laboratory & Reports',
+  'laboratory.orders': 'Lab Orders',
+  'laboratory.samples': 'Lab Samples',
+  'laboratory.results': 'Lab Results',
+  'laboratory.worklist': 'Lab Worklist',
+  'laboratory.catalog': 'Lab Test Catalog',
+  radiology: 'Radiology & Scans',
+  'radiology.orders': 'Radiology Orders',
+  'radiology.worklist': 'Radiology Worklist',
+  'radiology.report': 'Radiology Reports',
+  pharmacy: 'Pharmacy & Dispensing',
+  inventory: 'Stock & Stores',
+  procurement: 'Purchasing & Suppliers',
+  billing: 'Billing, Invoices & Payments',
+  'billing.bills': 'Invoices & Bills',
+  'billing.payments': 'Payments & Receipts',
+  'billing.tariffs': 'Tariffs & Charges',
+  'billing.refunds': 'Refunds',
+  insurance: 'Insurance & Claims',
+  'insurance.claims': 'Insurance Claims',
+  bloodbank: 'Blood Bank',
+  cssd: 'CSSD & Sterilization',
+  dietary: 'Dietary & Kitchen',
+  housekeeping: 'Housekeeping & Cleaning',
+  ambulance: 'Ambulance & Transport',
+  hr: 'Staff, Leave & Payroll',
+  finance: 'Finance & Accounting',
+  assets: 'Assets & Maintenance',
+  crm: 'Feedback & Follow-ups',
+  analytics: 'Analytics & Reports',
+  telemedicine: 'Video Consultations',
+  enterprise: 'Multi-Branch & Enterprise',
+  integrations: 'External Integrations',
+  dialysis: 'Dialysis',
+  physiotherapy: 'Physiotherapy',
+  roles: 'Roles & Access Control',
+  staff: 'Staff & User Accounts',
+  permissions: 'Permissions Catalog',
+  settings: 'Hospital Settings',
+  departments: 'Departments & Masters',
+  doctors: 'Doctor Profiles',
+  dashboard: 'Dashboard & Overview',
+  audit: 'Audit Logs',
+  privacy: 'Data Privacy (DPDP)',
+  notifications: 'Notifications & Alerts',
+};
+
+function formatCategoryLabel(category: string): string {
+  const key = category.toLowerCase();
+  if (CATEGORY_LABELS[key]) return CATEGORY_LABELS[key];
+  return category
+    .split('.')
+    .map((part) =>
+      part
+        .replace(/[_-]+/g, ' ')
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+    )
+    .join(' - ');
+}
+
+function getPermissionAccessType(action: string): { label: string; variant: 'neutral' | 'info' | 'stable' | 'warning' | 'critical' } {
+  const parts = action.toLowerCase().split('.');
+  const verb = parts[parts.length - 1] || action.toLowerCase();
+  if (['read', 'view', 'list', 'export'].includes(verb)) return { label: 'View', variant: 'info' };
+  if (['create', 'add', 'register', 'collect', 'issue', 'dispense', 'pos'].includes(verb)) return { label: 'Create', variant: 'stable' };
+  if (['update', 'edit', 'transfer'].includes(verb)) return { label: 'Edit', variant: 'warning' };
+  if (['verify', 'validate', 'finalize', 'settle', 'approve'].includes(verb)) return { label: 'Approve', variant: 'warning' };
+  if (['assign', 'manage'].includes(verb)) return { label: 'Manage', variant: 'neutral' };
+  if (['delete', 'remove', 'cancel', 'refund', 'reverse'].includes(verb)) return { label: 'Delete', variant: 'critical' };
+  return { label: verb.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), variant: 'neutral' };
+}
+
+function formatPermissionLabel(p: { category: string; action: string; code: string; description?: string }): string {
+  if (p.description && p.description.trim().length > 0 && !p.description.includes('.')) {
+    const clean = p.description.trim();
+    return clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
+  const catLabel = formatCategoryLabel(p.category);
+  const parts = p.action.split('.').map((seg) =>
+    seg
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[_-]+/g, ' ')
+      .trim()
+  );
+  const verbMap: Record<string, string> = {
+    read: 'View',
+    view: 'View',
+    list: 'View',
+    create: 'Create',
+    add: 'Add',
+    update: 'Edit',
+    edit: 'Edit',
+    delete: 'Delete',
+    remove: 'Remove',
+    manage: 'Manage',
+    assign: 'Assign',
+    export: 'Export',
+    approve: 'Approve',
+    verify: 'Verify',
+    validate: 'Validate',
+    finalize: 'Finalize',
+    settle: 'Settle',
+    dispense: 'Dispense',
+    collect: 'Collect',
+    issue: 'Issue',
+    refund: 'Refund',
+    cancel: 'Cancel',
+    reverse: 'Reverse',
+    pos: 'Run POS',
+  };
+  if (parts.length === 1) {
+    const verb = verbMap[parts[0].toLowerCase()] || parts[0].replace(/\b\w/g, (c) => c.toUpperCase());
+    return `${verb} ${catLabel}`;
+  }
+  const rawVerb = parts[parts.length - 1].toLowerCase();
+  const verb = verbMap[rawVerb] || parts[parts.length - 1].replace(/\b\w/g, (c) => c.toUpperCase());
+  const target = parts.slice(0, -1).join(' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return `${verb} ${target}`;
+}
 
 export default function UsersPage() {
   const [activeTab, setActiveTab] = useState<'users' | 'roles'>('users');
@@ -127,6 +271,18 @@ export default function UsersPage() {
   const [savingRole, setSavingRole] = useState(false);
   const [permSearch, setPermSearch] = useState('');
   const [loadingPerms, setLoadingPerms] = useState(false);
+  const [deleteRoleTarget, setDeleteRoleTarget] = useState<RoleDef | null>(null);
+  const [deletingRole, setDeletingRole] = useState(false);
+  const [deleteRoleError, setDeleteRoleError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -295,17 +451,18 @@ export default function UsersPage() {
   }, [showCreateUser, newUser.branchId, isDoctorSelected, newUser.departmentId]);
 
   useEffect(() => {
-    if (!showCreateUser && !roleModalOpen && !resetUser) return;
+    if (!showCreateUser && !roleModalOpen && !resetUser && !deleteRoleTarget) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showCreateUser) setShowCreateUser(false);
         if (roleModalOpen) setRoleModalOpen(false);
         if (resetUser) setResetUser(null);
+        if (deleteRoleTarget) setDeleteRoleTarget(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [showCreateUser, roleModalOpen, resetUser]);
+  }, [showCreateUser, roleModalOpen, resetUser, deleteRoleTarget]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -421,20 +578,43 @@ export default function UsersPage() {
 
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingRole?.isSystem) return;
     setRoleModalError(null);
     setSavingRole(true);
     try {
       if (editingRole) {
-        await rolesApi.updateRole(editingRole.id, {
-          ...(editingRole.isSystem ? {} : { name: roleForm.name }),
-          description: roleForm.description,
-          permissionIds: roleForm.permissionIds,
-        });
-      } else {
-        await rolesApi.createRole({
+        const res: any = await rolesApi.updateRole(editingRole.id, {
           name: roleForm.name,
           description: roleForm.description,
           permissionIds: roleForm.permissionIds,
+        });
+        const updatedRole = res?.data;
+        if (updatedRole?.id) {
+          setRoles((prev) => prev.map((r) => (r.id === updatedRole.id ? updatedRole : r)));
+        }
+        addToast({
+          title: 'Role Updated',
+          description: `"${roleForm.name.trim()}" saved with ${roleForm.permissionIds.length} permissions.`,
+          variant: 'success',
+        });
+      } else {
+        const res: any = await rolesApi.createRole({
+          name: roleForm.name,
+          description: roleForm.description,
+          permissionIds: roleForm.permissionIds,
+        });
+        const createdRole = res?.data;
+        if (createdRole?.id) {
+          setRoles((prev) =>
+            [...prev.filter((r) => r.id !== createdRole.id), createdRole].sort((a, b) =>
+              a.name.localeCompare(b.name)
+            )
+          );
+        }
+        addToast({
+          title: 'Role Created',
+          description: `"${roleForm.name.trim()}" created with ${roleForm.permissionIds.length} permissions.`,
+          variant: 'success',
         });
       }
       setRoleModalOpen(false);
@@ -446,12 +626,25 @@ export default function UsersPage() {
     }
   };
 
-  const handleDeleteRole = async (role: RoleDef) => {
+  const confirmDeleteRole = async () => {
+    if (!deleteRoleTarget || deletingRole) return;
+    setDeleteRoleError(null);
+    setDeletingRole(true);
+    const target = deleteRoleTarget;
     try {
-      await rolesApi.deleteRole(role.id);
+      await rolesApi.deleteRole(target.id);
+      setRoles((prev) => prev.filter((r) => r.id !== target.id));
+      setDeleteRoleTarget(null);
+      addToast({
+        title: 'Role Deleted',
+        description: `Custom role "${target.name}" has been deleted.`,
+        variant: 'success',
+      });
       await loadData();
     } catch (err: any) {
-      setError(err?.message || 'Failed to delete role');
+      setDeleteRoleError(err?.message || 'Failed to delete role');
+    } finally {
+      setDeletingRole(false);
     }
   };
 
@@ -463,6 +656,7 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-6">
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-text tracking-tight">Users &amp; Role Access</h1>
@@ -773,58 +967,100 @@ export default function UsersPage() {
       )}
 
       {activeTab === 'roles' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {roles.map((role) => (
-            <div
-              key={role.id}
-              className="bg-surface border border-border rounded-xl p-4 flex flex-col justify-between space-y-3"
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-brand" />
-                    <h3 className="text-sm font-bold text-text">{role.name}</h3>
-                  </div>
-                  {role.isSystem && (
-                    <Badge variant="info" size="sm">
-                      <Lock className="w-2.5 h-2.5 mr-1" /> System
-                    </Badge>
-                  )}
-                </div>
-                {role.description && <p className="text-xs text-text-muted">{role.description}</p>}
-                <div className="text-[11px] text-text-muted pt-1">
-                  {role.userCount ?? 0} {(role.userCount ?? 0) === 1 ? 'user' : 'users'} · {role.permissions?.length ?? 0} permissions
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => openCloneRole(role)}
-                >
-                  Clone
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  leftIcon={<Pencil className="w-3.5 h-3.5" />}
-                  onClick={() => openEditRole(role)}
-                >
-                  Permissions
-                </Button>
-                {!role.isSystem && (role.userCount ?? 0) === 0 && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    leftIcon={<Trash2 className="w-3.5 h-3.5 text-critical-text" />}
-                    onClick={() => handleDeleteRole(role)}
-                  >
-                    Delete
-                  </Button>
-                )}
-              </div>
+        <div className="bg-surface border border-border rounded-xl shadow-sm overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-border bg-surface-subtle/50 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-text">Hospital Roles &amp; Access Levels</h2>
+              <p className="text-xs text-text-muted">
+                Review built-in system roles or create custom roles with module-by-module permissions.
+              </p>
             </div>
-          ))}
+            <span className="text-xs text-text-muted">{roles.length} roles</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-border bg-surface-subtle/70 text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+                  <th className="py-3 px-4">Role Name</th>
+                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4">What This Role Can Do</th>
+                  <th className="py-3 px-4 text-center">Staff</th>
+                  <th className="py-3 px-4 text-center">Permissions</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border text-sm">
+                {roles.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-xs text-text-muted">
+                      No roles configured yet.
+                    </td>
+                  </tr>
+                ) : (
+                  roles.map((role) => (
+                    <tr key={role.id} className="hover:bg-surface-subtle/40 transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-brand shrink-0" />
+                          <span className="font-semibold text-text">{role.name}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        {role.isSystem ? (
+                          <Badge variant="info" size="sm">
+                            <Lock className="w-2.5 h-2.5 mr-1" /> System
+                          </Badge>
+                        ) : (
+                          <Badge variant="neutral" size="sm">Custom</Badge>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-text-muted max-w-md">
+                        {role.description || 'Custom hospital access role'}
+                      </td>
+                      <td className="py-3 px-4 text-center text-xs font-medium text-text tabular-nums">
+                        {role.userCount ?? 0}
+                      </td>
+                      <td className="py-3 px-4 text-center text-xs font-medium text-text tabular-nums">
+                        {role.permissions?.length ?? 0}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            leftIcon={<Pencil className="w-3.5 h-3.5" />}
+                            onClick={() => openEditRole(role)}
+                          >
+                            {role.isSystem ? 'View Permissions' : 'Edit Permissions'}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openCloneRole(role)}
+                          >
+                            Clone
+                          </Button>
+                          {!role.isSystem && (role.userCount ?? 0) === 0 && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<Trash2 className="w-3.5 h-3.5 text-critical-text" />}
+                              onClick={() => {
+                                setDeleteRoleError(null);
+                                setDeleteRoleTarget(role);
+                              }}
+                            >
+                              Delete
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1201,16 +1437,41 @@ export default function UsersPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
           <form
             onSubmit={handleSaveRole}
-            className="w-full max-w-2xl rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] flex flex-col"
+            className="w-full max-w-4xl rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4 max-h-[90vh] flex flex-col"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-text">
-                {editingRole ? `Edit Role: ${editingRole.name}` : 'Create Hospital Role'}
-              </h2>
+              <div>
+                <h2 className="text-base font-semibold text-text">
+                  {editingRole
+                    ? editingRole.isSystem
+                      ? `Role Permissions: ${editingRole.name}`
+                      : `Edit Role: ${editingRole.name}`
+                    : 'Create Hospital Role'}
+                </h2>
+                <p className="text-xs text-text-muted">
+                  Choose which modules and actions staff with this role can view or perform.
+                </p>
+              </div>
               <Button type="button" variant="ghost" size="sm" onClick={() => setRoleModalOpen(false)}>
                 <X className="w-4 h-4" />
               </Button>
             </div>
+
+            {editingRole?.isSystem && (
+              <div className="rounded-lg border border-info-border bg-info-bg/50 px-3 py-2 text-xs text-info-text flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Built-in <strong>System</strong> role permissions are locked for safety. To customize permissions, create an editable copy.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => openCloneRole(editingRole)}
+                >
+                  Clone as Custom Role
+                </Button>
+              </div>
+            )}
 
             {roleModalError && (
               <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
@@ -1233,76 +1494,204 @@ export default function UsersPage() {
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Description</label>
                 <input
+                  disabled={Boolean(editingRole?.isSystem)}
                   value={roleForm.description}
+                  placeholder="Briefly describe what this role is for"
                   onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface disabled:opacity-60"
                 />
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto border border-border rounded-lg p-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-text">
-                  Granular Permissions (filtered to your organization&apos;s approved modules)
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-text">
+                Permissions Table ({roleForm.permissionIds.length} of {allowedPermissions.length} selected)
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {!editingRole?.isSystem && allowedPermissions.length > 0 && (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setRoleForm((prev) => ({
+                          ...prev,
+                          permissionIds: allowedPermissions.map((p) => p.id),
+                        }))
+                      }
+                    >
+                      Select All
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setRoleForm((prev) => ({ ...prev, permissionIds: [] }))}
+                    >
+                      Clear All
+                    </Button>
+                  </>
+                )}
                 <input
                   type="text"
                   value={permSearch}
                   onChange={(e) => setPermSearch(e.target.value)}
-                  placeholder="Filter permissions..."
-                  className="px-2.5 py-1 border border-border rounded-md text-xs bg-surface w-48"
+                  placeholder="Search module or action..."
+                  className="px-2.5 py-1 border border-border rounded-md text-xs bg-surface w-56"
                 />
               </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-border rounded-lg">
               {loadingPerms ? (
-                <div className="py-6 text-center text-xs text-text-muted">Loading permissions catalog...</div>
+                <div className="py-8 text-center text-xs text-text-muted">Loading permissions catalog...</div>
               ) : permissionsByCategory.length === 0 ? (
-                <div className="py-6 text-center text-xs text-text-muted">
+                <div className="py-8 text-center text-xs text-text-muted">
                   No permissions available for this role or module scope.
                 </div>
               ) : (
-                permissionsByCategory
-                  .map(([category, perms]) => {
-                    const q = permSearch.trim().toLowerCase();
-                    const filteredPerms = q
-                      ? perms.filter((p) => p.code.toLowerCase().includes(q) || category.toLowerCase().includes(q))
-                      : perms;
-                    return [category, filteredPerms] as const;
-                  })
-                  .filter(([, perms]) => perms.length > 0)
-                  .map(([category, perms]) => (
-                    <div key={category} className="space-y-1.5 pb-2 border-b border-border last:border-b-0">
-                      <div className="text-[11px] font-bold uppercase text-text-muted">{category}</div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {perms.map((p) => (
-                          <label key={p.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={roleForm.permissionIds.includes(p.id)}
-                              onChange={(e) => {
-                                const next = e.target.checked
-                                  ? [...roleForm.permissionIds, p.id]
-                                  : roleForm.permissionIds.filter((id) => id !== p.id);
-                                setRoleForm({ ...roleForm, permissionIds: next });
-                              }}
-                            />
-                            <span className="font-mono text-[11px]">{p.code}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 z-10 bg-surface-subtle border-b border-border text-[11px] font-semibold text-text-muted uppercase tracking-wider">
+                    <tr>
+                      <th className="py-2.5 px-3">Module / Area</th>
+                      <th className="py-2.5 px-3">What Staff Can Do</th>
+                      <th className="py-2.5 px-3 text-center">Access Type</th>
+                      <th className="py-2.5 px-3 text-center w-24">Allow</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border text-xs">
+                    {permissionsByCategory
+                      .map(([category, perms]) => {
+                        const q = permSearch.trim().toLowerCase();
+                        const catLabel = formatCategoryLabel(category);
+                        const filteredPerms = q
+                          ? perms.filter(
+                              (p) =>
+                                formatPermissionLabel(p).toLowerCase().includes(q) ||
+                                catLabel.toLowerCase().includes(q) ||
+                                p.code.toLowerCase().includes(q)
+                            )
+                          : perms;
+                        return [category, catLabel, filteredPerms] as const;
+                      })
+                      .filter(([, , perms]) => perms.length > 0)
+                      .map(([category, catLabel, perms]) => {
+                        const catIds = perms.map((p) => p.id);
+                        const selectedInCat = catIds.filter((id) => roleForm.permissionIds.includes(id)).length;
+                        const allCatSelected = selectedInCat === catIds.length && catIds.length > 0;
+                        return (
+                          <React.Fragment key={category}>
+                            <tr className="bg-surface-subtle/60">
+                              <td colSpan={3} className="py-2 px-3 font-semibold text-text">
+                                {catLabel}{' '}
+                                <span className="text-[11px] font-normal text-text-muted ml-1">
+                                  ({selectedInCat}/{catIds.length} enabled)
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-center">
+                                {!editingRole?.isSystem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRoleForm((prev) => ({
+                                        ...prev,
+                                        permissionIds: allCatSelected
+                                          ? prev.permissionIds.filter((id) => !catIds.includes(id))
+                                          : Array.from(new Set([...prev.permissionIds, ...catIds])),
+                                      }));
+                                    }}
+                                    className="text-[11px] font-semibold text-brand hover:underline"
+                                  >
+                                    {allCatSelected ? 'Clear' : 'Select All'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                            {perms.map((p) => {
+                              const access = getPermissionAccessType(p.action);
+                              const checked = roleForm.permissionIds.includes(p.id);
+                              return (
+                                <tr
+                                  key={p.id}
+                                  className="hover:bg-surface-subtle/30 transition-colors"
+                                >
+                                  <td className="py-2 px-3 text-text-muted">{catLabel}</td>
+                                  <td className="py-2 px-3 font-medium text-text">
+                                    {formatPermissionLabel(p)}
+                                  </td>
+                                  <td className="py-2 px-3 text-center">
+                                    <Badge variant={access.variant} size="sm">
+                                      {access.label}
+                                    </Badge>
+                                  </td>
+                                  <td className="py-2 px-3 text-center">
+                                    <input
+                                      type="checkbox"
+                                      disabled={Boolean(editingRole?.isSystem)}
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        const next = e.target.checked
+                                          ? [...roleForm.permissionIds, p.id]
+                                          : roleForm.permissionIds.filter((id) => id !== p.id);
+                                        setRoleForm({ ...roleForm, permissionIds: next });
+                                      }}
+                                      className="h-4 w-4 rounded border-border cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
+                        );
+                      })}
+                  </tbody>
+                </table>
               )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setRoleModalOpen(false)}>
-                Cancel
+                {editingRole?.isSystem ? 'Close' : 'Cancel'}
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={savingRole}>
-                {savingRole ? 'Saving...' : 'Save Role'}
-              </Button>
+              {!editingRole?.isSystem && (
+                <Button type="submit" variant="primary" size="sm" disabled={savingRole}>
+                  {savingRole ? 'Saving...' : 'Save Role'}
+                </Button>
+              )}
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Role Modal */}
+      {deleteRoleTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-text">Delete Custom Role</h2>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteRoleTarget(null)} aria-label="Close">
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            <p className="text-xs text-text-muted">
+              Are you sure you want to delete <span className="font-semibold text-text">{deleteRoleTarget.name}</span>?
+              This action cannot be undone.
+            </p>
+            {deleteRoleError && (
+              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
+                {deleteRoleError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setDeleteRoleTarget(null)} disabled={deletingRole}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" size="sm" onClick={confirmDeleteRole} disabled={deletingRole}>
+                {deletingRole ? 'Deleting...' : 'Delete Role'}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </div>

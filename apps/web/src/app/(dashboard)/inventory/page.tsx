@@ -53,6 +53,7 @@ export default function InventoryDashboard() {
 
   // New Product Modal State
   const [isProductOpen, setIsProductOpen] = useState(false);
+  const [isUnitDropdownOpen, setIsUnitDropdownOpen] = useState(false);
   const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
   const [productForm, setProductForm] = useState({
     name: '',
@@ -270,7 +271,7 @@ export default function InventoryDashboard() {
       });
       const createdId = itemRes?.data?.id;
       if (createdId && productForm.batchNumber && productForm.expiryDate && productForm.quantity && locations[0]?.id) {
-        await inventoryApi.receiveStock({
+        await inventoryApi.receiveBatch({
           productId: createdId,
           locationId: locations[0].id,
           batchNumber: productForm.batchNumber,
@@ -691,30 +692,39 @@ export default function InventoryDashboard() {
           <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             <Input label="Category" value={productForm.categoryName} onChange={(e) => setProductForm({ ...productForm, categoryName: e.target.value })} />
-            <Select
-              label="Unit"
-              value={productForm.unitName}
-              onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })}
-              options={[
-                { value: 'Tablet', label: 'Tablet' },
-                { value: 'Capsule', label: 'Capsule' },
-                { value: 'Injection', label: 'Injection' },
-                { value: 'Syrup', label: 'Syrup' },
-                { value: 'Drops', label: 'Drops' },
-                { value: 'Ointment', label: 'Ointment' },
-                { value: 'Cream', label: 'Cream' },
-                { value: 'Gel', label: 'Gel' },
-                { value: 'Inhaler', label: 'Inhaler' },
-                { value: 'Powder', label: 'Powder' },
-                { value: 'Sachet', label: 'Sachet' },
-                { value: 'Vial', label: 'Vial' },
-                { value: 'Ampoule', label: 'Ampoule' },
-                { value: 'Bottle', label: 'Bottle' },
-                { value: 'Strip', label: 'Strip' },
-                { value: 'Box', label: 'Box' },
-                { value: 'Piece', label: 'Piece' },
-              ]}
-            />
+            <div className="relative">
+              <Input
+                label="Unit"
+                placeholder="Type or select unit..."
+                value={productForm.unitName}
+                onFocus={() => setIsUnitDropdownOpen(true)}
+                onBlur={() => setTimeout(() => setIsUnitDropdownOpen(false), 150)}
+                onChange={(e) => {
+                  setProductForm({ ...productForm, unitName: e.target.value });
+                  setIsUnitDropdownOpen(true);
+                }}
+              />
+              {isUnitDropdownOpen && (
+                <div className="absolute z-50 left-0 right-0 mt-1 max-h-44 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                  {['Tablet', 'Capsule', 'Injection', 'Syrup', 'Drops', 'Ointment', 'Cream', 'Gel', 'Inhaler', 'Powder', 'Sachet', 'Vial', 'Ampoule', 'Bottle', 'Strip', 'Box', 'Piece']
+                    .filter((u) => u.toLowerCase().includes(productForm.unitName.trim().toLowerCase()))
+                    .map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setProductForm({ ...productForm, unitName: u });
+                          setIsUnitDropdownOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-1.5 text-xs text-text hover:bg-surface-subtle transition-colors"
+                      >
+                        {u}
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Input label="Batch Number *" placeholder="e.g. BATCH-2026-A1" value={productForm.batchNumber} onChange={(e) => setProductForm({ ...productForm, batchNumber: e.target.value })} required />

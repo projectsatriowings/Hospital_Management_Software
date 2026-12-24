@@ -650,6 +650,26 @@ export const encountersApi = {
 // SCHEDULING API
 // ==========================================
 
+export const myLeaveApi = {
+  getMySchedule: async () => request('/hr/my-schedule'),
+  saveMySchedule: async (data: { days: any[] }) =>
+    request('/hr/my-schedule', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  getMyLeaves: async () => request('/hr/my-leaves'),
+  submitMyLeave: async (data: {
+    fromDate: string;
+    toDate: string;
+    leaveType: 'FULL_DAY' | 'HALF_DAY_MORNING' | 'HALF_DAY_AFTERNOON';
+    reason: string;
+  }) =>
+    request('/hr/my-leaves', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
 export const doctorSelfApi = {
   getMySchedule: async () => request('/doctors/me/schedule'),
   saveMySchedule: async (data: { days: any[]; slotDuration: number }) =>

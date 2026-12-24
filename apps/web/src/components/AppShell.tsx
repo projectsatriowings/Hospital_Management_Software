@@ -144,6 +144,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
     title: 'Core & Overview',
     items: [
       { id: 'dashboard', label: 'Dashboard', route: '/dashboard', icon: 'LayoutDashboard', moduleId: 'foundation' },
+      { id: 'my-leaves', label: 'My Leaves', route: '/my-leaves', icon: 'Calendar', moduleId: 'foundation' },
     ],
   },
   {
@@ -153,7 +154,7 @@ export const NAV_SECTIONS: NavSectionDef[] = [
       { id: 'medical-documents', label: 'Medical Documents', route: '/clinical/documents', icon: 'FileText', moduleId: 'patients', permissions: ['patients.update', 'opd.consultation.read', 'ipd.admissions.read'] },
       { id: 'opd', label: 'OPD Overview', route: '/opd', icon: 'Stethoscope', moduleId: 'opd', permissions: ['opd.consultation.read', 'opd.consultation.create'] },
       { id: 'appointments', label: 'Appointments', route: '/appointments', icon: 'Calendar', moduleId: 'scheduling', permissions: ['scheduling.appointments.read', 'scheduling.appointments.create'] },
-      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['opd.consultation.read', 'scheduling.schedules.manage'] },
+      { id: 'doctor-schedule', label: 'My Schedule & Leave', route: '/doctor/schedule', icon: 'Clock', moduleId: 'scheduling', permissions: ['opd.consultation.create'] },
       { id: 'queue', label: 'OPD Queue Board', route: '/queue', icon: 'ListOrdered', moduleId: 'scheduling', permissions: ['scheduling.queue.manage', 'scheduling.queue.read'], badgeKey: 'queue' },
       { id: 'telemedicine', label: 'Video Consultations', route: '/telemedicine', icon: 'Video', moduleId: 'telemedicine', permissions: ['telemedicine.consult', 'telemedicine.create', 'telemedicine.update', 'telemedicine.read'], doctorAreas: ['TELEMEDICINE'] },
       { id: 'emergency', label: 'Emergency (ER)', route: '/operations/emergency', icon: 'Siren', moduleId: 'emergency', permissions: ['emergency.board.view', 'emergency.triage'], badgeKey: 'emergency', doctorAreas: ['EMERGENCY'] },
@@ -731,6 +732,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           rolesUpper.some((r: string) => r.includes('PHARMACIST')) &&
           !rolesUpper.some((r: string) => r.includes('ADMIN'));
         if (isPharmacistOnly && (item.id === 'patients' || item.id === 'procurement')) {
+          return false;
+        }
+        const isDoctorSidebarOnly =
+          rolesUpper.some((r: string) => r.includes('DOCTOR')) &&
+          !rolesUpper.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION') || r.includes('NURSE'));
+        if (isDoctorSidebarOnly && item.id === 'medical-documents') {
           return false;
         }
         return doctorMayOpen(doctorAccess, item.doctorAreas);
