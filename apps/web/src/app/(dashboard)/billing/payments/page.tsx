@@ -96,6 +96,7 @@ export default function PaymentsList() {
     try {
       const res = await billingApi.getPayments();
       if (res.data) setPayments(res.data);
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
       setLastUpdated(new Date());
     } catch (err: any) {
       if (!silent) setFeedback({ type: 'error', text: err.message || 'Failed to load payments' });

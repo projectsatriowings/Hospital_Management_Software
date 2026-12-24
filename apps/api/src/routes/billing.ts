@@ -1869,7 +1869,7 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
       if (real(to)) paymentWhere.paymentDate.lte = new Date(String(to).includes('T') ? String(to) : `${to}T23:59:59.999Z`);
     }
     const { page: pageNum, limit: take, skip } = parsePagination(req.query, 50, 200);
-    const [payments, total, allSummaryRows] = await Promise.all([
+    const [payments, total, paymentGroups, refundAgg] = await Promise.all([
       req.prismaTenant.payment.findMany({
         where: paymentWhere,
         include: {
@@ -1883,22 +1883,28 @@ router.get('/payments', requirePermission('billing.payments.read'), async (req, 
         skip,
       }),
       req.prismaTenant.payment.count({ where: paymentWhere }),
-      req.prismaTenant.payment.findMany({
+      req.prismaTenant.payment.groupBy({
+        by: ['paymentType'],
         where: { tenantId, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } },
-        select: { amount: true, paymentType: true, refunds: { select: { amount: true } } },
+        _sum: { amount: true },
+      }),
+      req.prismaTenant.refund.aggregate({
+        where: {
+          tenantId,
+          payment: { status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } },
+        },
+        _sum: { amount: true },
       }),
     ]);
 
     let cashCollected = 0;
     let advanceDeposits = 0;
     let advanceAllocations = 0;
-    let refundedAmount = 0;
-    for (const p of allSummaryRows) {
-      const amt = roundMoney(p.amount || 0);
-      const ref = roundMoney((p.refunds || []).reduce((s: number, r: any) => s + (r.amount || 0), 0));
-      refundedAmount = roundMoney(refundedAmount + ref);
-      if (p.paymentType === 'ADVANCE') advanceDeposits = roundMoney(advanceDeposits + amt);
-      else if (p.paymentType === 'ADVANCE_APPLICATION') advanceAllocations = roundMoney(advanceAllocations + amt);
+    const refundedAmount = roundMoney(Number(refundAgg?._sum?.amount || 0));
+    for (const g of paymentGroups) {
+      const amt = roundMoney(Number(g._sum?.amount || 0));
+      if (g.paymentType === 'ADVANCE') advanceDeposits = roundMoney(advanceDeposits + amt);
+      else if (g.paymentType === 'ADVANCE_APPLICATION') advanceAllocations = roundMoney(advanceAllocations + amt);
       else cashCollected = roundMoney(cashCollected + amt);
     }
 

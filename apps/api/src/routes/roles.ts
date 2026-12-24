@@ -181,6 +181,7 @@ router.post('/from-template', requirePermission('roles.create'), async (req, res
       name: roleName,
       permissionCount: permIds.length,
     });
+    await invalidateTenantCache(req.tenantId!, 'roles');
 
     res.status(201).json({ success: true, data: mapRole(created) });
   } catch (err) {
@@ -244,6 +245,7 @@ router.post('/', requirePermission('roles.create'), async (req, res, next) => {
       name: role.name,
       permissionCount: body.permissionIds?.length || 0,
     });
+    await invalidateTenantCache(req.tenantId!, 'roles');
 
     res.status(201).json({ success: true, data: mapRole(created) });
   } catch (err) {
@@ -333,6 +335,7 @@ router.put('/:id', requirePermission('roles.update'), async (req, res, next) => 
       name: updated?.name,
       permissionCount: body.permissionIds?.length,
     });
+    await invalidateTenantCache(req.tenantId!, 'roles');
 
     res.json({ success: true, data: mapRole(updated) });
   } catch (err) {
@@ -361,6 +364,7 @@ router.delete('/:id', requirePermission('roles.delete'), async (req, res, next) 
     await req.prismaTenant.role.delete({ where: { id: req.params.id } });
 
     await recordRoleAudit(req, 'ROLE_DELETED', req.params.id, { name: existing.name });
+    await invalidateTenantCache(req.tenantId!, 'roles');
 
     res.json({ success: true, data: { id: req.params.id, deleted: true } });
   } catch (err) {
@@ -414,6 +418,7 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
       userId: body.userId,
       roleName: role.name,
     });
+    await invalidateTenantCache(req.tenantId!, 'roles');
 
     res.status(201).json({
       success: true,
@@ -465,6 +470,7 @@ router.delete(
         userId: req.params.userId,
         roleName: role.name,
       });
+      await invalidateTenantCache(req.tenantId!, 'roles');
 
       res.json({
         success: true,
