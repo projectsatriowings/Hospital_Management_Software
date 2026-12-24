@@ -321,8 +321,11 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       });
     });
 
-    if (req.tenantId && (body.departmentId || isDoctor)) {
-      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    if (req.tenantId && (body.departmentId || isDoctor || body.roleIds?.length)) {
+      await invalidateTenantCache(req.tenantId, body.roleIds?.length ? 'roles' : 'masters:departments');
+      if (body.roleIds?.length && (body.departmentId || isDoctor)) {
+        await invalidateTenantCache(req.tenantId, 'masters:departments');
+      }
     }
 
     await prisma.auditLog
@@ -504,6 +507,9 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
 
     if (body.isActive === false || body.roleIds !== undefined) {
       await authService.revokeUserTokensPersistent(req.params.id);
+      if (body.roleIds !== undefined && req.tenantId) {
+        await invalidateTenantCache(req.tenantId, 'roles');
+      }
     }
     if (changesDoctorDetails) {
       // The doctor stays signed in; the API applies the new access from their next request
