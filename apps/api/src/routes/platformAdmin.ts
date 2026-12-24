@@ -1180,7 +1180,7 @@ router.post('/customers/onboard', async (req, res, next) => {
           data: {
             tenantId: tenant.id,
             name: roleName,
-            isSystem: roleName === 'Hospital Admin',
+            isSystem: true,
           },
         });
         if (roleName === 'Hospital Admin') {

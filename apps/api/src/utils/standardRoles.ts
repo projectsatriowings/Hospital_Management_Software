@@ -339,6 +339,11 @@ export function standardRolePermissionKeys(roleName: string): string[] | null {
   return patterns ? expandRolePermissions(patterns) : null;
 }
 
+/** True for built-in standard roles that must remain System read-only in hospital tenants. */
+export function isBuiltInSystemRole(roleName: string): boolean {
+  return Object.prototype.hasOwnProperty.call(STANDARD_ROLE_PERMISSIONS, roleName);
+}
+
 export interface RoleWithPermissionsLike {
   role: {
     name: string;

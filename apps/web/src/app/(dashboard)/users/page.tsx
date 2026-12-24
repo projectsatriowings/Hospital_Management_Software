@@ -16,7 +16,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { Button, ErrorState, Badge } from '@enterprise-hms/ui';
+import { Button, ErrorState, Badge, ToastContainer, ToastMessage } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
 import { doctorTypeLabel } from '@/lib/doctorAccess';
 import DoctorAccessFields from '@/components/DoctorAccessFields';
@@ -271,6 +271,18 @@ export default function UsersPage() {
   const [savingRole, setSavingRole] = useState(false);
   const [permSearch, setPermSearch] = useState('');
   const [loadingPerms, setLoadingPerms] = useState(false);
+  const [deleteRoleTarget, setDeleteRoleTarget] = useState<RoleDef | null>(null);
+  const [deletingRole, setDeletingRole] = useState(false);
+  const [deleteRoleError, setDeleteRoleError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const addToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -439,17 +451,18 @@ export default function UsersPage() {
   }, [showCreateUser, newUser.branchId, isDoctorSelected, newUser.departmentId]);
 
   useEffect(() => {
-    if (!showCreateUser && !roleModalOpen && !resetUser) return;
+    if (!showCreateUser && !roleModalOpen && !resetUser && !deleteRoleTarget) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showCreateUser) setShowCreateUser(false);
         if (roleModalOpen) setRoleModalOpen(false);
         if (resetUser) setResetUser(null);
+        if (deleteRoleTarget) setDeleteRoleTarget(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [showCreateUser, roleModalOpen, resetUser]);
+  }, [showCreateUser, roleModalOpen, resetUser, deleteRoleTarget]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -565,20 +578,43 @@ export default function UsersPage() {
 
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingRole?.isSystem) return;
     setRoleModalError(null);
     setSavingRole(true);
     try {
       if (editingRole) {
-        await rolesApi.updateRole(editingRole.id, {
-          ...(editingRole.isSystem ? {} : { name: roleForm.name }),
-          description: roleForm.description,
-          ...(editingRole.isSystem ? {} : { permissionIds: roleForm.permissionIds }),
-        });
-      } else {
-        await rolesApi.createRole({
+        const res: any = await rolesApi.updateRole(editingRole.id, {
           name: roleForm.name,
           description: roleForm.description,
           permissionIds: roleForm.permissionIds,
+        });
+        const updatedRole = res?.data;
+        if (updatedRole?.id) {
+          setRoles((prev) => prev.map((r) => (r.id === updatedRole.id ? updatedRole : r)));
+        }
+        addToast({
+          title: 'Role Updated',
+          description: `"${roleForm.name.trim()}" saved with ${roleForm.permissionIds.length} permissions.`,
+          variant: 'success',
+        });
+      } else {
+        const res: any = await rolesApi.createRole({
+          name: roleForm.name,
+          description: roleForm.description,
+          permissionIds: roleForm.permissionIds,
+        });
+        const createdRole = res?.data;
+        if (createdRole?.id) {
+          setRoles((prev) =>
+            [...prev.filter((r) => r.id !== createdRole.id), createdRole].sort((a, b) =>
+              a.name.localeCompare(b.name)
+            )
+          );
+        }
+        addToast({
+          title: 'Role Created',
+          description: `"${roleForm.name.trim()}" created with ${roleForm.permissionIds.length} permissions.`,
+          variant: 'success',
         });
       }
       setRoleModalOpen(false);
@@ -590,12 +626,25 @@ export default function UsersPage() {
     }
   };
 
-  const handleDeleteRole = async (role: RoleDef) => {
+  const confirmDeleteRole = async () => {
+    if (!deleteRoleTarget || deletingRole) return;
+    setDeleteRoleError(null);
+    setDeletingRole(true);
+    const target = deleteRoleTarget;
     try {
-      await rolesApi.deleteRole(role.id);
+      await rolesApi.deleteRole(target.id);
+      setRoles((prev) => prev.filter((r) => r.id !== target.id));
+      setDeleteRoleTarget(null);
+      addToast({
+        title: 'Role Deleted',
+        description: `Custom role "${target.name}" has been deleted.`,
+        variant: 'success',
+      });
       await loadData();
     } catch (err: any) {
-      setError(err?.message || 'Failed to delete role');
+      setDeleteRoleError(err?.message || 'Failed to delete role');
+    } finally {
+      setDeletingRole(false);
     }
   };
 
@@ -607,6 +656,7 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-6">
+      <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-text tracking-tight">Users &amp; Role Access</h1>
@@ -995,7 +1045,10 @@ export default function UsersPage() {
                               variant="ghost"
                               size="sm"
                               leftIcon={<Trash2 className="w-3.5 h-3.5 text-critical-text" />}
-                              onClick={() => handleDeleteRole(role)}
+                              onClick={() => {
+                                setDeleteRoleError(null);
+                                setDeleteRoleTarget(role);
+                              }}
                             >
                               Delete
                             </Button>
@@ -1441,10 +1494,11 @@ export default function UsersPage() {
               <div>
                 <label className="block text-xs font-medium text-text mb-1">Description</label>
                 <input
+                  disabled={Boolean(editingRole?.isSystem)}
                   value={roleForm.description}
                   placeholder="Briefly describe what this role is for"
                   onChange={(e) => setRoleForm({ ...roleForm, description: e.target.value })}
-                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                  className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface disabled:opacity-60"
                 />
               </div>
             </div>
@@ -1600,11 +1654,44 @@ export default function UsersPage() {
               <Button type="button" variant="outline" size="sm" onClick={() => setRoleModalOpen(false)}>
                 {editingRole?.isSystem ? 'Close' : 'Cancel'}
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={savingRole}>
-                {savingRole ? 'Saving...' : editingRole?.isSystem ? 'Save Description' : 'Save Role'}
-              </Button>
+              {!editingRole?.isSystem && (
+                <Button type="submit" variant="primary" size="sm" disabled={savingRole}>
+                  {savingRole ? 'Saving...' : 'Save Role'}
+                </Button>
+              )}
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirm Delete Role Modal */}
+      {deleteRoleTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-text">Delete Custom Role</h2>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteRoleTarget(null)} aria-label="Close">
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+            <p className="text-xs text-text-muted">
+              Are you sure you want to delete <span className="font-semibold text-text">{deleteRoleTarget.name}</span>?
+              This action cannot be undone.
+            </p>
+            {deleteRoleError && (
+              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
+                {deleteRoleError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setDeleteRoleTarget(null)} disabled={deletingRole}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" size="sm" onClick={confirmDeleteRole} disabled={deletingRole}>
+                {deletingRole ? 'Deleting...' : 'Delete Role'}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
     </div>
