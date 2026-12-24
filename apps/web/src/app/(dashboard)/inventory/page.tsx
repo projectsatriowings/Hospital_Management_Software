@@ -53,6 +53,7 @@ export default function InventoryDashboard() {
 
   // New Product Modal State
   const [isProductOpen, setIsProductOpen] = useState(false);
+  const [isUnitDropdownOpen, setIsUnitDropdownOpen] = useState(false);
   const [isSubmittingProduct, setIsSubmittingProduct] = useState(false);
   const [productForm, setProductForm] = useState({
     name: '',
@@ -60,6 +61,11 @@ export default function InventoryDashboard() {
     categoryName: 'Pharmaceuticals',
     unitName: 'Tablet',
     reorderLevel: '10',
+    batchNumber: '',
+    expiryDate: '',
+    quantity: '',
+    costPrice: '',
+    sellingPrice: '',
   });
 
   // Transfer Stock Modal State
@@ -256,15 +262,38 @@ export default function InventoryDashboard() {
     try {
       setNotice(null);
       setIsSubmittingProduct(true);
-      await inventoryApi.createItem({
+      const itemRes = await inventoryApi.createItem({
         name: productForm.name,
         code: productForm.code,
         categoryName: productForm.categoryName,
         unitName: productForm.unitName,
         reorderLevel: parseInt(productForm.reorderLevel, 10) || 10,
       });
+      const createdId = itemRes?.data?.id;
+      if (createdId && productForm.batchNumber && productForm.expiryDate && productForm.quantity && locations[0]?.id) {
+        await inventoryApi.receiveBatch({
+          productId: createdId,
+          locationId: locations[0].id,
+          batchNumber: productForm.batchNumber,
+          expiryDate: productForm.expiryDate,
+          quantity: parseInt(productForm.quantity, 10),
+          costPrice: parseFloat(productForm.costPrice) || 0,
+          sellingPrice: parseFloat(productForm.sellingPrice) || 0,
+        });
+      }
       setIsProductOpen(false);
-      setProductForm({ name: '', code: '', categoryName: 'Pharmaceuticals', unitName: 'Tablet', reorderLevel: '10' });
+      setProductForm({
+        name: '',
+        code: '',
+        categoryName: 'Pharmaceuticals',
+        unitName: 'Tablet',
+        reorderLevel: '10',
+        batchNumber: '',
+        expiryDate: '',
+        quantity: '',
+        costPrice: '',
+        sellingPrice: '',
+      });
       setNotice({ type: 'success', text: 'Item added to master catalog' });
       await loadData();
     } catch (err: any) {
@@ -317,22 +346,13 @@ export default function InventoryDashboard() {
           </div>
           <p className="text-text-muted mt-1">Multi-store stock tracking, FEFO batch control, and stock ledger adjustments.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={() => loadData()} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 mr-1.5 ${loading ?'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-          <Button variant="secondary" onClick={() => setIsLocationOpen(true)}>
-            <Plus className="w-4 h-4 mr-1.5" />
-            Add Storage Location
+        <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+          <Button variant="secondary" onClick={() => loadData()} disabled={loading} title="Refresh" aria-label="Refresh">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </Button>
           <Button variant="secondary" onClick={() => setIsProductOpen(true)}>
             <Plus className="w-4 h-4 mr-1.5" />
             New Item
-          </Button>
-          <Button variant="secondary" onClick={() => setIsTransferOpen(true)} disabled={batches.length === 0 || locations.length < 2}>
-            <ArrowUpDown className="w-4 h-4 mr-1.5" />
-            Transfer Stock
           </Button>
           <Button variant="secondary" onClick={() => setIsAdjustOpen(true)}>
             <ArrowUpDown className="w-4 h-4 mr-1.5" />
@@ -672,7 +692,48 @@ export default function InventoryDashboard() {
           <Input label="Reorder Level" type="number" min="0" value={productForm.reorderLevel} onChange={(e) => setProductForm({ ...productForm, reorderLevel: e.target.value })} />
           <div className="grid grid-cols-2 gap-3">
             <Input label="Category" value={productForm.categoryName} onChange={(e) => setProductForm({ ...productForm, categoryName: e.target.value })} />
-            <Input label="Unit" value={productForm.unitName} onChange={(e) => setProductForm({ ...productForm, unitName: e.target.value })} />
+            <div className="relative">
+              <Input
+                label="Unit"
+                placeholder="Type or select unit..."
+                value={productForm.unitName}
+                onFocus={() => setIsUnitDropdownOpen(true)}
+                onBlur={() => setTimeout(() => setIsUnitDropdownOpen(false), 150)}
+                onChange={(e) => {
+                  setProductForm({ ...productForm, unitName: e.target.value });
+                  setIsUnitDropdownOpen(true);
+                }}
+              />
+              {isUnitDropdownOpen && (
+                <div className="absolute z-50 left-0 right-0 mt-1 max-h-44 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                  {['Tablet', 'Capsule', 'Injection', 'Syrup', 'Drops', 'Ointment', 'Cream', 'Gel', 'Inhaler', 'Powder', 'Sachet', 'Vial', 'Ampoule', 'Bottle', 'Strip', 'Box', 'Piece']
+                    .filter((u) => u.toLowerCase().includes(productForm.unitName.trim().toLowerCase()))
+                    .map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setProductForm({ ...productForm, unitName: u });
+                          setIsUnitDropdownOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-1.5 text-xs text-text hover:bg-surface-subtle transition-colors"
+                      >
+                        {u}
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Input label="Batch Number *" placeholder="e.g. BATCH-2026-A1" value={productForm.batchNumber} onChange={(e) => setProductForm({ ...productForm, batchNumber: e.target.value })} required />
+            <Input label="Expiry Date *" type="date" value={productForm.expiryDate} onChange={(e) => setProductForm({ ...productForm, expiryDate: e.target.value })} required />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <Input label="Received Qty *" type="number" min="1" value={productForm.quantity} onChange={(e) => setProductForm({ ...productForm, quantity: e.target.value })} required />
+            <Input label="Purchase Rate (₹) *" type="number" step="0.01" min="0" value={productForm.costPrice} onChange={(e) => setProductForm({ ...productForm, costPrice: e.target.value })} required />
+            <Input label="Selling Rate (₹) *" type="number" step="0.01" min="0" value={productForm.sellingPrice} onChange={(e) => setProductForm({ ...productForm, sellingPrice: e.target.value })} required />
           </div>
           <div className="flex justify-end space-x-3 pt-3 border-t border-border">
             <Button variant="secondary" type="button" onClick={() => setIsProductOpen(false)}>Cancel</Button>

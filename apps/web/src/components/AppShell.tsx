@@ -61,6 +61,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   AlertTriangle,
+  HelpCircle,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import {
@@ -76,6 +77,8 @@ import { authApi, platformServiceApi, branchesApi, licensingApi, patientsApi, la
 import { useHospitalProfile } from '@/lib/hospitalProfile';
 import { buildBreadcrumbs } from '@/lib/breadcrumbs';
 import { doctorMayOpen, tidyDoctorMenu } from '@/lib/doctorAccess';
+import { GuideTour, showGuide } from './GuideTour';
+import { HOSPITAL_END, HOSPITAL_GUIDES, SHELL_GUIDE } from '@/lib/tour/hospitalGuides';
 
 // SVG Icon dictionary mapping module manifest icon strings to Lucide components
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -724,6 +727,19 @@ export function AppShell({ children }: { children: ReactNode }) {
         if (reqPerms.length > 0 && !userHasAnyPermission(userPermissions, currentUser?.roles, reqPerms)) {
           return false;
         }
+        const rolesUpper = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
+        const isPharmacistOnly =
+          rolesUpper.some((r: string) => r.includes('PHARMACIST')) &&
+          !rolesUpper.some((r: string) => r.includes('ADMIN'));
+        if (isPharmacistOnly && (item.id === 'patients' || item.id === 'procurement')) {
+          return false;
+        }
+        const isDoctorSidebarOnly =
+          rolesUpper.some((r: string) => r.includes('DOCTOR')) &&
+          !rolesUpper.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION') || r.includes('NURSE'));
+        if (isDoctorSidebarOnly && item.id === 'medical-documents') {
+          return false;
+        }
         return doctorMayOpen(doctorAccess, item.doctorAreas);
       });
 
@@ -757,9 +773,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [sessionReady, isPlatformTenant, router]);
 
   // Route Access Guard for direct URL navigation
-  const routeBlockReason = useMemo<'platform' | 'module' | 'permission' | null>(() => {
+  const blockReasonFor = useCallback((path: string): 'platform' | 'module' | 'permission' | null => {
     if (!sessionReady) return null;
-    if (pathname === '/dashboard' || pathname === '/') return null;
+    if (path === '/dashboard' || path === '/') return null;
 
     const allRules: RouteAccessRule[] = [
       ...NAV_SECTIONS.flatMap((s) =>
@@ -775,7 +791,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     ].sort((a, b) => b.prefix.length - a.prefix.length);
 
     const matchedRule = allRules.find(
-      (r) => pathname === r.prefix || pathname.startsWith(r.prefix + '/')
+      (r) => path === r.prefix || path.startsWith(r.prefix + '/')
     );
     if (!matchedRule) return null;
 
@@ -800,6 +816,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     return null;
   }, [sessionReady, pathname, isPlatformTenant, enabledModules, userPermissions, currentUser, doctorAccess]);
+  const routeBlockReason = blockReasonFor(pathname);
+
+  const guideContext = useMemo(() => {
+    const roles = currentUser?.roles;
+    const isAdmin =
+      userPermissions.includes('*') ||
+      ['Hospital Admin', 'System Administrator', 'Super Admin'].some((role) => roles?.includes(role));
+    const can = (permission: string) => userHasAnyPermission(userPermissions, roles, [permission]);
+    return { can, isAdmin, overview: isAdmin || userPermissions.includes('analytics.view') };
+  }, [userPermissions, currentUser?.roles]);
 
   // Flattened list of all visible items
   const allVisibleItems = useMemo(() => {
@@ -1689,6 +1715,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span>My Account</span>
               </Link>
 
+              {(['page', 'all'] as const).map((what) => (
+                <button
+                  key={what}
+                  type="button"
+                  onClick={() => {
+                    setIsUserMenuOpen(false);
+                    setIsDrawerOpen(false);
+                    showGuide(what);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle text-left cursor-pointer"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                  <span>{what === 'page' ? 'Guide: this page' : 'Guide: all pages'}</span>
+                </button>
+              ))}
+
               {/* Theme selection */}
               <div className="px-2 py-1.5 space-y-1.5 border-t border-border">
                 <div className="flex items-center justify-between text-[11px] font-medium text-text-muted">
@@ -2290,6 +2332,21 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
 
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
+
+      <GuideTour
+        ready={sessionReady && branchReady && !isPlatformTenant && !routeBlockReason}
+        route={pathname}
+        home="/dashboard"
+        start={SHELL_GUIDE}
+        end={HOSPITAL_END}
+        pages={HOSPITAL_GUIDES}
+        context={guideContext}
+        mayOpen={(route) => blockReasonFor(route) === null}
+        goTo={(route) => router.push(route)}
+        prepare={(route) => router.prefetch(route)}
+        load={async () => (await authApi.getGuide()).data}
+        save={async (event) => (await authApi.saveGuide(event)).data.first}
+      />
 
       {/* Global Command Palette (Ctrl+K) */}
       <CommandPalette

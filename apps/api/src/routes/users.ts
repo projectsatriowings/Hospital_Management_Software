@@ -31,6 +31,7 @@ const CreateUserSchema = z.object({
   // Used when the Doctor role is assigned
   specialization: z.string().trim().max(120).optional(),
   licenseNumber: z.string().trim().max(60).optional(),
+  consultationFee: z.number().min(0).max(1000000).nullable().optional(),
   doctorType: z.enum(DOCTOR_TYPES).optional(),
   // Left out: the usual areas of the chosen type
   accessAreas: z.array(z.enum(DOCTOR_AREAS)).optional(),
@@ -45,17 +46,19 @@ const UpdateUserSchema = z.object({
   departmentId: z.string().uuid().optional(),
   specialization: z.string().trim().max(120).optional(),
   licenseNumber: z.string().trim().max(60).optional(),
+  consultationFee: z.number().min(0).max(1000000).nullable().optional(),
   doctorType: z.enum(DOCTOR_TYPES).optional(),
   accessAreas: z.array(z.enum(DOCTOR_AREAS)).optional(),
 });
 
-const DOCTOR_DETAIL_FIELDS = ['departmentId', 'specialization', 'licenseNumber', 'doctorType', 'accessAreas'] as const;
+const DOCTOR_DETAIL_FIELDS = ['departmentId', 'specialization', 'licenseNumber', 'consultationFee', 'doctorType', 'accessAreas'] as const;
 
 const DOCTOR_DETAIL_SELECT = {
   branchId: true,
   departmentId: true,
   specialization: true,
   licenseNumber: true,
+  consultationFee: true,
   doctorType: true,
   accessAreas: true,
 };
@@ -81,6 +84,7 @@ function mapUser(u: any) {
             departmentId: u.doctorRecord.departmentId,
             specialization: u.doctorRecord.specialization,
             licenseNumber: u.doctorRecord.licenseNumber,
+            consultationFee: u.doctorRecord.consultationFee,
             doctorType: u.doctorRecord.doctorType,
             accessAreas: u.doctorRecord.accessAreas,
           }
@@ -297,6 +301,7 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
             departmentId: body.departmentId,
             specialization: body.specialization,
             licenseNumber: body.licenseNumber,
+            consultationFee: body.consultationFee,
             doctorType: body.doctorType,
             accessAreas: body.doctorType
               ? body.accessAreas ?? DOCTOR_TYPE_DEFAULT_AREAS[body.doctorType]
@@ -316,8 +321,11 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
       });
     });
 
-    if (req.tenantId && (body.departmentId || isDoctor)) {
-      await invalidateTenantCache(req.tenantId, 'masters:departments');
+    if (req.tenantId && (body.departmentId || isDoctor || body.roleIds?.length)) {
+      await invalidateTenantCache(req.tenantId, body.roleIds?.length ? 'roles' : 'masters:departments');
+      if (body.roleIds?.length && (body.departmentId || isDoctor)) {
+        await invalidateTenantCache(req.tenantId, 'masters:departments');
+      }
     }
 
     await prisma.auditLog
@@ -476,6 +484,7 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
             ...(body.departmentId ? { departmentId: body.departmentId } : {}),
             ...(body.specialization !== undefined ? { specialization: body.specialization || null } : {}),
             ...(body.licenseNumber !== undefined ? { licenseNumber: body.licenseNumber || null } : {}),
+            ...(body.consultationFee !== undefined ? { consultationFee: body.consultationFee } : {}),
             ...(body.doctorType ? { doctorType: body.doctorType } : {}),
             ...(accessAreas ? { accessAreas } : {}),
           },
@@ -498,6 +507,9 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
 
     if (body.isActive === false || body.roleIds !== undefined) {
       await authService.revokeUserTokensPersistent(req.params.id);
+      if (body.roleIds !== undefined && req.tenantId) {
+        await invalidateTenantCache(req.tenantId, 'roles');
+      }
     }
     if (changesDoctorDetails) {
       // The doctor stays signed in; the API applies the new access from their next request

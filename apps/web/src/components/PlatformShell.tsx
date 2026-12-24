@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, ReactNode } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   Building2,
@@ -19,18 +19,25 @@ import {
   ShieldCheck,
   Sun,
   Moon,
+  HelpCircle,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Button } from '@enterprise-hms/ui';
 import { useLiveBuildInfo } from '@/lib/buildInfo';
 import { KeyboardShortcutsModal, useGlobalKeyboardNavigation } from './KeyboardShortcutsManager';
 import { authApi } from '@/lib/api';
+import { GuideTour, showGuide } from './GuideTour';
+import { PLATFORM_END, PLATFORM_GUIDES, PLATFORM_START } from '@/lib/tour/platformGuides';
+
+// Everyone who can open the platform sees all of it
+const GUIDE_CONTEXT = { can: () => true, overview: true, isAdmin: true };
 
 const PLATFORM_NAV = [
   { id: 'overview', label: 'Overview', href: '/platform', icon: LayoutDashboard },
   { id: 'hospitals', label: 'Hospitals & Clinics', href: '/platform/hospitals', icon: Building2 },
   { id: 'onboarding', label: 'Add New Hospital', href: '/platform/onboarding', icon: PlusCircle },
   { id: 'modules', label: 'Module Management', href: '/platform/modules', icon: Boxes },
+  { id: 'plans', label: 'Plans & Pricing', href: '/platform/plans', icon: KeyRound },
   { id: 'licenses', label: 'Licenses & Subscriptions', href: '/platform/licenses', icon: KeyRound },
   { id: 'branches', label: 'Branch Management', href: '/platform/branches', icon: GitBranch },
   { id: 'activity', label: 'Activity Logs', href: '/platform/activity', icon: Activity },
@@ -39,6 +46,7 @@ const PLATFORM_NAV = [
 
 export function PlatformShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { theme, setTheme, resolvedTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const { isShortcutsOpen, setIsShortcutsOpen } = useGlobalKeyboardNavigation();
@@ -178,6 +186,23 @@ export function PlatformShell({ children }: { children: ReactNode }) {
           <div className="text-[11px] text-text-muted truncate">{user?.email}</div>
         </div>
         <div className="flex items-center gap-2">
+          {(['page', 'all'] as const).map((what) => (
+            <Button
+              key={what}
+              variant="outline"
+              size="sm"
+              className="flex-1 whitespace-nowrap"
+              onClick={() => {
+                setDrawerOpen(false);
+                showGuide(what);
+              }}
+            >
+              {what === 'page' && <HelpCircle className="w-3.5 h-3.5 shrink-0" />}
+              {what === 'page' ? 'Guide: this page' : 'Guide: all pages'}
+            </Button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
           {mounted && (
             <Button
               variant="outline"
@@ -276,6 +301,20 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         </footer>
       </div>
       <KeyboardShortcutsModal isOpen={isShortcutsOpen} onClose={() => setIsShortcutsOpen(false)} />
+      <GuideTour
+        ready={authorized}
+        route={pathname}
+        home="/platform"
+        start={PLATFORM_START}
+        end={PLATFORM_END}
+        pages={PLATFORM_GUIDES}
+        context={GUIDE_CONTEXT}
+        mayOpen={() => true}
+        goTo={(route) => router.push(route)}
+        prepare={(route) => router.prefetch(route)}
+        load={async () => (await authApi.getGuide()).data}
+        save={async (event) => (await authApi.saveGuide(event)).data.first}
+      />
     </div>
   );
 }

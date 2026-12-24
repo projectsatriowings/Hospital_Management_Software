@@ -12,7 +12,7 @@ export interface DialogProps {
   description?: string;
   children: ReactNode;
   footer?: ReactNode;
-  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl';
   zIndex?: number | string;
   className?: string;
   bodyOverflowVisible?: boolean;
@@ -58,6 +58,7 @@ export function Dialog({
     lg: 'max-w-lg',
     xl: 'max-w-xl',
     '2xl': 'max-w-2xl',
+    '3xl': 'max-w-3xl',
   };
 
   const [mounted, setMounted] = useState(false);

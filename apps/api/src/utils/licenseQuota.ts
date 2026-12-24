@@ -138,6 +138,13 @@ export async function enforceLicenseQuota(
       );
     }
   } else if (resource === 'branches') {
+    const tierUpper = String(payload.tier || '').toUpperCase();
+    if (tierUpper === 'STANDARD' && currentCount >= 1) {
+      throw AppError.forbidden(
+        'STANDARD plan is strictly single-branch (Main Branch only). Upgrade to PREMIUM or CUSTOM to add branches.',
+        'BRANCH_LIMIT_EXCEEDED'
+      );
+    }
     const maxBranches = limits.maxBranches ?? limits.branches;
     if (typeof maxBranches === 'number' && maxBranches >= 1 && currentCount >= maxBranches) {
       throw AppError.forbidden(

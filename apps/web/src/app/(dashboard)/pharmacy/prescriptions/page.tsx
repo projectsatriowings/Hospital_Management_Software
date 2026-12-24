@@ -170,6 +170,10 @@ export default function PrescriptionQueuePage() {
 
   // Dispensing Modal State
   const [isDispenseOpen, setIsDispenseOpen] = useState(false);
+  const [dismissedItemIds, setDismissedItemIds] = useState<string[]>([]);
+  const [openExtraItemIdx, setOpenExtraItemIdx] = useState<number | null>(null);
+  const [extraItems, setExtraItems] = useState<Array<{ productId: string; batchId: string; quantity: string }>>([]);
+  const [billPreview, setBillPreview] = useState<any | null>(null);
   const [openingDispenseId, setOpeningDispenseId] = useState<string | null>(null);
   const [selectedRx, setSelectedRx] = useState<any | null>(null);
   const [locations, setLocations] = useState<any[]>([]);
@@ -365,7 +369,8 @@ export default function PrescriptionQueuePage() {
         }
       }
 
-      if (itemsToDispense.length === 0) {
+      const validExtraItems = extraItems.filter((ex) => ex.productId && (parseInt(String(ex.quantity || 0), 10) || 0) > 0);
+      if (itemsToDispense.length === 0 && validExtraItems.length === 0 && dismissedItemIds.length === 0) {
          throw new Error("No valid items to dispense. Check quantities and stock.");
       }
 
@@ -383,26 +388,99 @@ export default function PrescriptionQueuePage() {
         );
       }
 
-      const dispRes = await pharmacyApi.dispense(
-        {
-          prescriptionId: selectedRx.id,
+      let newRxStatus = 'DISPENSED';
+      if (itemsToDispense.length > 0) {
+        const dispRes = await pharmacyApi.dispense(
+          {
+            prescriptionId: selectedRx.id,
+            patientId: selectedRx.patientId,
+            locationId: selectedLocationId,
+            items: itemsToDispense,
+            ...(rxAllergyConflicts.length > 0 && allergyOverrideChecked
+              ? { overrideAllergyRationale: allergyOverrideReason.trim() }
+              : {}),
+          },
+          dispenseIdempKeyRef.current
+        );
+
+        newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
+      } else {
+        await pharmacyApi.completePrescription(selectedRx.id);
+        newRxStatus = 'DISPENSED';
+      }
+      if (validExtraItems.length > 0) {
+        await pharmacyApi.dispense({
           patientId: selectedRx.patientId,
           locationId: selectedLocationId,
-          items: itemsToDispense,
-          ...(rxAllergyConflicts.length > 0 && allergyOverrideChecked
-            ? { overrideAllergyRationale: allergyOverrideReason.trim() }
-            : {}),
-        },
-        dispenseIdempKeyRef.current
-      );
-
-      const newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
+          items: validExtraItems.map((ex) => ({
+            productId: ex.productId,
+            batchId: ex.batchId || undefined,
+            quantity: parseInt(String(ex.quantity), 10),
+          })),
+        });
+      }
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
           ? prev.filter((r) => r.id !== selectedRx.id)
           : prev.map((r) => (r.id === selectedRx.id ? { ...r, status: newRxStatus } : r))
       );
       setIsDispenseOpen(false);
+      const rxBillRows = (selectedRx.items || [])
+        .map((it: any) => {
+          const fi = dispenseFormItems[it.id];
+          const qty = parseInt(String(fi?.quantity || 0), 10);
+          if (!qty || qty <= 0) return null;
+          const prod = products.find((p: any) => p.id === (fi?.productId || it.productId));
+          const batch = (prod?.batches || []).find((b: any) => b.id === fi?.batchId) || (it.fefoBatches || []).find((b: any) => b.id === fi?.batchId);
+          const rate = Number(batch?.sellingPrice ?? batch?.sellingRate ?? batch?.unitPrice ?? batch?.price ?? prod?.sellingPrice ?? prod?.sellingRate ?? prod?.unitPrice ?? prod?.price ?? batch?.mrp ?? prod?.mrp ?? 0);
+          const mrp = Number(batch?.mrp ?? prod?.mrp ?? rate ?? 0);
+          return {
+            name: prod?.name || it.medicationName || it.drugName || 'Medicine',
+            pack: prod?.packSize || '-',
+            batch: batch?.batchNumber || '-',
+            exp: batch?.expiryDate ? new Date(batch.expiryDate).toLocaleDateString('en-GB', { month: '2-digit', year: '2-digit' }) : '-',
+            qty,
+            mrp,
+            rate,
+            amount: rate * qty,
+          };
+        })
+        .filter(Boolean);
+      const extraBillRows = extraItems
+        .map((ex) => {
+          const qty = parseInt(String(ex.quantity || 0), 10);
+          if (!ex.productId || !qty || qty <= 0) return null;
+          const prod = products.find((p: any) => p.id === ex.productId);
+          const batch = (prod?.batches || []).find((b: any) => b.id === ex.batchId);
+          const rate = Number(batch?.sellingPrice ?? batch?.sellingRate ?? batch?.unitPrice ?? batch?.price ?? prod?.sellingPrice ?? prod?.sellingRate ?? prod?.unitPrice ?? prod?.price ?? batch?.mrp ?? prod?.mrp ?? 0);
+          const mrp = Number(batch?.mrp ?? prod?.mrp ?? rate ?? 0);
+          return {
+            name: prod?.name || 'Item',
+            pack: prod?.packSize || '-',
+            batch: batch?.batchNumber || '-',
+            exp: batch?.expiryDate ? new Date(batch.expiryDate).toLocaleDateString('en-GB', { month: '2-digit', year: '2-digit' }) : '-',
+            qty,
+            mrp,
+            rate,
+            amount: rate * qty,
+          };
+        })
+        .filter(Boolean);
+      const allBillRows = [...rxBillRows, ...extraBillRows];
+      if (allBillRows.length > 0) {
+        const subTotal = allBillRows.reduce((s: number, r: any) => s + r.amount, 0);
+        setBillPreview({
+          billNo: `SCH-${String(selectedRx.id || '').slice(0, 6).toUpperCase()}`,
+          date: new Date().toLocaleString('en-IN'),
+          patientName: `${selectedRx.patient?.firstName || ''} ${selectedRx.patient?.lastName || ''}`.trim(),
+          mobile: selectedRx.patient?.mobile || '-',
+          doctorName: selectedRx.doctor?.user ? `Dr. ${selectedRx.doctor.user.firstName} ${selectedRx.doctor.user.lastName}` : '-',
+          rxNo: String(selectedRx.id || '').slice(0, 8),
+          rows: allBillRows,
+          subTotal,
+        });
+      }
+      setExtraItems([]);
       addToast({
         title: 'Success',
         description: newRxStatus === 'PARTIALLY_DISPENSED' ? 'Partial dispense recorded' : 'Prescription dispensed successfully',
@@ -637,7 +715,9 @@ export default function PrescriptionQueuePage() {
               disabled={
                 isSubmitting ||
                 !selectedRx ||
-                Object.values(dispenseFormItems).reduce((sum: number, s: any) => sum + (parseInt(String(s?.quantity || 0), 10) || 0), 0) <= 0
+                (Object.values(dispenseFormItems).reduce((sum: number, s: any) => sum + (parseInt(String(s?.quantity || 0), 10) || 0), 0) <= 0 &&
+                  !extraItems.some((ex) => ex.productId && (parseInt(String(ex.quantity || 0), 10) || 0) > 0) &&
+                  dismissedItemIds.length === 0)
               }
             >
               {isSubmitting ? 'Dispensing...' : 'Confirm & Dispense'}
@@ -740,7 +820,7 @@ export default function PrescriptionQueuePage() {
                 Medication List
               </label>
               <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-2">
-                {selectedRx.items?.map((item: any) => {
+                {selectedRx.items?.filter((item: any) => !dismissedItemIds.includes(item.id)).map((item: any) => {
                   const formItem = dispenseFormItems[item.id] || { quantity: '', batchId: '', productId: '' };
                   const activeProductId = formItem.productId || item.productId || '';
                   const prescribedLabel = `${item.medicationName || item.drugName || ''}${
@@ -767,20 +847,30 @@ export default function PrescriptionQueuePage() {
                           <span className="font-bold text-text">{prescribedLabel}</span>
                           {alreadyComplete ? (
                             <Badge variant="stable" className="ml-2">Already Dispensed</Badge>
-                          ) : !activeProductId ? (
-                            <Badge variant="critical" className="ml-2">Not in Stock</Badge>
+                          ) : !activeProductId || !hasStock ? (
+                            <span className="inline-flex items-center gap-1.5 ml-2">
+                              <Badge variant="critical">Not in Stock</Badge>
+                              <button
+                                type="button"
+                                title="Remove from dispense list"
+                                onClick={() => setDismissedItemIds((prev) => [...prev, item.id])}
+                                className="inline-flex items-center justify-center w-5 h-5 rounded-full text-text-muted hover:text-critical hover:bg-critical-bg transition-colors"
+                              >
+                                ✕
+                              </button>
+                            </span>
                           ) : null}
-                          <div className="text-xs text-text-muted mt-1">
-                            {item.dosage} &bull; {item.frequency} &bull; {item.duration}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 text-xs text-text-muted mt-1.5 bg-surface-subtle px-2.5 py-1.5 rounded border border-border">
+                            <div><span className="font-semibold text-text">Dosage:</span> {item.dosage || '—'}</div>
+                            <div><span className="font-semibold text-text">Frequency:</span> {item.frequency || '—'}</div>
+                            <div><span className="font-semibold text-text">Duration:</span> {item.duration ? `${item.duration}` : '—'}</div>
+                            <div><span className="font-semibold text-text">Rx Qty:</span> {item.quantity === null || item.quantity === 0 ? 'PRN' : item.quantity}</div>
                           </div>
-                          <div className="text-xs text-text-muted italic mt-1">
-                            Rx Qty: {item.quantity === null || item.quantity === 0 ? 'As needed / unspecified' : item.quantity}
-                            {item.dispensedQuantity > 0 && (
-                              <span className="ml-2 text-primary font-medium not-italic">
-                                (Dispensed: {item.dispensedQuantity} / {item.quantity || item.dispensedQuantity}, Remaining: {item.remainingQuantity ?? 0})
-                              </span>
-                            )}
-                          </div>
+                          {item.dispensedQuantity > 0 && (
+                            <div className="text-xs text-primary font-medium mt-1">
+                              Dispensed: {item.dispensedQuantity} / {item.quantity || item.dispensedQuantity} (Remaining: {item.remainingQuantity ?? 0})
+                            </div>
+                          )}
                         </div>
                         <div className="w-24 shrink-0">
                           <Input
@@ -931,8 +1021,332 @@ export default function PrescriptionQueuePage() {
                 {modalError}
               </div>
             )}
+
+            {/* Extra OTC / Walk-in Items */}
+            <div className="pt-3 border-t border-border space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase text-text-muted">Additional Items (Optional)</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setExtraItems((prev) => [...prev, { productId: '', batchId: '', quantity: '1' }])}
+                >
+                  + Add Item
+                </Button>
+              </div>
+              {extraItems.map((ex, idx) => {
+                const prod = products.find((p: any) => p.id === ex.productId);
+                const batches = (prod?.batches || []).filter((b: any) => !selectedLocationId || b.locationId === selectedLocationId);
+                return (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end bg-surface-subtle p-2 rounded border border-border">
+                    <div className="relative">
+                      <Input
+                        label="Item"
+                        placeholder="Search & select item..."
+                        value={prod ? prod.name : (ex as any).searchText || ''}
+                        onFocus={() => setOpenExtraItemIdx(idx)}
+                        onBlur={() => setTimeout(() => setOpenExtraItemIdx((cur) => (cur === idx ? null : cur)), 150)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setOpenExtraItemIdx(idx);
+                          const matched = products.find((p: any) => p.name.toLowerCase() === val.trim().toLowerCase());
+                          const firstBatch = matched
+                            ? (matched.batches || []).find((b: any) => !selectedLocationId || b.locationId === selectedLocationId)
+                            : null;
+                          setExtraItems((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? { ...row, searchText: val, productId: matched?.id || '', batchId: firstBatch?.id || '' }
+                                : row
+                            )
+                          );
+                        }}
+                      />
+                      {openExtraItemIdx === idx && (
+                        <div className="absolute z-50 left-0 right-0 bottom-full mb-1 max-h-48 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                          {products
+                            .filter((p: any) =>
+                              p.name.toLowerCase().includes(String((ex as any).searchText || '').trim().toLowerCase())
+                            )
+                            .map((p: any) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  const firstBatch = (p.batches || []).find(
+                                    (b: any) => !selectedLocationId || b.locationId === selectedLocationId
+                                  );
+                                  setExtraItems((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx
+                                        ? { ...row, searchText: p.name, productId: p.id, batchId: firstBatch?.id || '' }
+                                        : row
+                                    )
+                                  );
+                                  setOpenExtraItemIdx(null);
+                                }}
+                                className="w-full text-left px-3 py-1.5 text-xs text-text hover:bg-surface-subtle transition-colors"
+                              >
+                                {p.name}
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                    <Select
+                      label="Batch"
+                      value={ex.batchId}
+                      onChange={(e) =>
+                        setExtraItems((prev) => prev.map((row, i) => (i === idx ? { ...row, batchId: e.target.value } : row)))
+                      }
+                      options={[
+                        { value: '', label: 'Select batch...' },
+                        ...batches.map((b: any) => ({ value: b.id, label: `${b.batchNumber} (Qty: ${b.availableQty})` })),
+                      ]}
+                    />
+                    <Input
+                      label="Qty"
+                      type="number"
+                      min="1"
+                      value={ex.quantity}
+                      onChange={(e) =>
+                        setExtraItems((prev) => prev.map((row, i) => (i === idx ? { ...row, quantity: e.target.value } : row)))
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setExtraItems((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
+      </Dialog>
+
+      {/* Bill of Supply Modal */}
+      <Dialog isOpen={Boolean(billPreview)} onClose={() => setBillPreview(null)} title="Bill of Supply" maxWidth="3xl">
+        {billPreview && (() => {
+          const totalMrpSavings = billPreview.rows.reduce(
+            (sum: number, r: any) => sum + Math.max(0, (Number(r.mrp || 0) - Number(r.rate || 0)) * Number(r.qty || 0)),
+            0
+          );
+          const toWords = (n: number) => {
+            const num = Math.round(n);
+            if (num === 0) return 'Zero Rupees Only';
+            const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+            const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+            const convert = (x: number): string => {
+              if (x < 20) return a[x];
+              if (x < 100) return b[Math.floor(x / 10)] + (x % 10 ? ' ' + a[x % 10] : '');
+              if (x < 1000) return a[Math.floor(x / 100)] + ' Hundred' + (x % 100 ? ' ' + convert(x % 100) : '');
+              if (x < 100000) return convert(Math.floor(x / 1000)) + ' Thousand' + (x % 1000 ? ' ' + convert(x % 1000) : '');
+              return convert(Math.floor(x / 100000)) + ' Lakh' + (x % 100000 ? ' ' + convert(x % 100000) : '');
+            };
+            return `${convert(num)} Rupees Only`;
+          };
+          return (
+            <div className="space-y-4 text-xs">
+              <style>{`
+                @page {
+                  size: A5 landscape;
+                  margin: 6mm;
+                }
+                @media print {
+                  html, body {
+                    height: 100% !important;
+                    overflow: hidden !important;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                  }
+                  body * { visibility: hidden !important; }
+                  #bill-of-supply-print, #bill-of-supply-print * { visibility: visible !important; }
+                  #bill-of-supply-print {
+                    position: absolute !important;
+                    left: 0 !important;
+                    top: 0 !important;
+                    width: 100% !important;
+                    margin: 0 !important;
+                    page-break-inside: avoid !important;
+                    break-inside: avoid !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                  }
+                }
+              `}</style>
+              <div id="bill-of-supply-print" className="border-[1.5px] border-black bg-white text-black font-sans">
+                {/* Top Header */}
+                <div className="grid grid-cols-12 border-b border-black">
+                  <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-black">
+                    <div className="w-12 h-12 rounded-full bg-[#7a162e] text-white flex items-center justify-center font-bold text-lg shrink-0">
+                      Rx
+                    </div>
+                    <div className="leading-tight">
+                      <h2 className="text-base font-bold uppercase tracking-wide">Hospital Pharmacy</h2>
+                      <p className="text-[11px] text-gray-700">Main Branch Dispensary</p>
+                      <p className="text-[11px] text-gray-700">D.L. No: - &nbsp;&nbsp; GSTIN: -</p>
+                    </div>
+                  </div>
+                  <div className="col-span-4 flex flex-col">
+                    <div className="bg-gray-200 border-b border-black py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
+                      Bill of Supply
+                    </div>
+                    <div className="p-2 flex-1 flex flex-col justify-center space-y-1 text-[11px]">
+                      <div className="flex justify-between">
+                        <span className="text-gray-600">Bill No.</span>
+                        <span className="font-bold">{billPreview.billNo}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-gray-600">Date</span>
+                        <span className="font-semibold">{billPreview.date}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Patient & Doctor Info */}
+                <div className="grid grid-cols-12 border-b border-black text-[11px]">
+                  <div className="col-span-6 p-2 border-r border-black space-y-0.5">
+                    <div className="flex gap-3">
+                      <span className="text-gray-600 w-12">Patient</span>
+                      <span className="font-bold">{billPreview.patientName}</span>
+                    </div>
+                    <div className="flex gap-3">
+                      <span className="text-gray-600 w-12">Mobile</span>
+                      <span className="font-bold">{billPreview.mobile}</span>
+                    </div>
+                  </div>
+                  <div className="col-span-6 p-2 space-y-0.5">
+                    <div className="flex gap-3">
+                      <span className="text-gray-600 w-12">Doctor</span>
+                      <span className="font-bold">{billPreview.doctorName}</span>
+                    </div>
+                    <div className="flex gap-3">
+                      <span className="text-gray-600 w-12">Rx No.</span>
+                      <span className="font-bold">{billPreview.rxNo}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Items Table */}
+                <div className="min-h-[220px] flex flex-col">
+                  <table className="w-full border-collapse text-[11px] flex-1">
+                    <thead>
+                      <tr className="bg-gray-200 border-b border-black">
+                        <th className="border-r border-black py-1 px-1.5 text-center w-8">#</th>
+                        <th className="border-r border-black py-1 px-2 text-left">MEDICINE</th>
+                        <th className="border-r border-black py-1 px-1.5 text-center w-14">PACK</th>
+                        <th className="border-r border-black py-1 px-1.5 text-left w-20">BATCH</th>
+                        <th className="border-r border-black py-1 px-1.5 text-center w-14">EXP</th>
+                        <th className="border-r border-black py-1 px-1.5 text-center w-14">QTY</th>
+                        <th className="border-r border-black py-1 px-1.5 text-right w-16">MRP</th>
+                        <th className="border-r border-black py-1 px-1.5 text-right w-16">RATE</th>
+                        <th className="border-r border-black py-1 px-1.5 text-center w-12">DISC</th>
+                        <th className="py-1 px-2 text-right w-20">AMOUNT</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {billPreview.rows.map((r: any, i: number) => (
+                        <tr key={i} className="border-b border-dashed border-gray-300 align-top">
+                          <td className="border-r border-black py-1.5 px-1.5 text-center">{i + 1}</td>
+                          <td className="border-r border-black py-1.5 px-2 font-bold uppercase">{r.name}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.pack}</td>
+                          <td className="border-r border-black py-1.5 px-1.5">{r.batch}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.exp}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.qty}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-right">{r.mrp.toFixed(2)}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-right">{r.rate.toFixed(2)}</td>
+                          <td className="border-r border-black py-1.5 px-1.5 text-center">-</td>
+                          <td className="py-1.5 px-2 text-right font-bold">{r.amount.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                      {/* Filler row to extend vertical column lines */}
+                      <tr className="h-28">
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td className="border-r border-black" />
+                        <td />
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Summary & Totals */}
+                <div className="grid grid-cols-12 border-t border-black text-[11px]">
+                  <div className="col-span-8 p-2 border-r border-black flex flex-col justify-between space-y-2">
+                    <div>
+                      <p className="font-bold">Items: {billPreview.rows.length}</p>
+                      <p className="text-gray-600 mt-1">Amount in words:</p>
+                      <p className="font-bold">{toWords(billPreview.subTotal)}</p>
+                    </div>
+                    {totalMrpSavings > 0 && (
+                      <p className="font-bold">You saved Rs. {totalMrpSavings.toFixed(2)} on MRP</p>
+                    )}
+                  </div>
+                  <div className="col-span-4 flex flex-col">
+                    <div className="flex justify-between px-2 py-1 border-b border-black">
+                      <span>Sub Total</span>
+                      <span>{billPreview.subTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between px-2 py-1.5 bg-gray-200 border-b border-black font-bold text-xs">
+                      <span>NET PAYABLE</span>
+                      <span>Rs. {billPreview.subTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="px-2 py-1 space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>Paid</span>
+                        <span className="font-bold">{billPreview.subTotal.toFixed(2)} (CASH)</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Balance</span>
+                        <span className="font-bold">0.00</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Terms & Signature */}
+                <div className="grid grid-cols-12 border-t border-black text-[10px]">
+                  <div className="col-span-8 p-2 border-r border-black">
+                    <p className="font-bold mb-0.5">Terms &amp; Conditions - E&amp;OE</p>
+                    <p>1. Medicines once sold will not be taken back or exchanged. Thank you!</p>
+                    <p>2. Please check the medicines and expiry dates before leaving the counter.</p>
+                  </div>
+                  <div className="col-span-4 p-2 flex flex-col justify-between items-center text-center">
+                    <p className="font-bold">For Hospital Pharmacy</p>
+                    <div className="w-full border-t border-black mt-6 pt-0.5">
+                      Registered Pharmacist
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer */}
+                <div className="flex justify-between items-center px-2 py-1 border-t border-black text-[10px]">
+                  <span>Printed {billPreview.date}</span>
+                  <span className="font-bold">Thank you! Get well soon.</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setBillPreview(null)}>Close</Button>
+                <Button onClick={() => window.print()}>Print Bill of Supply</Button>
+              </div>
+            </div>
+          );
+        })()}
       </Dialog>
     </div>
   );

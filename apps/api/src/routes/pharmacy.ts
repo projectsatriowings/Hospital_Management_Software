@@ -77,6 +77,17 @@ function extractStrengthToken(raw: string): string | null {
   return `${parseFloat(m[1])}${unit}`;
 }
 
+/** Name plus strength of a prescribed line. A liquid dose ("5 ml") is how much to take, not the strength. */
+export function prescribedNameWithStrength(item: {
+  medicationName?: string | null;
+  strength?: string | null;
+  dosage?: string | null;
+}): string {
+  const dose = String(item.dosage || '');
+  const strength = item.strength || (/\d\s*ml\b/i.test(dose) && !/\d\s*(mg|mcg|g|iu)\b/i.test(dose) ? '' : dose);
+  return `${item.medicationName || ''} ${strength}`.trim();
+}
+
 export function doesMedicineMatchProduct(
   prescribedName: string,
   productName: string,
@@ -252,6 +263,11 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
     });
 
     const findMatchingProduct = (medWithStrength: string, medName: string, baseMedName: string) => {
+      // The doctor picked this very product from the pharmacy list
+      const exact = catalogProducts.find((p: any) => p.name.toLowerCase() === medName.toLowerCase());
+      if (exact && doesMedicineMatchProduct(medWithStrength, exact.name, exact.generic?.name, exact.strength)) {
+        return exact;
+      }
       const strictHits = catalogProducts.filter((p: any) =>
         doesMedicineMatchProduct(medWithStrength, p.name, p.generic?.name, p.strength)
       );
@@ -279,7 +295,7 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
 
     const itemsWithBatches = rx.items.map((item: any) => {
       const medName = String(item.medicationName || item.drugName || '').trim();
-      const medWithStrength = `${medName} ${item.strength || item.dosage || ''}`.trim();
+      const medWithStrength = prescribedNameWithStrength({ ...item, medicationName: medName });
       const baseMedName = medName
         .replace(/\b\d+(\.\d+)?\s*(mg|mcg|g|gm|ml|iu|%|tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b/gi, '')
         .replace(/\s+/g, ' ')
@@ -325,6 +341,25 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
         items: itemsWithBatches,
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/pharmacy/prescriptions/:id/complete (Mark prescription completed when items are bought outside / skipped)
+router.post('/prescriptions/:id/complete', requirePermission('pharmacy.dispense'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const { id } = req.params;
+    const rx = await req.prismaTenant.prescription.findFirst({ where: { id, tenantId } });
+    if (!rx) {
+      return res.status(404).json({ success: false, message: 'Prescription not found' });
+    }
+    const updated = await req.prismaTenant.prescription.update({
+      where: { id: rx.id },
+      data: { status: 'DISPENSED' },
+    });
+    res.json({ success: true, data: updated });
   } catch (error) {
     next(error);
   }
@@ -471,7 +506,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             const gName = di.product?.generic?.name || null;
             const matchedItem = (rxRecord.items || []).find((ri: any) =>
               doesMedicineMatchProduct(
-                `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+                prescribedNameWithStrength(ri),
                 pName,
                 gName,
                 di.product?.strength
@@ -519,7 +554,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         if (rxRecord) {
           const matchedRxItem = (rxRecord.items || []).find((ri: any) =>
             doesMedicineMatchProduct(
-              `${ri.medicationName || ''} ${ri.strength || ri.dosage || ''}`.trim(),
+              prescribedNameWithStrength(ri),
               product.name,
               product.generic?.name,
               product.strength

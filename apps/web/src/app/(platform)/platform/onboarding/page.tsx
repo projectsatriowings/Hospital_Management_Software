@@ -115,7 +115,56 @@ export default function OnboardingWizardPage() {
     { name: 'Emergency Department', code: 'ER', type: 'EMERGENCY' },
   ]);
 
-  // Step 3: Modules
+  // Step 3: Modules & Plan
+  const [subscriptionPlan, setSubscriptionPlan] = useState<'STANDARD' | 'PREMIUM' | 'CUSTOM'>('STANDARD');
+  const [storageGb, setStorageGb] = useState('10');
+  const [customPrice, setCustomPrice] = useState('4999');
+
+  const PLAN_CONFIGS: Record<'STANDARD' | 'PREMIUM' | 'CUSTOM', { name: string; tagline: string; maxBranches: string; maxUsers: string; maxBeds: string; storageGb: string; price: string; modules: string[] }> = {
+    STANDARD: {
+      name: 'Standard',
+      tagline: 'Basic HMS • Single branch only (10 users, 30 beds)',
+      maxBranches: '1',
+      maxUsers: '10',
+      maxBeds: '30',
+      storageGb: '10',
+      price: '4999',
+      modules: ['foundation', 'patients', 'appointments', 'opd', 'ipd', 'laboratory', 'pharmacy', 'inventory', 'billing', 'housekeeping'],
+    },
+    PREMIUM: {
+      name: 'Premium',
+      tagline: 'Advanced HMS • Multi-branch (3 branches, 50 users, 150 beds)',
+      maxBranches: '3',
+      maxUsers: '50',
+      maxBeds: '150',
+      storageGb: '50',
+      price: '12999',
+      modules: ['foundation', 'patients', 'appointments', 'opd', 'ipd', 'emergency', 'icu', 'ot', 'laboratory', 'radiology', 'pharmacy', 'inventory', 'billing', 'insurance', 'blood_bank', 'diet_kitchen', 'housekeeping', 'ambulance', 'analytics', 'patient_portal', 'telemedicine'],
+    },
+    CUSTOM: {
+      name: 'Custom',
+      tagline: 'Custom modules, limits & pricing',
+      maxBranches: '5',
+      maxUsers: '100',
+      maxBeds: '200',
+      storageGb: '100',
+      price: '0',
+      modules: [],
+    },
+  };
+
+  const selectSubscriptionPlan = (planId: 'STANDARD' | 'PREMIUM' | 'CUSTOM') => {
+    setSubscriptionPlan(planId);
+    const cfg = PLAN_CONFIGS[planId];
+    if (planId !== 'CUSTOM') {
+      setSelectedModules(cfg.modules);
+    }
+    setMaxBranches(cfg.maxBranches);
+    setMaxUsers(cfg.maxUsers);
+    setMaxBeds(cfg.maxBeds);
+    setStorageGb(cfg.storageGb);
+    setCustomPrice(cfg.price);
+  };
   const [selectedPresetId, setSelectedPresetId] = useState('hospital-standard');
   const [selectedModules, setSelectedModules] = useState<string[]>(['foundation', 'patients', 'scheduling', 'opd', 'billing']);
 
@@ -519,6 +568,7 @@ export default function OnboardingWizardPage() {
           address: b.address.trim() || address.trim(),
         })),
         departments,
+        subscriptionPlan,
         presetId: selectedPresetId,
         modules: resolvedModules.all,
         adminFirstName: adminFirstName.trim(),
@@ -531,7 +581,9 @@ export default function OnboardingWizardPage() {
         maxUsers: maxUsers.trim() !== '' ? Number(maxUsers) : 100,
         maxBeds: maxBeds.trim() !== '' ? Number(maxBeds) : 0,
         maxHospitals: maxHospitals.trim() !== '' ? Number(maxHospitals) : 1,
-        maxBranches: maxBranches.trim() !== '' ? Number(maxBranches) : Math.max(1, branches.length),
+        maxBranches: subscriptionPlan === 'STANDARD' ? 1 : (maxBranches.trim() !== '' ? Number(maxBranches) : Math.max(1, branches.length)),
+        storageGb: storageGb.trim() !== '' ? Number(storageGb) : 10,
+        customPrice: customPrice.trim() !== '' ? Number(customPrice) : 0,
         activateImmediately,
       });
       setResult(res.data);
@@ -1120,6 +1172,34 @@ export default function OnboardingWizardPage() {
               </Badge>
             </div>
 
+            {/* 3-Tier Subscription Plan Selector */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {(['STANDARD', 'PREMIUM', 'CUSTOM'] as const).map((planId) => {
+                const cfg = PLAN_CONFIGS[planId];
+                const active = subscriptionPlan === planId;
+                return (
+                  <button
+                    key={planId}
+                    type="button"
+                    onClick={() => selectSubscriptionPlan(planId)}
+                    className={`text-left p-3 rounded-lg border transition-colors ${
+                      active
+                        ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                        : 'border-border bg-surface hover:bg-surface-subtle'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-sm text-text">{cfg.name}</span>
+                      <Badge variant={active ? 'info' : 'secondary'} size="sm">
+                        {planId === 'CUSTOM' ? 'Custom' : `₹${cfg.price}/mo`}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-text-muted mt-1">{cfg.tagline}</p>
+                  </button>
+                );
+              })}
+            </div>
+
             {presets.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {presets.map((p) => (
@@ -1294,7 +1374,12 @@ export default function OnboardingWizardPage() {
         {/* STEP 5: LICENSE & ACTIVATION */}
         {step === 5 && (
           <div className="space-y-4">
-            <h2 className="text-base font-bold text-text">Step 5: Ed25519 License &amp; Activation</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-text">Step 5: Ed25519 License &amp; Activation</h2>
+              <Badge variant="info" size="sm">
+                Plan: {PLAN_CONFIGS[subscriptionPlan].name}
+              </Badge>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <Input
                 label="License Start Date *"
@@ -1348,11 +1433,29 @@ export default function OnboardingWizardPage() {
                 label="Max Branches (incl. main) *"
                 type="text"
                 inputMode="numeric"
-                value={maxBranches}
+                value={subscriptionPlan === 'STANDARD' ? '1' : maxBranches}
+                disabled={subscriptionPlan === 'STANDARD'}
                 onChange={(e) => {
                   setMaxBranchesEdited(true);
                   setMaxBranches(restrictDigits(e.target.value, 4));
                 }}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label="Storage Limit (GB)"
+                type="text"
+                inputMode="numeric"
+                value={storageGb}
+                onChange={(e) => setStorageGb(restrictDigits(e.target.value, 5))}
+              />
+              <Input
+                label="Subscription Price (₹ / month)"
+                type="text"
+                inputMode="numeric"
+                value={customPrice}
+                disabled={subscriptionPlan !== 'CUSTOM'}
+                onChange={(e) => setCustomPrice(restrictDigits(e.target.value, 7))}
               />
             </div>
             <label className="flex items-center gap-2 text-sm pt-2">

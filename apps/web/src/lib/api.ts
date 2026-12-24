@@ -330,6 +330,9 @@ export async function request<T = any>(
 // ==========================================
 
 export const authApi = {
+  getGuide: async () => request('/auth/guide', { method: 'GET' }),
+  saveGuide: async (event: { event: string; page?: string }) =>
+    request('/auth/guide', { method: 'POST', body: JSON.stringify(event) }),
   getDemoAccounts: async () => request('/auth/demo-accounts', { method: 'GET' }),
   getDemoStatus: async () => request('/auth/demo-status', { method: 'GET' }),
   demoLogin: async (type: 'platform_admin' | 'hospital_admin') => {
@@ -861,6 +864,11 @@ export const opdApi = {
     });
   },
 
+  /** Medicines of this hospital's pharmacy, with stock, for the prescription pad. */
+  searchMedicines: async (q: string, signal?: AbortSignal) => {
+    return request('/opd/medicines?q=' + encodeURIComponent(q), { signal });
+  },
+
   createPrescription: async (
     encounterId: string,
     data: {
@@ -1240,6 +1248,9 @@ export const pharmacyApi = {
     return request('/pharmacy/prescriptions/' + id, opts);
   },
 
+  completePrescription: async (id: string) => {
+    return request(`/pharmacy/prescriptions/${id}/complete`, { method: 'POST', body: JSON.stringify({}) });
+  },
   dispense: async (data: any, idempotencyKey?: string) => {
     return request('/pharmacy/dispense', {
       method: 'POST',
@@ -2561,6 +2572,7 @@ export const userApi = {
     designation?: string;
     specialization?: string;
     licenseNumber?: string;
+    consultationFee?: number | null;
     doctorType?: string;
     accessAreas?: string[];
   }) => request('/users', { method: 'POST', body: JSON.stringify(data) }),
@@ -2573,6 +2585,7 @@ export const userApi = {
     departmentId?: string;
     specialization?: string;
     licenseNumber?: string;
+    consultationFee?: number | null;
     doctorType?: string;
     accessAreas?: string[];
   }) => request(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -3206,6 +3219,17 @@ export const dischargeSummaryApi = {
 };
 
 export const patientPortalApi = {
+  guide: async (portalToken: string, event?: { event: string; page?: string }) => {
+    const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+    const res = await fetch(`${base}/patient-portal/me/guide`, {
+      method: event ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${portalToken}`, 'Content-Type': 'application/json' },
+      body: event && JSON.stringify(event),
+      cache: 'no-store',
+    });
+    if (!res.ok) throw new Error('Guide is not available');
+    return res.json();
+  },
   listHospitals: async () => request('/patient-portal/public/hospitals'),
   getHospitalInfo: async (tenantCode?: string) => {
     const qs = tenantCode ? `?tenantCode=${encodeURIComponent(tenantCode)}` : '';
