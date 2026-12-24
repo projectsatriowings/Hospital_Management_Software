@@ -382,15 +382,19 @@ export function resolveUserRolesAndPermissions(
       }
       continue;
     }
-    // Standard roles always get their built-in permissions (even if the tenant's stored
-    // role rows are out of date); extra permissions granted in the Roles screen still apply.
-    const areas = roleName === 'Doctor' ? doctorAccess : null;
-    for (const perm of standardRolePermissionKeys(roleName) || []) {
-      if (doctorMayUse(areas, perm)) permissionsSet.add(perm);
+    // Built-in standard roles use their authoritative code-defined permissions (never stale
+    // extra DB rows from older seeds). Custom roles read their assigned DB permissions.
+    const standardKeys = standardRolePermissionKeys(roleName);
+    if (standardKeys) {
+      const areas = roleName === 'Doctor' ? doctorAccess : null;
+      for (const perm of standardKeys) {
+        if (doctorMayUse(areas, perm)) permissionsSet.add(perm);
+      }
+      continue;
     }
     for (const rp of ur.role.permissions || []) {
       const perm = `${rp.permission.category}.${rp.permission.action}`;
-      if (doctorMayUse(areas, perm)) permissionsSet.add(perm);
+      permissionsSet.add(perm);
     }
   }
 

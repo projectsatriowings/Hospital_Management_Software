@@ -4,9 +4,12 @@ import { formatDateIN, formatDateTimeIN } from '@/lib/dateFormat';
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi } from '@/lib/api';
+import { usePermissions } from '@/lib/permissions';
 import { ErrorState, Select, Skeleton } from '@enterprise-hms/ui';
 
 export default function DoctorRoundsPage() {
+  const { can } = usePermissions();
+  const canCreateRound = can('ipd.rounds.create');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inpatients, setInpatients] = useState<any[]>([]);
@@ -232,12 +235,14 @@ export default function DoctorRoundsPage() {
                         {formatDateIN(adm.admissionDate)}
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
-                        <button
-                          onClick={() => openDocumentRound(adm)}
-                          className="inline-flex items-center text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover px-3 py-1.5 rounded-lg shadow-sm"
-                        >
-                          Document Round
-                        </button>
+                        {canCreateRound && (
+                          <button
+                            onClick={() => openDocumentRound(adm)}
+                            className="inline-flex items-center text-xs font-semibold text-brand-foreground bg-brand hover:bg-brand-hover px-3 py-1.5 rounded-lg shadow-sm"
+                          >
+                            Document Round
+                          </button>
+                        )}
                         <Link
                           href={`/ipd/chart/${adm.id}`}
                           className="inline-flex items-center text-xs font-semibold text-text bg-surface-subtle hover:bg-surface-subtle px-3 py-1.5 rounded-lg border border-border"
