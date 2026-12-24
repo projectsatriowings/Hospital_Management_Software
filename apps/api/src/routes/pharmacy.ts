@@ -351,11 +351,11 @@ router.post('/prescriptions/:id/complete', requirePermission('pharmacy.dispense'
   try {
     const tenantId = req.tenantId!;
     const { id } = req.params;
-    const rx = await prisma.prescription.findFirst({ where: { id, tenantId } });
+    const rx = await req.prismaTenant.prescription.findFirst({ where: { id, tenantId } });
     if (!rx) {
       return res.status(404).json({ success: false, message: 'Prescription not found' });
     }
-    const updated = await prisma.prescription.update({
+    const updated = await req.prismaTenant.prescription.update({
       where: { id: rx.id },
       data: { status: 'DISPENSED' },
     });
