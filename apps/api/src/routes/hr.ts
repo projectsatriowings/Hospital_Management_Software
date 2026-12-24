@@ -528,6 +528,143 @@ router.post('/attendance', requirePermission('hr.roster.manage'), async (req, re
 });
 
 // =========================================================================
+// Self-service shift schedule endpoints for all logged-in staff
+router.get('/my-schedule', async (req, res, next) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) throw AppError.unauthorized('Authentication required');
+    const setting = await prisma.hospitalSetting.findFirst({
+      where: { hospitalId: req.hospitalId!, key: `staff_shift_schedule:${userId}` },
+    });
+    const parsed = setting ? JSON.parse(setting.value) : null;
+    res.json({
+      success: true,
+      data: parsed || { days: [], updatedAt: null },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put('/my-schedule', async (req, res, next) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) throw AppError.unauthorized('Authentication required');
+    const days = Array.isArray(req.body?.days) ? req.body.days : [];
+    const payload = { days, updatedAt: new Date().toISOString() };
+    const key = `staff_shift_schedule:${userId}`;
+    const existing = await prisma.hospitalSetting.findFirst({
+      where: { hospitalId: req.hospitalId!, key },
+    });
+    if (existing) {
+      await prisma.hospitalSetting.update({
+        where: { id: existing.id },
+        data: { value: JSON.stringify(payload) },
+      });
+    } else {
+      await prisma.hospitalSetting.create({
+        data: {
+          hospitalId: req.hospitalId!,
+          key,
+          value: JSON.stringify(payload),
+        },
+      });
+    }
+    res.json({ success: true, data: payload });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Self-service leave endpoints for all logged-in staff
+router.get('/my-leaves', async (req, res, next) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) throw AppError.unauthorized('Authentication required');
+    const emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId },
+      select: { id: true },
+    });
+    if (!emp) return res.json({ success: true, data: [] });
+    const leaves = await prisma.leaveRequest.findMany({
+      where: { employeeId: emp.id },
+      orderBy: { startDate: 'desc' },
+    });
+    res.json({ success: true, data: leaves });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/my-leaves', async (req, res, next) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) throw AppError.unauthorized('Authentication required');
+    let emp = await prisma.employee.findFirst({
+      where: { tenantId: req.tenantId!, userId },
+      select: { id: true },
+    });
+    if (!emp) {
+      emp = await prisma.employee.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId,
+          employeeCode: `EMP-${userId.slice(0, 8).toUpperCase()}`,
+          designation: req.user?.roles?.[0] || 'Staff',
+          employmentType: 'FULL_TIME',
+          status: 'ACTIVE',
+          joiningDate: new Date(),
+        },
+        select: { id: true },
+      });
+    }
+
+    const fromDate = String(req.body?.fromDate || '').trim();
+    const toDate = String(req.body?.toDate || fromDate).trim();
+    const leaveType = String(req.body?.leaveType || 'FULL_DAY').toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate) || toDate < fromDate) {
+      throw AppError.badRequest('Valid From Date and To Date (To >= From) are required');
+    }
+    if (!['FULL_DAY', 'HALF_DAY_MORNING', 'HALF_DAY_AFTERNOON'].includes(leaveType)) {
+      throw AppError.badRequest('Invalid leaveType');
+    }
+    if ((leaveType === 'HALF_DAY_MORNING' || leaveType === 'HALF_DAY_AFTERNOON') && fromDate !== toDate) {
+      throw AppError.badRequest('Half-Day Leave is allowed for a single date only');
+    }
+    if (!reason) throw AppError.badRequest('Leave reason is required');
+
+    const startDate = new Date(`${fromDate}T00:00:00.000Z`);
+    const endDate = new Date(`${toDate}T23:59:59.999Z`);
+    const overlap = await prisma.leaveRequest.findFirst({
+      where: {
+        employeeId: emp.id,
+        status: { in: ['PENDING', 'APPROVED', 'AMENDMENT_PENDING', 'CANCELLATION_REQUESTED'] },
+        startDate: { lte: endDate },
+        endDate: { gte: startDate },
+      },
+    });
+    if (overlap) {
+      throw AppError.conflict('Overlapping leave request already exists', 'LEAVE_OVERLAP');
+    }
+
+    const created = await prisma.leaveRequest.create({
+      data: {
+        employeeId: emp.id,
+        leaveType,
+        startDate,
+        endDate,
+        status: 'PENDING',
+        reason,
+      },
+    });
+    res.status(201).json({ success: true, data: created });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // 4. LEAVE WORKFLOW
 // =========================================================================
 

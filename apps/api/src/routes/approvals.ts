@@ -68,6 +68,7 @@ router.get(
                     select: {
                       id: true,
                       userId: true,
+                      designation: true,
                       user: { select: { firstName: true, lastName: true } },
                     },
                   },
@@ -120,7 +121,9 @@ router.get(
           id: lv.id,
           type: 'LEAVE_REQUEST',
           entityId: lv.id,
-          reference: `${lv.employee?.user?.firstName || ''} ${lv.employee?.user?.lastName || ''}`.trim() || lv.employeeId,
+          reference:
+            `${lv.employee?.user?.firstName || ''} ${lv.employee?.user?.lastName || ''}`.trim() +
+              (lv.employee?.designation ? ` (${lv.employee.designation})` : '') || lv.employeeId,
           title: `${lv.leaveType} Leave (${formatDateIN(lv.startDate)} - ${formatDateIN(lv.endDate)})`,
           reason: lv.reason || lv.leaveType,
           requestedById: lv.employee?.userId || lv.employeeId,
