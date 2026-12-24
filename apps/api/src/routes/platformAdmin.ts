@@ -27,6 +27,7 @@ import {
   LicensePayload,
 } from '@enterprise-hms/modules';
 import { entitlementService } from '../services/entitlementService';
+import { SUBSCRIPTION_PLANS, getSubscriptionPlan } from '../config/subscriptionPlans';
 import {
   personNameSchema,
   orgNameSchema,
@@ -876,7 +877,8 @@ const OnboardCustomerSchema = z
       )
       .optional(),
 
-    // Step 3: Modules
+    // Step 3: Modules & Plan
+    subscriptionPlan: z.enum(['STANDARD', 'PREMIUM', 'CUSTOM']).default('STANDARD'),
     presetId: z.string().trim().optional(),
     modules: z.array(z.string().trim()).min(1, 'Select at least one module'),
 
@@ -894,9 +896,18 @@ const OnboardCustomerSchema = z
     maxBeds: z.coerce.number().int().min(0).max(50000).default(200),
     maxHospitals: z.coerce.number().int().min(1).max(100).default(1),
     maxBranches: z.coerce.number().int().min(1).max(1000).optional(),
+    storageGb: z.coerce.number().int().min(1).max(10000).optional(),
+    customPrice: z.coerce.number().min(0).optional(),
     activateImmediately: z.boolean().default(true),
   })
   .superRefine((val, ctx) => {
+    if (val.subscriptionPlan === 'STANDARD' && val.branches.length > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['branches'],
+        message: 'STANDARD plan is strictly single-branch (Main Branch only). Upgrade to PREMIUM or CUSTOM for additional branches.',
+      });
+    }
     if (val.maxBranches !== undefined && val.branches.length > val.maxBranches) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -927,6 +938,89 @@ const OnboardCustomerSchema = z
       });
     }
   });
+
+router.get('/subscription-plans', async (_req, res, next) => {
+  try {
+    const platformTenant = await prisma.tenant.findUnique({ where: { code: PLATFORM_TENANT_CODE } });
+    const setting = platformTenant
+      ? await prisma.systemSetting.findUnique({
+          where: { tenantId_key: { tenantId: platformTenant.id, key: 'platform_subscription_plans_config' } },
+        })
+      : null;
+    const saved = setting?.value ? JSON.parse(setting.value) : {};
+    const plans = (['STANDARD', 'PREMIUM', 'CUSTOM'] as const).map((id) => ({
+      ...SUBSCRIPTION_PLANS[id],
+      ...(saved?.plans?.[id] || {}),
+      defaultLimits: {
+        ...SUBSCRIPTION_PLANS[id].defaultLimits,
+        ...(saved?.plans?.[id]?.defaultLimits || {}),
+      },
+    }));
+    const catalog = getCanonicalCatalog();
+    const savedModulePricing = saved?.modulePricing || {};
+    const modulePricing = catalog.map((m: any) => ({
+      moduleId: m.id,
+      name: m.name,
+      category: m.category || 'General',
+      description: savedModulePricing[m.id]?.description ?? m.description ?? '',
+      monthlyPrice: m.id === 'foundation' ? 0 : Number(savedModulePricing[m.id]?.monthlyPrice ?? saved?.modulePrices?.[m.id] ?? 0),
+      yearlyPrice: m.id === 'foundation' ? 0 : Number(savedModulePricing[m.id]?.yearlyPrice ?? 0),
+      setupFee: m.id === 'foundation' ? 0 : Number(savedModulePricing[m.id]?.setupFee ?? 0),
+      isActive: m.id === 'foundation' ? true : (savedModulePricing[m.id]?.isActive ?? true),
+    }));
+    res.json({
+      success: true,
+      data: {
+        plans,
+        modulePrices: saved?.modulePrices || {},
+        modulePricing,
+        pricingHistory: Array.isArray(saved?.pricingHistory) ? saved.pricingHistory : [],
+        catalog,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const saveSubscriptionPlansHandler = async (req: any, res: any, next: any) => {
+  try {
+    const platformTenant = await prisma.tenant.findUnique({ where: { code: PLATFORM_TENANT_CODE } });
+    if (!platformTenant) {
+      throw AppError.notFound('Platform tenant not found');
+    }
+    const existing = await prisma.systemSetting.findUnique({
+      where: { tenantId_key: { tenantId: platformTenant.id, key: 'platform_subscription_plans_config' } },
+    });
+    const prev = existing?.value ? JSON.parse(existing.value) : {};
+    const { plans, modulePrices, modulePricing, historyNote } = req.body || {};
+    const historyEntry = {
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      updatedBy: req.user?.email || 'Super Admin',
+      note: historyNote || 'Updated plans & module pricing configuration',
+    };
+    const pricingHistory = [historyEntry, ...(Array.isArray(prev.pricingHistory) ? prev.pricingHistory : [])].slice(0, 50);
+    const value = {
+      plans: plans ?? prev.plans ?? {},
+      modulePrices: modulePrices ?? prev.modulePrices ?? {},
+      modulePricing: modulePricing ?? prev.modulePricing ?? {},
+      pricingHistory,
+    };
+    const serializedValue = JSON.stringify(value);
+    await prisma.systemSetting.upsert({
+      where: { tenantId_key: { tenantId: platformTenant.id, key: 'platform_subscription_plans_config' } },
+      update: { value: serializedValue },
+      create: { tenantId: platformTenant.id, key: 'platform_subscription_plans_config', value: serializedValue },
+    });
+    res.json({ success: true, data: value });
+  } catch (error) {
+    next(error);
+  }
+};
+
+router.put('/subscription-plans', saveSubscriptionPlansHandler);
+router.post('/subscription-plans', saveSubscriptionPlansHandler);
 
 router.post('/customers/onboard', async (req, res, next) => {
   try {
@@ -965,17 +1059,25 @@ router.post('/customers/onboard', async (req, res, next) => {
       : new Date().toISOString();
     const expiresAt = new Date(input.licenseExpiryDate).toISOString();
 
+    const planCfg = getSubscriptionPlan(input.subscriptionPlan);
+    const resolvedMaxBranches =
+      input.subscriptionPlan === 'STANDARD'
+        ? 1
+        : (input.maxBranches ?? Math.max(planCfg.defaultLimits.maxBranches, input.branches.length));
+
     const licensePayload: LicensePayload = {
       clientId: input.customerCode,
       clientName: input.organizationName,
-      tier: input.presetId || 'custom',
+      tier: input.subscriptionPlan.toLowerCase(),
       modules: Array.from(enabledSet),
       limits: {
         maxUsers: input.maxUsers,
         maxBeds: input.maxBeds,
         maxHospitals: input.maxHospitals,
-        maxBranches: input.maxBranches ?? Math.max(1, input.branches.length),
-      },
+        maxBranches: resolvedMaxBranches,
+        storageGb: input.storageGb ?? planCfg.defaultLimits.storageGb,
+        customPrice: input.customPrice ?? planCfg.pricePerMonth,
+      } as any,
       issuedAt,
       expiresAt,
       gracePeriodDays: input.gracePeriodDays,

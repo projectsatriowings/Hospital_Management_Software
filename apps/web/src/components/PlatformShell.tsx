@@ -37,6 +37,7 @@ const PLATFORM_NAV = [
   { id: 'hospitals', label: 'Hospitals & Clinics', href: '/platform/hospitals', icon: Building2 },
   { id: 'onboarding', label: 'Add New Hospital', href: '/platform/onboarding', icon: PlusCircle },
   { id: 'modules', label: 'Module Management', href: '/platform/modules', icon: Boxes },
+  { id: 'plans', label: 'Plans & Pricing', href: '/platform/plans', icon: KeyRound },
   { id: 'licenses', label: 'Licenses & Subscriptions', href: '/platform/licenses', icon: KeyRound },
   { id: 'branches', label: 'Branch Management', href: '/platform/branches', icon: GitBranch },
   { id: 'activity', label: 'Activity Logs', href: '/platform/activity', icon: Activity },
