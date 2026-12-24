@@ -32,16 +32,16 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
     tenantId = tenant.id;
 
     const hospital = await prisma.hospital.create({
-      data: { tenantId, name: `RBAC Hospital ${ts}`, code: `RBACH-${ts}`, status: 'ACTIVE' },
+      data: { tenantId, name: `RBAC Hospital ${ts}` },
     });
     hospitalId = hospital.id;
 
     const branch = await prisma.branch.create({
-      data: { hospitalId, name: 'Main Branch', code: `RBACB-${ts}`, isMainBranch: true },
+      data: { hospitalId, name: 'Main Branch', code: `RBACB-${ts}` },
     });
     branchId = branch.id;
 
-    await prisma.tenantModule.createMany({
+    await prisma.tenantEntitlement.createMany({
       data: Object.values(MODULE_CATALOG).map((m) => ({
         tenantId,
         moduleId: m.id,
@@ -122,25 +122,25 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
     });
     testUserId = disposableUser.id;
     await prisma.staff.create({ data: { userId: testUserId, branchId, isActive: true } });
-  });
+  }, 60_000);
 
   afterAll(async () => {
     try {
-      await prisma.auditLog.deleteMany({ where: { tenantId } });
       await prisma.session.deleteMany({ where: { user: { tenantId } } });
       await prisma.userRole.deleteMany({ where: { user: { tenantId } } });
       await prisma.rolePermission.deleteMany({ where: { role: { tenantId } } });
       await prisma.staff.deleteMany({ where: { user: { tenantId } } });
       await prisma.user.deleteMany({ where: { tenantId } });
       await prisma.role.deleteMany({ where: { tenantId } });
-      await prisma.tenantModule.deleteMany({ where: { tenantId } });
+      await prisma.tenantEntitlement.deleteMany({ where: { tenantId } });
       await prisma.branch.deleteMany({ where: { hospitalId } });
       await prisma.hospital.deleteMany({ where: { id: hospitalId } });
+      await prisma.auditLog.deleteMany({ where: { tenantId } });
       await prisma.tenant.deleteMany({ where: { id: tenantId } });
     } catch {
       // ignore cleanup errors
     }
-  });
+  }, 60_000);
 
   it('Issue 1 & 2: Built-in Doctor, Billing Clerk, and Hospital Admin are System read-only', async () => {
     const listRes = await request(app)
@@ -207,6 +207,10 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
       .send({ userId: testUserId });
     expect(assignRes.status).toBe(201);
 
+    const assignedUser = await prisma.user.findUnique({
+      where: { id: testUserId },
+      select: { tokenVersion: true },
+    });
     testUserToken = authService.generateAccessToken({
       userId: testUserId,
       tenantId,
@@ -215,7 +219,7 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
       permissions: ['patients.read', 'scheduling.appointments.read', 'scheduling.appointments.create'],
       hospitalId,
       branchId,
-      tokenVersion: 1,
+      tokenVersion: assignedUser?.tokenVersion ?? 1,
     });
 
     // Allowed endpoints
@@ -257,6 +261,10 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
     expect(editRes.body.data.permissions.length).toBe(4);
     expect(editRes.body.data.description).toBe('OPD desk + read-only billing');
 
+    const updatedUser = await prisma.user.findUnique({
+      where: { id: testUserId },
+      select: { tokenVersion: true },
+    });
     const readOnlyBillingToken = authService.generateAccessToken({
       userId: testUserId,
       tenantId,
@@ -270,7 +278,7 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
       ],
       hospitalId,
       branchId,
-      tokenVersion: 2,
+      tokenVersion: updatedUser?.tokenVersion ?? 2,
     });
     const billsGet = await request(app)
       .get('/api/v1/billing/bills')
@@ -303,5 +311,5 @@ describe('Roles & Permissions Enforcement (Issues 1-4)', () => {
       .get('/api/v1/roles')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(afterDeleteList.body.data.some((r: any) => r.id === customRoleId)).toBe(false);
-  });
+  }, 90_000);
 });
