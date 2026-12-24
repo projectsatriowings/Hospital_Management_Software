@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@enterprise-hms/database';
 import { authenticateToken, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { requirePlatformTenant } from '../utils/platformTenant';
+import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -36,13 +37,20 @@ router.get(
     try {
       const category = req.query.category as string | undefined;
 
-      const permissions = await prisma.permission.findMany({
-        where: { ...(category ? { category } : {}) },
-        include: { _count: { select: { roles: true } } },
-        orderBy: [{ category: 'asc' }, { action: 'asc' }],
-      });
+      const data = await getOrSetCache(
+        tenantCacheKey('global', 'permissions', category || 'all'),
+        3600,
+        async () => {
+          const permissions = await prisma.permission.findMany({
+            where: { ...(category ? { category } : {}) },
+            include: { _count: { select: { roles: true } } },
+            orderBy: [{ category: 'asc' }, { action: 'asc' }],
+          });
+          return permissions.map(mapPermission);
+        }
+      );
 
-      res.json({ success: true, data: permissions.map(mapPermission) });
+      res.json({ success: true, data });
     } catch (err) {
       next(err);
     }
@@ -54,13 +62,20 @@ router.get(
   requireAnyPermission(['roles.create', 'roles.update', 'roles.assign', 'permissions.read']),
   async (req, res, next) => {
     try {
-      const rows = await prisma.permission.findMany({
-        select: { category: true },
-        distinct: ['category'],
-        orderBy: { category: 'asc' },
-      });
+      const data = await getOrSetCache(
+        tenantCacheKey('global', 'permissions', 'categories'),
+        3600,
+        async () => {
+          const rows = await prisma.permission.findMany({
+            select: { category: true },
+            distinct: ['category'],
+            orderBy: { category: 'asc' },
+          });
+          return rows.map((r) => r.category);
+        }
+      );
 
-      res.json({ success: true, data: rows.map((r) => r.category) });
+      res.json({ success: true, data });
     } catch (err) {
       next(err);
     }
@@ -82,6 +97,7 @@ router.post('/', requirePlatformTenant, requirePermission('permissions.create'),
       data: { category: body.category, action: body.action, description: body.description },
       include: { _count: { select: { roles: true } } },
     });
+    await invalidateTenantCache('global', 'permissions');
 
     res.status(201).json({ success: true, data: mapPermission(permission) });
   } catch (err) {
@@ -101,6 +117,7 @@ router.delete('/:id', requirePlatformTenant, requirePermission('permissions.dele
 
     await prisma.rolePermission.deleteMany({ where: { permissionId: req.params.id } });
     await prisma.permission.delete({ where: { id: req.params.id } });
+    await invalidateTenantCache('global', 'permissions');
 
     res.json({ success: true, data: { id: req.params.id, deleted: true } });
   } catch (err) {
