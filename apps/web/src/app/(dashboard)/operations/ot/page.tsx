@@ -94,6 +94,7 @@ export default function OTDashboard() {
   const [surgeonUserId, setSurgeonUserId] = useState('');
   const [anaesthetistUserId, setAnaesthetistUserId] = useState('');
   const [anaesthesiaType, setAnaesthesiaType] = useState('GENERAL');
+  const [procedureFee, setProcedureFee] = useState('');
   const [scheduleDate, setScheduleDate] = useState(() =>
     new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -379,6 +380,7 @@ export default function OTDashboard() {
         surgeonUserId: surgeonUserId || undefined,
         anaesthetistUserId: anaesthetistUserId || undefined,
         anaesthesiaType,
+        procedureFee: procedureFee.trim() === '' ? undefined : Number(procedureFee),
         scheduledStart,
         scheduledEnd,
       });
@@ -409,6 +411,7 @@ export default function OTDashboard() {
       setShowScheduleModal(false);
       setDirectProcedure('');
       setDirectDiagnosis('');
+      setProcedureFee('');
       setSelectedRequestId('');
       invalidateClientGetCache('/ot');
       await loadData(true);
@@ -423,8 +426,13 @@ export default function OTDashboard() {
 
   const handleStatusChange = async (scheduleId: string, status: string) => {
     try {
-      await otApi.updateScheduleStatus(scheduleId, status);
-      setNotice({ type: 'success', text: `Surgery status updated to ${formatStatusLabel(status)}` });
+      const res: any = await otApi.updateScheduleStatus(scheduleId, status);
+      const doneText = `Surgery status updated to ${formatStatusLabel(status)}`;
+      setNotice(
+        res?.billingWarning
+          ? { type: 'error', text: `${doneText}. ${res.billingWarning}` }
+          : { type: 'success', text: doneText }
+      );
       invalidateClientGetCache('/ot');
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       await loadData(true);
@@ -1090,6 +1098,19 @@ export default function OTDashboard() {
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-text mb-1">Procedure Fee (INR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={procedureFee}
+                  onChange={(e) => setProcedureFee(e.target.value)}
+                  placeholder="Leave empty to use the hospital tariff"
+                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                />
+              </div>
+
               <div className="flex justify-end gap-3 pt-3 border-t border-border">
                 <button
                   type="button"
@@ -1604,7 +1625,7 @@ export default function OTDashboard() {
                 if (implantSubmitting || !implantForm.itemName.trim()) return;
                 setImplantSubmitting(true);
                 try {
-                  await otApi.addImplant(implantSchedule.id, {
+                  const res: any = await otApi.addImplant(implantSchedule.id, {
                     patientId: implantSchedule.request?.patientId,
                     implantName: implantForm.itemName.trim(),
                     itemName: implantForm.itemName.trim(),
@@ -1614,7 +1635,11 @@ export default function OTDashboard() {
                     cost: Number(implantForm.cost) || 0,
                   });
                   setImplantSchedule(null);
-                  setNotice({ type: 'success', text: 'Implant / consumable recorded.' });
+                  setNotice(
+                    res?.billingWarning
+                      ? { type: 'error', text: `Implant / consumable recorded. ${res.billingWarning}` }
+                      : { type: 'success', text: 'Implant / consumable recorded.' }
+                  );
                   await loadData();
                 } catch (err: any) {
                   setNotice({ type: 'error', text: err?.message || 'Failed to record implant' });

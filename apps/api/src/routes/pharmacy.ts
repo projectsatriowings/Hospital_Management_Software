@@ -10,6 +10,7 @@ import { formatDateIN } from '../utils/hospitalTime';
 import { findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
+import { keepNetDispensedItems } from '../services/dispensedQuantityService';
 
 const router = Router();
 
@@ -162,6 +163,7 @@ router.get('/queue', requireAnyPermission(['pharmacy.dispense', 'pharmacy.read']
       },
       orderBy: { createdAt: 'asc' },
     });
+    await keepNetDispensedItems(req.prismaTenant, tenantId, prescriptions);
 
     res.json({
       success: true,
@@ -243,6 +245,7 @@ router.get('/prescriptions/:id', requireAnyPermission(['pharmacy.dispense', 'pha
     if (!rx) {
       throw AppError.notFound('Prescription not found');
     }
+    await keepNetDispensedItems(req.prismaTenant, tenantId, [rx]);
 
     const now = new Date();
     // Single upfront catalog+FEFO load avoids slow N+1 product queries on multi-line prescriptions
@@ -351,13 +354,25 @@ router.post('/prescriptions/:id/complete', requirePermission('pharmacy.dispense'
   try {
     const tenantId = req.tenantId!;
     const { id } = req.params;
-    const rx = await prisma.prescription.findFirst({ where: { id, tenantId } });
-    if (!rx) {
-      return res.status(404).json({ success: false, message: 'Prescription not found' });
-    }
-    const updated = await prisma.prescription.update({
-      where: { id: rx.id },
-      data: { status: 'DISPENSED' },
+    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      const rx = await tx.prescription.findFirst({ where: { id, tenantId } });
+      if (!rx) throw AppError.notFound('Prescription not found');
+      if (rx.status === 'CANCELLED') {
+        throw AppError.conflict('This prescription was cancelled and cannot be completed.', 'PRESCRIPTION_CANCELLED');
+      }
+      if (rx.status === 'DISPENSED') return rx;
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          userId: req.user!.userId,
+          action: 'PRESCRIPTION_CLOSED_WITHOUT_DISPENSING',
+          entity: 'Prescription',
+          entityId: rx.id,
+          before: { status: rx.status },
+          after: { status: 'DISPENSED' },
+        },
+      });
+      return tx.prescription.update({ where: { id: rx.id }, data: { status: 'DISPENSED' } });
     });
     res.json({ success: true, data: updated });
   } catch (error) {
@@ -411,10 +426,21 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         throw AppError.notFound('Pharmacy dispensing location not found in your organization');
       }
 
-      if (body.patientId) {
+      // The prescription also tells whose allergies to check
+      const allergyPatientId =
+        body.patientId ||
+        (body.prescriptionId
+          ? (
+              await tx.prescription.findFirst({
+                where: { id: body.prescriptionId, tenantId },
+                select: { patientId: true },
+              })
+            )?.patientId
+          : undefined);
+      if (allergyPatientId) {
         const [patientAllergies, dispensedProducts] = await Promise.all([
           tx.patientAllergy.findMany({
-            where: { patientId: body.patientId, status: 'ACTIVE' },
+            where: { patientId: allergyPatientId, status: 'ACTIVE' },
             select: { allergen: true, severity: true, reaction: true, status: true },
           }),
           tx.product.findMany({
@@ -440,7 +466,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
               userId,
               action: 'PHARMACY_ALLERGY_OVERRIDE',
               entity: 'Patient',
-              entityId: body.patientId,
+              entityId: allergyPatientId,
               after: {
                 prescriptionId: body.prescriptionId || null,
                 conflicts,
@@ -472,7 +498,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
                   select: {
                     productId: true,
                     quantity: true,
-                    product: { select: { name: true, generic: { select: { name: true } } } },
+                    product: { select: { name: true, strength: true, generic: { select: { name: true } } } },
                   },
                 },
               },
@@ -493,6 +519,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         }
         patientId = rxRecord.patientId;
         rxEncounterId = rxRecord.encounterId;
+        await keepNetDispensedItems(tx, tenantId, [rxRecord]);
 
         for (const disp of rxRecord.dispensings || []) {
           for (const di of disp.items || []) {
@@ -726,6 +753,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             },
           },
         });
+        if (rxWithDispensings) await keepNetDispensedItems(tx, tenantId, [rxWithDispensings]);
         const rxItems = rxWithDispensings?.items || [];
         const totalPrescribedQty = rxItems.reduce(
           (sum: number, it: any) => sum + (it.quantity && it.quantity > 0 ? it.quantity : 1),
@@ -1353,6 +1381,18 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
       }
 
       let returnCreditAmount = 0;
+      // What the patient was charged for each line, tax included
+      const billedLines = await tx.billItem.findMany({
+        where: {
+          sourceModule: 'PHARMACY',
+          sourceRefId: { in: dispensing.items.map((di: any) => di.id) },
+          bill: { tenantId, status: { not: 'CANCELLED' } },
+        },
+        select: { sourceRefId: true, lineTotal: true },
+      });
+      const billedByLine = new Map<string, number>(
+        billedLines.map((b: any) => [b.sourceRefId, Number(b.lineTotal || 0)])
+      );
 
       for (const item of body.items) {
         const dispItem = dispensing.items.find(
@@ -1377,7 +1417,12 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
         }
 
         returnedQtyMap.set(key, alreadyReturned + item.quantity);
-        returnCreditAmount = roundMoney(returnCreditAmount + item.quantity * dispItem.unitPrice);
+        const billedAmount = billedByLine.get(dispItem.id) ?? dispItem.quantity * dispItem.unitPrice;
+        // Credit up to the running total, so several part returns add up to exactly what was billed
+        const creditedUpTo = (qty: number) => roundMoney((billedAmount * qty) / dispItem.quantity);
+        returnCreditAmount = roundMoney(
+          returnCreditAmount + creditedUpTo(alreadyReturned + item.quantity) - creditedUpTo(alreadyReturned)
+        );
 
         await tx.inventoryBatch.update({
           where: { id: item.batchId },
@@ -1420,8 +1465,9 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
             status: { in: ['COMPLETED', 'PARTIAL'] },
           },
         });
-        await tx.prescription.update({
-          where: { id: dispensing.prescriptionId },
+        // A stopped order (or a discharged patient's) stays cancelled when its medicine comes back
+        await tx.prescription.updateMany({
+          where: { id: dispensing.prescriptionId, status: { not: 'CANCELLED' } },
           data: { status: remainingActiveDisp === 0 ? 'ACTIVE' : 'PARTIALLY_DISPENSED' },
         });
       }
@@ -1445,8 +1491,8 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
           const newGross = Math.max(0, roundMoney((bill.grossTotal || 0) - returnCreditAmount));
           const newDiscount = roundMoney((bill.totalDiscount || 0) + returnCreditAmount);
           const newOutstanding = Math.max(0, roundMoney(newGross - (bill.paidAmount || 0)));
-          await tx.bill.updateMany({
-            where: { id: bill.id, grossTotal: bill.grossTotal },
+          const credited = await tx.bill.updateMany({
+            where: { id: bill.id, grossTotal: bill.grossTotal, paidAmount: bill.paidAmount },
             data: {
               totalDiscount: newDiscount,
               grossTotal: newGross,
@@ -1455,6 +1501,9 @@ router.post('/returns', requirePermission('pharmacy.dispense'), async (req, res,
               status: newOutstanding <= 0.009 && (bill.paidAmount || 0) > 0 ? 'PAID' : bill.status,
             },
           });
+          if (credited.count === 0) {
+            throw AppError.conflict('The bill was changed at the same moment. Please retry the return.', 'BILL_CHANGED');
+          }
         }
       }
 

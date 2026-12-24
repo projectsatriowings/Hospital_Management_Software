@@ -403,10 +403,25 @@ router.post('/tariffs', requirePermission('billing.tariffs.manage'), async (req,
     });
     const parsed = TariffBodySchema.parse(req.body);
 
+    // Codes are unique across all hospitals, so a code another hospital already uses is stored
+    // with this hospital's prefix
+    const tenantPrefix = `${tenantId.slice(0, 8).toUpperCase()}:`;
     const chargeCode = `CHG-${parsed.code || Date.now()}`;
-    const existingCharge = await req.prismaTenant.chargeMaster.findFirst({
-      where: { tenantId, code: chargeCode },
-    });
+    const tariffCode = parsed.code || `TAR-${Date.now()}`;
+    const [existingCharge, ownTariff, otherCharge, otherTariff] = await Promise.all([
+      req.prismaTenant.chargeMaster.findFirst({
+        where: { tenantId, code: { in: [chargeCode, `${tenantPrefix}${chargeCode}`] } },
+      }),
+      req.prismaTenant.tariff.findFirst({
+        where: { tenantId, code: { in: [tariffCode, `${tenantPrefix}${tariffCode}`] } },
+        select: { id: true },
+      }),
+      prisma.chargeMaster.findFirst({ where: { code: chargeCode, tenantId: { not: tenantId } }, select: { id: true } }),
+      prisma.tariff.findFirst({ where: { code: tariffCode, tenantId: { not: tenantId } }, select: { id: true } }),
+    ]);
+    if (ownTariff) {
+      throw AppError.conflict(`Tariff code ${tariffCode} is already in use`, 'TARIFF_CODE_IN_USE');
+    }
     const charge = existingCharge
       ? await req.prismaTenant.chargeMaster.update({
           where: { id: existingCharge.id },
@@ -415,20 +430,19 @@ router.post('/tariffs', requirePermission('billing.tariffs.manage'), async (req,
       : await req.prismaTenant.chargeMaster.create({
           data: {
             tenantId,
-            code: chargeCode,
+            code: otherCharge ? `${tenantPrefix}${chargeCode}` : chargeCode,
             name: parsed.name,
             category: parsed.category,
             taxRate: parsed.taxPercent,
           },
         });
 
-    const tariffCode = parsed.code || `TAR-${Date.now()}`;
     const tariff = await req.prismaTenant.tariff.create({
       data: {
         tenantId,
         hospitalId,
         name: parsed.name,
-        code: tariffCode,
+        code: otherTariff ? `${tenantPrefix}${tariffCode}` : tariffCode,
         tariffType: parsed.tariffType,
         validFrom: new Date(),
         items: {
@@ -1671,7 +1685,8 @@ router.get('/clearance/admission/:admissionId', requirePermission('billing.bills
     const clearance = await getAdmissionBillingClearance(
       req.prismaTenant,
       req.tenantId!,
-      req.params.admissionId
+      req.params.admissionId,
+      req.user!.userId
     );
     res.json({ success: true, data: clearance });
   } catch (error) {

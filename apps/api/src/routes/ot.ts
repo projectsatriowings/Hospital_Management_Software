@@ -2,14 +2,99 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
 import { AppError } from '../utils/errors';
+import { roundMoney } from '../utils/money';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { findInpatientEncounter } from '../services/admissionService';
+import { findTariffPrice } from '../services/tariffPriceService';
+import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { autoCloseStaleOtSchedules } from '../services/staleCleanupService';
 
 const router = Router();
 
 router.use(authenticateToken);
 router.use(requireModule('ot'));
+
+// Fee agreed when the surgery is booked. The schedule table has no fee column, so it is kept
+// next to the other per-surgery records (anaesthesia, WHO checklist).
+const procedureFeeKey = (scheduleId: string) => `ot_procedure_fee_${scheduleId}`;
+
+/**
+ * The encounter a surgery is billed to: the stay it was requested in, else the stay the
+ * patient is in now (a surgery requested in OPD and done after admission).
+ */
+async function resolveBillingEncounter(
+  tx: any,
+  tenantId: string,
+  request: { patientId: string; encounterId: string }
+): Promise<string> {
+  const requestedInStay = await tx.admission.findFirst({
+    where: { tenantId, encounterId: request.encounterId, status: { not: 'CANCELLED' } },
+    select: { id: true },
+  });
+  if (requestedInStay) return request.encounterId;
+  const current = await findInpatientEncounter(tx, {
+    tenantId,
+    patientId: request.patientId,
+    requestedEncounterId: request.encounterId,
+  });
+  return current || request.encounterId;
+}
+
+/** Posts an OT charge at a configured price, or reports that no price is set up. Never guesses. */
+async function postOtCharge(
+  tx: any,
+  req: any,
+  opts: {
+    schedule: any;
+    price: number | null;
+    quantity: number;
+    chargeCode: string;
+    description: string;
+    referenceId: string;
+    entity: string;
+    entityId: string;
+    missingPriceHelp: string;
+  }
+): Promise<{ charge: any; billingWarning: string | null }> {
+  const { schedule } = opts;
+  if (opts.price === null) {
+    await tx.auditLog.create({
+      data: {
+        tenantId: req.tenantId!,
+        userId: req.user!.userId,
+        action: 'OT_CHARGE_PRICE_MISSING',
+        entity: opts.entity,
+        entityId: opts.entityId,
+        after: { description: opts.description, quantity: opts.quantity },
+      },
+    });
+    return { charge: null, billingWarning: `${opts.description} was not billed: ${opts.missingPriceHelp}` };
+  }
+  if (opts.price === 0) return { charge: null, billingWarning: null };
+  const branch = await tx.branch.findUnique({
+    where: { id: schedule.ot.branchId },
+    select: { hospitalId: true },
+  });
+  const charge = await chargeCaptureService.postCharge(
+    {
+      tenantId: req.tenantId!,
+      hospitalId: branch.hospitalId,
+      branchId: schedule.ot.branchId,
+      patientId: schedule.request.patientId,
+      encounterId: await resolveBillingEncounter(tx, req.tenantId!, schedule.request),
+      chargeCode: opts.chargeCode,
+      description: opts.description,
+      quantity: opts.quantity,
+      unitPrice: opts.price,
+      sourceModule: 'IPD',
+      sourceReferenceId: opts.referenceId,
+      createdById: req.user!.userId,
+    },
+    tx
+  );
+  return { charge, billingWarning: null };
+}
 
 // Schemas
 const CreateTheatreSchema = z.object({
@@ -255,6 +340,11 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
   try {
     const tenantId = req.tenantId!;
     const data = CreateSurgeryRequestSchema.parse(req.body);
+    await assertTenantOwnership(tenantId, {
+      patientId: data.patientId,
+      encounterId: data.encounterId,
+      doctorId: data.requestedById,
+    });
 
     let requestedById = data.requestedById;
     if (!requestedById) {
@@ -271,7 +361,12 @@ router.post('/requests', requirePermission('ot.requests.create'), async (req, re
       throw AppError.badRequest('A registered doctor is required to place a surgery request');
     }
 
-    let encounterId = data.encounterId;
+    let encounterId =
+      (await findInpatientEncounter(req.prismaTenant, {
+        tenantId,
+        patientId: data.patientId,
+        requestedEncounterId: data.encounterId,
+      })) || data.encounterId;
     if (!encounterId) {
       const existingEncounter = await req.prismaTenant.encounter.findFirst({
         where: { patientId: data.patientId, status: { in: ['WAITING', 'IN_PROGRESS', 'CHECKED_IN'] } },
@@ -436,13 +531,15 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
 
     const anaesthesiaKeys = schedules.map((s: any) => `ot_anaesthesia_${s.id}`);
     const checklistKeys = schedules.map((s: any) => `ot_who_checklist_${s.id}`);
+    const feeKeys = schedules.map((s: any) => procedureFeeKey(s.id));
     const settingRows = schedules.length
       ? await req.prismaTenant.systemSetting.findMany({
-          where: { tenantId: req.tenantId!, key: { in: [...anaesthesiaKeys, ...checklistKeys] } },
+          where: { tenantId: req.tenantId!, key: { in: [...anaesthesiaKeys, ...checklistKeys, ...feeKeys] } },
         })
       : [];
     const anaesthesiaMap = new Map<string, any>();
     const checklistMap = new Map<string, any>();
+    const feeMap = new Map<string, number>();
     for (const st of settingRows as any[]) {
       try {
         const parsed = JSON.parse(st.value);
@@ -450,6 +547,8 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
           anaesthesiaMap.set(st.key.replace('ot_anaesthesia_', ''), parsed);
         } else if (st.key.startsWith('ot_who_checklist_')) {
           checklistMap.set(st.key.replace('ot_who_checklist_', ''), parsed);
+        } else {
+          feeMap.set(st.key.slice(procedureFeeKey('').length), Number(parsed));
         }
       } catch {
         // ignore parse failure
@@ -462,6 +561,7 @@ router.get('/schedules', requirePermission('ot.schedules.read'), async (req, res
         ...s,
         anaesthesiaRecord: anaesthesiaMap.get(s.id) || null,
         whoChecklist: checklistMap.get(s.id) || null,
+        procedureFee: feeMap.get(s.id) ?? null,
       })),
     });
   } catch (error) {
@@ -549,15 +649,31 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
     if (data.surgeonUserId) teamCreate.push({ userId: data.surgeonUserId, role: 'SURGEON' });
     if (data.anaesthetistUserId) teamCreate.push({ userId: data.anaesthetistUserId, role: 'ANESTHETIST' });
 
+    if (!data.requestId && data.patientId) {
+      await assertTenantOwnership(tenantId, { patientId: data.patientId });
+    }
+
     const schedule = await req.prismaTenant.$transaction(async (tx: any) => {
       // Resolve or create SurgeryRequest when scheduling directly with patient + procedure
       let targetRequestId = data.requestId;
+      if (targetRequestId) {
+        const request = await tx.surgeryRequest.findFirst({
+          where: { id: targetRequestId, tenantId },
+          select: { schedules: { where: { status: { not: 'CANCELLED' } }, select: { id: true }, take: 1 } },
+        });
+        if (!request) throw AppError.notFound('Surgery request not found');
+        // A second booking of the same request would bill the procedure twice
+        if (request.schedules.length > 0) {
+          throw AppError.conflict('This surgery request is already scheduled.', 'SURGERY_ALREADY_SCHEDULED');
+        }
+      }
       if (!targetRequestId && data.patientId && data.procedureName) {
+        const inpatientEncounterId = await findInpatientEncounter(tx, { tenantId, patientId: data.patientId });
         let activeEncounter = await tx.encounter.findFirst({
           where: {
             tenantId,
             patientId: data.patientId,
-            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            ...(inpatientEncounterId ? { id: inpatientEncounterId } : { status: { in: ['OPEN', 'IN_PROGRESS'] } }),
           },
           orderBy: { createdAt: 'desc' },
         });
@@ -663,8 +779,17 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
         });
       }
 
-      return { ...createdSchedule, anaesthesiaRecord };
-    });
+      if (data.procedureFee !== undefined) {
+        const value = String(roundMoney(data.procedureFee));
+        await tx.systemSetting.upsert({
+          where: { tenantId_key: { tenantId, key: procedureFeeKey(createdSchedule.id) } },
+          create: { tenantId, key: procedureFeeKey(createdSchedule.id), value },
+          update: { value },
+        });
+      }
+
+      return { ...createdSchedule, anaesthesiaRecord, procedureFee: data.procedureFee ?? null };
+    }, { maxWait: 10_000, timeout: 30_000 });
 
     res.status(201).json({ success: true, data: schedule, message: 'Surgery scheduled successfully' });
   } catch (error) {
@@ -757,7 +882,8 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
       }
     }
 
-    const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+    const { updated, billingWarning } = await req.prismaTenant.$transaction(async (tx: any) => {
+      let billingWarning: string | null = null;
       const claimed = await tx.surgerySchedule.updateMany({
         where: { id: current.id, status: current.status },
         data: {
@@ -808,31 +934,29 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
           })
           .catch(() => {});
 
-        // Post idempotent OT procedure charge on surgery completion
+        // One charge per surgery: the fee agreed at booking, else the hospital's tariff for the procedure
         if (current.request?.patientId) {
-          const branch = await tx.branch.findUnique({
-            where: { id: current.ot.branchId },
-            select: { hospitalId: true },
+          const bookedFee = await tx.systemSetting.findFirst({
+            where: { tenantId: req.tenantId!, key: procedureFeeKey(current.id) },
+            select: { value: true },
           });
-          if (branch?.hospitalId) {
-            await chargeCaptureService.postCharge(
-              {
-                tenantId: req.tenantId!,
-                hospitalId: branch.hospitalId,
-                branchId: current.ot.branchId,
-                patientId: current.request.patientId,
-                encounterId: current.request.encounterId,
-                chargeCode: 'OT-PROCEDURE',
-                description: `OT Procedure: ${current.request.procedureName}`,
-                quantity: 1,
-                unitPrice: 5000,
-                sourceModule: 'IPD',
-                sourceReferenceId: current.id,
-                createdById: req.user!.userId,
-              },
-              tx
-            );
-          }
+          const tariff = bookedFee
+            ? null
+            : (await findTariffPrice(tx, req.tenantId!, { names: [current.request.procedureName] })) ||
+              (await findTariffPrice(tx, req.tenantId!, { codes: ['OT-PROCEDURE'] }));
+          const result = await postOtCharge(tx, req, {
+            schedule: current,
+            price: bookedFee ? Number(bookedFee.value) : tariff?.price ?? null,
+            quantity: 1,
+            chargeCode: 'OT-PROCEDURE',
+            description: `OT Procedure: ${current.request.procedureName}`,
+            referenceId: current.id,
+            entity: 'SurgerySchedule',
+            entityId: current.id,
+            missingPriceHelp:
+              'no procedure fee was entered at booking and no tariff has this procedure name. Add the fee to the bill.',
+          });
+          billingWarning = result.billingWarning;
         }
       } else if (status === 'CANCELLED') {
         await tx.operatingTheatre.update({
@@ -853,16 +977,17 @@ router.patch('/schedules/:id/status', requirePermission('ot.schedules.update'), 
         },
       });
 
-      return tx.surgerySchedule.findUnique({
+      const updated = await tx.surgerySchedule.findUnique({
         where: { id: req.params.id },
         include: {
           ot: true,
           request: { include: { patient: true } },
         },
       });
-    });
+      return { updated, billingWarning };
+    }, { maxWait: 10_000, timeout: 30_000 });
 
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: updated, ...(billingWarning ? { billingWarning } : {}) });
   } catch (error) {
     next(error);
   }
@@ -1156,61 +1281,101 @@ router.post('/schedules/:id/notes', requirePermission('ot.notes.create'), async 
   }
 });
 
+/** Selling price of an implant: its own tariff, else the selling rate of the stocked product. */
+async function findImplantPrice(db: any, tenantId: string, implantName: string): Promise<number | null> {
+  const tariff = await findTariffPrice(db, tenantId, { names: [implantName] });
+  if (tariff) return tariff.price;
+  const batch = await db.inventoryBatch.findFirst({
+    where: {
+      tenantId,
+      sellingRate: { gt: 0 },
+      product: { tenantId, isActive: true, name: { equals: implantName, mode: 'insensitive' } },
+    },
+    orderBy: { expiryDate: 'desc' },
+    select: { sellingRate: true },
+  });
+  return batch ? Number(batch.sellingRate) : null;
+}
+
 // POST /api/v1/ot/schedules/:id/implants
 router.post('/schedules/:id/implants', requirePermission('ot.implants.create'), async (req, res, next) => {
   try {
     const data = CreateImplantRecordSchema.parse(req.body);
     const schedule = await req.prismaTenant.surgerySchedule.findFirst({
       where: { id: req.params.id },
-      include: { request: { select: { patientId: true } } },
+      include: { ot: true, request: { select: { patientId: true, encounterId: true } } },
     });
     if (!schedule) {
       throw AppError.notFound('Surgery schedule not found');
     }
-    const resolvedPatientId = data.patientId || schedule.request?.patientId;
-    if (!resolvedPatientId) {
-      throw AppError.badRequest('Patient ID is required for implant record');
+    const resolvedPatientId = schedule.request.patientId;
+    if (data.patientId && data.patientId !== resolvedPatientId) {
+      throw AppError.badRequest('This surgery belongs to another patient', 'IMPLANT_PATIENT_MISMATCH');
     }
+    if (schedule.status === 'CANCELLED') {
+      throw AppError.badRequest('Cannot record an implant for a cancelled surgery', 'SURGERY_CANCELLED');
+    }
+    const quantity = data.quantity ?? 1;
     const resolvedImplantName = (data.implantName || data.itemName || '').trim();
-    const implant = await req.prismaTenant.implantRecord.create({
-      data: {
-        scheduleId: req.params.id,
-        patientId: resolvedPatientId,
-        implantName: resolvedImplantName,
-        manufacturer: data.manufacturer || undefined,
-        serialNumber: data.serialNumber || undefined,
-        lotNumber: data.lotNumber || undefined,
-      },
-      include: {
-        patient: true,
-      },
-    });
-
-    await req.prismaTenant.auditLog.create({
-      data: {
-        userId: req.user?.userId,
-        action: 'OT_IMPLANT_RECORDED',
-        entity: 'ImplantRecord',
-        entityId: implant.id,
-        after: {
+    const { implant, charge, billingWarning } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const implant = await tx.implantRecord.create({
+        data: {
           scheduleId: req.params.id,
           patientId: resolvedPatientId,
           implantName: resolvedImplantName,
-          quantity: data.quantity ?? 1,
-          cost: data.cost ?? 0,
+          manufacturer: data.manufacturer || undefined,
+          serialNumber: data.serialNumber || undefined,
+          lotNumber: data.lotNumber || undefined,
         },
-        ipAddress: req.ip,
-        userAgent: req.headers['user-agent'],
-      },
-    });
+        include: {
+          patient: true,
+        },
+      });
+
+      // The unit cost typed on the form is the hospital's purchase cost: kept in the audit log, never billed
+      const billing = await postOtCharge(tx, req, {
+        schedule,
+        price: await findImplantPrice(tx, req.tenantId!, resolvedImplantName),
+        quantity,
+        chargeCode: 'OT-IMPLANT',
+        description: `Implant: ${resolvedImplantName}`,
+        referenceId: `ot-implant:${implant.id}`,
+        entity: 'ImplantRecord',
+        entityId: implant.id,
+        missingPriceHelp: 'no tariff has this implant name. Ask the administrator to add one, then add it to the bill.',
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user?.userId,
+          action: 'OT_IMPLANT_RECORDED',
+          entity: 'ImplantRecord',
+          entityId: implant.id,
+          after: {
+            scheduleId: req.params.id,
+            patientId: resolvedPatientId,
+            implantName: resolvedImplantName,
+            quantity,
+            cost: data.cost ?? 0,
+            billedAmount: billing.charge?.amount ?? null,
+          },
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent'],
+        },
+      });
+      return { implant, ...billing };
+    }, { maxWait: 10_000, timeout: 30_000 });
 
     res.status(201).json({
       success: true,
       data: {
         ...implant,
-        quantity: data.quantity ?? 1,
+        quantity,
         cost: data.cost ?? 0,
+        charge,
       },
+      ...(billingWarning ? { billingWarning } : {}),
     });
   } catch (error) {
     next(error);

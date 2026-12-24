@@ -263,7 +263,8 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(opdRoute).toContain('createdNewAdmission');
 
     const dischargeSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/dischargeFinalizeService.ts'), 'utf8');
-    expect(dischargeSvc).toContain('CRITICAL_RESULTS_PENDING');
+    const clearanceService = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/billingClearanceService.ts'), 'utf8');
+    expect(clearanceService).toContain('CRITICAL_RESULTS_PENDING');
 
     const glSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/glPostingService.ts'), 'utf8');
     expect(glSvc).toContain('Patient Accounts Receivable (AR)');

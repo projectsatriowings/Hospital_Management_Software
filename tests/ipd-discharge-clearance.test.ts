@@ -161,6 +161,12 @@ describe('Stage 0.4: IPD Discharge Billing Clearance Integration', () => {
     });
   });
 
+  // Bed days are added to the running bill before clearance, so they are part of what is due
+  const totalDue = async () => {
+    const bills = await prisma.bill.findMany({ where: { encounterId, status: { not: 'CANCELLED' } } });
+    return bills.reduce((sum, b) => sum + (b.outstandingAmount || 0), 0);
+  };
+
   it('blocks discharge for DRAFT, INVOICED, FINALIZED, and PARTIALLY_PAID bills consistently with billing clearance API', async () => {
     const statusesToBlock = ['DRAFT', 'INVOICED', 'FINALIZED', 'PARTIALLY_PAID'];
     for (const status of statusesToBlock) {
@@ -196,11 +202,13 @@ describe('Stage 0.4: IPD Discharge Billing Clearance Integration', () => {
       ]);
       expect(billingClearanceRes.status).toBe(200);
       expect(billingClearanceRes.body.data.cleared).toBe(false);
-      expect(billingClearanceRes.body.data.outstandingAmount).toBe(outstandingAmount);
+      const due = await totalDue();
+      expect(due).toBeGreaterThanOrEqual(outstandingAmount);
+      expect(billingClearanceRes.body.data.outstandingAmount).toBe(due);
 
       expect(ipdClearanceRes.status).toBe(200);
       expect(ipdClearanceRes.body.data.cleared).toBe(false);
-      expect(ipdClearanceRes.body.data.outstandingAmount).toBe(outstandingAmount);
+      expect(ipdClearanceRes.body.data.outstandingAmount).toBe(due);
 
       const dischargeRes = await request(app)
         .post(`/api/v1/ipd/admissions/${admissionId}/discharge`)
@@ -235,6 +243,27 @@ describe('Stage 0.4: IPD Discharge Billing Clearance Integration', () => {
         createdById: userId,
       },
     });
+
+    await prisma.dischargeSummary.create({
+      data: {
+        tenantId,
+        admissionId,
+        finalDiagnosis: 'Viral fever',
+        hospitalCourse: 'Recovered on supportive care',
+        dischargeCondition: 'STABLE',
+        createdById: userId,
+        completedById: userId,
+      },
+    });
+    // The bed days of the stay are settled too
+    for (const b of await prisma.bill.findMany({
+      where: { encounterId, status: { notIn: ['CANCELLED', 'PAID'] } },
+    })) {
+      await prisma.bill.update({
+        where: { id: b.id },
+        data: { status: 'PAID', paidAmount: b.grossTotal, outstandingAmount: 0, patientPayable: 0 },
+      });
+    }
 
     const [billingClearanceRes, ipdClearanceRes] = await Promise.all([
       request(app)

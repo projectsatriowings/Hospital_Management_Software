@@ -82,7 +82,8 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
 
     const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
     expect(ipdRoute).toContain('sourceEncounterId');
-    expect(ipdRoute).toContain('DUPLICATE_ADMISSION');
+    const admissionService = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/admissionService.ts'), 'utf8');
+    expect(admissionService).toContain('DUPLICATE_ADMISSION');
 
     const erPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/emergency/page.tsx'), 'utf8');
     expect(erPage).toContain('/ipd/admissions?sourceEncounterId=');
@@ -93,8 +94,11 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
 
   it('6. IPD billing charges: syncAdmissionBedCharges posts ICU/bed-day, nursing, and MAR charges before clearance', () => {
     const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
-    expect(ipdRoute).toContain('export async function syncAdmissionBedCharges');
-    expect(ipdRoute).toContain('IPD-ICU-DAY');
+    // Bed charging lives in its own service; the IPD route still offers it
+    const bedService = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/ipdBedService.ts'), 'utf8');
+    expect(bedService).toContain('export async function syncAdmissionBedCharges');
+    expect(ipdRoute).toContain('syncAdmissionBedCharges');
+    expect(bedService).toContain('IPD-ICU-DAY');
     expect(ipdRoute).toContain('IPD-NURSING-OBS');
     expect(ipdRoute).toContain('IPD-MAR-DOSE');
   });
@@ -169,7 +173,8 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
   it('12. IPD MAR allergy check, discharge audit, Video expiry & stale auto-close, Analytics employee reconciliation, DataTable hidePagination, Lunch-break block, ICU available count, Lab role scope, Patient360 Bills', () => {
     const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
     expect(ipdRoute).toContain('ALLERGY_CONFLICT_OVERRIDE_REQUIRED');
-    expect(ipdRoute).toContain('IPD_PATIENT_DISCHARGED');
+    const dischargeService = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/dischargeFinalizeService.ts'), 'utf8');
+    expect(dischargeService).toContain('IPD_PATIENT_DISCHARGED');
     expect(ipdRoute).toContain('icuAvailableBeds');
 
     const telemedRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/telemedicine.ts'), 'utf8');

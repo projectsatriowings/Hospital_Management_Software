@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { prisma } from '@enterprise-hms/database';
 import { roundMoney } from '../utils/money';
 
 export type GlEventType =
@@ -25,6 +26,20 @@ export interface AutoPostJournalResult {
   posted: boolean;
   journalId?: string;
   reason?: string;
+}
+
+/**
+ * Adds missing default accounts, committed at once instead of with the caller's transaction: the
+ * tenant guard reads outside that transaction and would refuse journal lines on accounts it cannot see.
+ */
+async function addDefaultAccounts(
+  tenantId: string,
+  accounts: Array<{ accountCode: string; accountName: string; accountType: string }>
+): Promise<void> {
+  await prisma.chartOfAccount.createMany({
+    data: accounts.map((a) => ({ tenantId, ...a, isActive: true })),
+    skipDuplicates: true,
+  });
 }
 
 /**
@@ -76,18 +91,7 @@ export async function tryAutoPostJournal(
       { accountCode: '5030', accountName: 'Equipment Maintenance & Biomedical AMC', accountType: 'EXPENSE' },
       { accountCode: '5040', accountName: 'Facility Housekeeping & Utilities Expense', accountType: 'EXPENSE' },
     ];
-    await tx.chartOfAccount
-      .createMany({
-        data: defaultCoa.map((item) => ({
-          tenantId: input.tenantId,
-          accountCode: item.accountCode,
-          accountName: item.accountName,
-          accountType: item.accountType,
-          isActive: true,
-        })),
-        skipDuplicates: true,
-      })
-      .catch(() => {});
+    await addDefaultAccounts(input.tenantId, defaultCoa);
     accounts = await tx.chartOfAccount.findMany({
       where: { tenantId: input.tenantId, isActive: true },
       orderBy: { accountCode: 'asc' },
@@ -115,16 +119,11 @@ export async function tryAutoPostJournal(
     (a: any) => a.accountType === 'LIABILITY' && `${a.accountCode} ${a.accountName}`.toLowerCase().includes('sgst')
   );
   if ((!cgstAccount || !sgstAccount) && (input.eventType === 'BILL_FINALIZED' || input.eventType === 'POS_CASH_SALE') && Number(input.taxAmount || 0) > 0) {
-    await tx.chartOfAccount
-      .createMany({
-        data: [
-          { tenantId: input.tenantId, accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY', isActive: true },
-          { tenantId: input.tenantId, accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY', isActive: true },
-          { tenantId: input.tenantId, accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY', isActive: true },
-        ],
-        skipDuplicates: true,
-      })
-      .catch(() => {});
+    await addDefaultAccounts(input.tenantId, [
+      { accountCode: '2210', accountName: 'CGST Output Payable', accountType: 'LIABILITY' },
+      { accountCode: '2220', accountName: 'SGST Output Payable', accountType: 'LIABILITY' },
+      { accountCode: '2230', accountName: 'IGST Output Payable', accountType: 'LIABILITY' },
+    ]);
     const refreshed = await tx.chartOfAccount.findMany({ where: { tenantId: input.tenantId, isActive: true } }).catch(() => accounts);
     cgstAccount = refreshed.find((a: any) => a.accountCode === '2210') || cgstAccount;
     sgstAccount = refreshed.find((a: any) => a.accountCode === '2220') || sgstAccount;

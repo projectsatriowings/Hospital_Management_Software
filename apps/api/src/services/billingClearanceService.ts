@@ -1,5 +1,6 @@
 import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
+import { syncAdmissionBedCharges } from './ipdBedService';
 
 export const UNPAID_BILL_STATUSES = new Set([
   'DRAFT',
@@ -26,8 +27,10 @@ export interface BillingClearanceResult {
   pendingMarCount?: number;
   pendingMarOrders?: Array<{ id: string; medicationName: string; pendingDoses: number }>;
   summaryComplete?: boolean;
-  blockers?: Array<{ code: string; message: string; target?: 'MAR' | 'BILLING' | 'SUMMARY' }>;
+  blockers?: Array<{ code: string; message: string; target?: BlockerTarget }>;
 }
+
+export type BlockerTarget = 'MAR' | 'BILLING' | 'SUMMARY' | 'RESULTS';
 
 export function computeBillOutstanding(bill: {
   grossTotal?: number | null;
@@ -77,6 +80,12 @@ export function evaluateDischargeBlockers(params: {
   bills: Array<any>;
   medicationOrders?: Array<any>;
   dischargeSummary?: any;
+  /** Critical results nobody has acknowledged yet */
+  criticalResults?: Array<any>;
+  /** The person asking is a doctor, so confirming the discharge also signs the summary */
+  canApproveSummary?: boolean;
+  /** Set when bed charges could not be posted: the bill total cannot be trusted */
+  billingSyncError?: string;
 }) {
   const billing = evaluateBillsClearance(params.bills || []);
   const pendingMarOrders: Array<{ id: string; medicationName: string; pendingDoses: number }> = [];
@@ -103,7 +112,9 @@ export function evaluateDischargeBlockers(params: {
       String(summary.hospitalCourse || '').trim().length > 0
   );
 
-  const blockers: Array<{ code: string; message: string; target: 'MAR' | 'BILLING' | 'SUMMARY' }> = [];
+  const summaryApproved = ['COMPLETED', 'AMENDED'].includes(summary?.status);
+
+  const blockers: Array<{ code: string; message: string; target: BlockerTarget }> = [];
   if (pendingMarCount > 0) {
     blockers.push({
       code: 'PENDING_MAR_DOSES',
@@ -119,10 +130,30 @@ export function evaluateDischargeBlockers(params: {
       target: 'BILLING',
     });
   }
+  if (params.billingSyncError) {
+    blockers.push({ code: 'BILLING_SYNC_FAILED', message: params.billingSyncError, target: 'BILLING' });
+  }
+  const criticalResults = params.criticalResults || [];
+  if (criticalResults.length > 0) {
+    const labels = criticalResults
+      .map((c: any) => `${c.orderItem?.testName || 'Lab result'} (${c.resultValue ?? 'critical'})`)
+      .join(', ');
+    blockers.push({
+      code: 'CRITICAL_RESULTS_PENDING',
+      message: `${criticalResults.length} critical result(s) not acknowledged yet: ${labels}. Acknowledge them in Laboratory before discharge.`,
+      target: 'RESULTS',
+    });
+  }
   if (!summaryComplete) {
     blockers.push({
       code: 'DISCHARGE_SUMMARY_INCOMPLETE',
       message: 'Complete Discharge Summary (Final Diagnosis and Hospital Course) before confirming discharge.',
+      target: 'SUMMARY',
+    });
+  } else if (!summaryApproved && !params.canApproveSummary) {
+    blockers.push({
+      code: 'DISCHARGE_SUMMARY_NOT_APPROVED',
+      message: 'A doctor must approve the Discharge Summary before the patient is discharged.',
       target: 'SUMMARY',
     });
   }
@@ -132,16 +163,80 @@ export function evaluateDischargeBlockers(params: {
     pendingMarCount,
     pendingMarOrders,
     summaryComplete,
+    summaryApproved,
+    pendingCriticalCount: criticalResults.length,
     blockers,
     canDischarge: blockers.length === 0,
   };
 }
 
+/**
+ * The one discharge check, used by the clearance panel and by both ways of confirming a discharge.
+ * Bed charges are brought up to date first so the balance is the real one.
+ */
+export async function getDischargeClearance(
+  db: any,
+  opts: { tenantId: string; admissionId: string; userId: string; canApproveSummary: boolean }
+) {
+  const found = await db.admission.findFirst({
+    where: { id: opts.admissionId, tenantId: opts.tenantId },
+    select: { status: true },
+  });
+  if (!found) throw AppError.notFound('Admission not found');
+  const isOpen = !['DISCHARGED', 'CANCELLED'].includes(found.status);
+  const billingSync = isOpen ? await syncAdmissionBedCharges(db, opts.admissionId, opts.userId) : null;
+
+  const admission = await db.admission.findFirst({
+    where: { id: opts.admissionId, tenantId: opts.tenantId },
+    include: {
+      bedAllocations: { where: { status: 'ACTIVE' }, include: { bed: { include: { ward: true } } } },
+      encounter: { include: { bills: true } },
+      medicationOrders: { where: { status: 'ACTIVE' }, include: { administrations: true } },
+      dischargeSummary: true,
+    },
+  });
+  const criticalResults = isOpen
+    ? await db.criticalResult.findMany({
+        where: {
+          tenantId: opts.tenantId,
+          patientId: admission.patientId,
+          status: 'PENDING',
+          OR: [
+            { orderItem: { order: { encounterId: admission.encounterId } } },
+            { createdAt: { gte: admission.admissionDate } },
+          ],
+        },
+        select: { id: true, resultValue: true, orderItem: { select: { testName: true } } },
+      })
+    : [];
+
+  const clearance = evaluateDischargeBlockers({
+    bills: admission.encounter?.bills || [],
+    medicationOrders: admission.medicationOrders,
+    dischargeSummary: admission.dischargeSummary,
+    criticalResults,
+    canApproveSummary: opts.canApproveSummary,
+    billingSyncError: billingSync?.status === 'FAILED' ? billingSync.message : undefined,
+  });
+  return { admission, clearance };
+}
+
 export async function getAdmissionBillingClearance(
   prismaClient: any,
   tenantId: string,
-  admissionId: string
+  admissionId: string,
+  userId?: string
 ): Promise<{ admissionId: string } & BillingClearanceResult> {
+  // The billing desk must see the same amount as the ward chart, bed days included
+  if (userId) {
+    const found = await prismaClient.admission.findFirst({
+      where: { id: admissionId, tenantId },
+      select: { status: true },
+    });
+    if (found && !['DISCHARGED', 'CANCELLED'].includes(found.status)) {
+      await syncAdmissionBedCharges(prismaClient, admissionId, userId);
+    }
+  }
   const admission = await prismaClient.admission.findFirst({
     where: { id: admissionId, tenantId },
     include: {

@@ -478,6 +478,8 @@ export default function PrescriptionQueuePage() {
           rxNo: String(selectedRx.id || '').slice(0, 8),
           rows: allBillRows,
           subTotal,
+          // Ward orders are added to the running inpatient bill; nothing is collected here
+          onInpatientBill: String(selectedRx.notes || '').startsWith('IPD MAR Dispense Request'),
         });
       }
       setExtraItems([]);
@@ -1308,12 +1310,17 @@ export default function PrescriptionQueuePage() {
                     <div className="px-2 py-1 space-y-0.5">
                       <div className="flex justify-between">
                         <span>Paid</span>
-                        <span className="font-bold">{billPreview.subTotal.toFixed(2)} (CASH)</span>
+                        <span className="font-bold">
+                          {billPreview.onInpatientBill ? '0.00' : `${billPreview.subTotal.toFixed(2)} (CASH)`}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span>Balance</span>
-                        <span className="font-bold">0.00</span>
+                        <span className="font-bold">
+                          {billPreview.onInpatientBill ? billPreview.subTotal.toFixed(2) : '0.00'}
+                        </span>
                       </div>
+                      {billPreview.onInpatientBill && <p className="font-bold">Added to inpatient bill</p>}
                     </div>
                   </div>
                 </div>

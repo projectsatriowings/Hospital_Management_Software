@@ -228,8 +228,11 @@ describe('Final Handover P0 & P1 Regression Fixes', () => {
         doseVerificationChecked: true,
         routeVerificationChecked: true,
         timeVerificationChecked: true,
+        // The pharmacy has not dispensed this STAT dose, so it is given as an authorised emergency
+        emergencyOverrideReason: 'STAT dose from ward stock',
+        emergencyAuthorizedByDoctorId: doctorId,
       });
-    expect(giveRes.status).toBe(201);
+    expect(giveRes.status, JSON.stringify(giveRes.body)).toBe(201);
     expect(giveRes.body.data.status).toBe('GIVEN');
 
     // Second call for exhausted non-PRN order returns 409 ALREADY_ADMINISTERED (not 404 task not found)

@@ -1,5 +1,7 @@
 import { AppError } from '../utils/errors';
-import { evaluateDischargeBlockers } from './billingClearanceService';
+import { lockAdmissionBeds } from './admissionService';
+import { evaluateBillsClearance, evaluateDischargeBlockers, getDischargeClearance } from './billingClearanceService';
+import { vacateBeds } from './ipdBedService';
 
 export interface FinalizeDischargeInput {
   prismaTenant: any;
@@ -8,6 +10,8 @@ export interface FinalizeDischargeInput {
   admissionId: string;
   fallbackBranchId?: string;
   dischargeDateOverride?: Date | string | null;
+  /** The person confirming may sign clinical documents (see maySignAsDoctor). */
+  canApproveSummary?: boolean;
   overridePolicyReason?: string;
   overrideAuthorized?: boolean;
 }
@@ -19,6 +23,36 @@ export interface FinalizeDischargeResult {
   housekeepingTriggered: boolean;
 }
 
+export type DischargeClearance = ReturnType<typeof evaluateDischargeBlockers>;
+
+/** Discharge refused; carries the full list so the chart can show every open item. */
+export class DischargeBlockedError extends AppError {
+  constructor(public readonly clearance: DischargeClearance) {
+    super(
+      400,
+      clearance.blockers[0]?.code || 'DISCHARGE_BLOCKED',
+      clearance.blockers.map((b) => b.message).join(' | ')
+    );
+    Object.setPrototypeOf(this, DischargeBlockedError.prototype);
+  }
+}
+
+/** Only a doctor signs a discharge summary; edit permission alone is not enough. */
+export async function maySignAsDoctor(req: any): Promise<boolean> {
+  if (req.user?.permissions?.includes('*')) return true;
+  const doctor = await req.prismaTenant.doctor.findFirst({
+    where: { userId: req.user!.userId, isActive: true },
+    select: { id: true },
+  });
+  return Boolean(doctor);
+}
+
+/** Discharging with open blockers is a supervisor decision, not part of ordinary edit access. */
+export function mayOverrideDischarge(req: any): boolean {
+  const permissions: string[] = req.user?.permissions || [];
+  return permissions.includes('*') || permissions.includes('approvals.decide');
+}
+
 /**
  * Shared atomic, idempotent inpatient discharge finalization service.
  * Used by both IPD Chart Confirm Discharge and Discharge Summary Finalize workflows.
@@ -26,63 +60,31 @@ export interface FinalizeDischargeResult {
 export async function finalizeAdmissionDischarge(
   input: FinalizeDischargeInput
 ): Promise<FinalizeDischargeResult> {
-  const {
-    prismaTenant,
-    tenantId,
-    userId,
-    admissionId,
-    fallbackBranchId,
-    dischargeDateOverride,
-    overridePolicyReason,
-    overrideAuthorized,
-  } = input;
+  const { prismaTenant, tenantId, userId, admissionId, fallbackBranchId, dischargeDateOverride } = input;
 
-  const admission = await prismaTenant.admission.findFirst({
+  const current = await prismaTenant.admission.findFirst({
     where: { id: admissionId, tenantId },
-    include: {
-      bedAllocations: {
-        where: { status: 'ACTIVE', endTime: null },
-        include: { bed: { include: { ward: true } } },
-      },
-      encounter: {
-        include: {
-          bills: { where: { status: { not: 'CANCELLED' } } },
-        },
-      },
-      medicationOrders: {
-        where: { status: 'ACTIVE' },
-        include: { administrations: true },
-      },
-      dischargeSummary: true,
-    },
+    include: { patient: true, dischargeSummary: true },
   });
-
-  if (!admission) {
-    throw AppError.notFound('Admission not found');
+  if (!current) throw AppError.notFound('Admission not found');
+  if (current.status === 'DISCHARGED') {
+    return { alreadyDischarged: true, admission: current, releasedBeds: [], housekeepingTriggered: false };
   }
-
-  if (admission.status === 'DISCHARGED') {
-    return {
-      alreadyDischarged: true,
-      admission,
-      releasedBeds: [],
-      housekeepingTriggered: false,
-    };
-  }
-
-  if (admission.status === 'CANCELLED') {
+  if (current.status === 'CANCELLED') {
     throw AppError.badRequest('Cannot finalize discharge for a cancelled admission');
   }
+  if (current.status === 'REQUESTED' || current.status === 'APPROVED') {
+    throw AppError.badRequest(
+      'This patient has not been admitted to a bed yet. Cancel the admission request instead.',
+      'NOT_ADMITTED'
+    );
+  }
 
-  const effectiveDischargeDate = dischargeDateOverride
-    ? new Date(dischargeDateOverride)
-    : admission.dischargeSummary?.dischargeDate
-    ? new Date(admission.dischargeSummary.dischargeDate)
-    : new Date();
-
+  const requestedDate = dischargeDateOverride || current.dischargeSummary?.dischargeDate;
+  const effectiveDischargeDate = requestedDate ? new Date(requestedDate) : new Date();
   if (
     !Number.isNaN(effectiveDischargeDate.getTime()) &&
-    effectiveDischargeDate.getTime() < new Date(admission.admissionDate).getTime()
+    effectiveDischargeDate.getTime() < new Date(current.admissionDate).getTime()
   ) {
     throw AppError.badRequest(
       'Discharge date and time cannot be earlier than admission date and time',
@@ -90,126 +92,136 @@ export async function finalizeAdmissionDischarge(
     );
   }
 
-  const hasValidOverride = Boolean(
-    overrideAuthorized && overridePolicyReason && overridePolicyReason.trim().length >= 5
-  );
-
-  const clearance = evaluateDischargeBlockers({
-    bills: admission.encounter?.bills || [],
-    medicationOrders: admission.medicationOrders || [],
-    dischargeSummary: admission.dischargeSummary,
+  const { admission, clearance } = await getDischargeClearance(prismaTenant, {
+    tenantId,
+    admissionId,
+    userId,
+    canApproveSummary: Boolean(input.canApproveSummary),
   });
-  const blockingItems = clearance.blockers.filter((b) => b.code !== 'DISCHARGE_SUMMARY_INCOMPLETE');
-  if (blockingItems.length > 0 && !hasValidOverride) {
-    const primary = blockingItems[0];
-    throw AppError.badRequest(
-      blockingItems.map((b) => b.message).join(' | '),
-      primary.code
-    );
-  }
-
-  const pendingCriticals = admission.encounterId
-    ? await prismaTenant.criticalResult
-        .findMany({
-          where: {
-            tenantId,
-            status: 'PENDING',
-            orderItem: { order: { encounterId: admission.encounterId } },
-          },
-          select: { id: true, parameterName: true, value: true },
-        })
-        .catch(() => [])
-    : [];
-  if (pendingCriticals.length > 0 && !hasValidOverride) {
-    const labels = pendingCriticals
-      .map((c: any) => `${c.parameterName || 'Lab Result'} (${c.value ?? 'Critical'})`)
-      .join(', ');
-    throw AppError.badRequest(
-      `Inpatient discharge blocked: ${pendingCriticals.length} unacknowledged critical lab result(s) (${labels}). Acknowledge before discharge or record an authorized override.`,
-      'CRITICAL_RESULTS_PENDING'
-    );
-  }
+  const overrideReason = (input.overridePolicyReason || '').trim();
+  const overriding = Boolean(input.overrideAuthorized && overrideReason.length >= 5);
+  if (!clearance.canDischarge && !overriding) throw new DischargeBlockedError(clearance);
 
   const now = new Date();
-  const allocatedBeds = admission.bedAllocations || [];
+  let allocatedBeds: any[] = [];
 
-  const discharged = await prismaTenant.$transaction(async (tx: any) => {
-    const claimed = await tx.admission.updateMany({
-      where: { id: admission.id, status: { notIn: ['DISCHARGED', 'CANCELLED'] } },
-      data: { status: 'DISCHARGED', actualDischargeDate: effectiveDischargeDate },
-    });
-
-    if (claimed.count === 0) {
-      return null;
-    }
-
-    for (const alloc of allocatedBeds) {
-      await tx.bedAllocation.update({
-        where: { id: alloc.id },
-        data: { status: 'RELEASED', endTime: now, releasedById: userId },
+  const discharged = await prismaTenant.$transaction(
+    async (tx: any) => {
+      await lockAdmissionBeds(tx, tenantId, admission.id);
+      const claimed = await tx.admission.updateMany({
+        where: { id: admission.id, status: { notIn: ['DISCHARGED', 'CANCELLED'] } },
+        data: { status: 'DISCHARGED', actualDischargeDate: effectiveDischargeDate },
       });
+      if (claimed.count === 0) return null;
 
-      await tx.bed.update({
-        where: { id: alloc.bedId },
-        data: { status: 'CLEANING' },
-      });
-
-      const branchId = admission.branchId || alloc.bed?.ward?.branchId || fallbackBranchId;
-      if (!branchId) {
-        throw AppError.badRequest('Cannot schedule terminal cleaning without an admission branch');
+      // A charge may have been added since the check above
+      const latestBills = await tx.bill.findMany({ where: { encounterId: admission.encounterId, tenantId } });
+      if (!overriding && !evaluateBillsClearance(latestBills).cleared) {
+        throw AppError.conflict(
+          'A new charge was just added to the bill. Settle it and confirm the discharge again.',
+          'BILLING_CLEARANCE_REQUIRED'
+        );
       }
 
-      await tx.housekeepingTask.create({
+      // Read here, not from the check above: the patient may have been moved to another bed since
+      allocatedBeds = await tx.bedAllocation.findMany({
+        where: { admissionId: admission.id, status: 'ACTIVE' },
+        include: { bed: { include: { ward: true } } },
+      });
+      await vacateBeds(tx, {
+        tenantId,
+        userId,
+        branchId: admission.branchId || fallbackBranchId,
+        allocations: allocatedBeds,
+        at: now,
+      });
+
+      if (admission.encounterId) {
+        await tx.encounter.update({
+          where: { id: admission.encounterId },
+          data: { status: 'COMPLETED', endTime: now },
+        });
+      }
+
+      const summary = admission.dischargeSummary;
+      if (summary) {
+        const alreadyApproved = ['COMPLETED', 'AMENDED'].includes(summary.status);
+        const signNow = !alreadyApproved && clearance.summaryComplete && Boolean(input.canApproveSummary);
+        await tx.dischargeSummary.update({
+          where: { id: summary.id },
+          data: {
+            dischargeDate: summary.dischargeDate || effectiveDischargeDate,
+            ...(alreadyApproved ? { isLocked: true } : {}),
+            ...(signNow ? { status: 'COMPLETED', isLocked: true, approvedById: userId, approvedAt: now } : {}),
+          },
+        });
+        if (signNow) {
+          await tx.dischargeApproval.create({
+            data: {
+              summaryId: summary.id,
+              action: 'APPROVED',
+              actorId: userId,
+              comments: 'Approved by the doctor while confirming the discharge',
+            },
+          });
+        }
+      }
+
+      await tx.dischargePlan.updateMany({
+        where: { admissionId: admission.id },
+        data: { status: 'COMPLETED' },
+      });
+
+      // Nothing more may be dispensed to this stay
+      const orders = await tx.medicationOrder.findMany({
+        where: { admissionId: admission.id },
+        select: { id: true },
+      });
+      await tx.prescription.updateMany({
+        where: {
+          tenantId,
+          id: { in: orders.map((o: any) => o.id) },
+          status: { in: ['ACTIVE', 'PARTIALLY_DISPENSED'] },
+        },
+        data: { status: 'CANCELLED' },
+      });
+
+      await tx.auditLog.create({
         data: {
           tenantId,
-          branchId,
-          locationRef: alloc.bed.id,
-          locationType: 'WARD',
-          taskType: 'TERMINAL',
-          priority: 'HIGH',
-          status: 'REQUESTED',
-          requestedTime: now,
+          userId,
+          action: 'IPD_PATIENT_DISCHARGED',
+          entity: 'Admission',
+          entityId: admission.id,
+          before: { status: admission.status },
+          after: {
+            status: 'DISCHARGED',
+            actualDischargeDate: effectiveDischargeDate.toISOString(),
+            dischargeType: summary?.dischargeType || null,
+            releasedBeds: allocatedBeds.map((a) => a.bed?.bedNumber || a.bedId),
+            ...(overriding
+              ? { overrideReason, overriddenBlockers: clearance.blockers.map((b) => b.code) }
+              : {}),
+          },
         },
       });
-    }
 
-    if (admission.encounterId) {
-      await tx.encounter.update({
-        where: { id: admission.encounterId },
-        data: { status: 'COMPLETED', endTime: now },
+      return tx.admission.findUnique({
+        where: { id: admission.id },
+        include: { patient: true, dischargeSummary: true },
       });
-    }
-
-    if (admission.dischargeSummary) {
-      await tx.dischargeSummary.update({
-        where: { id: admission.dischargeSummary.id },
-        data: {
-          status: 'COMPLETED',
-          isLocked: true,
-          dischargeDate: admission.dischargeSummary.dischargeDate || effectiveDischargeDate,
-        },
-      });
-    }
-
-    await tx.dischargePlan.updateMany({
-      where: { admissionId: admission.id },
-      data: { status: 'COMPLETED' },
-    });
-
-    return tx.admission.findUnique({
-      where: { id: admission.id },
-      include: {
-        patient: true,
-        dischargeSummary: true,
-      },
-    });
-  });
+    },
+    { maxWait: 10_000, timeout: 30_000 }
+  );
 
   if (!discharged) {
     const latest = await prismaTenant.admission.findFirst({
       where: { id: admission.id, tenantId },
       include: { patient: true, dischargeSummary: true },
     });
+    if (latest?.status === 'CANCELLED') {
+      throw AppError.badRequest('Cannot finalize discharge for a cancelled admission');
+    }
     return {
       alreadyDischarged: true,
       admission: latest || admission,
@@ -221,7 +233,7 @@ export async function finalizeAdmissionDischarge(
   return {
     alreadyDischarged: false,
     admission: discharged,
-    releasedBeds: allocatedBeds.map((a: any) => a.bed?.bedNumber || a.bedId),
+    releasedBeds: allocatedBeds.map((a) => a.bed?.bedNumber || a.bedId),
     housekeepingTriggered: allocatedBeds.length > 0,
   };
 }

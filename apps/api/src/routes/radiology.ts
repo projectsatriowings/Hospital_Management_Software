@@ -7,6 +7,7 @@ import { AppError } from '../utils/errors';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { resolveOrderEncounter } from '../services/admissionService';
 import { storageService } from '../services/storage';
 import { roundMoney } from '../utils/money';
 import { notificationService } from '../services/notifications';
@@ -50,7 +51,7 @@ const CreateRadiologyOrderSchema = z.object({
   clinicalIndication: z.string().optional(),
   clinicalNotes: z.string().optional(),
   scheduledTime: z.string().optional(),
-  price: z.number().min(0).default(120),
+  price: z.number().min(0).optional(),
   idempotencyKey: z.string().min(4).max(160).optional(),
   allowRepeat: z.boolean().optional(),
   repeatReason: z.string().trim().max(300).optional(),
@@ -59,7 +60,7 @@ const CreateRadiologyOrderSchema = z.object({
       testName: z.string().min(1),
       testCode: z.string().optional(),
       modality: z.string().optional().default('X-RAY'),
-      price: z.number().min(0).optional().default(120),
+      price: z.number().min(0).optional(),
     })
   ).optional(),
 });
@@ -402,27 +403,25 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         departmentId = dept.id;
       }
 
-      let encounterId = body.encounterId;
+      let encounterId = await resolveOrderEncounter(tx, {
+        tenantId,
+        patientId: body.patientId,
+        requestedEncounterId: body.encounterId,
+      });
       if (!encounterId) {
-        let enc = await tx.encounter.findFirst({
-          where: { patientId: body.patientId, tenantId },
-          orderBy: { createdAt: 'desc' },
+        const enc = await tx.encounter.create({
+          data: {
+            tenantId,
+            hospitalId: hospitalId!,
+            branchId: branchId!,
+            departmentId: departmentId!,
+            doctorId: doctorId || null,
+            patientId: body.patientId,
+            type: 'OPD',
+            status: 'IN_PROGRESS',
+            startTime: new Date(),
+          },
         });
-        if (!enc) {
-          enc = await tx.encounter.create({
-            data: {
-              tenantId,
-              hospitalId: hospitalId!,
-              branchId: branchId!,
-              departmentId: departmentId!,
-              doctorId: doctorId || null,
-              patientId: body.patientId,
-              type: 'OPD',
-              status: 'IN_PROGRESS',
-              startTime: new Date(),
-            },
-          });
-        }
         encounterId = enc.id;
       }
 
@@ -503,7 +502,16 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
         const orderItem = createdOrder.items[i];
         const itemConfig = itemList[i];
         const studyNumber = generateStudyNumber();
-        totalOrderPrice = roundMoney(totalOrderPrice + (itemConfig?.price ?? 120));
+        const catalogPrice =
+          itemConfig?.price === undefined
+            ? (
+                await tx.diagnosticService.findFirst({
+                  where: { tenantId, status: 'ACTIVE', name: { equals: orderItem.testName, mode: 'insensitive' } },
+                  select: { price: true },
+                })
+              )?.price
+            : undefined;
+        totalOrderPrice = roundMoney(totalOrderPrice + (itemConfig?.price ?? catalogPrice ?? 120));
 
         const st = await tx.radiologyStudy.create({
           data: {
@@ -530,7 +538,7 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
             hospitalId: hospitalId!,
             branchId: branchId!,
             patientId: body.patientId,
-            encounterId,
+            encounterId: encounterId!,
             chargeCode: 'RAD-IMAGING',
             description: `Radiology: ${itemList.map((i) => i.testName).join(', ').slice(0, 120)}`,
             quantity: 1,

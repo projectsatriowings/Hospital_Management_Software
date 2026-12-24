@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi, patientsApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, housekeepingApi, authApi, patientsApi, schedulingApi, invalidateClientGetCache } from '@/lib/api';
 import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
@@ -11,6 +11,27 @@ import OrderTestsPanel from '@/components/OrderTestsPanel';
 import { DateInput, Select, Dialog, ToastContainer } from '@enterprise-hms/ui';
 import type { ToastMessage, ToastVariant } from '@enterprise-hms/ui';
 import { calculateNews2, formatBloodGroup, findAllergyConflicts } from '@enterprise-hms/types';
+
+const DISPENSING_LABELS: Record<string, string> = {
+  PENDING: 'Waiting for pharmacy',
+  PARTIALLY_DISPENSED: 'Partly dispensed',
+  DISPENSED: 'Dispensed',
+  RETURNED: 'Returned to pharmacy',
+  CANCELLED: 'Request cancelled',
+};
+
+/** Why the pharmacy supply does not cover the next dose (the server makes the final check). */
+function dispensingProblem(order: any): string | null {
+  const supply = order?.dispensing;
+  if (supply?.status === 'PENDING') return 'The pharmacy has not dispensed this medicine yet.';
+  if (supply?.status === 'RETURNED') return 'This medicine was returned to the pharmacy.';
+  if (supply?.status === 'CANCELLED') return 'The pharmacy request for this medicine was cancelled.';
+  if (supply?.status === 'PARTIALLY_DISPENSED') {
+    const given = (order.administrations || []).filter((a: any) => a.status === 'GIVEN').length;
+    if (given >= supply.dispensedQuantity) return `All ${supply.dispensedQuantity} dispensed unit(s) are used.`;
+  }
+  return null;
+}
 
 export default function IpdChartPage() {
   const { can } = usePermissions();
@@ -72,6 +93,10 @@ export default function IpdChartPage() {
   const [marNotes, setMarNotes] = useState('');
   const [marStatus, setMarStatus] = useState<'GIVEN' | 'MISSED' | 'DELAYED' | 'WITHHELD'>('GIVEN');
   const [marReason, setMarReason] = useState('');
+  const [marEmergencyReason, setMarEmergencyReason] = useState('');
+  const [marEmergencyDoctorId, setMarEmergencyDoctorId] = useState('');
+  const [emergencyDoctors, setEmergencyDoctors] = useState<any[] | null>(null);
+  const notDispensed = marStatus === 'GIVEN' && administerOrder ? dispensingProblem(administerOrder) : null;
   const [marSubmitting, setMarSubmitting] = useState(false);
 
   // New Assessment Form
@@ -256,6 +281,28 @@ export default function IpdChartPage() {
     };
   }, [loadAllData]);
 
+  // Doctors a nurse can name for an emergency dose; loaded only when one is needed
+  useEffect(() => {
+    if (!notDispensed || canPrescribeMar || emergencyDoctors) return;
+    schedulingApi
+      .getDoctors()
+      .then((res: any) => setEmergencyDoctors(Array.isArray(res?.data) ? res.data : []))
+      .catch(() => setEmergencyDoctors([]));
+  }, [notDispensed, canPrescribeMar, emergencyDoctors]);
+
+  const handleStopMedication = async (order: any) => {
+    const reason = window.prompt(`Reason for stopping ${order.medicationName}:`)?.trim();
+    if (!reason) return;
+    try {
+      const res = await ipdApi.stopMedicationOrder(order.id, reason);
+      showToast('Medicine Stopped', res.message || `${order.medicationName} stopped`, 'success');
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
+    } catch (err: any) {
+      showToast('Could Not Stop Medicine', err?.message || 'Please try again', 'error');
+    }
+  };
+
   // Handle MAR 5-Rights Administration or Skip/Withhold
   const handleAdministerMed = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,8 +340,16 @@ export default function IpdChartPage() {
         ...(marStatus === 'GIVEN' && marAllergyOverride && marAllergyRationale.trim()
           ? { overrideAllergyRationale: marAllergyRationale.trim() }
           : {}),
+        ...(notDispensed
+          ? {
+              emergencyOverrideReason: marEmergencyReason.trim(),
+              emergencyAuthorizedByDoctorId: marEmergencyDoctorId || undefined,
+            }
+          : {}),
         notes: marNotes,
       });
+      setMarEmergencyReason('');
+      setMarEmergencyDoctorId('');
       setMarAllergyOverride(false);
       setMarAllergyRationale('');
       const successMsg =
@@ -506,6 +561,20 @@ export default function IpdChartPage() {
     reaction: '',
     notes: '',
   });
+  const attendingName = [admission?.attendingDoctor?.user?.firstName, admission?.attendingDoctor?.user?.lastName]
+    .filter(Boolean)
+    .join(' ');
+  const emergencyDoctorOptions: Array<{ id: string; name: string }> = [
+    ...(admission?.attendingDocId
+      ? [{ id: admission.attendingDocId, name: `Dr. ${attendingName || 'Attending doctor'} (attending)` }]
+      : []),
+    ...(emergencyDoctors || [])
+      .filter((d: any) => d.id !== admission?.attendingDocId)
+      .map((d: any) => ({
+        id: d.id,
+        name: `Dr. ${d.user?.firstName || d.firstName || ''} ${d.user?.lastName || d.lastName || ''}`.trim(),
+      })),
+  ];
   const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
   const liveMedAllergyConflicts = medForm.medicationName.trim()
     ? findAllergyConflicts([medForm.medicationName], patientAllergies)
@@ -949,6 +1018,13 @@ export default function IpdChartPage() {
                         <td className="px-5 py-4">
                           <p className="font-semibold text-text">{order.medicationName}</p>
                           <p className="text-xs text-text-muted">{order.instructions || 'Standard administration'}</p>
+                          {DISPENSING_LABELS[order.dispensing?.status] && (
+                            <p className="text-xs text-text-muted mt-0.5">
+                              Pharmacy: <span className="font-semibold">{DISPENSING_LABELS[order.dispensing.status]}</span>
+                              {order.dispensing.dispensedQuantity > 0 &&
+                                ` (${order.dispensing.dispensedQuantity}${order.dispensing.prescribedQuantity ? ` of ${order.dispensing.prescribedQuantity}` : ''})`}
+                            </p>
+                          )}
                         </td>
                         <td className="px-5 py-4 text-xs font-medium text-text">
                           {order.dose} • {order.route}
@@ -997,6 +1073,10 @@ export default function IpdChartPage() {
                             <button
                               onClick={() => {
                                 setAdministerOrder({ ...order, targetAdministrationId: nextPending?.id || order.id });
+                                setMarEmergencyReason('');
+                                setMarEmergencyDoctorId('');
+                                setMarAllergyOverride(false);
+                                setMarAllergyRationale('');
                                 setMarStatus('GIVEN');
                                 setMarReason('');
                                 setMarNotes('');
@@ -1019,6 +1099,10 @@ export default function IpdChartPage() {
                             <button
                               onClick={() => {
                                 setAdministerOrder({ ...order, targetAdministrationId: order.id, isFreshDose: true });
+                                setMarEmergencyReason('');
+                                setMarEmergencyDoctorId('');
+                                setMarAllergyOverride(false);
+                                setMarAllergyRationale('');
                                 setMarStatus('GIVEN');
                                 setMarReason('');
                                 setMarNotes('');
@@ -1044,6 +1128,15 @@ export default function IpdChartPage() {
                             </span>
                           ) : (
                             <span className="text-xs text-text-muted">Nursing MAR</span>
+                          )}
+                          {canPrescribeMar && order.status === 'ACTIVE' && !isAdmissionClosed && (
+                            <button
+                              type="button"
+                              onClick={() => void handleStopMedication(order)}
+                              className="block ml-auto mt-1.5 text-xs font-semibold text-critical-text underline"
+                            >
+                              Stop medicine
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -1511,6 +1604,15 @@ export default function IpdChartPage() {
                       >
                         {discharging ? 'Discharging Inpatient...' : 'Confirm Patient Discharge'}
                       </button>
+                      {(billingClearance?.blockers || [])
+                        .filter((b: any) =>
+                          ['CRITICAL_RESULTS_PENDING', 'BILLING_SYNC_FAILED', 'DISCHARGE_SUMMARY_NOT_APPROVED'].includes(b.code)
+                        )
+                        .map((b: any) => (
+                          <p key={b.code} className="text-[11px] text-warning-text text-center">
+                            {b.message}
+                          </p>
+                        ))}
                       {!isSummarySavedAndValid && (
                         <p className="text-[11px] text-warning-text text-center">
                           Save a valid Discharge Summary (Final Diagnosis &amp; Hospital Course) to enable confirmation.
@@ -1871,6 +1973,36 @@ export default function IpdChartPage() {
                 </div>
               )}
 
+              {notDispensed && (
+                <div className="p-3 bg-critical-bg border border-critical-border rounded-lg text-xs text-critical-text space-y-2">
+                  <p className="font-semibold">
+                    {notDispensed} Give it only in an emergency, from ward stock.
+                  </p>
+                  <input
+                    type="text"
+                    value={marEmergencyReason}
+                    onChange={(e) => setMarEmergencyReason(e.target.value)}
+                    placeholder="Emergency reason (min 5 chars)..."
+                    className="w-full px-2.5 py-1.5 border border-critical-border rounded bg-surface text-text text-xs"
+                  />
+                  {!canPrescribeMar && (
+                    <Select
+                      aria-label="Doctor who authorised this dose"
+                      value={marEmergencyDoctorId}
+                      onChange={(e) => setMarEmergencyDoctorId(e.target.value)}
+                      className="w-full px-3 py-1.5 border border-border rounded-lg text-xs bg-surface"
+                    >
+                      <option value="">Doctor who authorised this dose *</option>
+                      {emergencyDoctorOptions.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </div>
+              )}
+
               {(() => {
                 const coreOf = (s: string) =>
                   String(s || '')
@@ -1918,6 +2050,8 @@ export default function IpdChartPage() {
                         disabled={
                           marSubmitting ||
                           dupNoteMissing ||
+                          (Boolean(notDispensed) &&
+                            (marEmergencyReason.trim().length < 5 || (!canPrescribeMar && !marEmergencyDoctorId))) ||
                           (marStatus === 'GIVEN' &&
                             !(
                               marChecks.patientVerificationChecked &&

@@ -4,13 +4,23 @@ import PDFDocument from 'pdfkit';
 import { authenticateToken, requireAnyPermission, requireModule } from '../middleware/auth';
 import { AppError } from '../utils/errors';
 import { notificationService } from '../services/notifications';
-import { finalizeAdmissionDischarge } from '../services/dischargeFinalizeService';
+import {
+  finalizeAdmissionDischarge,
+  maySignAsDoctor,
+  mayOverrideDischarge,
+} from '../services/dischargeFinalizeService';
 import { DEFAULT_HOSPITAL_TIMEZONE, zonedWallTimeToUtc } from '../utils/hospitalTime';
 
 const router = Router();
 
 router.use(authenticateToken);
 router.use(requireModule('ipd'));
+
+async function assertMaySign(req: any, action: string) {
+  if (!(await maySignAsDoctor(req))) {
+    throw AppError.forbidden(`Only a doctor can ${action} a discharge summary.`, 'DOCTOR_APPROVAL_REQUIRED');
+  }
+}
 
 const MedicationItemSchema = z.object({
   medicineName: z.string().min(1),
@@ -464,51 +474,58 @@ router.post(
         updatedById: userId,
       };
 
-      const summary = existing
-        ? await req.prismaTenant.dischargeSummary.update({
-            where: { id: existing.id },
-            data: summaryData,
-          })
-        : await req.prismaTenant.dischargeSummary.create({
+      // One transaction: the summary and its medicines, diagnoses and advice always match
+      const summary = await req.prismaTenant.$transaction(async (tx: any) => {
+        if (existing) {
+          // The doctor may have approved it since it was opened
+          const saved = await tx.dischargeSummary.updateMany({
+            where: { id: existing.id, isLocked: false },
             data: summaryData,
           });
+          if (saved.count === 0) {
+            throw AppError.conflict('Finalized discharge summary is locked. Use the amendment workflow for corrections.');
+          }
+        }
+        const summary = existing || (await tx.dischargeSummary.create({ data: summaryData }));
 
-      await req.prismaTenant.dischargeDiagnosis.deleteMany({ where: { summaryId: summary.id } });
-      if (body.diagnoses.length > 0) {
-        await req.prismaTenant.dischargeDiagnosis.createMany({
-          data: body.diagnoses.map((d) => ({ ...d, summaryId: summary.id })),
-        });
-      }
+        await tx.dischargeDiagnosis.deleteMany({ where: { summaryId: summary.id } });
+        if (body.diagnoses.length > 0) {
+          await tx.dischargeDiagnosis.createMany({
+            data: body.diagnoses.map((d) => ({ ...d, summaryId: summary.id })),
+          });
+        }
 
-      await req.prismaTenant.dischargeMedication.deleteMany({ where: { summaryId: summary.id } });
-      if (body.medications.length > 0) {
-        await req.prismaTenant.dischargeMedication.createMany({
-          data: body.medications.map((m) => ({ ...m, summaryId: summary.id })),
-        });
-      }
+        await tx.dischargeMedication.deleteMany({ where: { summaryId: summary.id } });
+        if (body.medications.length > 0) {
+          await tx.dischargeMedication.createMany({
+            data: body.medications.map((m) => ({ ...m, summaryId: summary.id })),
+          });
+        }
 
-      if (body.instructions) {
-        await req.prismaTenant.dischargeInstruction.upsert({
-          where: { summaryId: summary.id },
-          update: { ...body.instructions },
-          create: { summaryId: summary.id, ...body.instructions },
-        });
-      }
+        if (body.instructions) {
+          await tx.dischargeInstruction.upsert({
+            where: { summaryId: summary.id },
+            update: { ...body.instructions },
+            create: { summaryId: summary.id, ...body.instructions },
+          });
+        }
 
-      if (body.followUp) {
-        await req.prismaTenant.dischargeFollowUp.upsert({
-          where: { summaryId: summary.id },
-          update: {
-            ...body.followUp,
-            followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
-          },
-          create: {
-            summaryId: summary.id,
-            ...body.followUp,
-            followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
-          },
-        });
-      }
+        if (body.followUp) {
+          await tx.dischargeFollowUp.upsert({
+            where: { summaryId: summary.id },
+            update: {
+              ...body.followUp,
+              followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
+            },
+            create: {
+              summaryId: summary.id,
+              ...body.followUp,
+              followUpDate: body.followUp.followUpDate ? new Date(body.followUp.followUpDate) : null,
+            },
+          });
+        }
+        return summary;
+      }, { maxWait: 10_000, timeout: 30_000 });
 
       const full = await req.prismaTenant.dischargeSummary.findUnique({
         where: { id: summary.id },
@@ -594,6 +611,10 @@ router.post(
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (summary.isLocked) throw AppError.conflict('Discharge summary is already finalized');
+      await assertMaySign(req, 'approve');
+      if (!summary.finalDiagnosis?.trim() || !summary.hospitalCourse?.trim() || !summary.dischargeCondition?.trim()) {
+        throw AppError.badRequest('Final diagnosis, hospital course, and discharge condition are required before approval');
+      }
 
       const updated = await req.prismaTenant.dischargeSummary.update({
         where: { id: summary.id },
@@ -655,26 +676,45 @@ router.post(
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (!summary.isLocked) throw AppError.badRequest('Only finalized summaries require an amendment');
+      await assertMaySign(req, 'amend');
 
-      const updated = await req.prismaTenant.dischargeSummary.update({
-        where: { id: summary.id },
-        data: {
-          status: 'AMENDED',
-          finalDiagnosis: req.body?.finalDiagnosis ?? summary.finalDiagnosis,
-          hospitalCourse: req.body?.hospitalCourse ?? summary.hospitalCourse,
-          dischargeCondition: req.body?.dischargeCondition ?? summary.dischargeCondition,
-          updatedById: req.user!.userId,
-        },
-      });
-
-      await req.prismaTenant.dischargeApproval.create({
-        data: {
-          summaryId: summary.id,
-          action: 'AMENDED',
-          actorId: req.user!.userId,
-          actorName: req.user!.email,
-          amendmentReason: reason,
-        },
+      const before = {
+        finalDiagnosis: summary.finalDiagnosis,
+        hospitalCourse: summary.hospitalCourse,
+        dischargeCondition: summary.dischargeCondition,
+      };
+      const after = {
+        finalDiagnosis: req.body?.finalDiagnosis ?? before.finalDiagnosis,
+        hospitalCourse: req.body?.hospitalCourse ?? before.hospitalCourse,
+        dischargeCondition: req.body?.dischargeCondition ?? before.dischargeCondition,
+      };
+      const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+        const amended = await tx.dischargeSummary.update({
+          where: { id: summary.id },
+          data: { status: 'AMENDED', ...after, updatedById: req.user!.userId },
+        });
+        await tx.dischargeApproval.create({
+          data: {
+            summaryId: summary.id,
+            action: 'AMENDED',
+            actorId: req.user!.userId,
+            actorName: req.user!.email,
+            amendmentReason: reason,
+          },
+        });
+        // The signed text is replaced on the summary, so the earlier wording is kept here
+        await tx.auditLog.create({
+          data: {
+            tenantId: req.tenantId!,
+            userId: req.user!.userId,
+            action: 'DISCHARGE_SUMMARY_AMENDED',
+            entity: 'DischargeSummary',
+            entityId: summary.id,
+            before,
+            after: { ...after, reason },
+          },
+        });
+        return amended;
       });
 
       res.json({ success: true, data: updated });
@@ -708,6 +748,9 @@ router.post(
         admissionId: summary.admissionId,
         fallbackBranchId: req.branchId && req.branchId !== 'all' ? req.branchId : undefined,
         dischargeDateOverride: summary.dischargeDate,
+        canApproveSummary: await maySignAsDoctor(req),
+        overridePolicyReason: String(req.body?.overridePolicyReason || ''),
+        overrideAuthorized: mayOverrideDischarge(req),
       });
 
       if (result.alreadyDischarged) {

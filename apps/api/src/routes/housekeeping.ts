@@ -10,6 +10,23 @@ const router = Router();
 router.use(authenticateToken);
 router.use(requireModule('housekeeping'));
 
+/**
+ * A bed waiting for cleaning is ready again once no cleaning task for it is still open.
+ * Returns whether the bed was made AVAILABLE.
+ */
+async function releaseCleanedBed(tx: any, tenantId: string, bedId: string | null): Promise<boolean> {
+  if (!bedId) return false;
+  const stillOpen = await tx.housekeepingTask.count({
+    where: { tenantId, locationRef: bedId, status: { in: ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS'] } },
+  });
+  if (stillOpen > 0) return false;
+  const released = await tx.bed.updateMany({
+    where: { id: bedId, status: 'CLEANING' },
+    data: { status: 'AVAILABLE' },
+  });
+  return released.count > 0;
+}
+
 const CreateTaskSchema = z.object({
   locationRef: z.string().min(1, 'Location reference is required'),
   locationType: z.enum(['WARD', 'ROOM', 'OT', 'ICU', 'AREA', 'BED']).default('BED'),
@@ -214,34 +231,22 @@ router.patch('/tasks/:id/complete', requirePermission('housekeeping.tasks.update
       throw AppError.notFound('Housekeeping task not found');
     }
 
-    const updatedTask = await req.prismaTenant.housekeepingTask.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'COMPLETED',
-        completedTime: new Date(),
-      },
-      include: {
-        assignedTo: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
-
-    // Automatic Bed Status Update:
-    // If the task was for a bed or room cleaning, check if a bed exists with id matching locationRef
-    // and if status is 'CLEANING', update to 'AVAILABLE'!
-    let bedUpdated = false;
-    if (task.locationRef) {
-      const bed = await req.prismaTenant.bed.findUnique({
-        where: { id: task.locationRef },
+    const { updatedTask, bedUpdated } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const completed = await tx.housekeepingTask.update({
+        where: { id: task.id },
+        data: {
+          status: 'COMPLETED',
+          completedTime: new Date(),
+        },
+        include: {
+          assignedTo: { select: { id: true, firstName: true, lastName: true } },
+        },
       });
-      if (bed && bed.status === 'CLEANING') {
-        await req.prismaTenant.bed.update({
-          where: { id: bed.id },
-          data: { status: 'AVAILABLE' },
-        });
-        bedUpdated = true;
-        invalidateAnalyticsCache(req.tenantId!);
-        void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
-      }
+      return { updatedTask: completed, bedUpdated: await releaseCleanedBed(tx, req.tenantId!, task.locationRef) };
+    });
+    if (bedUpdated) {
+      invalidateAnalyticsCache(req.tenantId!);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     }
 
     res.json({
@@ -268,24 +273,19 @@ router.patch('/tasks/:id/verify', requirePermission('housekeeping.tasks.update')
         'ASSIGNEE_REQUIRED'
       );
     }
-    const task = await req.prismaTenant.housekeepingTask.update({
-      where: { id: req.params.id },
-      data: { status: 'VERIFIED' },
-      include: {
-        assignedTo: { select: { id: true, firstName: true, lastName: true } },
-      },
+    const { task, bedUpdated } = await req.prismaTenant.$transaction(async (tx: any) => {
+      const verified = await tx.housekeepingTask.update({
+        where: { id: existing.id },
+        data: { status: 'VERIFIED' },
+        include: {
+          assignedTo: { select: { id: true, firstName: true, lastName: true } },
+        },
+      });
+      return { task: verified, bedUpdated: await releaseCleanedBed(tx, req.tenantId!, existing.locationRef) };
     });
-
-    if (task.locationRef) {
-      const bed = await req.prismaTenant.bed.findUnique({ where: { id: task.locationRef } });
-      if (bed && bed.status === 'CLEANING') {
-        await req.prismaTenant.bed.update({
-          where: { id: bed.id },
-          data: { status: 'AVAILABLE' },
-        });
-        invalidateAnalyticsCache(req.tenantId!);
-        void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
-      }
+    if (bedUpdated) {
+      invalidateAnalyticsCache(req.tenantId!);
+      void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     }
 
     res.json({ success: true, data: task });

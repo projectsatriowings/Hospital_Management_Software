@@ -1868,6 +1868,8 @@ export const ipdApi = {
     request('/ipd/admissions/' + admissionId + '/mar'),
   administerMar: async (orderId: string, data: any) =>
     request('/ipd/mar/' + orderId + '/administer', { method: 'POST', body: JSON.stringify(data) }),
+  stopMedicationOrder: async (orderId: string, reason: string) =>
+    request('/ipd/medication-orders/' + orderId + '/discontinue', { method: 'POST', body: JSON.stringify({ reason }) }),
   transfer: async (admissionId: string, data: any) =>
     request('/ipd/admissions/' + admissionId + '/transfer', { method: 'POST', body: JSON.stringify(data) }),
   getDischargeSummary: async (admissionId: string) =>

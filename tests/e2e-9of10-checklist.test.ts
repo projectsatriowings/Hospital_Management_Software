@@ -64,7 +64,8 @@ describe('Final Pre-Redeploy 9/10 End-to-End & Guardrail Checklist', () => {
     expect(patientsRoute).toContain("rawQ.replace(/[%_\\\\]/g, '')");
 
     const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
-    expect(ipdRoute).toContain('DUPLICATE_ADMISSION');
+    const admissionService = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/admissionService.ts'), 'utf8');
+    expect(admissionService).toContain('DUPLICATE_ADMISSION');
     expect(ipdRoute).toContain('resolveNormalizedNews2Alerts');
 
     const otRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ot.ts'), 'utf8');

@@ -12,6 +12,7 @@ import { AppError } from '../utils/errors';
 import { getHospitalProfile } from '../utils/hospitalProfile';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { chargeCaptureService } from '../services/chargeCaptureService';
+import { resolveOrderEncounter } from '../services/admissionService';
 import { pdfService } from '../services/pdfService';
 import { notificationService } from '../services/notifications';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
@@ -883,26 +884,24 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
         departmentId = dept.id;
       }
 
-      let encounterId = body.encounterId;
+      let encounterId = await resolveOrderEncounter(tx, {
+        tenantId,
+        patientId: body.patientId,
+        requestedEncounterId: body.encounterId,
+      });
       if (!encounterId) {
-        let enc = await tx.encounter.findFirst({
-          where: { patientId: body.patientId, tenantId },
-          orderBy: { createdAt: 'desc' },
+        const enc = await tx.encounter.create({
+          data: {
+            tenantId,
+            hospitalId: hospitalId!,
+            branchId: branchId!,
+            departmentId: departmentId!,
+            doctorId: doctorId || null,
+            patientId: body.patientId,
+            type: 'CONSULTATION',
+            status: 'OPEN',
+          },
         });
-        if (!enc) {
-          enc = await tx.encounter.create({
-            data: {
-              tenantId,
-              hospitalId: hospitalId!,
-              branchId: branchId!,
-              departmentId: departmentId!,
-              doctorId: doctorId || null,
-              patientId: body.patientId,
-              type: 'CONSULTATION',
-              status: 'OPEN',
-            },
-          });
-        }
         encounterId = enc.id;
       }
 
@@ -984,7 +983,7 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
             hospitalId: hospitalId!,
             branchId: branchId!,
             patientId: body.patientId,
-            encounterId,
+            encounterId: encounterId!,
             chargeCode: 'LAB-INVESTIGATION',
             description: `Lab Order: ${testList.map((t) => t.testName).join(', ').slice(0, 120)}`,
             quantity: 1,
