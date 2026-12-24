@@ -93,6 +93,9 @@ export default function LaboratoryWorklist() {
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
+  // True while a visible (non-silent) load is unfinished. Background refreshes must not cancel it.
+  const visibleLoadRef = useRef(false);
+
   const lastStatsTabRef = useRef<string | null>(null);
   const isSearchPending = search.trim() !== debouncedSearch;
 
@@ -122,6 +125,8 @@ export default function LaboratoryWorklist() {
     return 'ALL';
   });
   const handleTabChange = useCallback((next: string) => {
+    // The open tab again: nothing would reload, so do not clear the list and wait for it.
+    if (next === activeTab) return;
     setActiveTab(next);
     setPage(1);
     setItems([]);
@@ -136,7 +141,7 @@ export default function LaboratoryWorklist() {
       params.set('tab', next);
       window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
     }
-  }, []);
+  }, [activeTab]);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
   const [meta, setMeta] = useState<any>({ total: 0, totalPages: 1 });
@@ -187,12 +192,16 @@ export default function LaboratoryWorklist() {
   modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem || ackTargetItem);
 
   const loadWorklist = useCallback(async (silent = false, forceStats = false) => {
+    // A forced refresh (new results) still runs, and takes over the pending load.
+    if (silent && !forceStats && visibleLoadRef.current) return;
+    const userIsWaiting = !silent || visibleLoadRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const seq = ++loadSeqRef.current;
 
     if (!silent) {
+      visibleLoadRef.current = true;
       setLoading(true);
     } else {
       setRefreshing(true);
@@ -240,12 +249,14 @@ export default function LaboratoryWorklist() {
       setLastUpdated(new Date());
     } catch (err: any) {
       if (err?.name === 'AbortError' || err?.code === 'REQUEST_ABORTED' || seq !== loadSeqRef.current) return;
-      if (!silent) {
+      if (userIsWaiting) {
         setFeedback({ type: 'error', text: err?.message || 'Failed to load laboratory worklist' });
       }
     } finally {
+      // Whichever request is the latest ends the loading state, also when it took over from an aborted one.
       if (seq === loadSeqRef.current) {
-        if (!silent) setLoading(false);
+        visibleLoadRef.current = false;
+        setLoading(false);
       }
       setRefreshing(false);
     }

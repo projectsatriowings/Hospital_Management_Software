@@ -178,6 +178,8 @@ export default function RadiologyWorklist() {
 
   // Report modal state
   const [reportingStudy, setReportingStudy] = useState<any | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
   const [reportForm, setReportForm] = useState({
     indication: '',
     technique: '',
@@ -288,6 +290,7 @@ export default function RadiologyWorklist() {
   };
 
   const handleOpenReportModal = (study: any) => {
+    setReportError(null);
     setReportingStudy(study);
     setReportForm({
       indication:
@@ -382,10 +385,11 @@ export default function RadiologyWorklist() {
 
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reportingStudy) return;
+    if (!reportingStudy || isSubmittingReport) return;
     const studyId = reportingStudy.id;
     try {
-      setError(null);
+      setReportError(null);
+      setIsSubmittingReport(true);
       const res: any = await radiologyApi.reportStudy(studyId, reportForm);
       setStudies((prev) =>
         prev.map((s) =>
@@ -400,7 +404,13 @@ export default function RadiologyWorklist() {
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('hms:refresh-badges'));
       void loadWorklist(true);
     } catch (err: any) {
-      setError(err.message || 'Failed to save diagnostic report.');
+      setReportError(
+        err?.code === 'IMAGES_OR_ATTESTATION_REQUIRED'
+          ? 'Upload at least one scan image first. Close this window, click Images, add the image, then write the report.'
+          : err?.message || 'Failed to save diagnostic report.'
+      );
+    } finally {
+      setIsSubmittingReport(false);
     }
   };
 
@@ -842,12 +852,20 @@ export default function RadiologyWorklist() {
                   required
                 />
               </div>
+              {reportError && (
+                <div
+                  role="alert"
+                  className="p-3 bg-critical-bg border border-critical-border text-critical-text text-sm rounded-lg"
+                >
+                  {reportError}
+                </div>
+              )}
               <div className="flex justify-end gap-3 pt-3 border-t">
                 <Button type="button" variant="outline" onClick={() => setReportingStudy(null)}>
                   Cancel
                 </Button>
-                <Button type="submit" variant="primary">
-                  Submit Diagnostic Report
+                <Button type="submit" variant="primary" disabled={isSubmittingReport}>
+                  {isSubmittingReport ? 'Saving...' : 'Submit Diagnostic Report'}
                 </Button>
               </div>
             </form>

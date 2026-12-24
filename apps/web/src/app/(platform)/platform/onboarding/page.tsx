@@ -1190,7 +1190,7 @@ export default function OnboardingWizardPage() {
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-sm text-text">{cfg.name}</span>
-                      <Badge variant={active ? 'info' : 'secondary'} size="sm">
+                      <Badge variant={active ? 'info' : 'outline'} size="sm">
                         {planId === 'CUSTOM' ? 'Custom' : `₹${cfg.price}/mo`}
                       </Badge>
                     </div>

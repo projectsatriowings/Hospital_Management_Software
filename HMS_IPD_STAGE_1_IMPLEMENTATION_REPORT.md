@@ -1,6 +1,6 @@
 # HMS IPD Stage 1: Implementation Report
 
-Date: 24 December 2026. Base: branch `main`, commit `cc201ef`. Nothing is committed, pushed or deployed.
+Date: 24 December 2026. Base: branch `main`, commit `cc201ef`. Stage 1 was committed as `1c8f560` and merged to `main` as `e9f61cc` on 24 December. The follow-up fixes in section 18 were added to `main` after that, on the same day.
 
 ## 1. Findings reviewed
 
@@ -24,7 +24,7 @@ The brief names two audit files, `HMS_IPD_WORKFLOW_AUDIT_REPORT.md` and `HMS_IPD
 | 8. Same tariff code in two hospitals | IMPLEMENTED BUT NOT FULLY TESTED (used by the scenarios; the duplicate-code message has no test) |
 | 9. Discharge | COMPLETED AND TESTED |
 | Tenant isolation, cross-branch block, discharge types, summary PDF | ALREADY WORKING – NO CHANGE REQUIRED |
-| Production web build | BLOCKED by 3 older type errors, see section 16 |
+| Production web build | COMPLETED AND TESTED: the build passes after the follow-up fixes, see section 16 |
 
 ## 2. Confirmed and fixed
 
@@ -102,7 +102,7 @@ NEWS2 formulas were not touched.
 
 **Tests:** new `ipd-stage1-*.test.ts` and `helpers/ipdHospital.ts`. Five older tests were updated: `e2e-9of10-checklist`, `final-handover-fixes` (a dose the pharmacy has not dispensed now needs the emergency authorisation), `ipd-discharge-clearance` (the bed charge is part of the amount due, and a summary is required), `qa-pending-fixes` and `handover-dec18-fixes` (the last two and the first look for text in files that moved).
 
-`apps/web/src/lib/tour/hospitalGuides.ts` is also uncommitted. It belongs to the earlier tour work, not to Stage 1.
+`apps/web/src/lib/tour/hospitalGuides.ts` was changed at the same time. It belongs to the earlier tour work, not to Stage 1.
 
 ## 5. API endpoints
 
@@ -175,7 +175,7 @@ These use a real database and real role permissions. Two mistakes in the softwar
 | API type check and build | Passed |
 | Prisma schema validation | Passed |
 | Web compile | Passed |
-| Web type check, and so the production web build | **Fails** on 3 errors that were already on `main` (section 18). One is in `pharmacy/prescriptions/page.tsx`, a file Stage 1 also touched, but on an older line |
+| Web type check, and so the production web build | Passed after the follow-up fixes (section 18). **Correction:** an earlier version of this report said 3 errors in the code blocked the build. Only the one in `inventory/page.tsx` was real. The two "3xl" errors came from an old local build of the shared UI package on this PC |
 
 ## 17. Regression check of existing modules
 
@@ -213,15 +213,17 @@ Five long tests stopped at the 30-second limit because the shared database is fa
 - The OT clash check runs just before the booking transaction, not inside it.
 
 **Already on `main`, not part of Stage 1**
-- 3 type errors stop the web production build: `inventory/page.tsx:273`, `pharmacy/page.tsx:549`, `pharmacy/prescriptions/page.tsx:1137`. The first one is a real fault: **Stock & Stores > New Item** saves the item but not its stock and shows an error. "Receive Stock Batch" works.
+- **Fixed after Stage 1, on request (24 December):**
+  - **Stock & Stores > New Item** now also saves the opening stock. If the stock is refused, the message says the item was saved and gives the reason.
+  - The lab worklist no longer stays on "Loading" when it refreshes itself or when the open tab is clicked again.
+  - A scan report without an image now shows the reason in the report window.
+  - Two type errors that came with the 24 December merge: a label style in `platform/onboarding/page.tsx`, and a wrong variable in `licenseQuota.ts` that would have stopped adding a branch for hospitals with licence limits.
 - `Doctor.consultationFee` is in the schema without a migration. On this PC the generated database client is older than the schema, so adding a doctor fails (4 tests in `doctor-access`).
-- The lab worklist can stay on "Loading" when it refreshes itself while a tab is opening. Reloading the page helps.
-- A scan report without an image is refused, but the screen does not show the reason.
 - The pharmacy print for OPD prescriptions still says "Paid (CASH)" although dispensing records no payment.
 
 ## 19. Deployment and rollback
 
-**Deploy (only after approval):** fix the 3 build errors above, deploy the API and web together, and run no migration. Before that, set the Daily Rate of each bed. Tariffs for implants, procedures and the nursing fee (`IPD-MAR-DOSE`) must be entered through the server for now, see section 18.
+**Deploy (only after approval):** include the follow-up fixes above, deploy the API and web together, and run no migration. Before that, set the Daily Rate of each bed. Tariffs for implants, procedures and the nursing fee (`IPD-MAR-DOSE`) must be entered through the server for now, see section 18.
 
 **Rollback:** redeploy the previous version. There is no database step. The two kinds of `SystemSetting` rows are ignored by the old code. Bills made meanwhile stay valid.
 

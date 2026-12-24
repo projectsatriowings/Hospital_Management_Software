@@ -8,8 +8,8 @@ Date: 24 December 2026. Idhu `HMS_IPD_STAGE_1_IMPLEMENTATION_REPORT.md`-oda Tang
 - Pudhu automatic tests: **42/42 pass**.
 - Pazhaya tests compare pannen: **Stage 1-aala pudhusaa edhuvum odaiyala**.
 - Database schema maathala, migration illa, pazhaya data edhuvum delete pannala.
-- **Innum commit, push, deploy edhuvum pannala.** Un approval-kkaaga wait panren.
-- Website-oda production build innum fail aagudhu. Kaaranam `main`-la munnaadiye irundha 3 type errors.
+- Stage 1 code `main`-la irukku (24 December, `e9f61cc`). Adhukku appuram senja fixes-um adhe naal `main`-la sernthuduchu.
+- Website production build ippo **pass** aagudhu.
 
 Brief-la sonna rendu audit report files-um (`HMS_IPD_WORKFLOW_AUDIT_REPORT.md`, `HMS_IPD_INSURANCE_WORKFLOW_AUDIT_REPORT.md`) indha PC-layum git-layum illa. Adhanaala brief-la irundha points-ah code-la check panni velai senjen.
 
@@ -31,7 +31,7 @@ Brief-la sonna rendu audit report files-um (`HMS_IPD_WORKFLOW_AUDIT_REPORT.md`, 
 | Rendu hospital-la ore tariff code | IMPLEMENTED BUT NOT FULLY TESTED |
 | Discharge | COMPLETED AND TESTED |
 | Oru hospital data innoru hospital-kku theriyaama irukkuradhu, discharge types, summary PDF | ALREADY WORKING – NO CHANGE REQUIRED |
-| Production web build | BLOCKED (pazhaya 3 type errors) |
+| Production web build | COMPLETED AND TESTED |
 
 ## Enna problem irundhuchu, enna sari pannen
 
@@ -97,7 +97,7 @@ Brief-la sonna rendu audit report files-um (`HMS_IPD_WORKFLOW_AUDIT_REPORT.md`, 
 
 **Screen-la naan paakkaadhadhu:** ER admission, nursing notes, scan image + verify, advance payment, summary PDF, adutha naal bed charge. Idhellaam testing team PDF-la irukku.
 
-**Build:** API pass. Website production build fail (keezha paaru).
+**Build:** API pass, website production build pass.
 
 ## Nee mudivu panna vendiyadhu
 
@@ -108,19 +108,23 @@ Brief-la sonna rendu audit report files-um (`HMS_IPD_WORKFLOW_AUDIT_REPORT.md`, 
 5. **Critical lab result-ah doctor-ala acknowledge panna mudiyaadhu.** Lab team mattum dhaan mudiyum. Doctor-kkum kudukkanumaa nu nee sollanum.
 6. **Lab value type panna screen-la idam illa,** report file upload mattum dhaan. Adhanaala critical alert screen-la irundhu varaadhu.
 
-## Stage 1-kku veliya paatha pazhaya bugs (naan sari pannala)
+## Stage 1-kku appuram sari pannadhu (24 December)
 
-- **Production build-ah thadukkura 3 type errors:** `inventory/page.tsx:273`, `pharmacy/page.tsx:549`, `pharmacy/prescriptions/page.tsx:1137`.
-- **Stock & Stores > New Item:** item save aagum, aana stock save aagaadhu, error varum. Mela irukkura mudhal type error idhu dhaan. "Receive Stock Batch" sariyaa velai seyyudhu.
-- **Lab worklist** sila neram "Loading"-laye nikkum. Page reload panna sari aagum.
-- **Image illaadha scan report** save aagaadhu (adhu sari), aana kaaranam screen-la varaadhu.
+- **New Item:** medicine-um stock-um onnaa save aagum. Stock save aagalana kaaranam varum.
+- **Lab worklist** "Loading"-laye nikkaadhu.
+- **Image illaadha scan report:** "Upload at least one scan image first" nu kaaranam varum.
+- **Build errors:** onboarding page-la onnu, branch add pannura code-la (`licenseQuota.ts`) onnu.
+- **Thiruththam:** munnaadi "code-la irukkura 3 errors build-ah thadukkudhu" nu ezhudhinen. Adhula New Item error mattum dhaan unmai. Matha rendum indha PC-la irundha pazhaya UI package-aala vandhadhu.
+
+## Innum sari pannaadha pazhaya bugs
+
 - **OPD pharmacy print**-la innum "Paid (CASH)" nu varudhu, payment record aagalanaalum.
 - Medicine return-kkum OPD "admission advice"-kkum button illa.
 - Indha PC-la doctor add panna error varum; database client pazhasu.
 
 ## Deploy, rollback
 
-**Deploy (un approval-kku appuram mattum):** mudhalla 3 build errors-ah sari pannanum. API-um website-um onnaa deploy pannanum. Migration thevai illa. Ovvoru bed-kkum Daily Rate podanum.
+**Deploy (un approval-kku appuram mattum):** Stage 1-kku appuram senja fixes-um irukkura pudhu `main`-ah edukkanum. API-um website-um onnaa deploy pannanum. Migration thevai illa. Ovvoru bed-kkum Daily Rate podanum.
 
 **Rollback:** pazhaya version-ah marupadi deploy pannaa podhum. Database-la edhuvum panna vendaam.
 

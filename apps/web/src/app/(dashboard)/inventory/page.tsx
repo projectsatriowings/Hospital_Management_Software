@@ -269,17 +269,29 @@ export default function InventoryDashboard() {
         unitName: productForm.unitName,
         reorderLevel: parseInt(productForm.reorderLevel, 10) || 10,
       });
+      // The item exists from here on. A stock problem must not look like a failed item,
+      // or the user will create the same item again.
       const createdId = itemRes?.data?.id;
-      if (createdId && productForm.batchNumber && productForm.expiryDate && productForm.quantity && locations[0]?.id) {
-        await inventoryApi.receiveBatch({
-          productId: createdId,
-          locationId: locations[0].id,
-          batchNumber: productForm.batchNumber,
-          expiryDate: productForm.expiryDate,
-          quantity: parseInt(productForm.quantity, 10),
-          costPrice: parseFloat(productForm.costPrice) || 0,
-          sellingPrice: parseFloat(productForm.sellingPrice) || 0,
-        });
+      const stockLocation = locations.find((l: any) => l.type === 'PHARMACY') || locations[0];
+      let stockError: string | null = null;
+      if (!stockLocation?.id) {
+        stockError = 'there is no storage location yet';
+      } else {
+        try {
+          const sellingRate = parseFloat(productForm.sellingPrice) || 0;
+          await inventoryApi.receiveBatch({
+            productId: createdId,
+            locationId: stockLocation.id,
+            batchNumber: productForm.batchNumber,
+            expiryDate: productForm.expiryDate,
+            quantity: parseInt(productForm.quantity, 10),
+            purchaseRate: parseFloat(productForm.costPrice) || 0,
+            mrp: 0, // not asked on this form, same as Receive Stock Batch
+            sellingRate,
+          });
+        } catch (err: any) {
+          stockError = err?.message || 'the stock could not be recorded';
+        }
       }
       setIsProductOpen(false);
       setProductForm({
@@ -294,7 +306,14 @@ export default function InventoryDashboard() {
         costPrice: '',
         sellingPrice: '',
       });
-      setNotice({ type: 'success', text: 'Item added to master catalog' });
+      setNotice(
+        stockError
+          ? {
+              type: 'error',
+              text: `Item saved, but its stock was not added: ${stockError}. Do not create the item again. Add the stock with Receive Stock Batch.`,
+            }
+          : { type: 'success', text: 'Item and opening stock saved' }
+      );
       await loadData();
     } catch (err: any) {
       setNotice({ type: 'error', text: err?.message || 'Failed to create item' });

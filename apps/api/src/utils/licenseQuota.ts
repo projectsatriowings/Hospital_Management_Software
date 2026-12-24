@@ -138,7 +138,7 @@ export async function enforceLicenseQuota(
       );
     }
   } else if (resource === 'branches') {
-    const tierUpper = String(payload.tier || '').toUpperCase();
+    const tierUpper = String(parsed.payload?.tier || '').toUpperCase();
     if (tierUpper === 'STANDARD' && currentCount >= 1) {
       throw AppError.forbidden(
         'STANDARD plan is strictly single-branch (Main Branch only). Upgrade to PREMIUM or CUSTOM to add branches.',
