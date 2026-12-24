@@ -19,7 +19,14 @@ import {
 const router = Router();
 
 router.use(authenticateToken);
-router.use(requireModule('hr'));
+
+// "My Leaves" is for every staff login, so it also works in a hospital that has not bought the HR module
+const SELF_SERVICE_PATHS = ['/my-schedule', '/my-leaves'];
+const requireHrModule = requireModule('hr');
+const requireAnyHospital = requireModule('foundation');
+router.use((req, res, next) =>
+  (SELF_SERVICE_PATHS.includes(req.path) ? requireAnyHospital : requireHrModule)(req, res, next)
+);
 
 function generateEmployeeCode(): string {
   const rand = crypto.randomInt(1000, 10000);

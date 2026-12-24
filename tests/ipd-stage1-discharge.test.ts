@@ -206,7 +206,16 @@ describe('IPD Stage 1: running bill, advance, settlement and discharge', () => {
     const { admission } = await admitWithBed();
     const id = await saveSummary(admission.id, h.doctor, { dischargeType: 'LAMA' });
     await h.settle(admission.encounterId);
+    const other = (await admitWithBed()).admission;
+    const otherRx = await h.prisma.prescription.create({
+      data: {
+        tenantId: h.tenantId, encounterId: other.encounterId, patientId: other.patientId, doctorId: h.doctorId,
+        status: 'ACTIVE',
+      },
+    });
     expect((await discharge(admission.id)).status).toBe(200);
+    // This patient had no medicines; another patient's prescription stays open
+    expect((await h.prisma.prescription.findUnique({ where: { id: otherRx.id } }))!.status).toBe('ACTIVE');
     const summary = await h.prisma.dischargeSummary.findUnique({ where: { id }, include: { approvals: true } });
     expect(summary).toMatchObject({ dischargeType: 'LAMA', isLocked: true, approvedById: h.doctor.userId });
     expect(summary!.approvals.some((a) => a.action === 'APPROVED')).toBe(true);

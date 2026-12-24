@@ -92,7 +92,7 @@ function mapUser(u: any) {
   };
 }
 
-router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Request, res: Response) => {
+router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const branchId = (req.query.branchId as string | undefined)?.trim();
     const departmentId = (req.query.departmentId as string | undefined)?.trim();
@@ -181,13 +181,8 @@ router.get('/', requireAnyPermission(USER_ADMIN_PERMISSIONS), async (req: Reques
       data: users.map(mapUser),
       pagination: buildPaginationMeta(page, limit, total),
     });
-  } catch (error: any) {
-    res.status(500).json({
-      error: {
-        code: 'USER_FETCH_FAILED',
-        message: error.message || 'Failed to retrieve tenant users',
-      },
-    });
+  } catch (error) {
+    next(error);
   }
 });
 

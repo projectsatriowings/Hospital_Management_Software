@@ -333,14 +333,13 @@ export default function UsersPage() {
   }, [loadData]);
 
   // Only show permissions for foundation/non-module categories OR enabled modules
-  const allowedPermissions = useMemo(() => {
-    return permissions.filter((p) => {
-      // Categories can be nested ("ambulance.trips", "finance.ledger"): the module is the first part
-      const moduleId = String(p.category || '').split('.')[0];
-      if (!KNOWN_MODULE_CATEGORIES.has(moduleId)) return true;
-      return Boolean(enabledModules?.includes(moduleId));
-    });
-  }, [permissions, enabledModules]);
+  const isInEnabledModule = useCallback((p: { category?: string }) => {
+    // Categories can be nested ("ambulance.trips", "finance.ledger"): the module is the first part
+    const moduleId = String(p.category || '').split('.')[0];
+    if (!KNOWN_MODULE_CATEGORIES.has(moduleId)) return true;
+    return Boolean(enabledModules?.includes(moduleId));
+  }, [enabledModules]);
+  const allowedPermissions = useMemo(() => permissions.filter(isInEnabledModule), [permissions, isInEnabledModule]);
 
   const permissionsByCategory = useMemo(() => {
     const map: Record<string, PermissionDef[]> = {};
@@ -550,7 +549,8 @@ export default function UsersPage() {
     setRoleForm({
       name: `${role.name} Copy`,
       description: role.description || '',
-      permissionIds: (role.permissions || []).map((p) => p.id),
+      // A built-in role also lists modules this hospital has not bought; saving those would be refused
+      permissionIds: (role.permissions || []).filter(isInEnabledModule).map((p) => p.id),
     });
     setRoleModalError(null);
     setPermSearch('');

@@ -39,10 +39,10 @@ describe('IPD Stage 1: Scenario C, medicine from order to MAR and bill', () => {
     ).id;
   }, T);
 
-  const startOrder = async () => {
+  const startOrder = async (frequency = 'TID') => {
     const admission = await h.admit((await h.newPatient()).id, await h.newBed(wardId, 'REGULAR', 500));
     const res = await h.doctor.call('post', `/ipd/admissions/${admission.id}/medication-orders`, {
-      medicationName: 'Amoxicillin 500mg', dose: '500mg', frequency: 'TID', route: 'ORAL',
+      medicationName: 'Amoxicillin 500mg', dose: '500mg', frequency, route: 'ORAL',
     });
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     return { admission, orderId: res.body.data.id as string };
@@ -162,6 +162,87 @@ describe('IPD Stage 1: Scenario C, medicine from order to MAR and bill', () => {
     expect(bill!.grossTotal).toBe(500); // only the bed is left
     expect((await h.prisma.prescription.findUnique({ where: { id: orderId } }))!.status).toBe('CANCELLED');
   }, T);
+
+  const nextDoses = (orderId: string, doses?: number) =>
+    h.nurse.call('post', `/ipd/medication-orders/${orderId}/next-doses`, { doses });
+
+  it('the next day: doses are requested from the pharmacy, dispensed and billed before they are given', async () => {
+    const { admission, orderId } = await startOrder();
+    const before = await stock();
+    expect((await nextDoses(orderId)).body.error?.code).toBe('NEXT_DOSES_ALREADY_ADDED');
+    await dispense(orderId, 3);
+    for (let i = 0; i < 3; i++) expect((await give(orderId)).status).toBe(201);
+
+    // Two nurses ask at the same moment: one request
+    const asked = await Promise.all([nextDoses(orderId), nextDoses(orderId)]);
+    expect(asked.map((r) => r.status).sort(), JSON.stringify(asked.map((r) => r.body))).toEqual([201, 409]);
+    expect(await supplyOf(admission.id, orderId)).toMatchObject({ status: 'PARTIALLY_DISPENSED', coveredDoses: 3, requestedDoses: 6 });
+    const doses = await h.prisma.medicationAdministration.findMany({ where: { orderId }, orderBy: { scheduledTime: 'asc' } });
+    expect(doses.map((d) => d.status)).toEqual(['GIVEN', 'GIVEN', 'GIVEN', 'SCHEDULED', 'SCHEDULED', 'SCHEDULED']);
+    expect(new Set(doses.map((d) => d.scheduledTime.getTime())).size).toBe(6);
+    expect((await give(orderId)).body.error?.code).toBe('DISPENSED_QUANTITY_USED');
+
+    const second = `${orderId}-2`;
+    expect(JSON.stringify((await h.pharmacist.call('get', '/pharmacy/queue')).body)).toContain(second);
+    const disp = await dispense(second, 3);
+    expect(disp.status, JSON.stringify(disp.body)).toBe(201);
+    expect(disp.body.data.onInpatientBill).toBe(true);
+    expect((await give(orderId)).status).toBe(201);
+    expect(await stock()).toBe(before - 6);
+    expect(await pharmacyTotal(admission.encounterId)).toBe(6 * PRICE);
+
+    // Ward requests are not OPD prescriptions, and stopping the medicine closes the open one
+    const preview = await h.doctor.call('get', `/ipd/admissions/${admission.id}/opd-prescriptions-preview`);
+    expect(preview.body.data).toEqual([]);
+    expect((await nextDoses(orderId)).status).toBe(201);
+    await h.doctor.call('post', `/ipd/medication-orders/${orderId}/discontinue`, { reason: 'Course finished' });
+    const requests = await h.prisma.prescription.findMany({ where: { id: { startsWith: orderId } }, orderBy: { id: 'asc' } });
+    expect(requests.map((r) => r.status)).toEqual(['DISPENSED', 'DISPENSED', 'CANCELLED']);
+    expect((await nextDoses(orderId)).body.error?.code).toBe('ORDER_INACTIVE');
+  }, 2 * T);
+
+  it('an as-needed medicine is given up to the dispensed quantity; more is requested first', async () => {
+    const { orderId } = await startOrder('SOS');
+    expect((await dispense(orderId, 1)).status).toBe(201);
+    expect((await give(orderId)).status).toBe(201);
+    expect((await give(orderId)).body.error?.code).toBe('DISPENSED_QUANTITY_USED');
+    expect((await nextDoses(orderId, 2)).body.data?.requestedFromPharmacy).toBe(2);
+    expect((await dispense(`${orderId}-2`, 2)).status).toBe(201);
+    expect((await give(orderId)).status).toBe(201);
+    expect((await give(orderId)).status).toBe(201);
+    expect((await give(orderId)).status).toBe(409);
+  }, T);
+
+  it('a medicine bought outside has no limit, and a longer OPD course is used before asking for more', async () => {
+    const outside = await startOrder('SOS');
+    expect((await h.pharmacist.call('post', `/pharmacy/prescriptions/${outside.orderId}/complete`, {})).status).toBe(200);
+    expect((await give(outside.orderId)).status).toBe(201);
+    expect((await give(outside.orderId)).status).toBe(201);
+
+    const patient = await h.newPatient();
+    const opd = await h.prisma.encounter.create({
+      data: {
+        tenantId: h.tenantId, hospitalId: h.hospitalId, branchId: h.branchId, departmentId: h.departmentId,
+        doctorId: h.doctorId, patientId: patient.id, type: 'OPD', status: 'IN_PROGRESS',
+      },
+    });
+    const rx = await h.prisma.prescription.create({
+      data: {
+        tenantId: h.tenantId, encounterId: opd.id, patientId: patient.id, doctorId: h.doctorId, status: 'SIGNED',
+        items: { create: [{ medicationName: 'Amoxicillin 500mg', dosage: '500mg', route: 'ORAL', frequency: 'OD', duration: '3 days', quantity: 3 }] },
+      },
+    });
+    const res = await h.doctor.call('post', '/ipd/admissions', {
+      patientId: patient.id, sourceEncounterId: opd.id, bedId: await h.newBed(wardId, 'REGULAR', 500), reason: 'Observation',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    const order = await h.prisma.medicationOrder.findFirst({ where: { admissionId: res.body.data.id } });
+    expect((await dispense(rx.id, 3)).status).toBe(201);
+    expect((await give(order!.id)).status).toBe(201);
+    const more = await nextDoses(order!.id);
+    expect(more.body.data, JSON.stringify(more.body)).toEqual({ scheduledDoses: 1, requestedFromPharmacy: 0 });
+    expect((await give(order!.id)).status).toBe(201);
+  }, 2 * T);
 
   it('a missed dose needs a reason and a delayed dose can still be given', async () => {
     const { orderId } = await startOrder();

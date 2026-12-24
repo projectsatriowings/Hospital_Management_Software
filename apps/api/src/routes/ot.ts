@@ -5,7 +5,7 @@ import { AppError } from '../utils/errors';
 import { roundMoney } from '../utils/money';
 import { parseIstToUtcDate, formatIstTimeRange } from '../utils/otTime';
 import { chargeCaptureService } from '../services/chargeCaptureService';
-import { findInpatientEncounter } from '../services/admissionService';
+import { findInpatientEncounter, lockForTransaction } from '../services/admissionService';
 import { findTariffPrice } from '../services/tariffPriceService';
 import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { autoCloseStaleOtSchedules } from '../services/staleCleanupService';
@@ -1317,14 +1317,29 @@ router.post('/schedules/:id/implants', requirePermission('ot.implants.create'), 
     }
     const quantity = data.quantity ?? 1;
     const resolvedImplantName = (data.implantName || data.itemName || '').trim();
+    const serialNumber = data.serialNumber?.trim();
     const { implant, charge, billingWarning } = await req.prismaTenant.$transaction(async (tx: any) => {
+      // The same implant saved twice would be billed twice
+      if (serialNumber) {
+        await lockForTransaction(tx, `${req.tenantId!}:ot-implants:${schedule.id}`);
+        const recorded = await tx.implantRecord.findFirst({
+          where: { scheduleId: schedule.id, serialNumber: { equals: serialNumber, mode: 'insensitive' } },
+          select: { implantName: true },
+        });
+        if (recorded) {
+          throw AppError.conflict(
+            `Serial / lot number ${serialNumber} is already recorded for this surgery (${recorded.implantName}). For one more piece of the same lot, add the piece number, for example ${serialNumber}-2.`,
+            'IMPLANT_ALREADY_RECORDED'
+          );
+        }
+      }
       const implant = await tx.implantRecord.create({
         data: {
           scheduleId: req.params.id,
           patientId: resolvedPatientId,
           implantName: resolvedImplantName,
           manufacturer: data.manufacturer || undefined,
-          serialNumber: data.serialNumber || undefined,
+          serialNumber: serialNumber || undefined,
           lotNumber: data.lotNumber || undefined,
         },
         include: {

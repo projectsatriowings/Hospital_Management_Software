@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { planBedCharges, BedStay } from '../apps/api/src/services/ipdBedService';
 import { withAdmissionNumber, generateAdmissionNumber } from '../apps/api/src/services/admissionService';
 import { supplyProblem, MedicationSupply } from '../apps/api/src/services/medicationSupplyService';
+import { pharmacyRequestsOf } from '../apps/api/src/services/pharmacyRequestService';
 import { evaluateDischargeBlockers } from '../apps/api/src/services/billingClearanceService';
 
 const HOUR = 3_600_000;
@@ -89,9 +90,11 @@ describe('IPD Stage 1: admission numbers', () => {
 });
 
 describe('IPD Stage 1: medicine supply and discharge rules', () => {
-  const supply = (status: MedicationSupply['status'], dispensedQuantity = 0): MedicationSupply => ({
+  const supply = (status: MedicationSupply['status'], dispensedQuantity = 0, coveredDoses = dispensedQuantity): MedicationSupply => ({
     status,
     dispensedQuantity,
+    coveredDoses,
+    requestedDoses: 3,
     prescribedQuantity: 3,
     prescriptionId: 'rx',
   });
@@ -100,9 +103,19 @@ describe('IPD Stage 1: medicine supply and discharge rules', () => {
     expect(supplyProblem(supply('RETURNED'), 0)?.code).toBe('MEDICATION_NOT_DISPENSED');
     expect(supplyProblem(supply('PARTIALLY_DISPENSED', 2), 1)).toBeNull();
     expect(supplyProblem(supply('PARTIALLY_DISPENSED', 2), 2)?.code).toBe('DISPENSED_QUANTITY_USED');
-    expect(supplyProblem(supply('DISPENSED', 3), 3)).toBeNull();
+    expect(supplyProblem(supply('DISPENSED', 3), 2, true)).toBeNull();
+    expect(supplyProblem(supply('DISPENSED', 3), 3, true)?.code).toBe('DISPENSED_QUANTITY_USED');
+    // One bottle handed over for three doses
+    expect(supplyProblem(supply('DISPENSED', 1, 3), 2, true)).toBeNull();
+    // Bought outside: nothing left the hospital's stock
+    expect(supplyProblem(supply('DISPENSED', 0, 3), 5, true)).toBeNull();
     expect(supplyProblem(supply('NOT_LINKED'), 0)).toBeNull();
     expect(supplyProblem(supply('PHARMACY_DISABLED'), 0)).toBeNull();
+  });
+  it('finds the pharmacy requests of the given orders only, and none when there are no orders', () => {
+    expect(pharmacyRequestsOf(['a'])).toEqual({ OR: [{ id: { startsWith: 'a' } }] });
+    // Never an empty OR: Prisma may drop it and select every prescription of the hospital
+    expect(pharmacyRequestsOf([])).toEqual({ id: { in: [] } });
   });
   it('lists every open item before discharge', () => {
     const summary = { finalDiagnosis: 'Fever', hospitalCourse: 'Recovered', status: 'DRAFT' };

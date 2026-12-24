@@ -2,6 +2,7 @@ import { AppError } from '../utils/errors';
 import { lockAdmissionBeds } from './admissionService';
 import { evaluateBillsClearance, evaluateDischargeBlockers, getDischargeClearance } from './billingClearanceService';
 import { vacateBeds } from './ipdBedService';
+import { pharmacyRequestsOf } from './pharmacyRequestService';
 
 export interface FinalizeDischargeInput {
   prismaTenant: any;
@@ -180,7 +181,7 @@ export async function finalizeAdmissionDischarge(
       await tx.prescription.updateMany({
         where: {
           tenantId,
-          id: { in: orders.map((o: any) => o.id) },
+          ...pharmacyRequestsOf(orders.map((o: any) => o.id)),
           status: { in: ['ACTIVE', 'PARTIALLY_DISPENSED'] },
         },
         data: { status: 'CANCELLED' },

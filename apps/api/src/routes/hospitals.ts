@@ -36,7 +36,7 @@ const router = Router();
 
 router.use(authenticateToken);
 
-router.get('/', requirePermission('settings.update'), async (req: Request, res: Response) => {
+router.get('/', requirePermission('settings.update'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const hospitals = await req.prismaTenant.hospital.findMany({
       include: {
@@ -60,13 +60,8 @@ router.get('/', requirePermission('settings.update'), async (req: Request, res: 
         branchCount: h.branches ? h.branches.length : 0,
       })),
     });
-  } catch (error: any) {
-    res.status(500).json({
-      error: {
-        code: 'HOSPITAL_FETCH_FAILED',
-        message: error.message || 'Failed to retrieve hospitals',
-      },
-    });
+  } catch (error) {
+    next(error);
   }
 });
 

@@ -35,7 +35,8 @@ import {
   syncAdmissionBedCharges,
   vacateBeds,
 } from '../services/ipdBedService';
-import { getMedicationSupply, supplyProblem } from '../services/medicationSupplyService';
+import { getMedicationSupply, MedicationSupply, supplyProblem } from '../services/medicationSupplyService';
+import { createPharmacyRequest, pharmacyRequestsOf } from '../services/pharmacyRequestService';
 import { notificationService } from '../services/notifications';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
 import { triggerNews2EscalationAlert, resolveNormalizedNews2Alerts } from '../services/news2AlertService';
@@ -1730,31 +1731,11 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
         });
       }
 
-      // Pharmacy request for this order. It carries the order's own id, which is how
-      // dispensing, MAR and discharge find each other (see medicationSupplyService).
-      await tx.prescription.create({
-        data: {
-          id: medOrder.id,
-          tenantId: req.tenantId!,
-          encounterId: admission.encounterId,
-          patientId: admission.patientId,
-          doctorId,
-          status: 'ACTIVE',
-          notes: `IPD MAR Dispense Request (${admission.admissionNumber})`,
-          items: {
-            create: [
-              {
-                medicationName: body.medicationName,
-                dosage: body.dose,
-                route: body.route,
-                frequency: body.frequency,
-                duration: 'Inpatient MAR',
-                quantity: Math.max(1, scheduledTimes.length),
-                instructions: body.instructions || 'Inpatient MAR order',
-              },
-            ],
-          },
-        },
+      await createPharmacyRequest(tx, {
+        tenantId: req.tenantId!,
+        admission,
+        order: medOrder,
+        doses: Math.max(1, scheduledTimes.length),
       });
 
       await tx.auditLog.create({
@@ -1899,7 +1880,11 @@ router.get('/admissions/:id/opd-prescriptions-preview', requireAnyPermission(['i
 /** Pharmacy requests raised from the MAR itself; they are not OPD prescriptions to import. */
 async function inpatientPrescriptionIds(db: any, patientId: string): Promise<string[]> {
   const orders = await db.medicationOrder.findMany({ where: { admission: { patientId } }, select: { id: true } });
-  return orders.map((o: any) => o.id);
+  const requests = await db.prescription.findMany({
+    where: { patientId, ...pharmacyRequestsOf(orders.map((o: any) => o.id)) },
+    select: { id: true },
+  });
+  return requests.map((rx: any) => rx.id);
 }
 
 /** Import on admission must not undo the admission, but a failure is kept for follow-up. */
@@ -2108,7 +2093,27 @@ router.post('/admissions/:id/import-opd-prescriptions', requireAnyPermission(['i
 /** Adds what the pharmacy has dispensed; dispensing and giving a dose stay separate facts. */
 async function withSupply(req: any, orders: any[]) {
   const supply = await getMedicationSupply(req.prismaTenant, req.tenantId!, orders);
-  return orders.map((o) => ({ ...o, dispensing: supply.get(o.id) || null }));
+  return orders.map((o) => ({
+    ...o,
+    dispensing: supply.get(o.id) || null,
+    nextDosesDue: areNextDosesDue(o, o.administrations, supply.get(o.id)!),
+  }));
+}
+
+const countDoses = (doses: any[], statuses: string[]) => doses.filter((d) => statuses.includes(d.status)).length;
+const WAITING_DOSES = ['SCHEDULED', 'DELAYED', 'PENDING'];
+
+/** Orders older than pharmacy requests, and hospitals without the pharmacy module, have no limit. */
+const comesFromPharmacy = (supply: MedicationSupply) => !['NOT_LINKED', 'PHARMACY_DISABLED'].includes(supply.status);
+
+/** Whether an order is running out of doses, so the next ones can be asked for. */
+function areNextDosesDue(order: any, doses: any[], supply: MedicationSupply): boolean {
+  const frequency = order.frequency.trim();
+  if (!['ACTIVE', 'COMPLETED'].includes(order.status) || ONE_TIME_FREQUENCY.test(frequency)) return false;
+  if (PRN_FREQUENCY.test(frequency)) {
+    return comesFromPharmacy(supply) && supply.requestedDoses <= countDoses(doses, ['GIVEN']);
+  }
+  return countDoses(doses, WAITING_DOSES) < resolveScheduledTimes(frequency).length;
 }
 
 const StopMedicationSchema = z.object({
@@ -2140,7 +2145,11 @@ router.post('/medication-orders/:orderId/discontinue', requirePermission('ipd.me
       });
       // Nothing more may be dispensed for it; stock already handed over is returned from the pharmacy screen
       const closedRequests = await tx.prescription.updateMany({
-        where: { id: order.id, tenantId: req.tenantId!, status: { in: ['ACTIVE', 'PARTIALLY_DISPENSED'] } },
+        where: {
+          tenantId: req.tenantId!,
+          ...pharmacyRequestsOf([order.id]),
+          status: { in: ['ACTIVE', 'PARTIALLY_DISPENSED'] },
+        },
         data: { status: 'CANCELLED' },
       });
       await tx.auditLog.create({
@@ -2165,6 +2174,120 @@ router.post('/medication-orders/:orderId/discontinue', requirePermission('ipd.me
     invalidateAnalyticsCache(req.tenantId!);
     void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
     res.json({ success: true, message: `${order.medicationName} stopped`, data: result });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** When the doses after `last` are due: each daily time moves on until it is past the last one. */
+function nextDoseTimes(frequency: string, last: Date | null): Date[] {
+  const times = resolveScheduledTimes(frequency);
+  if (!last) return times;
+  const everyDays = /\bWEEK\b/i.test(frequency) ? 7 : /\bALTERNATE\b/i.test(frequency) ? 2 : 1;
+  const after = last.getTime() + (everyDays - 1) * 86_400_000;
+  return times
+    .map((slot) => {
+      let due = slot.getTime();
+      while (due <= after) due += 86_400_000;
+      return new Date(due);
+    })
+    .sort((a, b) => a.getTime() - b.getTime());
+}
+
+const NextDosesSchema = z.object({
+  /** Only for as-needed medicines; the others follow the ordered frequency */
+  doses: z.number().int().min(1).max(20).optional(),
+});
+
+// POST /api/v1/ipd/medication-orders/:orderId/next-doses (Continue an order: next doses on MAR, and the
+// pharmacy is asked for the ones it has not dispensed or been asked for yet)
+router.post('/medication-orders/:orderId/next-doses', requireAnyPermission(['ipd.medication.create', 'ipd.nursing.administer']), async (req, res, next) => {
+  try {
+    const body = NextDosesSchema.parse(req.body || {});
+    const order = await req.prismaTenant.medicationOrder.findFirst({
+      where: { id: req.params.orderId },
+      include: { admission: true },
+    });
+    if (!order) throw AppError.notFound('Medication order not found');
+    assertAdmissionActive(order.admission, 'request the next doses');
+    if (ONE_TIME_FREQUENCY.test(order.frequency.trim())) {
+      throw AppError.conflict('This medicine is given only once. The doctor must order it again.', 'ONE_TIME_MEDICINE');
+    }
+    const asNeeded = PRN_FREQUENCY.test(order.frequency);
+
+    const result = await req.prismaTenant.$transaction(async (tx: any) => {
+      await lockForTransaction(tx, `${req.tenantId!}:mar:${order.id}`);
+      // Also stops a doctor's "stop medicine" from being undone here
+      const open = await tx.medicationOrder.updateMany({
+        where: { id: order.id, status: { in: ['ACTIVE', 'COMPLETED'] } },
+        data: { status: 'ACTIVE' },
+      });
+      if (open.count === 0) throw AppError.conflict('This medicine was stopped', 'ORDER_INACTIVE');
+
+      const [supply, doses] = await Promise.all([
+        getMedicationSupply(tx, req.tenantId!, [order]).then((s) => s.get(order.id)!),
+        tx.medicationAdministration.findMany({
+          where: { orderId: order.id },
+          select: { status: true, scheduledTime: true },
+        }),
+      ]);
+      if (!areNextDosesDue({ ...order, status: 'ACTIVE' }, doses, supply)) {
+        throw AppError.conflict(
+          asNeeded
+            ? 'This medicine still has doses that are dispensed or requested from the pharmacy.'
+            : 'The next doses are already on the chart. Give those first.',
+          'NEXT_DOSES_ALREADY_ADDED'
+        );
+      }
+      const given = countDoses(doses, ['GIVEN']);
+      const waiting = countDoses(doses, WAITING_DOSES);
+      const lastDose = doses.reduce(
+        (last: Date | null, d: any) => (!last || d.scheduledTime > last ? d.scheduledTime : last),
+        null
+      );
+      const times = asNeeded ? [] : nextDoseTimes(order.frequency, lastDose);
+      const newDoses = asNeeded ? body.doses || 1 : times.length;
+      for (const scheduledTime of times) {
+        await tx.medicationAdministration.create({
+          data: { orderId: order.id, nurseId: req.user!.userId, scheduledTime, status: 'SCHEDULED' },
+        });
+      }
+      // Units left from a missed dose, or from a longer OPD course, are used first
+      const fromPharmacyNow = comesFromPharmacy(supply)
+        ? Math.max(0, Math.min(newDoses, given + waiting + newDoses - supply.requestedDoses))
+        : 0;
+      if (fromPharmacyNow > 0) {
+        await createPharmacyRequest(tx, {
+          tenantId: req.tenantId!,
+          admission: order.admission,
+          order,
+          doses: fromPharmacyNow,
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.tenantId!,
+          userId: req.user!.userId,
+          action: 'IPD_NEXT_DOSES_REQUESTED',
+          entity: 'MedicationOrder',
+          entityId: order.id,
+          before: { status: order.status },
+          after: { status: 'ACTIVE', scheduledDoses: times.length, requestedFromPharmacy: fromPharmacyNow },
+        },
+      });
+      return { scheduledDoses: times.length, requestedFromPharmacy: fromPharmacyNow };
+    }, TX_OPTIONS);
+
+    invalidateAnalyticsCache(req.tenantId!);
+    void invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');
+    res.status(201).json({
+      success: true,
+      message:
+        result.requestedFromPharmacy > 0
+          ? `${result.requestedFromPharmacy} dose(s) of ${order.medicationName} requested from the pharmacy`
+          : `Next doses of ${order.medicationName} added to the chart`,
+      data: result,
+    });
   } catch (error) {
     next(error);
   }
@@ -2220,6 +2343,7 @@ router.get('/admissions/:id/mar', requirePermission('ipd.medication.read'), asyn
 });
 
 const PRN_FREQUENCY = /\b(PRN|SOS|AS\s*NEEDED)\b/i;
+const ONE_TIME_FREQUENCY = /^(STAT\b|ONCE$)/i;
 
 /** Who allowed a dose the pharmacy has not dispensed: a prescriber, or the doctor the nurse names. */
 async function resolveAuthorisingDoctor(req: any, namedDoctorId?: string): Promise<string | null> {
@@ -2393,7 +2517,7 @@ router.post('/mar/:administrationId/administer', requirePermission('ipd.nursing.
         const dosesGiven = await tx.medicationAdministration.count({
           where: { orderId: order.id, status: 'GIVEN' },
         });
-        const problem = supplyProblem(supply, dosesGiven);
+        const problem = supplyProblem(supply, dosesGiven, !adminRecord);
         if (problem) {
           const reason = body.emergencyOverrideReason || '';
           if (reason.length < 5) {

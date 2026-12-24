@@ -371,8 +371,8 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
     const dietPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/operations/dietary/page.tsx'), 'utf8');
     expect(dietPage).toContain("ipdApi.getAdmissions({ status: 'ACTIVE' })");
 
-    const ipdRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/ipd.ts'), 'utf8');
-    expect(ipdRoute).toContain('IPD MAR Dispense Request');
+    const pharmacyRequest = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/pharmacyRequestService.ts'), 'utf8');
+    expect(pharmacyRequest).toContain('IPD MAR Dispense Request');
 
     const nursingPage = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/nursing/page.tsx'), 'utf8');
     expect(nursingPage).toContain("oxygen: 'Supplemental O2'");

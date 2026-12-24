@@ -11,6 +11,7 @@ import { findAllergyConflicts } from '@enterprise-hms/types';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { keepNetDispensedItems } from '../services/dispensedQuantityService';
+import { findInpatientEncounter, lockForTransaction } from '../services/admissionService';
 
 const router = Router();
 
@@ -355,6 +356,7 @@ router.post('/prescriptions/:id/complete', requirePermission('pharmacy.dispense'
     const tenantId = req.tenantId!;
     const { id } = req.params;
     const updated = await req.prismaTenant.$transaction(async (tx: any) => {
+      await lockForTransaction(tx, `${tenantId}:dispense:${id}`);
       const rx = await tx.prescription.findFirst({ where: { id, tenantId } });
       if (!rx) throw AppError.notFound('Prescription not found');
       if (rx.status === 'CANCELLED') {
@@ -391,6 +393,11 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
     const now = new Date();
 
     const outcome = await req.prismaTenant.$transaction(async (tx: any) => {
+      // The same click sent twice, or two pharmacists on one prescription, take turns: the second
+      // one reads what the first one dispensed
+      if (idempotencyKey) await lockForTransaction(tx, `${tenantId}:dispense-key:${idempotencyKey}`);
+      if (body.prescriptionId) await lockForTransaction(tx, `${tenantId}:dispense:${body.prescriptionId}`);
+
       // Idempotency replay check
       if (idempotencyKey) {
         const existingLog = await tx.auditLog.findFirst({
@@ -413,6 +420,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
               totalAmount: existingDisp.totalAmount,
               items: existingDisp.items,
               charge: (existingLog.after as any).charge || null,
+              onInpatientBill: Boolean((existingLog.after as any).onInpatientBill),
               idempotentReplay: true,
             };
           }
@@ -557,6 +565,13 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         where: { tenantId, id: patientId },
       });
       if (!patient) throw AppError.notFound('Patient not found');
+
+      // A patient in the ward pays on the inpatient bill, also for a medicine prescribed in OPD earlier
+      const wardEncounterId = await findInpatientEncounter(tx, {
+        tenantId,
+        patientId,
+        requestedEncounterId: rxEncounterId,
+      });
 
       let totalAmount = 0;
       const dispensedItemDetails: Array<{
@@ -817,7 +832,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             hospitalId,
             branchId,
             patientId,
-            encounterId: rxEncounterId,
+            encounterId: wardEncounterId || rxEncounterId,
             chargeCode: `PHARM-${d.productCode}`,
             description: `${d.productName} (Batch: ${d.batchNumber})`,
             quantity: d.quantity,
@@ -845,7 +860,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
             action: 'DISPENSE_IDEMPOTENCY',
             entity: 'PharmacyDispensing',
             entityId: idempotencyKey,
-            after: { dispensingId: dispensing.id, charge: chargeResult },
+            after: { dispensingId: dispensing.id, charge: chargeResult, onInpatientBill: Boolean(wardEncounterId) },
           },
         });
       }
@@ -859,9 +874,10 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         totalAmount: roundMoney(totalAmount + totalTaxAmount),
         items: dispensedItemDetails,
         charge: chargeResult,
+        onInpatientBill: Boolean(wardEncounterId),
         idempotentReplay: false,
       };
-    }, { timeout: 20000 });
+    }, { maxWait: 10_000, timeout: 30_000 });
 
     if (!outcome.idempotentReplay) {
       invalidateAnalyticsCache(tenantId);
@@ -887,6 +903,7 @@ router.post('/dispense', requirePermission('pharmacy.dispense'), async (req, res
         charge: outcome.charge,
         receiptMode: outcome.charge?.receiptMode || 'INVOICE',
         isBilled: Boolean(outcome.charge?.isBilled),
+        onInpatientBill: Boolean(outcome.onInpatientBill),
       },
     });
   } catch (error) {

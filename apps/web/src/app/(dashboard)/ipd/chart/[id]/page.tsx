@@ -26,9 +26,13 @@ function dispensingProblem(order: any): string | null {
   if (supply?.status === 'PENDING') return 'The pharmacy has not dispensed this medicine yet.';
   if (supply?.status === 'RETURNED') return 'This medicine was returned to the pharmacy.';
   if (supply?.status === 'CANCELLED') return 'The pharmacy request for this medicine was cancelled.';
-  if (supply?.status === 'PARTIALLY_DISPENSED') {
-    const given = (order.administrations || []).filter((a: any) => a.status === 'GIVEN').length;
-    if (given >= supply.dispensedQuantity) return `All ${supply.dispensedQuantity} dispensed unit(s) are used.`;
+  const doses = order?.administrations || [];
+  if (!supply || doses.filter((a: any) => a.status === 'GIVEN').length < supply.coveredDoses) return null;
+  const used = `All ${supply.coveredDoses} dispensed dose(s) are used.`;
+  if (supply.status === 'PARTIALLY_DISPENSED') return `${used} The pharmacy has not dispensed the rest yet.`;
+  const isExtraDose = !doses.some((a: any) => a.status === 'SCHEDULED' || a.status === 'DELAYED');
+  if (supply.status === 'DISPENSED' && isExtraDose && supply.dispensedQuantity > 0) {
+    return `${used} Request the next doses from the pharmacy first.`;
   }
   return null;
 }
@@ -289,6 +293,31 @@ export default function IpdChartPage() {
       .then((res: any) => setEmergencyDoctors(Array.isArray(res?.data) ? res.data : []))
       .catch(() => setEmergencyDoctors([]));
   }, [notDispensed, canPrescribeMar, emergencyDoctors]);
+
+  const [requestingDosesFor, setRequestingDosesFor] = useState<string | null>(null);
+  const handleRequestNextDoses = async (order: any, asNeeded: boolean) => {
+    let doses: number | undefined;
+    if (asNeeded) {
+      const answer = window.prompt(`How many doses of ${order.medicationName} are needed from the pharmacy?`, '1');
+      if (answer === null) return;
+      doses = Number(answer);
+      if (!Number.isInteger(doses) || doses < 1 || doses > 20) {
+        showToast('Could Not Request Doses', 'Enter a number from 1 to 20', 'error');
+        return;
+      }
+    }
+    try {
+      setRequestingDosesFor(order.id);
+      const res = await ipdApi.requestNextDoses(order.id, doses);
+      showToast('Next Doses Requested', res.message, 'success');
+      invalidateClientGetCache('/ipd');
+      await loadAllData(true);
+    } catch (err: any) {
+      showToast('Could Not Request Doses', err?.message || 'Please try again', 'error');
+    } finally {
+      setRequestingDosesFor(null);
+    }
+  };
 
   const handleStopMedication = async (order: any) => {
     const reason = window.prompt(`Reason for stopping ${order.medicationName}:`)?.trim();
@@ -1128,6 +1157,16 @@ export default function IpdChartPage() {
                             </span>
                           ) : (
                             <span className="text-xs text-text-muted">Nursing MAR</span>
+                          )}
+                          {(canPrescribeMar || canAdministerMar) && order.nextDosesDue && !isAdmissionClosed && (
+                            <button
+                              type="button"
+                              disabled={requestingDosesFor !== null}
+                              onClick={() => void handleRequestNextDoses(order, isPrnOrder)}
+                              className="block ml-auto mt-1.5 text-xs font-semibold text-brand underline disabled:opacity-50"
+                            >
+                              {requestingDosesFor === order.id ? 'Requesting...' : 'Request next doses'}
+                            </button>
                           )}
                           {canPrescribeMar && order.status === 'ACTIVE' && !isAdmissionClosed && (
                             <button

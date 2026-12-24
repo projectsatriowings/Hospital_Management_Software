@@ -711,6 +711,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
     if (!sessionReady) return [];
+    const userRoles = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
+    const isDoctorOnly =
+      userRoles.some((r: string) => r.includes('DOCTOR')) &&
+      !userRoles.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION'));
     const sections = NAV_SECTIONS.map((section) => {
       const filteredItems = section.items.filter((item) => {
         if (item.platformOnly && !isPlatformTenant) {
@@ -743,11 +747,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         return doctorMayOpen(doctorAccess, item.doctorAreas);
       });
 
-      const userRoles = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
-      const isDoctorOnly =
-        userRoles.some((r: string) => r.includes('DOCTOR')) &&
-        !userRoles.some((r: string) => r.includes('ADMIN') || r.includes('RECEPTION'));
-
       return {
         ...section,
         items: filteredItems.map((item) =>
@@ -761,8 +760,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       };
     });
     const visibleIds = sections.flatMap((section) => section.items.map((item) => item.id));
+    // A doctor's leave is already on "My Schedule & Leave", and a hospital admin does not ask for leave here
+    const isHospitalAdmin = userRoles.includes('HOSPITAL ADMIN');
+    const hideMyLeaves = isHospitalAdmin || (isDoctorOnly && visibleIds.includes('doctor-schedule'));
     return sections
-      .map((section) => ({ ...section, items: tidyDoctorMenu(doctorAccess, section.items, visibleIds) }))
+      .map((section) => ({
+        ...section,
+        items: tidyDoctorMenu(doctorAccess, section.items, visibleIds).filter(
+          (item) => !(hideMyLeaves && item.id === 'my-leaves')
+        ),
+      }))
       .filter((section) => section.items.length > 0); // Hide groups with 0 visible items!
   }, [sessionReady, enabledModules, userPermissions, currentUser, isPlatformTenant, doctorAccess]);
 

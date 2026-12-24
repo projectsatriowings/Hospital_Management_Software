@@ -389,6 +389,7 @@ export default function PrescriptionQueuePage() {
       }
 
       let newRxStatus = 'DISPENSED';
+      let onInpatientBill = false;
       if (itemsToDispense.length > 0) {
         const dispRes = await pharmacyApi.dispense(
           {
@@ -404,12 +405,13 @@ export default function PrescriptionQueuePage() {
         );
 
         newRxStatus = dispRes?.data?.prescriptionStatus || dispRes?.data?.status || 'DISPENSED';
+        onInpatientBill = Boolean(dispRes?.data?.onInpatientBill);
       } else {
         await pharmacyApi.completePrescription(selectedRx.id);
         newRxStatus = 'DISPENSED';
       }
       if (validExtraItems.length > 0) {
-        await pharmacyApi.dispense({
+        const extraRes = await pharmacyApi.dispense({
           patientId: selectedRx.patientId,
           locationId: selectedLocationId,
           items: validExtraItems.map((ex) => ({
@@ -418,6 +420,7 @@ export default function PrescriptionQueuePage() {
             quantity: parseInt(String(ex.quantity), 10),
           })),
         });
+        onInpatientBill = onInpatientBill || Boolean(extraRes?.data?.onInpatientBill);
       }
       setQueue((prev) =>
         newRxStatus === 'DISPENSED'
@@ -478,8 +481,8 @@ export default function PrescriptionQueuePage() {
           rxNo: String(selectedRx.id || '').slice(0, 8),
           rows: allBillRows,
           subTotal,
-          // Ward orders are added to the running inpatient bill; nothing is collected here
-          onInpatientBill: String(selectedRx.notes || '').startsWith('IPD MAR Dispense Request'),
+          // A ward patient's medicines are added to the running inpatient bill; nothing is collected here
+          onInpatientBill,
         });
       }
       setExtraItems([]);
