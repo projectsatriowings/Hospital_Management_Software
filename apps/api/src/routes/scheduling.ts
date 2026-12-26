@@ -654,6 +654,7 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
     const isDoctorOnly =
       userRoles.includes('DOCTOR') &&
       !userRoles.includes('HOSPITAL_ADMIN') &&
+      !userRoles.includes('SYSTEM_ADMINISTRATOR') &&
       !userRoles.includes('SUPER_ADMIN') &&
       !userRoles.includes('RECEPTIONIST');
     if (isDoctorOnly && req.user?.userId) {

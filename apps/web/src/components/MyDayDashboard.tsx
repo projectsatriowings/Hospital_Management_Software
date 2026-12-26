@@ -196,8 +196,24 @@ export default function MyDayDashboard({ userName, showAdminTasks }: { userName?
                       </span>
                     </div>
                   </div>
-                  <Badge variant={a.status === 'ARRIVED' ? 'warning' : 'info'} size="sm">
-                    {a.status === 'ARRIVED' ? 'Arrived' : a.status.charAt(0) + a.status.slice(1).toLowerCase()}
+                  <Badge
+                    variant={
+                      a.status === 'ARRIVED' ||
+                      a.status === 'REQUESTED' ||
+                      a.status === 'PENDING' ||
+                      a.status === 'RESCHEDULE_REQUESTED'
+                        ? 'warning'
+                        : 'info'
+                    }
+                    size="sm"
+                  >
+                    {a.status === 'ARRIVED'
+                      ? 'Arrived'
+                      : a.status === 'REQUESTED' || a.status === 'PENDING'
+                      ? 'Requested'
+                      : a.status === 'RESCHEDULE_REQUESTED'
+                      ? 'Reschedule requested'
+                      : a.status.charAt(0) + a.status.slice(1).toLowerCase()}
                   </Badge>
                 </li>
               ))}
