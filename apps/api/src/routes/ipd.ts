@@ -60,7 +60,7 @@ const TX_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
 
 const CreateWardSchema = z.object({
   name: z.string().min(1, 'Ward name is required'),
-  code: z.string().min(1, 'Ward code is required'),
+  code: z.string().optional(),
   wardType: z.enum(['GENERAL', 'ICU', 'PRIVATE', 'MATERNITY', 'PEDIATRIC']).default('GENERAL'),
   capacity: z.number().int().positive().default(20),
   floor: z.string().optional(),
@@ -72,7 +72,7 @@ const CreateWardSchema = z.object({
 const CreateBedSchema = z.object({
   wardId: z.string().min(1, 'Ward ID is required'),
   roomId: z.string().optional(),
-  bedNumber: z.string().min(1, 'Bed number is required'),
+  bedNumber: z.string().optional(),
   bedType: z.enum(['REGULAR', 'ICU', 'OXYGEN', 'VENTILATOR', 'ISOLATION']).default('REGULAR'),
   // OCCUPIED is set only by admission and transfer; a bed created as occupied could never be freed
   status: z.enum(['AVAILABLE', 'RESERVED', 'CLEANING', 'MAINTENANCE']).default('AVAILABLE'),
@@ -337,13 +337,34 @@ router.post('/wards', requirePermission('ipd.wards.create'), async (req, res, ne
       branchId: body.branchId || branchId,
       departmentId: body.departmentId,
     });
+    const targetBranchId = body.branchId || branchId!;
+    let wardCode = (body.code || '').trim().toUpperCase();
+    if (!wardCode) {
+      const words = body.name.trim().toUpperCase().replace(/[^A-Z0-9\s]/g, '').split(/\s+/).filter(Boolean);
+      const base =
+        words.length >= 2
+          ? words.map((w) => w[0]).join('').slice(0, 4)
+          : (words[0] || 'WARD').slice(0, 4);
+      const existingWards = await req.prismaTenant.ward.findMany({
+        where: { branchId: targetBranchId },
+        select: { code: true },
+      });
+      const taken = new Set(existingWards.map((w: any) => String(w.code || '').toUpperCase()));
+      wardCode = `${base}-01`;
+      let seq = 1;
+      while (taken.has(wardCode)) {
+        seq++;
+        wardCode = `${base}-${String(seq).padStart(2, '0')}`;
+      }
+    }
+
     const ward = await req.prismaTenant.ward.create({
       data: {
         tenantId,
-        branchId: body.branchId || branchId!,
+        branchId: targetBranchId,
         departmentId: body.departmentId,
         name: body.name,
-        code: body.code,
+        code: wardCode,
         wardType: body.wardType,
         capacity: body.capacity,
         floor: body.floor,
@@ -482,11 +503,26 @@ router.post('/beds', requirePermission('ipd.beds.create'), async (req, res, next
     await enforceLicenseQuota(req.tenantId!, 'beds', currentBeds);
 
     const bed = await req.prismaTenant.$transaction(async (tx: any) => {
+      let resolvedBedNumber = (body.bedNumber || '').trim();
+      if (!resolvedBedNumber) {
+        const ward = await tx.ward.findFirst({
+          where: { id: body.wardId },
+          select: { code: true, beds: { select: { bedNumber: true } } },
+        });
+        const prefix = String(ward?.code || 'BED').trim().toUpperCase();
+        const taken = new Set((ward?.beds || []).map((b: any) => String(b.bedNumber || '').toUpperCase()));
+        let seq = (ward?.beds?.length || 0) + 1;
+        resolvedBedNumber = `${prefix}-${String(seq).padStart(2, '0')}`;
+        while (taken.has(resolvedBedNumber.toUpperCase())) {
+          seq++;
+          resolvedBedNumber = `${prefix}-${String(seq).padStart(2, '0')}`;
+        }
+      }
       const created = await tx.bed.create({
         data: {
           wardId: body.wardId,
           roomId: body.roomId,
-          bedNumber: body.bedNumber,
+          bedNumber: resolvedBedNumber,
           bedType: body.bedType,
           status: body.status,
         },

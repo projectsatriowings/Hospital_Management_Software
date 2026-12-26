@@ -20,6 +20,7 @@ import {
   Sun,
   Moon,
   HelpCircle,
+  ChevronDown,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { Button } from '@enterprise-hms/ui';
@@ -52,6 +53,7 @@ export function PlatformShell({ children }: { children: ReactNode }) {
   const { isShortcutsOpen, setIsShortcutsOpen } = useGlobalKeyboardNavigation();
   const buildInfo = useLiveBuildInfo();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [checking, setChecking] = useState(true);
   const [authorized, setAuthorized] = useState(false);
   const [user, setUser] = useState<any>(null);
@@ -178,57 +180,105 @@ export function PlatformShell({ children }: { children: ReactNode }) {
         })}
       </nav>
 
-      <div className="p-3 border-t border-border space-y-2 shrink-0">
-        <div className="px-2 py-1.5 rounded-lg bg-surface-subtle text-xs">
-          <div className="font-semibold text-text truncate">
-            {user?.firstName} {user?.lastName}
+      <div className="p-2 border-t border-border relative shrink-0">
+        <button
+          type="button"
+          onClick={() => setIsUserMenuOpen((prev) => !prev)}
+          aria-expanded={isUserMenuOpen}
+          aria-label="User profile and account settings"
+          className="w-full flex items-center justify-between p-1.5 rounded-lg hover:bg-surface-subtle transition-colors focus-visible:ring-2 focus-visible:ring-brand text-left cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 truncate">
+            <div className="w-8 h-8 rounded-full bg-brand text-brand-foreground flex items-center justify-center text-xs font-bold shrink-0">
+              {`${(user?.firstName || 'S')[0] || ''}${(user?.lastName || 'A')[0] || ''}`.toUpperCase()}
+            </div>
+            <div className="overflow-hidden">
+              <div className="text-xs font-semibold text-text truncate">
+                {user?.firstName} {user?.lastName}
+              </div>
+              <div className="text-[10px] text-text-muted truncate">{user?.email}</div>
+            </div>
           </div>
-          <div className="text-[11px] text-text-muted truncate">{user?.email}</div>
-        </div>
-        <div className="flex items-center gap-2">
-          {(['page', 'all'] as const).map((what) => (
-            <Button
-              key={what}
-              variant="outline"
-              size="sm"
-              className="flex-1 whitespace-nowrap"
-              onClick={() => {
-                setDrawerOpen(false);
-                showGuide(what);
-              }}
-            >
-              {what === 'page' && <HelpCircle className="w-3.5 h-3.5 shrink-0" />}
-              {what === 'page' ? 'Guide: this page' : 'Guide: all pages'}
-            </Button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          {mounted && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="flex-1"
-              onClick={() => setTheme((resolvedTheme || theme) === 'dark' ? 'light' : 'dark')}
-            >
-              {(resolvedTheme || theme) === 'dark' ? (
-                <Sun className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <Moon className="w-3.5 h-3.5 shrink-0" />
+          <ChevronDown className="w-3.5 h-3.5 text-text-muted shrink-0" aria-hidden="true" />
+        </button>
+
+        {isUserMenuOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              aria-hidden="true"
+              onClick={() => setIsUserMenuOpen(false)}
+            />
+            <div className="absolute bottom-14 left-2 right-2 rounded-lg border border-border bg-surface-raised p-1.5 shadow-2xl z-50 space-y-1 text-xs">
+              <div className="px-2.5 py-2 border-b border-border">
+                <div className="font-semibold text-text truncate">
+                  {user?.firstName} {user?.lastName}
+                </div>
+                <div className="text-[11px] text-text-muted truncate">{user?.email}</div>
+                <span className="inline-block mt-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-brand/10 text-brand border border-brand/20">
+                  Platform Super Admin
+                </span>
+              </div>
+
+              <Link
+                href="/platform/account"
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle"
+                onClick={() => {
+                  setIsUserMenuOpen(false);
+                  setDrawerOpen(false);
+                }}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                <span>My Account</span>
+              </Link>
+
+              {(['page', 'all'] as const).map((what) => (
+                <button
+                  key={what}
+                  type="button"
+                  onClick={() => {
+                    setIsUserMenuOpen(false);
+                    setDrawerOpen(false);
+                    showGuide(what);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle text-left cursor-pointer"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                  <span>{what === 'page' ? 'Guide: this page' : 'Guide: all pages'}</span>
+                </button>
+              ))}
+
+              {mounted && (
+                <button
+                  type="button"
+                  onClick={() => setTheme((resolvedTheme || theme) === 'dark' ? 'light' : 'dark')}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded text-text hover:bg-surface-subtle text-left cursor-pointer border-t border-border pt-1.5"
+                >
+                  <span className="flex items-center gap-2">
+                    {(resolvedTheme || theme) === 'dark' ? (
+                      <Sun className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                    ) : (
+                      <Moon className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+                    )}
+                    <span>Theme</span>
+                  </span>
+                  <span className="capitalize text-[10px] font-semibold text-text-muted">
+                    {resolvedTheme || theme || 'light'}
+                  </span>
+                </button>
               )}
-              Theme
-            </Button>
-          )}
-          <Link
-            href="/platform/account"
-            className="flex-1 inline-flex items-center justify-center rounded-md border border-border text-xs font-medium text-text hover:bg-surface-subtle"
-          >
-            My Account
-          </Link>
-          <Button variant="outline" size="sm" className="flex-1" onClick={handleLogout}>
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
-            Sign Out
-          </Button>
-        </div>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-critical hover:bg-critical-bg text-left cursor-pointer border-t border-border pt-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
