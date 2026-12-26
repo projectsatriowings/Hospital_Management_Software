@@ -649,7 +649,8 @@ router.get('/appointments', requirePermission('scheduling.appointments.read'), a
       ];
     }
 
-    const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase());
+    // Role names are stored with spaces ("Hospital Admin")
+    const userRoles = (req.user?.roles || []).map((r: string) => r.toUpperCase().replace(/\s+/g, '_'));
     const isDoctorOnly =
       userRoles.includes('DOCTOR') &&
       !userRoles.includes('HOSPITAL_ADMIN') &&

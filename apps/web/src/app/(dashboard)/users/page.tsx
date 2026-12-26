@@ -19,6 +19,7 @@ import {
 import { Button, ErrorState, Badge, ToastContainer, ToastMessage } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
 import { doctorTypeLabel } from '@/lib/doctorAccess';
+import ClinicRolePicker from '@/components/ClinicRolePicker';
 import DoctorAccessFields from '@/components/DoctorAccessFields';
 import DoctorDetailsForm from '@/components/DoctorDetailsForm';
 
@@ -218,6 +219,10 @@ export default function UsersPage() {
   // Edit user roles modal
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [togglingRoleId, setTogglingRoleId] = useState<string | null>(null);
+  // Clinics may give one person several roles; the ticks are saved together
+  const [severalRoles, setSeveralRoles] = useState(false);
+  const [roleDraft, setRoleDraft] = useState<string[]>([]);
+  const [savingRoles, setSavingRoles] = useState(false);
   const [roleError, setRoleError] = useState<string | null>(null);
 
   // Create user modal
@@ -230,6 +235,10 @@ export default function UsersPage() {
     } catch {
       setCurrentUserId(null);
     }
+    authApi
+      .getMe()
+      .then((res: any) => setSeveralRoles(res?.data?.organizationType === 'CLINIC'))
+      .catch(() => {});
   }, []);
   const [resetUser, setResetUser] = useState<any>(null);
   const [resetPassword, setResetPassword] = useState('');
@@ -350,20 +359,40 @@ export default function UsersPage() {
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
   }, [allowedPermissions]);
 
-  const handleSelectRole = async (role: RoleDef, currentlyAssigned: boolean) => {
-    if (!editingUser || currentlyAssigned) return;
+  const saveUserRoles = async (chosen: RoleDef[]) => {
     setRoleError(null);
-    setTogglingRoleId(role.id);
     try {
-      const res: any = await userApi.updateUser(editingUser.id, { roleIds: [role.id] });
+      const roleIds = chosen.map((r) => r.id);
+      const res: any = await userApi.updateUser(editingUser.id, { roleIds });
 
-      const changes = { roles: [role.name], roleIds: [role.id], doctor: res?.data?.doctor ?? null };
+      const changes = { roles: chosen.map((r) => r.name), roleIds, doctor: res?.data?.doctor ?? null };
       setEditingUser({ ...editingUser, ...changes });
       setUsers((prev) => prev.map((u) => (u.id === editingUser.id ? { ...u, ...changes } : u)));
+      return true;
     } catch (err: any) {
       setRoleError(err?.message || 'Failed to update role assignment');
-    } finally {
-      setTogglingRoleId(null);
+      return false;
+    }
+  };
+
+  const handleSelectRole = async (role: RoleDef, currentlyAssigned: boolean) => {
+    if (!editingUser || currentlyAssigned) return;
+    setTogglingRoleId(role.id);
+    await saveUserRoles([role]);
+    setTogglingRoleId(null);
+  };
+
+  const handleSaveRoleTicks = async () => {
+    if (!editingUser) return;
+    setSavingRoles(true);
+    const saved = await saveUserRoles(roles.filter((r) => roleDraft.includes(r.id)));
+    setSavingRoles(false);
+    if (saved) {
+      addToast({
+        title: 'Roles saved',
+        description: `${editingUser.firstName} ${editingUser.lastName} must sign in again to use them.`,
+        variant: 'success',
+      });
     }
   };
 
@@ -654,6 +683,15 @@ export default function UsersPage() {
       u.email.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const roleErrorBox = roleError && (
+    <div
+      role="alert"
+      className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text"
+    >
+      {roleError}
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
@@ -898,6 +936,7 @@ export default function UsersPage() {
                           type="button"
                           onClick={() => {
                             setRoleError(null);
+                            setRoleDraft(user.roleIds || []);
                             setEditingUser(user);
                           }}
                           className="text-info-text hover:underline font-medium text-xs"
@@ -1080,43 +1119,71 @@ export default function UsersPage() {
               </Button>
             </div>
 
-            {roleError && (
-              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
-                {roleError}
+            {!severalRoles && roleErrorBox}
+
+            {severalRoles ? (
+              <div className="space-y-3">
+                <ClinicRolePicker
+                  roles={roles}
+                  selectedIds={roleDraft}
+                  disabled={savingRoles}
+                  onChange={setRoleDraft}
+                />
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[11px] text-text-muted">
+                    {editingUser.id === currentUserId
+                      ? 'Saving signs you out. Sign in again to use the new roles.'
+                      : 'Saving signs this person out. They sign in again with the new roles.'}
+                  </p>
+                  <Button
+                    size="sm"
+                    className="shrink-0"
+                    onClick={handleSaveRoleTicks}
+                    disabled={
+                      savingRoles ||
+                      roleDraft.length === 0 ||
+                      [...roleDraft].sort().join() === [...(editingUser.roleIds || [])].sort().join()
+                    }
+                  >
+                    {savingRoles ? 'Saving...' : 'Save roles'}
+                  </Button>
+                </div>
+                {/* Next to the button: in a long window the top is scrolled out of sight */}
+                {roleErrorBox}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                <p className="text-[11px] text-text-muted">Select one role for this user.</p>
+                {roles.map((role) => {
+                  const assigned = (editingUser.roles || []).includes(role.name);
+                  const busy = togglingRoleId === role.id;
+                  return (
+                    <label
+                      key={role.id}
+                      className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-surface-subtle/50"
+                    >
+                      <input
+                        type="radio"
+                        name="edit-user-role"
+                        checked={assigned}
+                        disabled={busy || Boolean(togglingRoleId)}
+                        onChange={() => handleSelectRole(role, assigned)}
+                        className="mt-0.5 h-4 w-4 border-border"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-text flex items-center justify-between">
+                          <span>{role.name}</span>
+                          {busy && <span className="text-[10px] text-text-muted">Saving...</span>}
+                        </div>
+                        {role.description && (
+                          <div className="text-[11px] text-text-muted">{role.description}</div>
+                        )}
+                      </div>
+                    </label>
+                  );
+                })}
               </div>
             )}
-
-            <div className="space-y-2 max-h-72 overflow-y-auto">
-              <p className="text-[11px] text-text-muted">Select one role for this user.</p>
-              {roles.map((role) => {
-                const assigned = (editingUser.roles || []).includes(role.name);
-                const busy = togglingRoleId === role.id;
-                return (
-                  <label
-                    key={role.id}
-                    className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-surface-subtle/50"
-                  >
-                    <input
-                      type="radio"
-                      name="edit-user-role"
-                      checked={assigned}
-                      disabled={busy || Boolean(togglingRoleId)}
-                      onChange={() => handleSelectRole(role, assigned)}
-                      className="mt-0.5 h-4 w-4 border-border"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-text flex items-center justify-between">
-                        <span>{role.name}</span>
-                        {busy && <span className="text-[10px] text-text-muted">Saving...</span>}
-                      </div>
-                      {role.description && (
-                        <div className="text-[11px] text-text-muted">{role.description}</div>
-                      )}
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
 
             {editingUser.doctor && (
               <DoctorDetailsForm
@@ -1358,21 +1425,29 @@ export default function UsersPage() {
             </div>
             <div>
               <label className="block text-xs font-medium text-text mb-1">
-                Role <span className="text-[11px] font-normal text-text-muted">(single role per user)</span>
+                Role{severalRoles ? 's' : <span className="text-[11px] font-normal text-text-muted"> (single role per user)</span>}
               </label>
-              <div className="max-h-36 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
-                {roles.map((r) => (
-                  <label key={r.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
-                    <input
-                      type="radio"
-                      name="create-user-role"
-                      checked={newUser.roleIds[0] === r.id}
-                      onChange={() => setNewUser({ ...newUser, roleIds: [r.id] })}
-                    />
-                    <span>{r.name}</span>
-                  </label>
-                ))}
-              </div>
+              {severalRoles ? (
+                <ClinicRolePicker
+                  roles={roles}
+                  selectedIds={newUser.roleIds}
+                  onChange={(roleIds) => setNewUser({ ...newUser, roleIds })}
+                />
+              ) : (
+                <div className="max-h-36 overflow-y-auto border border-border rounded-lg p-2 space-y-1">
+                  {roles.map((r) => (
+                    <label key={r.id} className="flex items-center gap-2 text-xs text-text cursor-pointer">
+                      <input
+                        type="radio"
+                        name="create-user-role"
+                        checked={newUser.roleIds[0] === r.id}
+                        onChange={() => setNewUser({ ...newUser, roleIds: [r.id] })}
+                      />
+                      <span>{r.name}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
             {isDoctorSelected && (
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-border p-3">

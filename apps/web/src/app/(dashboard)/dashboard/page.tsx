@@ -26,6 +26,7 @@ import QuickActions from '@/components/QuickActions';
 import MyDayDashboard from '@/components/MyDayDashboard';
 
 const OVERVIEW_ROLES = ['Hospital Admin', 'Super Admin', 'System Administrator'];
+const DOCTOR_ADMIN_VIEW_KEY = 'hms_doctor_admin_dashboard';
 
 /**
  * Admins (and anyone with analytics access) get the hospital-wide overview.
@@ -37,6 +38,8 @@ export default function DashboardPage() {
   const [userName, setUserName] = useState<string | undefined>();
   const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
   const [defaultBranchId, setDefaultBranchId] = useState<string>('all');
+  // A clinic's doctor can also be its admin: they switch between their patients and the clinic's numbers
+  const [isDoctorAdmin, setIsDoctorAdmin] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,7 +62,10 @@ export default function DashboardPage() {
       if (!cancelled) {
         setIsAdminUser(admin);
         setDefaultBranchId(admin ? 'all' : userBranchId || storedBranch || '');
-        setView(overview ? 'overview' : 'my-day');
+        const doctorAdmin = admin && roles.includes('Doctor');
+        setIsDoctorAdmin(doctorAdmin);
+        const wantsOverview = !doctorAdmin || localStorage.getItem(DOCTOR_ADMIN_VIEW_KEY) === 'overview';
+        setView(overview && wantsOverview ? 'overview' : 'my-day');
       }
     };
 
@@ -108,10 +114,42 @@ export default function DashboardPage() {
       </div>
     );
   }
-  return view === 'overview' ? (
-    <HospitalOverviewDashboard isAdminProp={isAdminUser} initialBranchId={defaultBranchId} />
-  ) : (
-    <MyDayDashboard userName={userName} />
+  const dashboard =
+    view === 'overview' ? (
+      <HospitalOverviewDashboard isAdminProp={isAdminUser} initialBranchId={defaultBranchId} />
+    ) : (
+      <MyDayDashboard userName={userName} showAdminTasks={!isDoctorAdmin} />
+    );
+  if (!isDoctorAdmin) return dashboard;
+
+  const switchView = (next: 'overview' | 'my-day') => {
+    localStorage.setItem(DOCTOR_ADMIN_VIEW_KEY, next);
+    setView(next);
+  };
+  return (
+    <div className="space-y-4">
+      <div role="group" aria-label="Dashboard view" className="inline-flex rounded-lg border border-border bg-surface p-1">
+        {(
+          [
+            ['my-day', 'My patients'],
+            ['overview', 'Clinic overview'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={view === id}
+            onClick={() => switchView(id)}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+              view === id ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:text-text'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {dashboard}
+    </div>
   );
 }
 

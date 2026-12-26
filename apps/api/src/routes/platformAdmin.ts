@@ -44,6 +44,8 @@ import { authService } from '../services/authService';
 import { AppError } from '../utils/errors';
 import { STANDARD_ROLE_NAMES, standardRolePermissionIds } from '../utils/standardRoles';
 import { seedHospitalStarterMasters } from '../utils/starterMasters';
+import { CLINIC_DOCTOR_ROLES, CLINIC_FRONT_DESK_ROLES } from '../utils/clinicRoles';
+import { ensureDoctorProfile } from '../utils/doctorProfile';
 import { messageWebhookUrl } from '../utils/messageTargets';
 
 const router = Router();
@@ -887,6 +889,16 @@ const OnboardCustomerSchema = z
     adminLastName: personNameSchema('Admin last name'),
     adminEmail: emailSchema('Admin email'),
     adminPassword: z.string().min(8, 'Admin password must be at least 8 characters'),
+    // Small clinic: the admin is the doctor, and one front-desk person does every other job
+    adminIsDoctor: z.boolean().default(false),
+    frontDesk: z
+      .object({
+        firstName: personNameSchema('Front desk first name'),
+        lastName: personNameSchema('Front desk last name'),
+        email: emailSchema('Front desk email'),
+        password: z.string().min(8, 'Front desk password must be at least 8 characters'),
+      })
+      .optional(),
 
     // Step 5: License & Activation
     licenseStartDate: z.string().optional(),
@@ -913,6 +925,27 @@ const OnboardCustomerSchema = z
         code: z.ZodIssueCode.custom,
         path: ['maxBranches'],
         message: `Max branches (${val.maxBranches}) cannot be less than the ${val.branches.length} branch(es) configured in Step 2 (including the main branch)`,
+      });
+    }
+    if ((val.adminIsDoctor || val.frontDesk) && val.organizationType !== 'CLINIC') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['organizationType'],
+        message: 'The small clinic setup is only for the organization type Clinic',
+      });
+    }
+    if (val.frontDesk && val.frontDesk.email === val.adminEmail) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['frontDesk', 'email'],
+        message: 'The doctor and the front desk need different email addresses',
+      });
+    }
+    if (val.frontDesk && val.maxUsers < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxUsers'],
+        message: 'Max users must be at least 2 for the doctor and the front desk',
       });
     }
     const start = val.licenseStartDate ? new Date(val.licenseStartDate) : new Date();
@@ -1029,14 +1062,17 @@ router.post('/customers/onboard', async (req, res, next) => {
     // Check duplicate customer code & admin email
     const [existingTenant, existingUser] = await Promise.all([
       prisma.tenant.findUnique({ where: { code: input.customerCode } }),
-      prisma.user.findUnique({ where: { email: input.adminEmail } }),
+      prisma.user.findFirst({
+        where: { email: { in: [input.adminEmail, ...(input.frontDesk ? [input.frontDesk.email] : [])] } },
+        select: { email: true },
+      }),
     ]);
 
     if (existingTenant) {
       throw AppError.conflict(`Customer code "${input.customerCode}" is already registered`);
     }
     if (existingUser) {
-      throw AppError.conflict(`User email "${input.adminEmail}" is already registered`);
+      throw AppError.conflict(`User email "${existingUser.email}" is already registered`);
     }
 
     // Resolve modules + dependencies
@@ -1052,6 +1088,7 @@ router.post('/customers/onboard', async (req, res, next) => {
     }
 
     const passwordHash = await authService.hashPassword(input.adminPassword);
+    const frontDeskPasswordHash = input.frontDesk ? await authService.hashPassword(input.frontDesk.password) : '';
     const keys = getPlatformSigningKeys();
 
     const issuedAt = input.licenseStartDate
@@ -1144,6 +1181,7 @@ router.post('/customers/onboard', async (req, res, next) => {
 
       const primaryBranch = createdBranches[0];
       let primaryDept: any = null;
+      let primaryClinicalDept: any = null;
       for (const d of departmentsToCreate) {
         const dept = await tx.department.create({
           data: {
@@ -1154,6 +1192,7 @@ router.post('/customers/onboard', async (req, res, next) => {
           },
         });
         if (!primaryDept) primaryDept = dept;
+        if (!primaryClinicalDept && d.type === 'CLINICAL') primaryClinicalDept = dept;
       }
 
       await tx.hospitalSetting.createMany({
@@ -1174,7 +1213,7 @@ router.post('/customers/onboard', async (req, res, next) => {
         })),
       });
 
-      let hospitalAdminRoleId = '';
+      const roleIds = new Map<string, string>();
       for (const roleName of standardRoleNames) {
         const role = await tx.role.create({
           data: {
@@ -1183,9 +1222,7 @@ router.post('/customers/onboard', async (req, res, next) => {
             isSystem: true,
           },
         });
-        if (roleName === 'Hospital Admin') {
-          hospitalAdminRoleId = role.id;
-        }
+        roleIds.set(roleName, role.id);
         const permIds = rolePermMap.get(roleName) || [];
         if (permIds.length > 0) {
           await tx.rolePermission.createMany({
@@ -1206,8 +1243,9 @@ router.post('/customers/onboard', async (req, res, next) => {
         },
       });
 
-      await tx.userRole.create({
-        data: { userId: adminUser.id, roleId: hospitalAdminRoleId },
+      const adminRoles = input.adminIsDoctor ? CLINIC_DOCTOR_ROLES : (['Hospital Admin'] as const);
+      await tx.userRole.createMany({
+        data: adminRoles.map((name) => ({ userId: adminUser.id, roleId: roleIds.get(name)! })),
       });
 
       await tx.staff.create({
@@ -1215,9 +1253,45 @@ router.post('/customers/onboard', async (req, res, next) => {
           userId: adminUser.id,
           branchId: primaryBranch.id,
           departmentId: primaryDept.id,
-          designation: 'Hospital Admin',
+          designation: input.adminIsDoctor ? 'Doctor' : 'Hospital Admin',
         },
       });
+
+      if (input.adminIsDoctor) {
+        await ensureDoctorProfile(tx, adminUser.id, {
+          branchId: primaryBranch.id,
+          departmentId: (primaryClinicalDept || primaryDept).id,
+          doctorType: 'CLINIC',
+          accessAreas: enabledSet.has('telemedicine') ? ['TELEMEDICINE'] : [],
+        });
+      }
+
+      let frontDeskUser: { id: string; email: string } | null = null;
+      if (input.frontDesk) {
+        frontDeskUser = await tx.user.create({
+          data: {
+            tenantId: tenant.id,
+            email: input.frontDesk.email,
+            passwordHash: frontDeskPasswordHash,
+            firstName: input.frontDesk.firstName,
+            lastName: input.frontDesk.lastName,
+            isActive: input.activateImmediately,
+          },
+          select: { id: true, email: true },
+        });
+        const userId = frontDeskUser.id;
+        await tx.userRole.createMany({
+          data: CLINIC_FRONT_DESK_ROLES.map((name) => ({ userId, roleId: roleIds.get(name)! })),
+        });
+        await tx.staff.create({
+          data: {
+            userId,
+            branchId: primaryBranch.id,
+            departmentId: primaryDept.id,
+            designation: 'Front Desk',
+          },
+        });
+      }
 
       await tx.systemSetting.createMany({
         data: [
@@ -1246,7 +1320,7 @@ router.post('/customers/onboard', async (req, res, next) => {
         },
       });
 
-      return { tenant, hospital, branches: createdBranches, adminUser };
+      return { tenant, hospital, branches: createdBranches, adminUser, frontDeskUser };
     }, { maxWait: 15000, timeout: 60000 });
 
     await recordPlatformAudit(
@@ -1261,6 +1335,8 @@ router.post('/customers/onboard', async (req, res, next) => {
         organizationType: input.organizationType,
         enabledModules: Array.from(enabledSet),
         adminEmail: created.adminUser.email,
+        ...(input.adminIsDoctor ? { adminIsDoctor: true } : {}),
+        ...(created.frontDeskUser ? { frontDeskEmail: created.frontDeskUser.email } : {}),
         expiresAt,
       },
       undefined,
@@ -1289,6 +1365,7 @@ router.post('/customers/onboard', async (req, res, next) => {
           firstName: created.adminUser.firstName,
           lastName: created.adminUser.lastName,
         },
+        frontDeskUser: created.frontDeskUser,
         license: {
           status: evaluateTenantLicense(JSON.stringify(signedLicense)).status,
           issuedAt,

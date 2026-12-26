@@ -10,6 +10,7 @@ import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
 import { DOCTOR_AREAS, DOCTOR_TYPES, DOCTOR_TYPE_DEFAULT_AREAS } from '../utils/doctorAccess';
 import { enforceLicenseQuota } from '../utils/licenseQuota';
+import { mayHoldSeveralRoles } from '../utils/clinicRoles';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
 
 const router = Router();
@@ -206,7 +207,7 @@ router.post('/', requirePermission('staff.create'), async (req: Request, res: Re
     }
     let isDoctor = false;
     if (body.roleIds?.length) {
-      if (new Set(body.roleIds).size > 1) {
+      if (new Set(body.roleIds).size > 1 && !(await mayHoldSeveralRoles(req.tenantId!))) {
         throw AppError.badRequest('A user can only be assigned a single role');
       }
       const roles = await req.prismaTenant.role.findMany({
@@ -390,7 +391,7 @@ router.put('/:id', requirePermission('staff.update'), async (req: Request, res: 
     const wasDoctor = targetUser.roles?.some((ur: any) => ur.role?.name === DOCTOR_ROLE_NAME);
     let nextIsDoctor = wasDoctor;
     if (body.roleIds) {
-      if (new Set(body.roleIds).size > 1) {
+      if (new Set(body.roleIds).size > 1 && !(await mayHoldSeveralRoles(req.tenantId!))) {
         throw AppError.badRequest('A user can only be assigned a single role');
       }
       const roles = await req.prismaTenant.role.findMany({

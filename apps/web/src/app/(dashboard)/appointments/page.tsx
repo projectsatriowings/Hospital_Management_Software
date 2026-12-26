@@ -239,7 +239,8 @@ function AppointmentsContent() {
     authApi
       .getMe()
       .then((res: any) => {
-        const upperRoles = (res?.data?.roles || []).map((r: string) => String(r).toUpperCase());
+        // Role names are stored with spaces ("Hospital Admin")
+        const upperRoles = (res?.data?.roles || []).map((r: string) => String(r).toUpperCase().replace(/\s+/g, '_'));
         setIsDoctorOnly(
           upperRoles.includes('DOCTOR') &&
             !upperRoles.includes('HOSPITAL_ADMIN') &&

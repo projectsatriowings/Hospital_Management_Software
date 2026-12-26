@@ -48,9 +48,9 @@ describe('Workstream B: Module System & Dependency Resolver', () => {
     expect(checkPharmacy.requiredBy).toEqual([]);
   });
 
-  it('should resolve all 6 built-in client edition presets', () => {
+  it('should resolve all 7 built-in client edition presets', () => {
     const presets = listPresets();
-    expect(presets.length).toBe(6);
+    expect(presets.length).toBe(7);
 
     const patientsOnly = resolvePresetModules('patients-only');
     expect(patientsOnly.enabled).toContain('patients');

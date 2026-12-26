@@ -20,6 +20,22 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
     description: 'Doctor consultations, appointments, queue, video visits and billing',
     modules: ['opd', 'scheduling', 'telemedicine', 'billing', 'hr', 'analytics', 'patient_portal'],
   },
+  'small-clinic': {
+    id: 'small-clinic',
+    name: 'Small Clinic',
+    description: 'One doctor and one front desk: appointments, consultations, medicines, stock and billing',
+    modules: [
+      'patients',
+      'scheduling',
+      'opd',
+      'telemedicine',
+      'pharmacy',
+      'inventory',
+      'billing',
+      'analytics',
+      'patient_portal',
+    ],
+  },
   'diagnostic-centre': {
     id: 'diagnostic-centre',
     name: 'Diagnostic Centre',

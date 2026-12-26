@@ -10,6 +10,7 @@ import { ROLE_TEMPLATES } from '../utils/hospitalPermissions';
 import { AppError } from '../utils/errors';
 import { DOCTOR_ROLE_NAME, ensureDoctorProfile, deactivateDoctorProfile } from '../utils/doctorProfile';
 import { isBuiltInSystemRole } from '../utils/standardRoles';
+import { mayHoldSeveralRoles } from '../utils/clinicRoles';
 import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../services/cacheService';
 
 const ROLE_READ_PERMISSIONS = ['roles.assign', 'roles.create', 'roles.update', 'staff.create', 'staff.update'];
@@ -402,7 +403,7 @@ router.post('/:id/assign', requirePermission('roles.assign'), async (req, res, n
     if (existingAssignments.some((a: any) => a.roleId === req.params.id)) {
       return next(AppError.conflict('User already has this role'));
     }
-    if (existingAssignments.length > 0) {
+    if (existingAssignments.length > 0 && !(await mayHoldSeveralRoles(req.tenantId!))) {
       return next(AppError.conflict('A user can only have one role. Unassign the existing role before assigning another.'));
     }
 

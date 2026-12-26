@@ -187,8 +187,17 @@ const ADMIN_ACTIONS: QuickAction[] = [
   },
 ];
 
-/** `showGreeting` is off where the page already greets the user by name. */
-export default function QuickActions({ showGreeting = true }: { showGreeting?: boolean }) {
+/**
+ * `showGreeting` is off where the page already greets the user by name.
+ * `showAdminTasks` is off where the admin tasks have a view of their own.
+ */
+export default function QuickActions({
+  showGreeting = true,
+  showAdminTasks = true,
+}: {
+  showGreeting?: boolean;
+  showAdminTasks?: boolean;
+}) {
   const [user, setUser] = useState<any>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [enabledModules, setEnabledModules] = useState<string[] | null>(null);
@@ -239,7 +248,7 @@ export default function QuickActions({ showGreeting = true }: { showGreeting?: b
 
   // Admin actions show for anyone who can do them (foundation is always on);
   // daily tasks need their module enabled and the permission to do the task.
-  const visible = [...ADMIN_ACTIONS, ...ACTIONS].filter((a) => {
+  const visible = [...(showAdminTasks ? ADMIN_ACTIONS : []), ...ACTIONS].filter((a) => {
     if (a.moduleId !== 'foundation' && (!enabledModules || !enabledModules.includes(a.moduleId))) {
       return false;
     }
@@ -251,7 +260,7 @@ export default function QuickActions({ showGreeting = true }: { showGreeting?: b
   if (visible.length === 0) return null;
 
   const firstName = user?.firstName || '';
-  const roleLabel = roles[0] || '';
+  const roleLabel = roles.join(' + ');
 
   return (
     <div className="space-y-3">

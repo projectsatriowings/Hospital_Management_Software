@@ -733,8 +733,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         const rolesUpper = (currentUser?.roles || []).map((r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase());
         const isPharmacistOnly =
-          rolesUpper.some((r: string) => r.includes('PHARMACIST')) &&
-          !rolesUpper.some((r: string) => r.includes('ADMIN'));
+          rolesUpper.length > 0 && rolesUpper.every((r: string) => r.includes('PHARMACIST') && !r.includes('ADMIN'));
         if (isPharmacistOnly && (item.id === 'patients' || item.id === 'procurement')) {
           return false;
         }
@@ -753,7 +752,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           item.id === 'doctor-schedule'
             ? {
                 ...item,
-                label: isDoctorOnly ? 'My Schedule & Leave' : 'Doctor Schedules & Leave',
+                label: isDoctorOnly || userRoles.includes('DOCTOR') ? 'My Schedule & Leave' : 'Doctor Schedules & Leave',
               }
             : item
         ),
@@ -1164,7 +1163,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     ? 'Loading...'
     : 'Staff User';
   const displayEmail = currentUser?.email || '';
-  const displayRole = currentUser?.roles?.[0] || 'Staff';
+  const displayRole = currentUser?.roles?.join(' + ') || 'Staff';
   const hospitalProfile = useHospitalProfile();
   const tenantName = (!isPlatformTenant && hospitalProfile?.name) || currentUser?.tenantName || 'HMS';
   const initials = currentUser?.firstName

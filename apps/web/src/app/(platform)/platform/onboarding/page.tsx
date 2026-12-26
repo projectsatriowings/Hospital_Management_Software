@@ -177,6 +177,15 @@ export default function OnboardingWizardPage() {
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [showAdminConfirmPassword, setShowAdminConfirmPassword] = useState(false);
 
+  // Small clinic: the admin is the doctor, and one front-desk person does every other job
+  const [smallClinicTicked, setSmallClinicTicked] = useState(false);
+  const smallClinic = organizationType === 'CLINIC' && smallClinicTicked;
+  const [frontDeskFirstName, setFrontDeskFirstName] = useState('');
+  const [frontDeskLastName, setFrontDeskLastName] = useState('');
+  const [frontDeskEmail, setFrontDeskEmail] = useState('');
+  const [frontDeskPassword, setFrontDeskPassword] = useState('');
+  const [showFrontDeskPassword, setShowFrontDeskPassword] = useState(false);
+
   // Step 5: License
   const defaultExpiry = useMemo(() => {
     const d = new Date();
@@ -224,6 +233,10 @@ export default function OnboardingWizardPage() {
         if (typeof d.adminFirstName === 'string') setAdminFirstName(d.adminFirstName);
         if (typeof d.adminLastName === 'string') setAdminLastName(d.adminLastName);
         if (typeof d.adminEmail === 'string') setAdminEmail(d.adminEmail);
+        if (typeof d.smallClinicTicked === 'boolean') setSmallClinicTicked(d.smallClinicTicked);
+        if (typeof d.frontDeskFirstName === 'string') setFrontDeskFirstName(d.frontDeskFirstName);
+        if (typeof d.frontDeskLastName === 'string') setFrontDeskLastName(d.frontDeskLastName);
+        if (typeof d.frontDeskEmail === 'string') setFrontDeskEmail(d.frontDeskEmail);
         if (typeof d.licenseStartDate === 'string') setLicenseStartDate(d.licenseStartDate);
         if (typeof d.licenseExpiryDate === 'string') setLicenseExpiryDate(d.licenseExpiryDate);
         if (typeof d.gracePeriodDays === 'string') setGracePeriodDays(d.gracePeriodDays);
@@ -453,6 +466,17 @@ export default function OnboardingWizardPage() {
     }
   };
 
+  const toggleSmallClinic = (on: boolean) => {
+    setSmallClinicTicked(on);
+    if (!on) return;
+    applyPreset('small-clinic');
+    // A small clinic has no emergency department unless it is added back in step 2
+    setDepartments((prev) => {
+      const rest = prev.filter((d) => d.type !== 'EMERGENCY');
+      return rest.length > 0 ? rest : prev;
+    });
+  };
+
   const toggleModule = (id: string) => {
     if (id === 'foundation') return;
     setSelectedPresetId('custom');
@@ -460,6 +484,8 @@ export default function OnboardingWizardPage() {
       prev.includes(id) ? prev.filter((m) => m !== id) : [...prev, id]
     );
   };
+
+  const adminLabel = smallClinic ? 'Doctor' : 'Admin';
 
   const validateStep = (s: number): string | null => {
     if (s === 1) {
@@ -492,12 +518,21 @@ export default function OnboardingWizardPage() {
       return null;
     }
     if (s === 4) {
+      const adminError =
+        validatePersonName(adminFirstName, `${adminLabel} first name`) ||
+        validatePersonName(adminLastName, `${adminLabel} last name`) ||
+        validateEmail(adminEmail, true, `${adminLabel} email`) ||
+        (adminPassword.length < 8 ? `${adminLabel} password must be at least 8 characters` : null) ||
+        (adminPassword !== adminConfirmPassword ? 'Passwords do not match' : null);
+      if (adminError || !smallClinic) return adminError;
       return (
-        validatePersonName(adminFirstName, 'Admin first name') ||
-        validatePersonName(adminLastName, 'Admin last name') ||
-        validateEmail(adminEmail, true, 'Admin email') ||
-        (adminPassword.length < 8 ? 'Admin password must be at least 8 characters' : null) ||
-        (adminPassword !== adminConfirmPassword ? 'Passwords do not match' : null)
+        validatePersonName(frontDeskFirstName, 'Front desk first name') ||
+        validatePersonName(frontDeskLastName, 'Front desk last name') ||
+        validateEmail(frontDeskEmail, true, 'Front desk email') ||
+        (frontDeskEmail.trim().toLowerCase() === adminEmail.trim().toLowerCase()
+          ? 'The doctor and the front desk need different email addresses'
+          : null) ||
+        (frontDeskPassword.length < 8 ? 'Front desk password must be at least 8 characters' : null)
       );
     }
     if (s === 5) {
@@ -575,6 +610,17 @@ export default function OnboardingWizardPage() {
         adminLastName: adminLastName.trim(),
         adminEmail: adminEmail.trim().toLowerCase(),
         adminPassword,
+        ...(smallClinic
+          ? {
+              adminIsDoctor: true,
+              frontDesk: {
+                firstName: frontDeskFirstName.trim(),
+                lastName: frontDeskLastName.trim(),
+                email: frontDeskEmail.trim().toLowerCase(),
+                password: frontDeskPassword,
+              },
+            }
+          : {}),
         licenseStartDate,
         licenseExpiryDate,
         gracePeriodDays: Number(gracePeriodDays) || 14,
@@ -631,6 +677,10 @@ export default function OnboardingWizardPage() {
           adminFirstName,
           adminLastName,
           adminEmail,
+          smallClinicTicked,
+          frontDeskFirstName,
+          frontDeskLastName,
+          frontDeskEmail,
           licenseStartDate,
           licenseExpiryDate,
           gracePeriodDays,
@@ -664,6 +714,10 @@ export default function OnboardingWizardPage() {
     adminFirstName,
     adminLastName,
     adminEmail,
+    smallClinicTicked,
+    frontDeskFirstName,
+    frontDeskLastName,
+    frontDeskEmail,
     licenseStartDate,
     licenseExpiryDate,
     gracePeriodDays,
@@ -697,6 +751,11 @@ export default function OnboardingWizardPage() {
     setAdminEmail('');
     setAdminPassword('');
     setAdminConfirmPassword('');
+    setSmallClinicTicked(false);
+    setFrontDeskFirstName('');
+    setFrontDeskLastName('');
+    setFrontDeskEmail('');
+    setFrontDeskPassword('');
     setError(null);
   };
 
@@ -718,7 +777,10 @@ export default function OnboardingWizardPage() {
           <div><span className="text-text-muted">Status:</span> <div className="font-bold">{result.status}</div></div>
           <div><span className="text-text-muted">Hospital:</span> <div className="font-semibold">{result.hospitalName}</div></div>
           <div><span className="text-text-muted">Branches:</span> <div className="font-semibold">{result.branches?.map((b: any) => b.name).join(', ')}</div></div>
-          <div><span className="text-text-muted">Hospital Admin Email:</span> <div className="font-mono font-semibold">{result.adminUser?.email}</div></div>
+          <div><span className="text-text-muted">{result.frontDeskUser ? 'Doctor (also admin) Email:' : 'Hospital Admin Email:'}</span> <div className="font-mono font-semibold">{result.adminUser?.email}</div></div>
+          {result.frontDeskUser && (
+            <div><span className="text-text-muted">Front Desk Email:</span> <div className="font-mono font-semibold">{result.frontDeskUser.email}</div></div>
+          )}
           <div><span className="text-text-muted">License Status:</span> <div className="font-semibold">{result.license?.status} (Expires {formatDateIN(result.license?.expiresAt)})</div></div>
           <div className="sm:col-span-2">
             <span className="text-text-muted">Enabled Modules ({result.enabledModules?.length}):</span>
@@ -859,6 +921,23 @@ export default function OnboardingWizardPage() {
                 ]}
               />
             </div>
+            {organizationType === 'CLINIC' && (
+              <label className="flex items-start gap-3 rounded-lg border border-border bg-surface-subtle p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smallClinicTicked}
+                  onChange={(e) => toggleSmallClinic(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-text">Small clinic with two logins</span>
+                  <span className="block text-xs text-text-muted mt-0.5">
+                    The doctor is also the admin. One front-desk person does reception, vitals, pharmacy and billing.
+                    The Small Clinic modules are ticked for you in step 3.
+                  </span>
+                </span>
+              </label>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <Input
                 label="Unique Customer Code (Auto-generated)"
@@ -1288,24 +1367,33 @@ export default function OnboardingWizardPage() {
         {/* STEP 4: HOSPITAL ADMIN ACCOUNT */}
         {step === 4 && (
           <div className="space-y-4">
-            <h2 className="text-base font-bold text-text">Step 4: First Hospital Admin Account</h2>
-            <p className="text-xs text-text-muted">
-              This account will be linked strictly to <strong>{organizationName || 'this customer'}</strong> with the Hospital Admin role.
-            </p>
+            <h2 className="text-base font-bold text-text">
+              {smallClinic ? 'Step 4: Doctor and Front Desk Logins' : 'Step 4: First Hospital Admin Account'}
+            </h2>
+            {smallClinic ? (
+              <p className="text-xs text-text-muted">
+                The doctor sees patients and also manages <strong>{organizationName || 'this clinic'}</strong>. Their
+                registration number and fee can be added later in Users &amp; Roles.
+              </p>
+            ) : (
+              <p className="text-xs text-text-muted">
+                This account will be linked strictly to <strong>{organizationName || 'this customer'}</strong> with the Hospital Admin role.
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
-                label="Admin First Name *"
+                label={`${adminLabel} First Name *`}
                 value={adminFirstName}
                 onChange={(e) => setAdminFirstName(restrictPersonName(e.target.value))}
               />
               <Input
-                label="Admin Last Name *"
+                label={`${adminLabel} Last Name *`}
                 value={adminLastName}
                 onChange={(e) => setAdminLastName(restrictPersonName(e.target.value))}
               />
               <div className="sm:col-span-2">
                 <Input
-                  label="Admin Email *"
+                  label={`${adminLabel} Email *`}
                   type="email"
                   value={adminEmail}
                   onChange={(e) => setAdminEmail(e.target.value)}
@@ -1368,6 +1456,59 @@ export default function OnboardingWizardPage() {
                 )}
               </div>
             </div>
+            {smallClinic && (
+              <div className="space-y-4 border-t border-border pt-4">
+                <div>
+                  <h3 className="text-sm font-bold text-text">Front desk login</h3>
+                  <p className="text-xs text-text-muted">Gets the Receptionist, Nurse, Pharmacist and Billing Clerk roles.</p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Front Desk First Name *"
+                    value={frontDeskFirstName}
+                    onChange={(e) => setFrontDeskFirstName(restrictPersonName(e.target.value))}
+                  />
+                  <Input
+                    label="Front Desk Last Name *"
+                    value={frontDeskLastName}
+                    onChange={(e) => setFrontDeskLastName(restrictPersonName(e.target.value))}
+                  />
+                  <Input
+                    label="Front Desk Email *"
+                    type="email"
+                    value={frontDeskEmail}
+                    onChange={(e) => setFrontDeskEmail(e.target.value)}
+                    placeholder="frontdesk@clinic.org"
+                  />
+                  <div>
+                    <label htmlFor="front-desk-password" className="block text-xs font-medium text-text mb-1">
+                      Initial Password (min 8 chars) *
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="front-desk-password"
+                        name="frontDeskPassword"
+                        type={showFrontDeskPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        data-preserve-case="true"
+                        value={frontDeskPassword}
+                        onChange={(e) => setFrontDeskPassword(e.target.value)}
+                        placeholder="Min 8 characters"
+                        className="w-full rounded-lg border border-border bg-surface px-3 py-2 pr-10 text-sm text-text focus:outline-none focus:ring-2 focus:ring-brand/30"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showFrontDeskPassword ? 'Hide password' : 'Show password'}
+                        onClick={() => setShowFrontDeskPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text"
+                      >
+                        {showFrontDeskPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1491,9 +1632,15 @@ export default function OnboardingWizardPage() {
                 </div>
               </div>
               <div>
-                <span className="text-text-muted">Hospital Admin:</span>
+                <span className="text-text-muted">{smallClinic ? 'Doctor (also admin):' : 'Hospital Admin:'}</span>
                 <div className="font-semibold">{adminFirstName} {adminLastName} ({adminEmail})</div>
               </div>
+              {smallClinic && (
+                <div>
+                  <span className="text-text-muted">Front Desk:</span>
+                  <div className="font-semibold">{frontDeskFirstName} {frontDeskLastName} ({frontDeskEmail})</div>
+                </div>
+              )}
               <div>
                 <span className="text-text-muted">License Validity &amp; Limits:</span>
                 <div className="font-semibold">

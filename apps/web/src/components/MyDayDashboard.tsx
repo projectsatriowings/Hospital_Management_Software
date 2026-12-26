@@ -28,7 +28,7 @@ function greeting(): string {
  * Dashboard for staff logins (doctor, nurse, reception, pharmacy, lab, billing).
  * Shows only the work this person can act on, from live data.
  */
-export default function MyDayDashboard({ userName }: { userName?: string }) {
+export default function MyDayDashboard({ userName, showAdminTasks }: { userName?: string; showAdminTasks?: boolean }) {
   const [data, setData] = useState<MyDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -111,7 +111,7 @@ export default function MyDayDashboard({ userName }: { userName?: string }) {
         </Button>
       </div>
 
-      <QuickActions showGreeting={false} />
+      <QuickActions showGreeting={false} showAdminTasks={showAdminTasks} />
 
       {mainLists.map((list) => (
         <MyDayList key={list.id} list={list} today={data.date} />
