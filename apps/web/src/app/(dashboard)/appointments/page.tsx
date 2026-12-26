@@ -159,7 +159,7 @@ function AppointmentsContent() {
   const [dateFilterError, setDateFilterError] = useState<string | null>(null);
   const [bookDateError, setBookDateError] = useState<string | null>(null);
   const [rescheduleDateError, setRescheduleDateError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
   const [searchInput, setSearchInput] = useState('');
@@ -244,6 +244,7 @@ function AppointmentsContent() {
         setIsDoctorOnly(
           upperRoles.includes('DOCTOR') &&
             !upperRoles.includes('HOSPITAL_ADMIN') &&
+            !upperRoles.includes('SYSTEM_ADMINISTRATOR') &&
             !upperRoles.includes('SUPER_ADMIN') &&
             !upperRoles.includes('RECEPTIONIST')
         );

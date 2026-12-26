@@ -262,14 +262,27 @@ router.get('/my-day', async (req, res, next) => {
               status: { notIn: ['CANCELLED', 'NO_SHOW', 'COMPLETED'] },
             },
           }),
+          db.appointment.count({
+            where: {
+              ...mine,
+              status: { in: ['REQUESTED', 'PENDING', 'RESCHEDULE_REQUESTED'] },
+            },
+          }),
           db.appointment.findMany({
             where: {
               ...mine,
-              startTime: { gte: new Date(Date.now() - 15 * 60_000), lte: upcomingRange.lt },
-              status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] },
+              OR: [
+                {
+                  startTime: { gte: new Date(Date.now() - 15 * 60_000), lte: upcomingRange.lt },
+                  status: { notIn: ['CANCELLED', 'COMPLETED', 'NO_SHOW'] },
+                },
+                {
+                  status: { in: ['REQUESTED', 'PENDING', 'RESCHEDULE_REQUESTED'] },
+                },
+              ],
             },
             orderBy: { startTime: 'asc' },
-            take: 8,
+            take: 10,
             select: {
               id: true,
               startTime: true,
@@ -421,7 +434,7 @@ router.get('/my-day', async (req, res, next) => {
     let upcomingTotalCount = 0;
 
     if (apptData) {
-      const [total, waiting, done, cancelled, upcoming7d, next] = apptData;
+      const [total, waiting, done, cancelled, upcoming7d, pendingRequests, next] = apptData;
       upcoming = next;
       upcomingTotalCount = upcoming7d;
       sections.push({
@@ -431,6 +444,7 @@ router.get('/my-day', async (req, res, next) => {
         items: [
           { label: 'Booked today', value: total },
           { label: 'Yet to be seen today', value: waiting, tone: waiting > 0 ? 'warning' : undefined },
+          { label: 'Booking requests', value: pendingRequests, href: '/appointments?status=REQUESTED', tone: pendingRequests > 0 ? 'warning' : undefined },
           { label: 'Upcoming (today–7d)', value: upcoming7d, tone: upcoming7d > 0 ? 'stable' : undefined },
           { label: 'Completed today', value: done, tone: 'stable' },
           { label: 'Cancelled / no-show', value: cancelled },
@@ -804,6 +818,7 @@ router.get(
         pendingPrivacyRequests,
         activePrescriptionsCount,
         activeNews2Alerts,
+        pendingBookingRequests,
       ] = await Promise.all([
         prisma.hospital.findFirst({
           where: { tenantId, ...(scopedHospitalId ? { id: scopedHospitalId } : {}) },
@@ -1316,6 +1331,21 @@ router.get(
             0
           )
           : Promise.resolve(0),
+        canSeeScheduling
+          ? safeQuery(
+            'scheduling.pendingBookings',
+            prisma.appointment.count({
+              where: {
+                tenantId,
+                status: { in: ['REQUESTED', 'PENDING', 'RESCHEDULE_REQUESTED'] },
+                ...(scopedHospitalId ? { branch: { hospitalId: scopedHospitalId } } : {}),
+                ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
+                ...(scopedDeptId ? { departmentId: scopedDeptId } : {}),
+              },
+            }),
+            0
+          )
+          : Promise.resolve(0),
       ]);
 
       const [erVisits, activeErCount] = Array.isArray(erVisitsResult)
@@ -1518,6 +1548,9 @@ router.get(
 
       // Consolidated Operational Alerts & Pending Actions for Hospital Admin
       const pendingActions: Array<{ id: string; title: string; count: number; href: string; severity: string }> = [];
+      if (canSeeScheduling && pendingBookingRequests > 0) {
+        pendingActions.push({ id: 'pending-bookings', title: 'New Booking Requests (Requested / Pending)', count: pendingBookingRequests, href: '/appointments?status=REQUESTED', severity: 'warning' });
+      }
       if (activeNews2Alerts > 0) {
         pendingActions.push({ id: 'news2-critical', title: 'High / Red-Flag NEWS2 Clinical Alerts', count: activeNews2Alerts, href: '/ipd/nursing', severity: 'critical' });
       }
@@ -1625,6 +1658,7 @@ router.get(
             todayRegistrations,
             appointmentsPeriod: canSeeScheduling ? appointmentsPeriod : null,
             appointmentsToday: canSeeScheduling ? appointmentsToday : null,
+            pendingBookingRequests: canSeeScheduling ? pendingBookingRequests : null,
             completedAppointments: canSeeScheduling ? completedAppointments : null,
             cancelledAppointments: canSeeScheduling ? cancelledAppointments : null,
             activeAdmissions: canSeeIpd ? activeAdmissions : null,

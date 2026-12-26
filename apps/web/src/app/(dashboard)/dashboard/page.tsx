@@ -34,11 +34,11 @@ const DOCTOR_ADMIN_VIEW_KEY = 'hms_doctor_admin_dashboard';
  */
 export default function DashboardPage() {
   const router = useRouter();
-  const [view, setView] = useState<'loading' | 'overview' | 'my-day'>('loading');
+  const [view, setView] = useState<'loading' | 'both' | 'overview' | 'my-day'>('loading');
   const [userName, setUserName] = useState<string | undefined>();
   const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
   const [defaultBranchId, setDefaultBranchId] = useState<string>('all');
-  // A clinic's doctor can also be its admin: they switch between their patients and the clinic's numbers
+  // A clinic's doctor can also be its admin: show their patients and clinic overview together by default
   const [isDoctorAdmin, setIsDoctorAdmin] = useState(false);
 
   useEffect(() => {
@@ -64,8 +64,13 @@ export default function DashboardPage() {
         setDefaultBranchId(admin ? 'all' : userBranchId || storedBranch || '');
         const doctorAdmin = admin && roles.includes('Doctor');
         setIsDoctorAdmin(doctorAdmin);
-        const wantsOverview = !doctorAdmin || localStorage.getItem(DOCTOR_ADMIN_VIEW_KEY) === 'overview';
-        setView(overview && wantsOverview ? 'overview' : 'my-day');
+        if (doctorAdmin) {
+          const saved =
+            typeof window !== 'undefined' ? localStorage.getItem(DOCTOR_ADMIN_VIEW_KEY) : null;
+          setView(saved === 'overview' || saved === 'my-day' || saved === 'both' ? saved : 'both');
+        } else {
+          setView(overview ? 'overview' : 'my-day');
+        }
       }
     };
 
@@ -122,15 +127,16 @@ export default function DashboardPage() {
     );
   if (!isDoctorAdmin) return dashboard;
 
-  const switchView = (next: 'overview' | 'my-day') => {
+  const switchView = (next: 'both' | 'overview' | 'my-day') => {
     localStorage.setItem(DOCTOR_ADMIN_VIEW_KEY, next);
     setView(next);
   };
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div role="group" aria-label="Dashboard view" className="inline-flex rounded-lg border border-border bg-surface p-1">
         {(
           [
+            ['both', 'Combined'],
             ['my-day', 'My patients'],
             ['overview', 'Clinic overview'],
           ] as const
@@ -148,7 +154,16 @@ export default function DashboardPage() {
           </button>
         ))}
       </div>
-      {dashboard}
+      {view === 'both' ? (
+        <div className="space-y-8">
+          <MyDayDashboard userName={userName} showAdminTasks={false} />
+          <div className="border-t border-border pt-6">
+            <HospitalOverviewDashboard isAdminProp={isAdminUser} initialBranchId={defaultBranchId} />
+          </div>
+        </div>
+      ) : (
+        dashboard
+      )}
     </div>
   );
 }

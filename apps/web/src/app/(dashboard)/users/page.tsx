@@ -231,7 +231,11 @@ export default function UsersPage() {
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   useEffect(() => {
     try {
-      setCurrentUserId(JSON.parse(localStorage.getItem('hms_user') || 'null')?.id || null);
+      const cached = JSON.parse(localStorage.getItem('hms_user') || 'null');
+      setCurrentUserId(cached?.id || null);
+      if (cached?.organizationType) {
+        setSeveralRoles(cached.organizationType === 'CLINIC');
+      }
     } catch {
       setCurrentUserId(null);
     }
@@ -1153,7 +1157,9 @@ export default function UsersPage() {
               </div>
             ) : (
               <div className="space-y-2 max-h-72 overflow-y-auto">
-                <p className="text-[11px] text-text-muted">Select one role for this user.</p>
+                <p className="text-[11px] text-text-muted">
+                  Select one role for this user. Multiple roles per login are enabled for Clinic organizations.
+                </p>
                 {roles.map((role) => {
                   const assigned = (editingUser.roles || []).includes(role.name);
                   const busy = togglingRoleId === role.id;
