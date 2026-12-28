@@ -1493,8 +1493,9 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
     const existingForAppt = await req.prismaTenant.queue.findFirst({
       where: { appointmentId: appointment.id },
     });
+    let queueEntry: any;
     if (existingForAppt) {
-      const [updatedAppt, updatedQueue] = await req.prismaTenant.$transaction([
+      const [, updatedQueue] = await req.prismaTenant.$transaction([
         req.prismaTenant.appointment.update({
           where: { id: appointment.id },
           data: { status: 'ARRIVED' },
@@ -1506,16 +1507,8 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
           include: { patient: true, doctor: { include: { user: true } }, department: true },
         }),
       ]);
-      return res.json({
-        success: true,
-        message: `Patient checked in with token ${updatedQueue.queueNumber}`,
-        data: {
-          ...updatedQueue,
-          appointment: updatedAppt,
-          queue: updatedQueue,
-        },
-      });
-    }
+      queueEntry = updatedQueue;
+    } else {
 
     const today = await hospitalQueueDate(req, appointment.branchId);
     const tokenPrefix = buildDoctorDeptTokenPrefix(
@@ -1524,7 +1517,7 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
       appointment.doctor?.user?.lastName
     );
 
-    const { created: queueEntry, updatedAppointment } = await req.prismaTenant.$transaction(async (tx: any) => {
+    const { created: newQueueEntry } = await req.prismaTenant.$transaction(async (tx: any) => {
       // Compute next token number for this doctor and branch today
       const existingQueue = await tx.queue.findMany({
         where: {
@@ -1572,6 +1565,8 @@ router.post('/appointments/:id/check-in', requirePermission('scheduling.queue.ma
 
       return { created, updatedAppointment };
     });
+    queueEntry = newQueueEntry;
+    }
 
     try {
       await autoAssignNurseForAppointment(
