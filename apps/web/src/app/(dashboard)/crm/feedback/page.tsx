@@ -50,7 +50,7 @@ export default function PatientCrmDashboard() {
 
   const [resolveForm, setResolveForm] = useState({
     status: 'RESOLVED',
-    resolutionNotes: 'Spoke directly with patient family; rectified billing inquiry and addressed care concerns.',
+    resolutionNote: 'Spoke directly with patient family; rectified billing inquiry and addressed care concerns.',
   });
 
   const loadData = useCallback(async () => {
@@ -322,12 +322,12 @@ export default function PatientCrmDashboard() {
                 className="px-3 py-1.5 text-xs border rounded-lg bg-surface"
               >
                 <option value="ALL">All Categories</option>
-                <option value="NURSING_CARE">Nursing Care</option>
-                <option value="DOCTOR_CONSULTATION">Doctor Consultation</option>
-                <option value="BILLING_TRANSPARENCY">Billing & Cashier</option>
-                <option value="DIETARY_FOOD">Dietary & Food Quality</option>
-                <option value="CLEANLINESS_FACILITIES">Cleanliness & Hygiene</option>
-                <option value="WAIT_TIMES">Wait Times & Queue</option>
+                <option value="NURSING">Nursing Care</option>
+                <option value="CLINICAL">Doctor Consultation</option>
+                <option value="BILLING">Billing & Cashier</option>
+                <option value="FOOD">Dietary & Food Quality</option>
+                <option value="CLEANLINESS">Cleanliness & Hygiene</option>
+                <option value="FACILITY">Facility & Wait Times</option>
               </Select>
             </div>
           </div>
@@ -379,17 +379,17 @@ export default function PatientCrmDashboard() {
                       </td>
                       <td className="px-6 py-4 max-w-sm">
                         <div className="text-text text-xs italic">&quot;{item.comments}&quot;</div>
-                        {item.resolutionNotes && (
+                        {(item.resolutionNote || item.resolutionNotes) && (
                           <div className="text-xs text-stable-text mt-1.5 bg-stable-bg p-1.5 rounded">
                             <span className="font-semibold">Resolution: </span>
-                            {item.resolutionNotes}
+                            {item.resolutionNote || item.resolutionNotes}
                           </div>
                         )}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${ item.status ==='RESOLVED' || item.status === 'CLOSED'
                             ? 'bg-stable-bg text-stable-text'
-                            : item.status === 'IN_PROGRESS'
+                            : item.status === 'REVIEWED' || item.status === 'IN_PROGRESS'
                             ? 'bg-info-bg text-info-text'
                             : 'bg-warning-bg text-warning-text'
                         }`}>
@@ -666,8 +666,8 @@ export default function PatientCrmDashboard() {
                 <textarea
                   required
                   rows={3}
-                  value={resolveForm.resolutionNotes}
-                  onChange={(e) => setResolveForm({ ...resolveForm, resolutionNotes: e.target.value })}
+                  value={resolveForm.resolutionNote}
+                  onChange={(e) => setResolveForm({ ...resolveForm, resolutionNote: e.target.value })}
                   className="w-full px-3 py-1.5 text-sm border rounded-lg"
                 />
               </div>

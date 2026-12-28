@@ -8,6 +8,7 @@ import { assertTenantOwnership } from '../utils/tenantOwnership';
 import { resolveHospitalTimeZone, zonedWallTimeToUtc, todayInTimeZone } from '../utils/hospitalTime';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
+import { notificationService } from '../services/notifications';
 
 const router = Router();
 
@@ -987,6 +988,42 @@ router.post('/appointments', requirePermission('scheduling.appointments.create')
         branch: true,
       },
     });
+
+    const whenIst = new Date(appointment.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+    const doctorLabel = appointment.doctor?.user
+      ? `Dr. ${appointment.doctor.user.firstName} ${appointment.doctor.user.lastName}`
+      : 'Doctor';
+    void notificationService.dispatch({
+      tenantId: req.tenantId!,
+      recipientId: appointment.patientId,
+      channel: 'IN_APP',
+      title: 'Appointment Scheduled',
+      message: `Your ${appointment.type} appointment with ${doctorLabel} is scheduled for ${whenIst} IST.`,
+      deepLink: '/portal',
+      metadata: { link: '/portal', appointmentId: appointment.id },
+    });
+    if (appointment.doctor?.userId) {
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: appointment.doctor.userId,
+        channel: 'IN_APP',
+        title: 'New Appointment Booked',
+        message: `${appointment.patient?.firstName || 'Patient'} ${appointment.patient?.lastName || ''} booked for ${whenIst} IST.`,
+        deepLink: '/appointments',
+        metadata: { link: '/appointments', appointmentId: appointment.id },
+      });
+    }
+    if (appointment.patient?.email) {
+      void notificationService.dispatch({
+        tenantId: req.tenantId!,
+        recipientId: appointment.patientId,
+        recipientContact: appointment.patient.email,
+        channel: 'EMAIL',
+        title: `Appointment Confirmation — ${doctorLabel}`,
+        message: `Hello ${appointment.patient.firstName || 'Patient'},\n\nYour ${appointment.type} appointment with ${doctorLabel} is scheduled for ${whenIst} IST.\n\nThank you.`,
+        metadata: { appointmentId: appointment.id },
+      });
+    }
 
     res.status(201).json({
       success: true,

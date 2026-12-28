@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { prisma } from '@enterprise-hms/database';
 import { messageWebhookUrl } from '../utils/messageTargets';
+import { sendEmail } from './mailer';
+import { getTenantSmtpConfig } from '../utils/tenantIntegrations';
 
 const DPDP_CONFIG_KEY = 'dpdp_webhook_config';
 let cachedDpdpConfig: { webhookUrl?: string; secret?: string; loadedAt: number } | null = null;
@@ -208,10 +210,16 @@ export async function dispatchIncidentNotification(input: NotificationDispatchIn
 
   const channel = input.deliveryChannel || 'WEBHOOK';
   const storedWebhook = channel === 'WEBHOOK' ? await loadDpdpWebhookConfig() : {};
-  const provider =
+  let provider: { configured: boolean; providerName: string; webhookUrl?: string } =
     channel === 'WEBHOOK' && storedWebhook.webhookUrl
       ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: storedWebhook.webhookUrl }
       : resolveConfiguredProvider(channel);
+  if (!provider.configured && channel === 'EMAIL') {
+    const smtpCfg = await getTenantSmtpConfig(incident.tenantId || '');
+    if (smtpCfg) {
+      provider = { configured: true, providerName: 'SMTP' };
+    }
+  }
 
   const notification = await prisma.incidentNotification.create({
     data: {
@@ -250,10 +258,16 @@ export async function retryIncidentNotification(notificationId: string) {
   }
 
   const storedWebhook = notification.deliveryChannel === 'WEBHOOK' ? await loadDpdpWebhookConfig() : {};
-  const provider =
+  let provider: { configured: boolean; providerName: string; webhookUrl?: string } =
     notification.deliveryChannel === 'WEBHOOK' && storedWebhook.webhookUrl
       ? { configured: true, providerName: 'HTTP_WEBHOOK', webhookUrl: storedWebhook.webhookUrl }
       : resolveConfiguredProvider(notification.deliveryChannel);
+  if (!provider.configured && notification.deliveryChannel === 'EMAIL') {
+    const smtpCfg = await getTenantSmtpConfig(notification.tenantId || '');
+    if (smtpCfg) {
+      provider = { configured: true, providerName: 'SMTP' };
+    }
+  }
   if (!provider.configured) {
     const history = Array.isArray(notification.retryHistory) ? [...(notification.retryHistory as any[])] : [];
     history.push({
@@ -293,20 +307,37 @@ async function attemptDelivery(
   const attemptNum = (existing?.attemptCount || 0) + (existing?.deliveryStatus === 'FAILED' ? 1 : 0);
 
   try {
-    if (!provider.webhookUrl) {
+    let result: { attempts: number; requestId: string; signed: boolean };
+    if (provider.providerName === 'SMTP' && existing?.recipientTarget?.includes('@')) {
+      const sent = await sendEmail(existing.tenantId || '', {
+        to: existing.recipientTarget,
+        subject: `[DPDP Incident ${incident.incidentNumber}] ${incident.title}`,
+        text: `Security Incident: ${incident.incidentNumber}\nSeverity: ${incident.severity}\nTitle: ${incident.title}\nDetected: ${incident.detectedAt.toISOString()}\nDPB Notification Due: ${incident.dpbNotificationDueAt.toISOString()}`,
+        webhookPayload: {
+          event: 'DPDP_INCIDENT_NOTIFICATION',
+          incidentId: incident.id,
+          incidentNumber: incident.incidentNumber,
+          severity: incident.severity,
+          title: incident.title,
+        },
+      });
+      if (!sent) throw new Error('SMTP configuration missing');
+      result = { attempts: 1, requestId: `smtp-${Date.now()}`, signed: false };
+    } else if (!provider.webhookUrl) {
       throw new Error(`Provider ${provider.providerName} transport requires webhook URL or SMTP mailer.`);
+    } else {
+      result = await postJsonWithBackoff(provider.webhookUrl, {
+        event: 'DPDP_INCIDENT_NOTIFICATION',
+        incidentId: incident.id,
+        incidentNumber: incident.incidentNumber,
+        severity: incident.severity,
+        title: incident.title,
+        recipientCategory: existing?.recipientCategory,
+        recipientTarget: existing?.recipientTarget,
+        detectedAt: incident.detectedAt,
+        dpbNotificationDueAt: incident.dpbNotificationDueAt,
+      });
     }
-    const result = await postJsonWithBackoff(provider.webhookUrl, {
-      event: 'DPDP_INCIDENT_NOTIFICATION',
-      incidentId: incident.id,
-      incidentNumber: incident.incidentNumber,
-      severity: incident.severity,
-      title: incident.title,
-      recipientCategory: existing?.recipientCategory,
-      recipientTarget: existing?.recipientTarget,
-      detectedAt: incident.detectedAt,
-      dpbNotificationDueAt: incident.dpbNotificationDueAt,
-    });
 
     const now = new Date();
     const providerRef = result.requestId;

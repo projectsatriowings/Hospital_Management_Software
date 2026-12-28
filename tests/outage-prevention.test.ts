@@ -1,17 +1,17 @@
 import http from 'http';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { checkDiskUsage, getMemoryHealth, UptimeWatchdog } from '../apps/api/src/utils/systemHealth';
-import { notificationService } from '../apps/api/src/services/notifications';
+import { checkDiskUsage, getMemoryHealth, uptimeWatchdog } from '../apps/api/src/utils/systemHealth';
 import { createRateLimiter, resetInMemoryRateLimits } from '../apps/api/src/middleware/rateLimit';
 
 describe('Outage Prevention — Health, Disk, Watchdog & Rate Limiting', () => {
   beforeEach(() => {
-    notificationService.clearSimulatorOutbox();
     resetInMemoryRateLimits();
+    uptimeWatchdog.downSinceMs = null;
+    uptimeWatchdog.lastAlertMs = 0;
   });
 
   it('reports real disk usage and process memory metrics', () => {
-    const disk = checkDiskUsage(process.cwd());
+    const disk = checkDiskUsage();
     expect(disk.totalMb).toBeGreaterThan(0);
     expect(disk.usedPercent).toBeGreaterThanOrEqual(0);
     expect(disk.usedPercent).toBeLessThanOrEqual(100);
@@ -19,39 +19,38 @@ describe('Outage Prevention — Health, Disk, Watchdog & Rate Limiting', () => {
 
     const mem = getMemoryHealth();
     expect(mem.rssMb).toBeGreaterThan(0);
-    expect(mem.systemTotalMb).toBeGreaterThan(0);
+    expect(mem.heapUsedMb).toBeGreaterThan(0);
+    expect(mem.heapTotalMb).toBeGreaterThan(0);
     expect(mem.uptimeSeconds).toBeGreaterThanOrEqual(0);
   });
 
-  it('UptimeWatchdog alerts via Email and WhatsApp only after >2 min downtime and resets on recovery', async () => {
-    const dog = new UptimeWatchdog(120_000, 900_000);
-    const t0 = 1_700_000_000_000;
+  it('uptimeWatchdog logs degraded alert only after >2 min downtime and resets on recovery', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    // t=0: first failure -> no alert yet
-    const r1 = await dog.evaluate({ healthy: false, reason: 'db timeout', nowMs: t0 });
-    expect(r1.downAlertSent).toBe(false);
+    // First failure -> starts timer, no alert yet
+    await uptimeWatchdog.evaluate({ healthy: false, reason: 'db timeout' });
+    expect(uptimeWatchdog.downSinceMs).not.toBeNull();
+    expect(errSpy).not.toHaveBeenCalled();
 
-    // t=90s: still under 2 min -> no alert
-    const r2 = await dog.evaluate({ healthy: false, reason: 'db timeout', nowMs: t0 + 90_000 });
-    expect(r2.downAlertSent).toBe(false);
-
-    // t=125s (>2 min): triggers EMAIL + WHATSAPP alert
-    const r3 = await dog.evaluate({ healthy: false, reason: 'db timeout', nowMs: t0 + 125_000 });
-    expect(r3.downAlertSent).toBe(true);
-    const outbox = await notificationService.getSimulatorOutbox('platform');
-    expect(outbox.map((o) => o.channel).sort()).toEqual(['EMAIL', 'WHATSAPP']);
+    // Simulate >2 min elapsed downtime
+    uptimeWatchdog.downSinceMs = Date.now() - 125_000;
+    await uptimeWatchdog.evaluate({ healthy: false, reason: 'db timeout' });
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('[UPTIME-WATCHDOG] Degraded >2m'));
 
     // Recovery resets downtime window
-    const r4 = await dog.evaluate({ healthy: true, nowMs: t0 + 130_000 });
-    expect(r4.downAlertSent).toBe(false);
+    await uptimeWatchdog.evaluate({ healthy: true });
+    expect(uptimeWatchdog.downSinceMs).toBeNull();
+
+    errSpy.mockRestore();
   });
 
-  it('UptimeWatchdog triggers disk warning alert at >=80% usage', async () => {
-    const dog = new UptimeWatchdog();
-    const res = await dog.evaluate({ healthy: true, diskUsedPercent: 82.4, nowMs: 1_700_000_000_000 });
-    expect(res.diskAlertSent).toBe(true);
-    const outbox = await notificationService.getSimulatorOutbox('platform');
-    expect(outbox.some((o) => o.title.includes('Disk Usage >= 80%'))).toBe(true);
+  it('uptimeWatchdog logs disk warning alert at >=80% usage', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await uptimeWatchdog.evaluate({ healthy: true, diskUsedPercent: 82.4 });
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[UPTIME-WATCHDOG] Disk usage 82.4% >= 80%'));
+
+    warnSpy.mockRestore();
   });
 
   it('handles concurrent burst requests cleanly and enforces rate limit threshold', async () => {

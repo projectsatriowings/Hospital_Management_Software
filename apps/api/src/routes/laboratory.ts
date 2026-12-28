@@ -1823,18 +1823,54 @@ router.post('/samples/:id/validate', requirePermission('laboratory.validate'), a
       try {
         const ordDoc = await req.prismaTenant.labSample.findFirst({
           where: { id: updatedSample.id },
-          select: { orderItem: { select: { testName: true, order: { select: { doctor: { select: { userId: true } } } } } } },
+          select: {
+            orderItem: {
+              select: {
+                testName: true,
+                order: {
+                  select: {
+                    doctor: { select: { userId: true } },
+                    patient: { select: { id: true, firstName: true, email: true } },
+                  },
+                },
+              },
+            },
+          },
         });
         const targetUserId = ordDoc?.orderItem?.order?.doctor?.userId || userId;
+        const testLabel = ordDoc?.orderItem?.testName || 'Lab investigation';
         await notificationService.dispatch({
           tenantId,
           recipientId: targetUserId,
           channel: 'IN_APP',
           title: 'Lab Report Verified',
-          message: `${ordDoc?.orderItem?.testName || 'Lab investigation'} (${updatedSample.sampleId}) is verified and ready.`,
+          message: `${testLabel} (${updatedSample.sampleId}) is verified and ready.`,
           priority: 'NORMAL',
           metadata: { link: '/laboratory/worklist', sampleId: updatedSample.id },
         });
+        const pat = ordDoc?.orderItem?.order?.patient;
+        if (pat?.id) {
+          await notificationService.dispatch({
+            tenantId,
+            recipientId: pat.id,
+            channel: 'IN_APP',
+            title: 'Lab Report Ready',
+            message: `Your ${testLabel} report (${updatedSample.sampleId}) is verified and available on the Patient Portal.`,
+            deepLink: '/portal',
+            metadata: { link: '/portal', sampleId: updatedSample.id },
+          });
+          if (pat.email) {
+            await notificationService.dispatch({
+              tenantId,
+              recipientId: pat.id,
+              recipientContact: pat.email,
+              channel: 'EMAIL',
+              title: `Lab Report Ready — ${testLabel}`,
+              message: `Hello ${pat.firstName || 'Patient'},\n\nYour laboratory report for ${testLabel} (${updatedSample.sampleId}) is verified and ready to view on the Patient Portal.\n\nThank you.`,
+              metadata: { sampleId: updatedSample.id },
+            });
+          }
+        }
       } catch {
         // Non-blocking notification
       }

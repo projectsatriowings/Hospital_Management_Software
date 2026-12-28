@@ -180,11 +180,19 @@ export function PatientPicker({
       validatePersonName(regForm.lastName, 'Last name') ||
       validateDob(regForm.dateOfBirth, true) ||
       validateIndianMobile(regForm.mobile, 'Mobile') ||
-      validateFreeText(regForm.address, { min: 10, max: 300, required: true, label: 'Address' }) ||
-      validateFreeText(regForm.city, { min: 2, max: 80, required: true, label: 'City' }) ||
-      validatePinCode(regForm.postalCode, true) ||
-      validatePersonName(regForm.emergencyContactName, 'Emergency contact name') ||
-      validateIndianMobile(regForm.emergencyContactPhone, 'Emergency contact mobile') ||
+      (regForm.address.trim()
+        ? validateFreeText(regForm.address, { min: 10, max: 300, required: false, label: 'Address' })
+        : null) ||
+      (regForm.city.trim()
+        ? validateFreeText(regForm.city, { min: 2, max: 80, required: false, label: 'City' })
+        : null) ||
+      (regForm.postalCode.trim() ? validatePinCode(regForm.postalCode, false) : null) ||
+      (regForm.emergencyContactName.trim()
+        ? validatePersonName(regForm.emergencyContactName, 'Emergency contact name')
+        : null) ||
+      (regForm.emergencyContactPhone.trim()
+        ? validateIndianMobile(regForm.emergencyContactPhone, 'Emergency contact mobile')
+        : null) ||
       (regForm.hasKnownAllergies === 'yes'
         ? validateFreeText(regForm.allergyDetails, { min: 2, max: 300, required: true, label: 'Allergy details' })
         : null);
@@ -202,17 +210,24 @@ export function PatientPicker({
         gender: regForm.gender,
         dateOfBirth: regForm.dateOfBirth,
         mobile: regForm.mobile.trim(),
-        address: regForm.address.trim(),
-        city: regForm.city.trim(),
+        ...(regForm.address.trim() ? { address: regForm.address.trim() } : {}),
+        ...(regForm.city.trim() ? { city: regForm.city.trim() } : {}),
         ...(regForm.state.trim() ? { state: regForm.state.trim() } : {}),
-        postalCode: regForm.postalCode.trim(),
-        emergencyContact: {
-          name: regForm.emergencyContactName.trim(),
-          phone: regForm.emergencyContactPhone.trim(),
-          relationship: regForm.emergencyRelationship,
-        },
-        hasKnownAllergies: regForm.hasKnownAllergies === 'yes',
-        allergyDetails: regForm.hasKnownAllergies === 'yes' ? regForm.allergyDetails.trim() : undefined,
+        ...(regForm.postalCode.trim() ? { postalCode: regForm.postalCode.trim() } : {}),
+        ...(regForm.emergencyContactName.trim() && regForm.emergencyContactPhone.trim()
+          ? {
+              emergencyContact: {
+                name: regForm.emergencyContactName.trim(),
+                phone: regForm.emergencyContactPhone.trim(),
+                relationship: regForm.emergencyRelationship || 'FAMILY',
+              },
+            }
+          : {}),
+        ...(regForm.hasKnownAllergies === 'yes'
+          ? { hasKnownAllergies: true, allergyDetails: regForm.allergyDetails.trim() }
+          : regForm.hasKnownAllergies === 'no'
+            ? { hasKnownAllergies: false }
+            : {}),
         registrationSource: 'QUICK_PICKER',
       });
 
@@ -477,13 +492,13 @@ export function PatientPicker({
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="col-span-2">
               <Input
-                label="Street Address (min 10 chars) *"
+                label="Street Address (Optional)"
                 value={regForm.address}
                 onChange={(e) => setRegForm({ ...regForm, address: e.target.value })}
               />
             </div>
             <Input
-              label="City *"
+              label="City (Optional)"
               value={regForm.city}
               onChange={(e) => {
                 lastGeoEditRef.current = 'city';
@@ -493,7 +508,7 @@ export function PatientPicker({
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Input
-              label="PIN Code *"
+              label="PIN Code (Optional)"
               inputMode="numeric"
               maxLength={6}
               value={regForm.postalCode}
@@ -503,12 +518,12 @@ export function PatientPicker({
               }}
             />
             <Input
-              label="Emergency Contact *"
+              label="Emergency Contact (Optional)"
               value={regForm.emergencyContactName}
               onChange={(e) => setRegForm({ ...regForm, emergencyContactName: restrictPersonName(e.target.value) })}
             />
             <Input
-              label="Emergency Mobile *"
+              label="Emergency Mobile (Optional)"
               inputMode="numeric"
               maxLength={10}
               value={regForm.emergencyContactPhone}

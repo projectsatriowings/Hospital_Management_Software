@@ -44,7 +44,7 @@ describe('Per-Tenant Integration Config, Encryption & Health Checks', () => {
     expect(byId.pacs.status).toBe('DEFERRED');
     expect(byId.analyser.status).toBe('DEFERRED');
     expect(byId.abdm.status).toBe('DEFERRED');
-    expect(byId.fhir.status).toBe('ACTIVE');
+    expect(byId.fhir.status).toBe('CONFIGURED');
     expect(byId.s3.status).toBe('LOCAL_FALLBACK');
     expect(byId.smtp.testable).toBe(false);
     expect(byId.abdm.testable).toBe(false);

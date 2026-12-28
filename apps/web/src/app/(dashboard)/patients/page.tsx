@@ -246,67 +246,70 @@ export default function PatientsDirectoryPage() {
       errs.abhaNumber = 'ABHA number must be 14 digits';
     }
 
-    if (formData.insuranceProvider.trim()) {
+    if (formData.insurancePolicyNumber.trim()) {
       errs.insurancePolicyNumber = validateFreeText(formData.insurancePolicyNumber, {
         min: 3,
         max: 60,
-        required: true,
+        required: false,
         label: 'Policy number',
       });
     }
 
-    errs.address = validateFreeText(formData.address, {
-      min: 10,
-      max: 300,
-      required: true,
-      label: 'Street address',
-    });
-    errs.city = validateFreeText(formData.city, {
-      min: 2,
-      max: 80,
-      required: true,
-      label: 'City',
-    });
-    errs.postalCode = validatePinCode(formData.postalCode, true);
+    if (formData.address.trim()) {
+      errs.address = validateFreeText(formData.address, {
+        min: 10,
+        max: 300,
+        required: false,
+        label: 'Street address',
+      });
+    }
+    if (formData.city.trim()) {
+      errs.city = validateFreeText(formData.city, {
+        min: 2,
+        max: 80,
+        required: false,
+        label: 'City',
+      });
+    }
+    if (formData.postalCode.trim()) {
+      errs.postalCode = validatePinCode(formData.postalCode, false);
+    }
 
-    errs.emergencyContactName = validatePersonName(
-      formData.emergencyContactName,
-      'Emergency contact name'
-    );
-    errs.emergencyContactPhone = validateIndianMobile(
-      formData.emergencyContactPhone,
-      'Emergency contact mobile'
-    );
-    errs.emergencyRelationship = !formData.emergencyRelationship
-      ? 'Emergency contact relation is required'
-      : null;
+    if (formData.emergencyContactName.trim()) {
+      errs.emergencyContactName = validatePersonName(
+        formData.emergencyContactName,
+        'Emergency contact name'
+      );
+    }
+    if (formData.emergencyContactPhone.trim()) {
+      errs.emergencyContactPhone = validateIndianMobile(
+        formData.emergencyContactPhone,
+        'Emergency contact mobile'
+      );
+    }
 
-    if (isMinor) {
+    if (formData.guardianName.trim()) {
       errs.guardianName = validatePersonName(formData.guardianName, 'Guardian name');
+    }
+    if (formData.guardianRelation.trim()) {
       errs.guardianRelation = validateFreeText(formData.guardianRelation, {
         min: 2,
         max: 50,
-        required: true,
+        required: false,
         label: 'Guardian relation',
       });
+    }
+    if (formData.guardianMobile.trim()) {
       errs.guardianMobile = validateIndianMobile(formData.guardianMobile, 'Guardian mobile');
     }
 
-    if (!formData.hasKnownAllergies) {
-      errs.hasKnownAllergies = 'Please select Yes or No for known allergies';
-    } else if (formData.hasKnownAllergies === 'yes') {
+    if (formData.hasKnownAllergies === 'yes') {
       errs.allergyDetails = validateFreeText(formData.allergyDetails, {
         min: 2,
         max: 300,
         required: true,
         label: 'Allergy details',
       });
-    }
-
-    if (!formData.consentTreatment) {
-      errs.consentTreatment = isMinor
-        ? "The guardian's consent for treatment is required to register a minor"
-        : "The patient's consent for treatment is required to register";
     }
 
     return errs;
@@ -456,28 +459,40 @@ export default function PatientsDirectoryPage() {
         abhaAddress: formData.abhaAddress.trim() || undefined,
         insuranceProvider: formData.insuranceProvider.trim() || undefined,
         insurancePolicyNumber: formData.insurancePolicyNumber.trim() || undefined,
-        address: [formData.address.trim(), locality.trim()]
-          .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase())))
-          .join(', '),
-        city: formData.city.trim(),
+        address:
+          [formData.address.trim(), locality.trim()]
+            .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase())))
+            .join(', ') || undefined,
+        city: formData.city.trim() || undefined,
         state: formData.state.trim() || undefined,
-        postalCode: formData.postalCode.trim(),
-        emergencyContact: {
-          name: formData.emergencyContactName.trim(),
-          phone: formData.emergencyContactPhone.trim(),
-          relationship: formData.emergencyRelationship,
-        },
-        guardianName: isMinor ? formData.guardianName.trim() : undefined,
-        guardianRelation: isMinor ? formData.guardianRelation.trim() : undefined,
-        guardianMobile: isMinor ? formData.guardianMobile.trim() : undefined,
-        hasKnownAllergies: formData.hasKnownAllergies === 'yes',
+        postalCode: formData.postalCode.trim() || undefined,
+        emergencyContact:
+          formData.emergencyContactName.trim() && formData.emergencyContactPhone.trim()
+            ? {
+                name: formData.emergencyContactName.trim(),
+                phone: formData.emergencyContactPhone.trim(),
+                relationship: formData.emergencyRelationship || 'FAMILY',
+              }
+            : undefined,
+        guardianName: formData.guardianName.trim() || undefined,
+        guardianRelation: formData.guardianRelation.trim() || undefined,
+        guardianMobile: formData.guardianMobile.trim() || undefined,
+        hasKnownAllergies:
+          formData.hasKnownAllergies === 'yes'
+            ? true
+            : formData.hasKnownAllergies === 'no'
+              ? false
+              : undefined,
         allergyDetails: formData.hasKnownAllergies === 'yes' ? formData.allergyDetails.trim() : undefined,
         confirmDuplicate: formData.confirmDuplicate,
-        dpdpConsent: {
-          treatment: true as const,
-          billing: formData.consentBilling,
-          feedback: formData.consentFeedback,
-        },
+        dpdpConsent:
+          formData.consentTreatment || formData.consentBilling || formData.consentFeedback
+            ? {
+                treatment: formData.consentTreatment,
+                billing: formData.consentBilling,
+                feedback: formData.consentFeedback,
+              }
+            : undefined,
       };
 
       const res = await patientsApi.create(payload);
@@ -1157,7 +1172,7 @@ export default function PatientsDirectoryPage() {
               <div className="sm:col-span-2">
                 <Input
                   data-field="address"
-                  label="Street Address *"
+                  label="Street Address"
                   placeholder="House / Street / Landmark"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
@@ -1168,7 +1183,7 @@ export default function PatientsDirectoryPage() {
               <div>
                 <Input
                   data-field="city"
-                  label="City *"
+                  label="City"
                   placeholder="Chennai"
                   value={formData.city}
                   onChange={(e) => setFormData({ ...formData, city: e.target.value })}
@@ -1181,7 +1196,7 @@ export default function PatientsDirectoryPage() {
               <div>
                 <Input
                   data-field="postalCode"
-                  label="PIN Code (6 digits) *"
+                  label="PIN Code (6 digits)"
                   inputMode="numeric"
                   maxLength={6}
                   placeholder="6-digit PIN code"
@@ -1224,7 +1239,7 @@ export default function PatientsDirectoryPage() {
               <div>
                 <Input
                   data-field="insurancePolicyNumber"
-                  label={formData.insuranceProvider.trim() ? 'Policy Number *' : 'Policy Number (Optional)'}
+                  label="Policy Number (Optional)"
                   placeholder="Policy ID"
                   value={formData.insurancePolicyNumber}
                   onChange={(e) => setFormData({ ...formData, insurancePolicyNumber: e.target.value })}
@@ -1246,7 +1261,7 @@ export default function PatientsDirectoryPage() {
               <div>
                 <Input
                   data-field="emergencyContactName"
-                  label="Contact Name *"
+                  label="Contact Name"
                   placeholder="Full name"
                   value={formData.emergencyContactName}
                   onChange={(e) =>
@@ -1259,7 +1274,7 @@ export default function PatientsDirectoryPage() {
               <div>
                 <Input
                   data-field="emergencyContactPhone"
-                  label="Contact Mobile (10 digits) *"
+                  label="Contact Mobile (10 digits)"
                   inputMode="numeric"
                   maxLength={10}
                   placeholder="9876543210"
@@ -1273,7 +1288,7 @@ export default function PatientsDirectoryPage() {
               </div>
               <div>
                 <Select
-                  label="Relationship *"
+                  label="Relationship"
                   value={formData.emergencyRelationship}
                   onChange={(e) => setFormData({ ...formData, emergencyRelationship: e.target.value })}
                   options={[
@@ -1298,7 +1313,7 @@ export default function PatientsDirectoryPage() {
                 <div>
                   <Input
                     data-field="guardianName"
-                    label="Guardian Name *"
+                    label="Guardian Name"
                     value={formData.guardianName}
                     onChange={(e) =>
                       setFormData({ ...formData, guardianName: restrictPersonName(e.target.value) })
@@ -1310,7 +1325,7 @@ export default function PatientsDirectoryPage() {
                 <div>
                   <Input
                     data-field="guardianRelation"
-                    label="Guardian Relation *"
+                    label="Guardian Relation"
                     value={formData.guardianRelation}
                     onChange={(e) => setFormData({ ...formData, guardianRelation: e.target.value })}
                     onBlur={() => markTouched('guardianRelation')}
@@ -1320,7 +1335,7 @@ export default function PatientsDirectoryPage() {
                 <div>
                   <Input
                     data-field="guardianMobile"
-                    label="Guardian Mobile *"
+                    label="Guardian Mobile"
                     inputMode="numeric"
                     maxLength={10}
                     value={formData.guardianMobile}
@@ -1341,7 +1356,7 @@ export default function PatientsDirectoryPage() {
             <div className="space-y-4">
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
-                  Known Allergies Screening *
+                  Known Allergies Screening (Optional)
                 </h4>
             <div className="flex items-center gap-6 text-sm">
               <label className="flex items-center gap-2">
@@ -1404,7 +1419,7 @@ export default function PatientsDirectoryPage() {
                 }}
               />
               <span className="text-text">
-                <strong>Treatment &amp; health records (required)</strong> — consultation, tests, prescriptions and
+                <strong>Treatment &amp; health records (optional)</strong> — consultation, tests, prescriptions and
                 keeping the medical record.
               </span>
             </label>

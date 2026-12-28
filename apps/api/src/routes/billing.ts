@@ -22,6 +22,7 @@ import { getOrSetCache, invalidateTenantCache, tenantCacheKey } from '../service
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache as invalidateTenantNs } from '../utils/tenantCache';
 import { buildPaginationMeta, parsePagination } from '../utils/pagination';
+import { notificationService } from '../services/notifications';
 import {
   getPaymentGateway,
   getRazorpayKeyId,
@@ -983,6 +984,30 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
     invalidateReconcileCache(tenantId);
     void invalidateTenantNs(tenantId, 'dashboard:sidebar-badges');
 
+    if (updatedBill.outstandingAmount > 0 && updatedBill.patient?.id) {
+      const dueStr = Number(updatedBill.outstandingAmount).toFixed(2);
+      void notificationService.dispatch({
+        tenantId,
+        recipientId: updatedBill.patient.id,
+        channel: 'IN_APP',
+        title: `Invoice ${updatedBill.billNumber} Finalized`,
+        message: `Invoice ${updatedBill.billNumber} has an outstanding balance of Rs. ${dueStr}.`,
+        deepLink: '/portal',
+        metadata: { link: '/portal', billId: updatedBill.id },
+      });
+      if (updatedBill.patient.email) {
+        void notificationService.dispatch({
+          tenantId,
+          recipientId: updatedBill.patient.id,
+          recipientContact: updatedBill.patient.email,
+          channel: 'EMAIL',
+          title: `Hospital Invoice ${updatedBill.billNumber} — Balance Rs. ${dueStr}`,
+          message: `Hello ${updatedBill.patient.firstName || 'Patient'},\n\nInvoice ${updatedBill.billNumber} has been finalized with an outstanding balance of Rs. ${dueStr}.\n\nPlease view or settle your bill at the hospital billing desk or Patient Portal.\n\nThank you.`,
+          metadata: { billId: updatedBill.id },
+        });
+      }
+    }
+
     res.json({
       success: true,
       message: 'Bill finalized successfully',
@@ -992,6 +1017,51 @@ router.post('/bills/:id/finalize', requirePermission('billing.bills.finalize'), 
         balanceAmount: updatedBill.outstandingAmount,
       },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/billing/bills/:id/send-reminder
+router.post('/bills/:id/send-reminder', requirePermission('billing.bills.read'), async (req, res, next) => {
+  try {
+    const tenantId = req.tenantId!;
+    const bill = await req.prismaTenant.bill.findFirst({
+      where: { id: req.params.id, tenantId },
+      include: { patient: { select: { id: true, firstName: true, lastName: true, email: true } } },
+    });
+    if (!bill) throw AppError.notFound('Bill not found');
+    if (bill.status === 'CANCELLED') throw AppError.badRequest('Cannot send reminder for a cancelled bill');
+    if ((bill.outstandingAmount || 0) <= 0) {
+      return res.json({ success: true, message: 'No outstanding balance due on this invoice', sentEmail: false });
+    }
+
+    const dueStr = Number(bill.outstandingAmount).toFixed(2);
+    await notificationService.dispatch({
+      tenantId,
+      recipientId: bill.patientId,
+      channel: 'IN_APP',
+      title: `Payment Reminder — ${bill.billNumber}`,
+      message: `Reminder: Outstanding balance of Rs. ${dueStr} is due on invoice ${bill.billNumber}.`,
+      deepLink: '/portal',
+      metadata: { link: '/portal', billId: bill.id },
+    });
+
+    let sentEmail = false;
+    if (bill.patient?.email) {
+      const emailRes = await notificationService.dispatch({
+        tenantId,
+        recipientId: bill.patientId,
+        recipientContact: bill.patient.email,
+        channel: 'EMAIL',
+        title: `Payment Reminder — Invoice ${bill.billNumber} (Rs. ${dueStr})`,
+        message: `Hello ${bill.patient.firstName || 'Patient'},\n\nThis is a friendly reminder that invoice ${bill.billNumber} has an outstanding balance of Rs. ${dueStr}.\n\nThank you.`,
+        metadata: { billId: bill.id },
+      });
+      sentEmail = emailRes.success;
+    }
+
+    res.json({ success: true, message: sentEmail ? 'Payment reminder email sent' : 'In-app reminder sent (patient email not on file)', sentEmail });
   } catch (error) {
     next(error);
   }

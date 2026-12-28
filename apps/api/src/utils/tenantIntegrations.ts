@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import net from 'net';
+import nodemailer from 'nodemailer';
 import { prisma } from '@enterprise-hms/database';
 import { getJwtSecret } from '../services/authService';
 import { validateSafeExternalUrl } from './urlSafety';
@@ -545,8 +546,19 @@ export async function testTenantIntegration(
       } else if (id === 'smtp') {
         const port = parseInt(cfg.port || '587', 10) || 587;
         await testTcpPort(cfg.host, port, 2500);
+        await nodemailer
+          .createTransport({
+            host: cfg.host,
+            port,
+            secure: port === 465,
+            requireTLS: port !== 465,
+            auth: { user: cfg.user, pass: cfg.pass },
+            connectionTimeout: 5000,
+            greetingTimeout: 5000,
+          })
+          .verify();
         status = 'ACTIVE';
-        message = `SMTP server ${cfg.host}:${port} reachable.`;
+        message = `SMTP server ${cfg.host}:${port} authenticated successfully.`;
       } else if (id === 'razorpay') {
         if (!cfg.keyId.startsWith('rzp_')) {
           throw new Error('Invalid Razorpay Key ID format (expected rzp_test_... or rzp_live_...).');

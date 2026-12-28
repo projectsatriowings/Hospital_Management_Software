@@ -154,9 +154,25 @@ export default function BedBoardPage() {
             <Button
               variant="secondary"
               onClick={() => {
-                if (!bedForm.wardId && wards[0]?.wardId) {
-                  setBedForm((prev) => ({ ...prev, wardId: wards[0].wardId }));
+                const targetWardId = bedForm.wardId || wards[0]?.wardId || '';
+                const targetWard = wards.find((w: any) => w.wardId === targetWardId);
+                const prefix = String(targetWard?.wardCode || targetWard?.wardName || 'BED')
+                  .trim()
+                  .toUpperCase()
+                  .replace(/[^A-Z0-9-]+/g, '')
+                  .slice(0, 8) || 'BED';
+                const existingNums = new Set((targetWard?.beds || []).map((b: any) => String(b.bedNumber || '').toUpperCase()));
+                let seq = (targetWard?.beds?.length || 0) + 1;
+                let autoBed = `${prefix}-${String(seq).padStart(2, '0')}`;
+                while (existingNums.has(autoBed)) {
+                  seq++;
+                  autoBed = `${prefix}-${String(seq).padStart(2, '0')}`;
                 }
+                setBedForm((prev) => ({
+                  ...prev,
+                  wardId: targetWardId,
+                  bedNumber: prev.bedNumber.trim() ? prev.bedNumber : autoBed,
+                }));
                 setIsBedOpen(true);
               }}
             >
@@ -452,8 +468,41 @@ export default function BedBoardPage() {
           }}
           className="space-y-3 text-xs"
         >
-          <Input label="Ward Name *" value={wardForm.name} onChange={(e) => setWardForm({ ...wardForm, name: e.target.value })} placeholder="e.g. General Ward A" required />
-          <Input label="Ward Code *" value={wardForm.code} onChange={(e) => setWardForm({ ...wardForm, code: e.target.value })} placeholder="e.g. GW-A" required />
+          <Input
+            label="Ward Name"
+            value={wardForm.name}
+            onChange={(e) => {
+              const nextName = e.target.value;
+              const words = nextName.trim().toUpperCase().replace(/[^A-Z0-9\s]/g, '').split(/\s+/).filter(Boolean);
+              const base =
+                words.length >= 2
+                  ? words.map((w) => w[0]).join('').slice(0, 4)
+                  : (words[0] || '').slice(0, 4);
+              const taken = new Set(wards.map((w: any) => String(w.wardCode || '').toUpperCase()));
+              let autoCode = base ? `${base}-01` : '';
+              if (autoCode) {
+                let seq = 1;
+                while (taken.has(autoCode)) {
+                  seq++;
+                  autoCode = `${base}-${String(seq).padStart(2, '0')}`;
+                }
+              }
+              setWardForm((prev) => ({
+                ...prev,
+                name: nextName,
+                code: autoCode || prev.code,
+              }));
+            }}
+            placeholder="e.g. General Ward A"
+            required
+          />
+          <Input
+            label="Ward Code (Auto-generated)"
+            value={wardForm.code}
+            onChange={(e) => setWardForm({ ...wardForm, code: e.target.value.toUpperCase() })}
+            placeholder="Auto-generated from ward name"
+            required
+          />
           <Select
             label="Ward Type *"
             value={wardForm.wardType}
@@ -466,7 +515,7 @@ export default function BedBoardPage() {
             ]}
           />
           <div className="grid grid-cols-2 gap-3">
-            <Input label="Capacity *" type="number" value={wardForm.capacity} onChange={(e) => setWardForm({ ...wardForm, capacity: e.target.value })} required />
+            <Input label="Capacity" type="number" value={wardForm.capacity} onChange={(e) => setWardForm({ ...wardForm, capacity: e.target.value })} required />
             <Input label="Floor" value={wardForm.floor} onChange={(e) => setWardForm({ ...wardForm, floor: e.target.value })} placeholder="e.g. 1st Floor" />
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -505,14 +554,36 @@ export default function BedBoardPage() {
           <Select
             label="Ward *"
             value={bedForm.wardId}
-            onChange={(e) => setBedForm({ ...bedForm, wardId: e.target.value })}
+            onChange={(e) => {
+              const nextWardId = e.target.value;
+              const targetWard = wards.find((w: any) => w.wardId === nextWardId);
+              const prefix = String(targetWard?.wardCode || targetWard?.wardName || 'BED')
+                .trim()
+                .toUpperCase()
+                .replace(/[^A-Z0-9-]+/g, '')
+                .slice(0, 8) || 'BED';
+              const existingNums = new Set((targetWard?.beds || []).map((b: any) => String(b.bedNumber || '').toUpperCase()));
+              let seq = (targetWard?.beds?.length || 0) + 1;
+              let autoBed = `${prefix}-${String(seq).padStart(2, '0')}`;
+              while (existingNums.has(autoBed)) {
+                seq++;
+                autoBed = `${prefix}-${String(seq).padStart(2, '0')}`;
+              }
+              setBedForm({ ...bedForm, wardId: nextWardId, bedNumber: nextWardId ? autoBed : '' });
+            }}
             options={[
               { value: '', label: 'Select a ward...' },
               ...wards.map((w: any) => ({ value: w.wardId, label: w.wardName })),
             ]}
             required
           />
-          <Input label="Bed Number *" value={bedForm.bedNumber} onChange={(e) => setBedForm({ ...bedForm, bedNumber: e.target.value })} placeholder="e.g. GW-102" required />
+          <Input
+            label="Bed Number (Auto-generated)"
+            value={bedForm.bedNumber}
+            onChange={(e) => setBedForm({ ...bedForm, bedNumber: e.target.value.toUpperCase() })}
+            placeholder="Auto-generated from ward"
+            required
+          />
           <div className="grid grid-cols-2 gap-3">
             <Select
               label="Bed Type *"

@@ -76,14 +76,35 @@ const PatientBaseFieldsSchema = z.object({
       message: 'Alternate phone must be 10 digits starting with 6-9',
     }),
   email: optionalEmailSchema('Email'),
-  address: freeTextSchema(10, 300, 'Street address'),
-  city: freeTextSchema(2, 80, 'City'),
+  address: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v ? sanitizeText(v) : ''))
+    .refine((v) => !v || (v.length >= 10 && v.length <= 300), {
+      message: 'Street address must be 10-300 characters if entered',
+    }),
+  city: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v ? sanitizeText(v) : ''))
+    .refine((v) => !v || (v.length >= 2 && v.length <= 80), {
+      message: 'City must be 2-80 characters if entered',
+    }),
   state: z
     .string()
     .optional()
     .transform((v) => (v ? sanitizeText(v) : undefined)),
   country: z.string().optional(),
-  postalCode: pinCodeSchema('PIN code'),
+  postalCode: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v.replace(/\s+/g, '') : ''))
+    .refine((v) => !v || /^\d{6}$/.test(v), {
+      message: 'PIN code must be 6 digits if entered',
+    }),
   preferredLanguage: z.string().optional(),
   registrationSource: z.string().optional(),
   photoUrl: z.string().optional(),
@@ -135,9 +156,7 @@ const PatientBaseFieldsSchema = z.object({
     .optional()
     .nullable()
     .transform((v) => (v ? normalizeIndianMobile(v) : '')),
-  hasKnownAllergies: z.boolean({
-    required_error: 'Please specify whether the patient has known allergies (Yes or No)',
-  }),
+  hasKnownAllergies: z.boolean().optional(),
   allergyDetails: z
     .string()
     .optional()
@@ -153,12 +172,10 @@ const PatientBaseFieldsSchema = z.object({
     .optional(),
 });
 
-// DPDP Act 2023: consent the patient (or guardian) gave at the registration desk, per purpose.
+// DPDP Act 2023: consent captured at registration (optional per purpose).
 const RegistrationConsentSchema = z
   .object({
-    treatment: z.literal(true, {
-      errorMap: () => ({ message: 'Patient consent for treatment and health records is required' }),
-    }),
+    treatment: z.boolean().optional().default(false),
     billing: z.boolean().optional().default(false),
     feedback: z.boolean().optional().default(false),
   })
@@ -175,56 +192,38 @@ const CreatePatientSchema = PatientBaseFieldsSchema.extend({
     });
   }
 
-  // Emergency contact mandatory (either nested object or flat fields)
+  // Emergency contact is optional; validate format only if partially/fully provided
   const ecName = val.emergencyContact?.name || sanitizeText(val.emergencyContactName || '');
   const ecPhone = val.emergencyContact?.phone || normalizeIndianMobile(val.emergencyContactPhone || '');
-  const ecRel = val.emergencyContact?.relationship || sanitizeText(val.emergencyRelationship || '');
-  if (!ecName || !PERSON_NAME_REGEX.test(ecName)) {
+  if (ecName && !PERSON_NAME_REGEX.test(ecName)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['emergencyContactName'],
-      message: 'Emergency contact name is required (letters only, 2-80 chars)',
+      message: 'Emergency contact name must contain letters only (2-80 chars)',
     });
   }
-  if (!ecPhone || !INDIAN_MOBILE_REGEX.test(ecPhone)) {
+  if (ecPhone && !INDIAN_MOBILE_REGEX.test(ecPhone)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['emergencyContactPhone'],
       message: 'Emergency contact mobile must be 10 digits starting with 6-9',
     });
   }
-  if (!ecRel || ecRel.length < 2) {
+
+  // Guardian fields are optional; validate format only if provided
+  if (val.guardianName && !PERSON_NAME_REGEX.test(val.guardianName)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      path: ['emergencyRelationship'],
-      message: 'Emergency contact relation is required',
+      path: ['guardianName'],
+      message: 'Guardian name must contain letters only',
     });
   }
-
-  // Age check for minor (< 18) -> Guardian mandatory
-  const computedAge = val.dateOfBirth ? calculateAgeFromDob(val.dateOfBirth) : val.age ?? null;
-  if (computedAge !== null && computedAge < 18) {
-    if (!val.guardianName || !PERSON_NAME_REGEX.test(val.guardianName)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['guardianName'],
-        message: 'Guardian name is mandatory for patients under 18 (letters only)',
-      });
-    }
-    if (!val.guardianRelation || val.guardianRelation.length < 2) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['guardianRelation'],
-        message: 'Guardian relation is mandatory for patients under 18',
-      });
-    }
-    if (!val.guardianMobile || !INDIAN_MOBILE_REGEX.test(val.guardianMobile)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['guardianMobile'],
-        message: 'Guardian mobile must be 10 digits starting with 6-9',
-      });
-    }
+  if (val.guardianMobile && !INDIAN_MOBILE_REGEX.test(val.guardianMobile)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['guardianMobile'],
+      message: 'Guardian mobile must be 10 digits starting with 6-9',
+    });
   }
 
   if (val.hasKnownAllergies && (!val.allergyDetails || val.allergyDetails.length < 2)) {
@@ -232,14 +231,6 @@ const CreatePatientSchema = PatientBaseFieldsSchema.extend({
       code: z.ZodIssueCode.custom,
       path: ['allergyDetails'],
       message: 'Please enter allergy details when Known Allergies is Yes',
-    });
-  }
-
-  if (val.insuranceProvider && (!val.insurancePolicyNumber || val.insurancePolicyNumber.length < 3)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['insurancePolicyNumber'],
-      message: 'Policy number is mandatory when insurance provider is entered',
     });
   }
 });
@@ -572,6 +563,9 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       data: {
         ...patientFields,
         email: patientFields.email || null,
+        address: patientFields.address || null,
+        city: patientFields.city || null,
+        postalCode: patientFields.postalCode || null,
         bloodGroup: patientFields.bloodGroup || null,
         alternatePhone: patientFields.alternatePhone || null,
         insuranceProvider: patientFields.insuranceProvider || null,
@@ -581,7 +575,12 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
         guardianMobile: patientFields.guardianMobile || null,
         aadhaarNumber: maskedAadhaar,
         isApproximateDob,
-        allergyStatus: hasKnownAllergies ? 'HAS_ALLERGIES' : 'NKDA_CONFIRMED',
+        allergyStatus:
+          hasKnownAllergies === true
+            ? 'HAS_ALLERGIES'
+            : hasKnownAllergies === false
+              ? 'NKDA_CONFIRMED'
+              : 'NOT_ASSESSED',
         hospitalId,
         mrn,
         dateOfBirth: resolvedDob,
@@ -682,11 +681,12 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
       const regAge = calculateAgeFromDob(patient.dateOfBirth);
       const isMinor = regAge !== null && regAge < 18;
       const purposes = [
-        'HEALTHCARE_DELIVERY',
+        ...(dpdpConsent.treatment ? ['HEALTHCARE_DELIVERY'] : []),
         ...(dpdpConsent.billing ? ['BILLING_INSURANCE'] : []),
         ...(dpdpConsent.feedback ? ['PATIENT_FEEDBACK'] : []),
       ];
-      await req.prismaTenant.patientConsent
+      if (purposes.length > 0) {
+        await req.prismaTenant.patientConsent
         .createMany({
           data: purposes.map((purposeCode) => ({
             tenantId: req.tenantId!,
@@ -718,6 +718,7 @@ router.post('/', requirePermission('patients.create'), async (req, res, next) =>
           },
         })
         .catch(() => undefined);
+      }
     }
 
     invalidateAnalyticsCache(req.tenantId!);
