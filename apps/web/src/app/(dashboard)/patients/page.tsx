@@ -374,6 +374,7 @@ export default function PatientsDirectoryPage() {
 
   const resetForm = () => {
     setRegStep(1);
+    setDobMode('dob');
     setFormData({
       hospitalId: '',
       mrn: '',
@@ -863,15 +864,16 @@ export default function PatientsDirectoryPage() {
                 </Button>
               )}
               {regStep < 4 ? (
-                <Button type="button" variant="primary" onClick={handleNextStep}>
+                <Button key="wizard-next-btn" type="button" variant="primary" onClick={handleNextStep}>
                   Next
                   <ChevronRight className="w-4 h-4 ml-1" />
                 </Button>
               ) : (
                 <Button
-                  type="submit"
-                  form="register-patient-form"
+                  key="wizard-submit-btn"
+                  type="button"
                   variant="primary"
+                  onClick={handleCreatePatient}
                   isLoading={isSubmitting}
                   disabled={isSubmitting}
                 >
@@ -924,7 +926,17 @@ export default function PatientsDirectoryPage() {
           })}
         </div>
 
-        <form id="register-patient-form" onSubmit={handleCreatePatient} noValidate className="space-y-4">
+        <form
+          id="register-patient-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (regStep < 4) {
+              handleNextStep();
+            }
+          }}
+          noValidate
+          className="space-y-4"
+        >
           {formError && (
             <div className="p-3 rounded-lg border border-critical-border bg-critical-bg text-critical-text text-xs">
               {formError}
@@ -1307,7 +1319,7 @@ export default function PatientsDirectoryPage() {
           {isMinor && (
             <div className="space-y-3 pt-2 border-t border-border bg-surface-subtle p-3 rounded-lg">
               <h4 className="text-xs font-semibold text-text uppercase tracking-wider">
-                Guardian Details (Mandatory for Patients Under 18) *
+                Guardian Details (Optional — For Patients Under 18)
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>

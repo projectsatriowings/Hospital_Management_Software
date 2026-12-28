@@ -3,7 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { ipdApi, housekeepingApi, authApi, patientsApi, schedulingApi, invalidateClientGetCache } from '@/lib/api';
+import { ipdApi, housekeepingApi, authApi, patientsApi, schedulingApi, opdApi, invalidateClientGetCache } from '@/lib/api';
+import type { PharmacyMedicine } from '@/lib/rxPad';
 import { formatDateIN, formatTimeIN, formatDateTimeIN, maskPhoneIN } from '@/lib/dateFormat';
 import { usePermissions } from '@/lib/permissions';
 import { AutoSyncBadge } from '@/components/AutoSyncBadge';
@@ -35,6 +36,128 @@ function dispensingProblem(order: any): string | null {
     return `${used} Request the next doses from the pharmacy first.`;
   }
   return null;
+}
+
+const EMPTY_MED_ITEM = {
+  medicationName: '',
+  dose: '500 mg',
+  route: 'ORAL',
+  frequency: 'TID',
+  instructions: 'Post meals',
+};
+
+function MedicineAutocompleteInput({
+  value,
+  onChange,
+  onSelectMedicine,
+}: {
+  value: string;
+  onChange: (val: string) => void;
+  onSelectMedicine: (med: PharmacyMedicine) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [medicines, setMedicines] = useState<PharmacyMedicine[]>([]);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setLoading(true);
+    const timer = setTimeout(() => {
+      opdApi
+        .searchMedicines(value.trim(), controller.signal)
+        .then((res: any) => {
+          setMedicines(res?.data || []);
+          setLoading(false);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setMedicines([]);
+            setLoading(false);
+          }
+        });
+    }, value.trim() ? 220 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, value]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <input
+        type="text"
+        value={value}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        placeholder="Search pharmacy medicine or type name..."
+        autoComplete="off"
+        className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface text-text"
+        required
+      />
+      {open && (
+        <div className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-surface border border-border rounded-lg shadow-lg divide-y divide-border">
+          {loading && medicines.length === 0 ? (
+            <div className="px-3 py-2 text-xs text-text-muted">Searching pharmacy catalog...</div>
+          ) : medicines.length === 0 ? (
+            <div className="px-3 py-2 text-xs text-text-muted">
+              {value.trim()
+                ? `No catalog match for "${value.trim()}". You can still prescribe as typed.`
+                : 'No medicines found in pharmacy catalog.'}
+            </div>
+          ) : (
+            medicines.map((med) => (
+              <button
+                key={med.id}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onSelectMedicine(med);
+                  setOpen(false);
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-surface-subtle flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-text truncate">
+                    {med.name}
+                    {med.strength ? ` (${med.strength})` : ''}
+                  </div>
+                  {(med.genericName || med.dosageForm) && (
+                    <div className="text-[11px] text-text-muted truncate">
+                      {[med.genericName, med.dosageForm].filter(Boolean).join(' • ')}
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                    med.stock > 0
+                      ? 'bg-stable-bg text-stable-text'
+                      : 'bg-warning-bg text-warning-text'
+                  }`}
+                >
+                  Stock: {med.stock}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function IpdChartPage() {
@@ -144,17 +267,11 @@ export default function IpdChartPage() {
     plan: '',
   });
 
-  // New Medication Order Form
+  // New Medication Order Form (supports multiple medicines in one submission)
   const [showMedModal, setShowMedModal] = useState(false);
   const [opdRxPreview, setOpdRxPreview] = useState<any[] | null>(null);
   const [importingOpdRx, setImportingOpdRx] = useState(false);
-  const [medForm, setMedForm] = useState({
-    medicationName: '',
-    dose: '500 mg',
-    route: 'ORAL',
-    frequency: 'TID',
-    instructions: 'Post meals',
-  });
+  const [medItems, setMedItems] = useState<Array<typeof EMPTY_MED_ITEM>>([{ ...EMPTY_MED_ITEM }]);
 
   // Discharge Summary Form
   const [summaryForm, setSummaryForm] = useState({
@@ -605,16 +722,38 @@ export default function IpdChartPage() {
       })),
   ];
   const patientAllergies = (admission?.patient?.allergies || []).filter((a: any) => !a.status || a.status === 'ACTIVE');
-  const liveMedAllergyConflicts = medForm.medicationName.trim()
-    ? findAllergyConflicts([medForm.medicationName], patientAllergies)
-    : [];
+  const medNamesForAllergyCheck = medItems.map((m) => m.medicationName.trim()).filter(Boolean);
+  const liveMedAllergyConflicts =
+    medNamesForAllergyCheck.length > 0
+      ? findAllergyConflicts(medNamesForAllergyCheck, patientAllergies)
+      : [];
 
-  // Add Medication Order
+  const updateMedItem = (index: number, patch: Partial<typeof EMPTY_MED_ITEM>) => {
+    setMedItems((prev) => prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  };
+
+  const handleSelectCatalogMedicine = (index: number, med: PharmacyMedicine) => {
+    const formUpper = (med.dosageForm || '').toUpperCase();
+    const inferredRoute =
+      formUpper.includes('INJ') || formUpper.includes('IV') || formUpper.includes('VIAL')
+        ? 'IV'
+        : formUpper.includes('CREAM') || formUpper.includes('OINT') || formUpper.includes('GEL') || formUpper.includes('TOPICAL')
+        ? 'TOPICAL'
+        : undefined;
+    updateMedItem(index, {
+      medicationName: med.name,
+      ...(med.strength ? { dose: med.strength } : {}),
+      ...(inferredRoute ? { route: inferredRoute } : {}),
+    });
+  };
+
+  // Add Medication Order(s)
   const handleSaveMed = async (e: React.FormEvent) => {
     e.preventDefault();
     setMedModalError(null);
-    if (!medForm.medicationName || isSubmittingMed) {
-      setMedModalError('Medication name is required');
+    if (isSubmittingMed) return;
+    if (medItems.some((m) => !m.medicationName.trim())) {
+      setMedModalError('Medication name is required for every row');
       return;
     }
     if (liveMedAllergyConflicts.length > 0 && (!medAllergyOverride || medAllergyRationale.trim().length < 5)) {
@@ -625,24 +764,46 @@ export default function IpdChartPage() {
     }
     try {
       setIsSubmittingMed(true);
-      const medCreateRes: any = await ipdApi.createMedicationOrder(id, {
-        ...medForm,
-        ...(liveMedAllergyConflicts.length > 0 && medAllergyOverride
+      const overridePayload =
+        liveMedAllergyConflicts.length > 0 && medAllergyOverride
           ? { overrideAllergyRationale: medAllergyRationale.trim() }
-          : {}),
-      });
-      if (medCreateRes?.data) {
-        setMedOrders((prev) => [medCreateRes.data, ...prev]);
+          : {};
+      const createdOrders: any[] = [];
+      for (const item of medItems) {
+        const medCreateRes: any = await ipdApi.createMedicationOrder(id, {
+          ...item,
+          medicationName: item.medicationName.trim(),
+          ...overridePayload,
+        });
+        if (medCreateRes?.data) {
+          createdOrders.push(medCreateRes.data);
+        }
       }
-      setMsg({ type: 'success', text: 'Medication order placed on MAR' });
-      showToast('Medication Ordered', `${medForm.medicationName} added to MAR.`, 'success');
+      if (createdOrders.length > 0) {
+        setMedOrders((prev) => [...createdOrders, ...prev]);
+      }
+      setMsg({
+        type: 'success',
+        text:
+          medItems.length > 1
+            ? `${medItems.length} medication orders placed on MAR`
+            : 'Medication order placed on MAR',
+      });
+      showToast(
+        'Medication Ordered',
+        medItems.length > 1
+          ? `${medItems.length} medicines added to MAR.`
+          : `${medItems[0].medicationName.trim()} added to MAR.`,
+        'success'
+      );
       setShowMedModal(false);
-      setMedForm({ medicationName: '', dose: '500 mg', route: 'ORAL', frequency: 'TID', instructions: 'Post meals' });
+      setMedItems([{ ...EMPTY_MED_ITEM }]);
       setMedAllergyOverride(false);
       setMedAllergyRationale('');
       invalidateClientGetCache('/ipd');
       await loadAllData(true);
     } catch (err: any) {
+      setMedModalError(err.message || 'Failed to place order');
       setMsg({ type: 'error', text: err.message || 'Failed to place order' });
     } finally {
       setIsSubmittingMed(false);
@@ -2116,10 +2277,16 @@ export default function IpdChartPage() {
       {/* New Medication Modal */}
       {showMedModal && (
         <div className="fixed inset-0 z-50 bg-surface/50 flex items-center justify-center p-4">
-          <div className="bg-surface rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+          <div className="bg-surface rounded-xl shadow-xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="border-b border-border pb-3 flex justify-between items-center">
               <h3 className="text-base font-bold text-text">Add Inpatient Medication Order</h3>
-              <button onClick={() => setShowMedModal(false)} className="text-text-muted font-bold">x</button>
+              <button
+                type="button"
+                onClick={() => setShowMedModal(false)}
+                className="text-text-muted font-bold"
+              >
+                x
+              </button>
             </div>
             <form onSubmit={handleSaveMed} className="space-y-3">
               {patientAllergies.length > 0 && (
@@ -2155,66 +2322,105 @@ export default function IpdChartPage() {
                   {medModalError}
                 </div>
               )}
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Medication Name *</label>
-                <input
-                  type="text"
-                  value={medForm.medicationName}
-                  onChange={(e) => setMedForm({ ...medForm, medicationName: e.target.value })}
-                  placeholder="e.g. Amoxicillin-Clavulanate"
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs"
-                  required
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-text mb-1">Dose</label>
-                  <input
-                    type="text"
-                    value={medForm.dose}
-                    onChange={(e) => setMedForm({ ...medForm, dose: e.target.value })}
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-text mb-1">Route</label>
-                  <Select
-                    value={medForm.route}
-                    onChange={(e) => setMedForm({ ...medForm, route: e.target.value })}
-                    className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+
+              <div className="space-y-3">
+                {medItems.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-lg border border-border bg-surface-subtle/40 space-y-3"
                   >
-                    <option value="ORAL">Oral</option>
-                    <option value="IV">IV Infusion / Injection</option>
-                    <option value="IM">Intramuscular</option>
-                    <option value="SUBCUTANEOUS">Subcutaneous</option>
-                    <option value="TOPICAL">Topical</option>
-                  </Select>
-                </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                        Medicine #{idx + 1}
+                      </span>
+                      {medItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMedItems((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-xs text-critical-text hover:underline font-medium"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-text mb-1">Medication Name *</label>
+                      <MedicineAutocompleteInput
+                        value={item.medicationName}
+                        onChange={(val) => updateMedItem(idx, { medicationName: val })}
+                        onSelectMedicine={(med) => handleSelectCatalogMedicine(idx, med)}
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-text mb-1">Dose</label>
+                        <input
+                          type="text"
+                          value={item.dose}
+                          onChange={(e) => updateMedItem(idx, { dose: e.target.value })}
+                          className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-text mb-1">Route</label>
+                        <Select
+                          value={item.route}
+                          onChange={(e) => updateMedItem(idx, { route: e.target.value })}
+                          className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                        >
+                          <option value="ORAL">Oral</option>
+                          <option value="IV">IV Infusion / Injection</option>
+                          <option value="IM">Intramuscular</option>
+                          <option value="SUBCUTANEOUS">Subcutaneous</option>
+                          <option value="TOPICAL">Topical</option>
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-text mb-1">Frequency</label>
+                        <Select
+                          value={item.frequency}
+                          onChange={(e) => updateMedItem(idx, { frequency: e.target.value })}
+                          className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                        >
+                          <option value="STAT">STAT (Immediate Once)</option>
+                          <option value="QD">Once Daily (QD)</option>
+                          <option value="BID">Twice Daily (BID)</option>
+                          <option value="TID">Three Times Daily (TID)</option>
+                          <option value="QID">Four Times Daily (QID)</option>
+                          <option value="PRN">As Needed (PRN)</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-text mb-1">Instructions</label>
+                        <input
+                          type="text"
+                          value={item.instructions}
+                          onChange={(e) => updateMedItem(idx, { instructions: e.target.value })}
+                          className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Frequency</label>
-                <Select
-                  value={medForm.frequency}
-                  onChange={(e) => setMedForm({ ...medForm, frequency: e.target.value })}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface"
+
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMedItems((prev) => [...prev, { ...EMPTY_MED_ITEM }])}
+                  className="px-3 py-1.5 border border-brand text-brand hover:bg-brand/10 rounded-lg text-xs font-semibold"
                 >
-                  <option value="STAT">STAT (Immediate Once)</option>
-                  <option value="QD">Once Daily (QD)</option>
-                  <option value="BID">Twice Daily (BID)</option>
-                  <option value="TID">Three Times Daily (TID)</option>
-                  <option value="QID">Four Times Daily (QID)</option>
-                  <option value="PRN">As Needed (PRN)</option>
-                </Select>
+                  + Add Medicine
+                </button>
+                <span className="text-[11px] text-text-muted">
+                  {medItems.length} {medItems.length === 1 ? 'medicine' : 'medicines'} queued
+                </span>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-text mb-1">Instructions</label>
-                <input
-                  type="text"
-                  value={medForm.instructions}
-                  onChange={(e) => setMedForm({ ...medForm, instructions: e.target.value })}
-                  className="w-full px-3 py-2 border border-border rounded-lg text-xs"
-                />
-              </div>
+
               <div className="flex justify-end gap-3 pt-3 border-t border-border">
                 <button
                   type="button"
@@ -2231,7 +2437,11 @@ export default function IpdChartPage() {
                   }
                   className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
                 >
-                  {isSubmittingMed ? 'Saving...' : 'Save Medication Order'}
+                  {isSubmittingMed
+                    ? 'Saving...'
+                    : medItems.length > 1
+                    ? `Save ${medItems.length} Medication Orders`
+                    : 'Save Medication Order'}
                 </button>
               </div>
             </form>
