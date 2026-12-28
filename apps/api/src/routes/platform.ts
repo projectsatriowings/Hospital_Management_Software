@@ -247,7 +247,7 @@ router.post(
       // Validate recipient belongs to the same tenant
       const recipient = await prisma.user.findFirst({
         where: { id: input.recipientId, tenantId },
-        select: { id: true },
+        select: { id: true, email: true },
       });
       if (!recipient) {
         throw AppError.forbidden('Recipient user does not belong to your organization.');
@@ -256,6 +256,8 @@ router.post(
       const payload: NotificationPayload = {
         tenantId,
         ...input,
+        recipientContact:
+          input.recipientContact || (input.channel === 'EMAIL' ? recipient.email || undefined : undefined),
       } as any;
 
       const result = await notificationService.dispatch(payload);

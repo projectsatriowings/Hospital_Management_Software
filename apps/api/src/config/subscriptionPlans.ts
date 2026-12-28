@@ -80,6 +80,7 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionPlanId, SubscriptionPlanConf
       'housekeeping',
       'ambulance',
       'analytics',
+      'crm',
       'patient_portal',
       'telemedicine',
     ],

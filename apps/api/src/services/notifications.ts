@@ -1,4 +1,9 @@
 import crypto from 'crypto';
+import { prisma } from '@enterprise-hms/database';
+import { sendEmail } from './mailer';
+
+const INAPP_KEY_PREFIX = 'inapp_notif:';
+const MAX_INAPP_PER_RECIPIENT = 100;
 
 export type NotificationChannel = 'IN_APP' | 'EMAIL' | 'SMS' | 'WHATSAPP';
 export type NotificationPriority = 'LOW' | 'NORMAL' | 'HIGH' | 'CRITICAL';
@@ -38,7 +43,8 @@ export interface OutboundSimulatorLog {
   message: string;
   timestamp: string;
   provider: string;
-  status: 'DELIVERED' | 'SIMULATED';
+  status: 'DELIVERED' | 'SIMULATED' | 'FAILED';
+  error?: string;
 }
 
 export interface INotificationService {
@@ -54,6 +60,40 @@ export interface INotificationService {
 class NotificationService implements INotificationService {
   private inAppNotifications: Map<string, InAppNotification> = new Map();
   private simulatorOutbox: OutboundSimulatorLog[] = [];
+
+  private async loadRecipientFromDb(tenantId: string, recipientId: string): Promise<InAppNotification[]> {
+    try {
+      const row = await prisma.systemSetting.findUnique({
+        where: { tenantId_key: { tenantId, key: `${INAPP_KEY_PREFIX}${recipientId}` } },
+        select: { value: true },
+      });
+      if (!row?.value) return [];
+      const parsed = JSON.parse(row.value);
+      if (!Array.isArray(parsed)) return [];
+      for (const item of parsed) {
+        if (item?.id) this.inAppNotifications.set(item.id, item);
+      }
+      return parsed;
+    } catch {
+      return [];
+    }
+  }
+
+  private async saveRecipientToDb(tenantId: string, recipientId: string): Promise<void> {
+    try {
+      const items = Array.from(this.inAppNotifications.values())
+        .filter((n) => n.tenantId === tenantId && n.recipientId === recipientId)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        .slice(0, MAX_INAPP_PER_RECIPIENT);
+      await prisma.systemSetting.upsert({
+        where: { tenantId_key: { tenantId, key: `${INAPP_KEY_PREFIX}${recipientId}` } },
+        create: { tenantId, key: `${INAPP_KEY_PREFIX}${recipientId}`, value: JSON.stringify(items) },
+        update: { value: JSON.stringify(items) },
+      });
+    } catch {
+      // Non-blocking fallback when DB is unavailable (e.g., offline unit tests)
+    }
+  }
 
   isSimulator(): boolean {
     return true;
@@ -77,10 +117,57 @@ class NotificationService implements INotificationService {
         metadata: payload.metadata,
       };
       this.inAppNotifications.set(id, record);
+      await this.saveRecipientToDb(payload.tenantId, payload.recipientId);
       return { success: true, notificationId: id, status: 'STORED' };
     }
 
-    // External channels: EMAIL, SMS, WHATSAPP
+    // External channels: EMAIL (real SMTP when configured + valid email), SMS, WHATSAPP
+    if (payload.channel === 'EMAIL' && payload.recipientContact?.includes('@')) {
+      try {
+        const sent = await sendEmail(payload.tenantId, {
+          to: payload.recipientContact,
+          subject: payload.title,
+          text: payload.message,
+          webhookPayload: {
+            id,
+            tenantId: payload.tenantId,
+            title: payload.title,
+            message: payload.message,
+            metadata: payload.metadata,
+          },
+        });
+        if (sent) {
+          this.simulatorOutbox.push({
+            id,
+            tenantId: payload.tenantId,
+            channel: 'EMAIL',
+            recipientContact: payload.recipientContact,
+            title: payload.title,
+            message: payload.message,
+            timestamp: new Date().toISOString(),
+            provider: 'SMTP',
+            status: 'DELIVERED',
+          });
+          return { success: true, notificationId: id, status: 'DELIVERED' };
+        }
+      } catch (err: any) {
+        const reason = err?.message || 'SMTP delivery failed';
+        this.simulatorOutbox.push({
+          id,
+          tenantId: payload.tenantId,
+          channel: 'EMAIL',
+          recipientContact: payload.recipientContact,
+          title: payload.title,
+          message: payload.message,
+          timestamp: new Date().toISOString(),
+          provider: 'SMTP',
+          status: 'FAILED',
+          error: reason,
+        });
+        return { success: false, notificationId: id, status: 'FAILED' };
+      }
+    }
+
     const outboundRecord: OutboundSimulatorLog = {
       id,
       tenantId: payload.tenantId,
@@ -90,14 +177,15 @@ class NotificationService implements INotificationService {
       message: payload.message,
       timestamp: new Date().toISOString(),
       provider: payload.channel === 'EMAIL' ? 'SMTP_SIMULATOR' : 'TWILIO_SIMULATOR',
-      status: 'DELIVERED',
+      status: 'SIMULATED',
     };
 
     this.simulatorOutbox.push(outboundRecord);
-    return { success: true, notificationId: id, status: 'DELIVERED' };
+    return { success: true, notificationId: id, status: 'SIMULATED' };
   }
 
   async getInAppNotifications(tenantId: string, recipientId: string, unreadOnly: boolean = false): Promise<InAppNotification[]> {
+    await this.loadRecipientFromDb(tenantId, recipientId);
     const list = Array.from(this.inAppNotifications.values())
       .filter((n) => n.tenantId === tenantId && n.recipientId === recipientId)
       .filter((n) => (!unreadOnly ? true : !n.isRead))
@@ -114,6 +202,7 @@ class NotificationService implements INotificationService {
   async supersedeByDeepLink(tenantId: string, deepLink: string, titleIncludes?: string): Promise<number> {
     let count = 0;
     const now = new Date().toISOString();
+    const touchedRecipients = new Set<string>();
     for (const item of this.inAppNotifications.values()) {
       if (
         item.tenantId === tenantId &&
@@ -123,15 +212,18 @@ class NotificationService implements INotificationService {
       ) {
         item.isRead = true;
         item.readAt = now;
+        touchedRecipients.add(item.recipientId);
         count++;
       }
     }
+    await Promise.all(Array.from(touchedRecipients).map((rid) => this.saveRecipientToDb(tenantId, rid)));
     return count;
   }
 
   async resolveByPatientId(tenantId: string, patientId: string, titleIncludes = 'NEWS2'): Promise<number> {
     let count = 0;
     const now = new Date().toISOString();
+    const touchedRecipients = new Set<string>();
     for (const item of this.inAppNotifications.values()) {
       if (
         item.tenantId === tenantId &&
@@ -141,19 +233,25 @@ class NotificationService implements INotificationService {
       ) {
         item.isRead = true;
         item.readAt = now;
+        touchedRecipients.add(item.recipientId);
         count++;
       }
     }
+    await Promise.all(Array.from(touchedRecipients).map((rid) => this.saveRecipientToDb(tenantId, rid)));
     return count;
   }
 
   async markAsRead(tenantId: string, notificationId: string, requiredRecipientId?: string): Promise<boolean> {
+    if (!this.inAppNotifications.has(notificationId) && requiredRecipientId) {
+      await this.loadRecipientFromDb(tenantId, requiredRecipientId);
+    }
     const item = this.inAppNotifications.get(notificationId);
     if (!item || item.tenantId !== tenantId) return false;
     if (requiredRecipientId && item.recipientId !== requiredRecipientId) return false;
 
     item.isRead = true;
     item.readAt = new Date().toISOString();
+    await this.saveRecipientToDb(tenantId, item.recipientId);
     return true;
   }
 

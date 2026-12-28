@@ -48,7 +48,7 @@ describe('Phase 4 Workflows — Notifications, Queue Health, DPDP Webhook', () =
       title: 'Discharge Summary Ready',
       message: 'Summary available on portal',
     });
-    expect(out.status).toBe('DELIVERED');
+    expect(out.status).toBe('SIMULATED');
     const outbox = await notificationService.getSimulatorOutbox('tenant-qa');
     expect(outbox).toHaveLength(1);
     expect(outbox[0].channel).toBe('WHATSAPP');

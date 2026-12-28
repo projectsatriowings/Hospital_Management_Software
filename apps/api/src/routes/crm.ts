@@ -195,7 +195,24 @@ const CreateFeedbackSchema = z.object({
 const UpdateFeedbackStatusSchema = z.object({
   status: z.enum(['NEW', 'REVIEWED', 'RESOLVED']),
   resolutionNote: z.string().nullish(),
+  resolutionNotes: z.string().nullish(),
 });
+
+function splitResolutionFromComments(rawComments?: string | null): {
+  commentText: string;
+  resolutionNote: string | null;
+} {
+  const text = String(rawComments || '');
+  const marker = '\n[RESOLUTION]: ';
+  const idx = text.indexOf(marker);
+  if (idx === -1) {
+    return { commentText: text, resolutionNote: null };
+  }
+  return {
+    commentText: text.slice(0, idx).trim(),
+    resolutionNote: text.slice(idx + marker.length).trim() || null,
+  };
+}
 
 // =========================================================================
 // 1. PATIENT FEEDBACK & COMPLAINTS
@@ -223,7 +240,17 @@ router.get('/feedback', requirePermission('crm.feedback.view'), async (req, res,
       take: 100,
     });
 
-    res.json({ success: true, data: feedbacks });
+    res.json({
+      success: true,
+      data: feedbacks.map((f: any) => {
+        const parsed = splitResolutionFromComments(f.comments);
+        return {
+          ...f,
+          comments: parsed.commentText,
+          resolutionNote: parsed.resolutionNote,
+        };
+      }),
+    });
   } catch (error) {
     next(error);
   }
@@ -267,13 +294,13 @@ router.post('/feedback', requirePermission('crm.feedback.view'), async (req, res
 router.patch('/feedback/:id/status', requirePermission('crm.feedback.view'), async (req, res, next) => {
   try {
     const body = UpdateFeedbackStatusSchema.parse(req.body);
+    const note = (body.resolutionNote ?? body.resolutionNotes ?? '').trim() || null;
 
     const existing = await req.prismaTenant.patientFeedback.findFirst({ where: { id: req.params.id } });
     if (!existing) throw AppError.notFound('Feedback entry not found');
 
-    const updatedComments = body.resolutionNote
-      ? `${existing.comments || ''}\n[RESOLUTION]: ${body.resolutionNote}`
-      : existing.comments;
+    const baseComment = splitResolutionFromComments(existing.comments).commentText;
+    const updatedComments = note ? `${baseComment}\n[RESOLUTION]: ${note}` : existing.comments;
 
     const feedback = await req.prismaTenant.patientFeedback.update({
       where: { id: existing.id },
@@ -289,7 +316,7 @@ router.patch('/feedback/:id/status', requirePermission('crm.feedback.view'), asy
     res.json({
       success: true,
       message: `Feedback status updated to ${body.status}`,
-      data: { ...feedback, resolutionNote: body.resolutionNote },
+      data: { ...feedback, comments: baseComment, resolutionNote: note },
     });
   } catch (error) {
     next(error);

@@ -550,6 +550,14 @@ router.post(
           id: req.params.id,
           OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
         },
+        include: {
+          admission: {
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, email: true } },
+            },
+          },
+          followUp: true,
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (summary.isLocked) throw AppError.conflict('Summary is already finalized');
@@ -608,6 +616,14 @@ router.post(
           id: req.params.id,
           OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
         },
+        include: {
+          admission: {
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, email: true } },
+            },
+          },
+          followUp: true,
+        },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
       if (summary.isLocked) throw AppError.conflict('Discharge summary is already finalized');
@@ -652,6 +668,36 @@ router.post(
         });
       }
 
+      const pat = (summary as any).admission?.patient;
+      const fu = (summary as any).followUp;
+      if (pat?.id) {
+        const fuDate = fu?.followUpDate
+          ? new Date(fu.followUpDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })
+          : null;
+        void notificationService.dispatch({
+          tenantId: req.tenantId!,
+          recipientId: pat.id,
+          channel: 'IN_APP',
+          title: 'Discharge Summary Ready',
+          message: fuDate
+            ? `Your discharge summary is ready. Follow-up scheduled for ${fuDate}.`
+            : 'Your discharge summary is finalized and ready for download on the Patient Portal.',
+          deepLink: '/portal',
+          metadata: { link: '/portal', summaryId: summary.id },
+        });
+        if (pat.email) {
+          void notificationService.dispatch({
+            tenantId: req.tenantId!,
+            recipientId: pat.id,
+            recipientContact: pat.email,
+            channel: 'EMAIL',
+            title: 'Discharge Summary & Follow-up Plan Ready',
+            message: `Hello ${pat.firstName || 'Patient'},\n\nYour discharge summary (${summary.summaryNumber || summary.id}) is ready to download from the Patient Portal.${fuDate ? `\n\nFollow-up Visit: ${fuDate}${fu?.doctorName ? ` with ${fu.doctorName}` : ''}` : ''}\n\nWishing you a speedy recovery.`,
+            metadata: { summaryId: summary.id },
+          });
+        }
+      }
+
       res.json({ success: true, data: updated });
     } catch (error) {
       next(error);
@@ -672,6 +718,14 @@ router.post(
         where: {
           id: req.params.id,
           OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
+        include: {
+          admission: {
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, email: true } },
+            },
+          },
+          followUp: true,
         },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');
@@ -734,6 +788,14 @@ router.post(
         where: {
           id: req.params.id,
           OR: [{ tenantId: req.tenantId! }, { admission: { tenantId: req.tenantId! } }],
+        },
+        include: {
+          admission: {
+            include: {
+              patient: { select: { id: true, firstName: true, lastName: true, email: true } },
+            },
+          },
+          followUp: true,
         },
       });
       if (!summary) throw AppError.notFound('Discharge summary not found');

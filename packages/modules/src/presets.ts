@@ -59,6 +59,7 @@ export const BUILTIN_PRESETS: Record<string, PresetDef> = {
       'billing',
       'insurance',
       'housekeeping',
+      'crm',
       'patient_portal',
     ],
   },
