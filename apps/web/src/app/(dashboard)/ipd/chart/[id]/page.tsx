@@ -412,40 +412,70 @@ export default function IpdChartPage() {
   }, [notDispensed, canPrescribeMar, emergencyDoctors]);
 
   const [requestingDosesFor, setRequestingDosesFor] = useState<string | null>(null);
-  const handleRequestNextDoses = async (order: any, asNeeded: boolean) => {
-    let doses: number | undefined;
-    if (asNeeded) {
-      const answer = window.prompt(`How many doses of ${order.medicationName} are needed from the pharmacy?`, '1');
-      if (answer === null) return;
-      doses = Number(answer);
-      if (!Number.isInteger(doses) || doses < 1 || doses > 20) {
-        showToast('Could Not Request Doses', 'Enter a number from 1 to 20', 'error');
-        return;
-      }
-    }
+  const [prnDosesTarget, setPrnDosesTarget] = useState<any>(null);
+  const [prnDoseCount, setPrnDoseCount] = useState('1');
+  const [prnDoseError, setPrnDoseError] = useState('');
+
+  const submitRequestNextDoses = async (order: any, doses?: number) => {
     try {
       setRequestingDosesFor(order.id);
       const res = await ipdApi.requestNextDoses(order.id, doses);
       showToast('Next Doses Requested', res.message, 'success');
+      setPrnDosesTarget(null);
       invalidateClientGetCache('/ipd');
       await loadAllData(true);
     } catch (err: any) {
       showToast('Could Not Request Doses', err?.message || 'Please try again', 'error');
+      setPrnDoseError(err?.message || 'Please try again');
     } finally {
       setRequestingDosesFor(null);
     }
   };
 
-  const handleStopMedication = async (order: any) => {
-    const reason = window.prompt(`Reason for stopping ${order.medicationName}:`)?.trim();
-    if (!reason) return;
+  const handleRequestNextDoses = async (order: any, asNeeded: boolean) => {
+    if (asNeeded) {
+      setPrnDosesTarget(order);
+      setPrnDoseCount('1');
+      setPrnDoseError('');
+      return;
+    }
+    await submitRequestNextDoses(order, undefined);
+  };
+
+  const [stopOrderTarget, setStopOrderTarget] = useState<any>(null);
+  const [stopOrderReason, setStopOrderReason] = useState('');
+  const [stopOrderError, setStopOrderError] = useState('');
+  const [stoppingOrder, setStoppingOrder] = useState(false);
+
+  const handleStopMedication = (order: any) => {
+    setStopOrderTarget(order);
+    setStopOrderReason('');
+    setStopOrderError('');
+  };
+
+  const submitStopMedication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stopOrderTarget || stoppingOrder) return;
+    const reason = stopOrderReason.trim();
+    if (!reason) {
+      setStopOrderError('Please enter a reason for stopping this medicine.');
+      return;
+    }
     try {
-      const res = await ipdApi.stopMedicationOrder(order.id, reason);
-      showToast('Medicine Stopped', res.message || `${order.medicationName} stopped`, 'success');
+      setStoppingOrder(true);
+      setStopOrderError('');
+      const res = await ipdApi.stopMedicationOrder(stopOrderTarget.id, reason);
+      showToast('Medicine Stopped', res.message || `${stopOrderTarget.medicationName} stopped`, 'success');
+      setStopOrderTarget(null);
+      setStopOrderReason('');
       invalidateClientGetCache('/ipd');
       await loadAllData(true);
     } catch (err: any) {
-      showToast('Could Not Stop Medicine', err?.message || 'Please try again', 'error');
+      const msg = err?.message || 'Please try again';
+      setStopOrderError(msg);
+      showToast('Could Not Stop Medicine', msg, 'error');
+    } finally {
+      setStoppingOrder(false);
     }
   };
 
@@ -2448,6 +2478,136 @@ export default function IpdChartPage() {
           </div>
         </div>
       )}
+
+      {/* Stop Medication Reason & Confirmation Modal */}
+      <Dialog
+        isOpen={Boolean(stopOrderTarget)}
+        onClose={() => !stoppingOrder && setStopOrderTarget(null)}
+        title="Stop Medication Order"
+        description="Discontinue this inpatient medicine and record the clinical reason."
+        maxWidth="md"
+        zIndex={60}
+      >
+        {stopOrderTarget && (
+          <form onSubmit={submitStopMedication} className="space-y-4">
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text space-y-1">
+              <p className="font-semibold text-sm">{stopOrderTarget.medicationName}</p>
+              <p>
+                {stopOrderTarget.dose} • {stopOrderTarget.route} • {stopOrderTarget.frequency}
+              </p>
+            </div>
+            {stopOrderError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                {stopOrderError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">
+                Reason for stopping {stopOrderTarget.medicationName} *
+              </label>
+              <textarea
+                rows={3}
+                value={stopOrderReason}
+                onChange={(e) => {
+                  setStopOrderReason(e.target.value);
+                  if (stopOrderError) setStopOrderError('');
+                }}
+                placeholder="e.g. Course completed, patient improved, switched to oral therapy, adverse reaction..."
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface text-text"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
+              <button
+                type="button"
+                onClick={() => setStopOrderTarget(null)}
+                disabled={stoppingOrder}
+                className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={stoppingOrder || !stopOrderReason.trim()}
+                className="px-4 py-2 bg-critical hover:opacity-90 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+              >
+                {stoppingOrder ? 'Stopping...' : 'Confirm Stop Medicine'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Dialog>
+
+      {/* Request Next PRN Doses Modal */}
+      <Dialog
+        isOpen={Boolean(prnDosesTarget)}
+        onClose={() => !requestingDosesFor && setPrnDosesTarget(null)}
+        title="Request Next Doses from Pharmacy"
+        description="Specify how many doses are needed from the pharmacy."
+        maxWidth="sm"
+        zIndex={60}
+      >
+        {prnDosesTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const doses = Number(prnDoseCount);
+              if (!Number.isInteger(doses) || doses < 1 || doses > 20) {
+                setPrnDoseError('Enter a whole number from 1 to 20.');
+                return;
+              }
+              await submitRequestNextDoses(prnDosesTarget, doses);
+            }}
+            className="space-y-4"
+          >
+            <div className="p-3 rounded-lg bg-info-bg border border-info-border text-xs text-info-text">
+              <strong>{prnDosesTarget.medicationName}</strong> ({prnDosesTarget.dose} • {prnDosesTarget.frequency})
+            </div>
+            {prnDoseError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                {prnDoseError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">
+                Number of doses needed (1–20) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                step={1}
+                value={prnDoseCount}
+                onChange={(e) => {
+                  setPrnDoseCount(e.target.value);
+                  if (prnDoseError) setPrnDoseError('');
+                }}
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface text-text"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
+              <button
+                type="button"
+                onClick={() => setPrnDosesTarget(null)}
+                disabled={Boolean(requestingDosesFor)}
+                className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(requestingDosesFor)}
+                className="px-4 py-2 bg-brand hover:bg-brand-hover text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
+              >
+                {requestingDosesFor ? 'Requesting...' : 'Request Doses'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Dialog>
 
       {/* Record Structured Allergy Modal */}
       <Dialog

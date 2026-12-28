@@ -5,7 +5,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ipdApi, emergencyApi, invalidateClientGetCache } from '@/lib/api';
 import { useUserPermissions } from '@/lib/useUserPermissions';
-import { Select } from '@enterprise-hms/ui';
+import { Select, Dialog } from '@enterprise-hms/ui';
 import { PatientPicker } from '@/components/PatientPicker';
 
 export default function AdmissionsPage() {
@@ -17,6 +17,10 @@ export default function AdmissionsPage() {
 
   // Allocation Modal
   const [allocatingAdm, setAllocatingAdm] = useState<any>(null);
+  const [cancelAdmTarget, setCancelAdmTarget] = useState<any>(null);
+  const [cancelAdmReason, setCancelAdmReason] = useState('');
+  const [cancelAdmError, setCancelAdmError] = useState('');
+  const [cancellingAdm, setCancellingAdm] = useState(false);
   const [availableBeds, setAvailableBeds] = useState<any[]>([]);
   const [fetchingBeds, setFetchingBeds] = useState(false);
   const [selectedBedId, setSelectedBedId] = useState('');
@@ -384,16 +388,10 @@ export default function AdmissionsPage() {
                         {['REQUESTED', 'APPROVED'].includes(adm.status) && can('ipd.admissions.edit') && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              const reason = window.prompt('Enter reason to cancel admission request (min 3 chars):');
-                              if (!reason || reason.trim().length < 3) return;
-                              try {
-                                await ipdApi.cancelAdmission(adm.id, reason.trim());
-                                invalidateClientGetCache('/ipd');
-                                await loadAdmissions();
-                              } catch (err: any) {
-                                alert(err?.message || 'Failed to cancel admission request');
-                              }
+                            onClick={() => {
+                              setCancelAdmTarget(adm);
+                              setCancelAdmReason('');
+                              setCancelAdmError('');
                             }}
                             className="inline-flex items-center text-xs font-medium text-critical hover:opacity-80 bg-critical-bg px-2.5 py-1.5 rounded-lg border border-critical-border"
                           >
@@ -714,6 +712,89 @@ export default function AdmissionsPage() {
           </div>
         </div>
       )}
+
+      {/* Cancel Admission Request Modal */}
+      <Dialog
+        isOpen={Boolean(cancelAdmTarget)}
+        onClose={() => !cancellingAdm && setCancelAdmTarget(null)}
+        title="Cancel Admission Request"
+        description="Provide a reason to cancel this admission request."
+        maxWidth="md"
+      >
+        {cancelAdmTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (cancellingAdm) return;
+              const reason = cancelAdmReason.trim();
+              if (reason.length < 3) {
+                setCancelAdmError('Please enter a reason (min 3 characters).');
+                return;
+              }
+              try {
+                setCancellingAdm(true);
+                setCancelAdmError('');
+                await ipdApi.cancelAdmission(cancelAdmTarget.id, reason);
+                setCancelAdmTarget(null);
+                setCancelAdmReason('');
+                invalidateClientGetCache('/ipd');
+                await loadAdmissions();
+              } catch (err: any) {
+                setCancelAdmError(err?.message || 'Failed to cancel admission request');
+              } finally {
+                setCancellingAdm(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              <strong>
+                {cancelAdmTarget.patient?.firstName} {cancelAdmTarget.patient?.lastName}
+              </strong>{' '}
+              ({cancelAdmTarget.admissionNumber || cancelAdmTarget.status})
+            </div>
+            {cancelAdmError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                {cancelAdmError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">
+                Cancellation Reason (min 3 chars) *
+              </label>
+              <textarea
+                rows={3}
+                value={cancelAdmReason}
+                onChange={(e) => {
+                  setCancelAdmReason(e.target.value);
+                  if (cancelAdmError) setCancelAdmError('');
+                }}
+                placeholder="Enter reason to cancel admission request..."
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface text-text"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
+              <button
+                type="button"
+                onClick={() => setCancelAdmTarget(null)}
+                disabled={cancellingAdm}
+                className="px-4 py-2 border border-border rounded-lg text-xs font-medium text-text"
+              >
+                Keep Request
+              </button>
+              <button
+                type="submit"
+                disabled={cancellingAdm || cancelAdmReason.trim().length < 3}
+                className="px-4 py-2 bg-critical hover:opacity-90 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+              >
+                {cancellingAdm ? 'Cancelling...' : 'Confirm Cancellation'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   );
 }

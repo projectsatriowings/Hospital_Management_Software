@@ -641,24 +641,40 @@ function AppointmentsContent() {
     [confirmingId, loadAppointments]
   );
 
-  const handleReject = useCallback(
-    async (apt: AppointmentRecord) => {
-      const reason = window.prompt('Enter rejection reason (required):');
-      if (!reason || !reason.trim()) return;
-      setFeedback(null);
-      try {
-        setConfirmingId(apt.id);
-        await schedulingApi.rejectAppointment(apt.id, reason.trim());
-        setFeedback({ type: 'success', message: 'Appointment request rejected.' });
-        await loadAppointments();
-      } catch (err: any) {
-        setFeedback({ type: 'error', message: `Rejection failed: ${err.message}` });
-      } finally {
-        setConfirmingId(null);
-      }
-    },
-    [loadAppointments]
-  );
+  const [rejectTarget, setRejectTarget] = useState<AppointmentRecord | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+
+  const handleReject = useCallback((apt: AppointmentRecord) => {
+    setRejectTarget(apt);
+    setRejectReason('');
+    setRejectError('');
+  }, []);
+
+  const submitReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget) return;
+    const reason = rejectReason.trim();
+    if (!reason) {
+      setRejectError('Please enter a rejection reason.');
+      return;
+    }
+    setFeedback(null);
+    setRejectError('');
+    try {
+      setConfirmingId(rejectTarget.id);
+      await schedulingApi.rejectAppointment(rejectTarget.id, reason);
+      setFeedback({ type: 'success', message: 'Appointment request rejected.' });
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadAppointments();
+    } catch (err: any) {
+      setRejectError(`Rejection failed: ${err.message}`);
+      setFeedback({ type: 'error', message: `Rejection failed: ${err.message}` });
+    } finally {
+      setConfirmingId(null);
+    }
+  };
 
   const openReschedule = useCallback((apt: AppointmentRecord) => {
     const d = apt.appointmentDate
@@ -1844,6 +1860,65 @@ function AppointmentsContent() {
           </div>
         </div>
       )}
+
+      {/* Reject Appointment Reason & Confirmation Modal */}
+      <Dialog
+        isOpen={Boolean(rejectTarget)}
+        onClose={() => confirmingId !== rejectTarget?.id && setRejectTarget(null)}
+        title="Reject Appointment Request"
+        description="Provide a clear reason for rejecting this appointment request."
+        maxWidth="md"
+      >
+        {rejectTarget && (
+          <form onSubmit={submitReject} className="space-y-4">
+            <div className="p-3 rounded-lg bg-critical-bg border border-critical-border text-xs text-critical-text">
+              <strong>
+                {rejectTarget.patient?.firstName} {rejectTarget.patient?.lastName}
+              </strong>{' '}
+              {rejectTarget.patient?.mrn ? `(${rejectTarget.patient.mrn})` : ''}
+            </div>
+            {rejectError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-critical-bg border border-critical-border text-critical-text text-xs">
+                {rejectError}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-text mb-1">
+                Rejection Reason *
+              </label>
+              <textarea
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => {
+                  setRejectReason(e.target.value);
+                  if (rejectError) setRejectError('');
+                }}
+                placeholder="Enter rejection reason..."
+                className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface text-text"
+                autoFocus
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRejectTarget(null)}
+                disabled={confirmingId === rejectTarget.id}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={confirmingId === rejectTarget.id || !rejectReason.trim()}
+              >
+                {confirmingId === rejectTarget.id ? 'Rejecting...' : 'Confirm Rejection'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   );
 }

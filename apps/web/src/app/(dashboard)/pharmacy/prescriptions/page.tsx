@@ -60,39 +60,80 @@ function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Prescription - ${esc(rx.prescriptionNumber || rx.id)}</title>
+  <title>Pharmacy Prescription - ${esc(rx.prescriptionNumber || rx.id)}</title>
   <style>
-    @page { size: A4; margin: 16mm; }
-    body { font-family: Arial, sans-serif; color: black; font-size: 12px; line-height: 1.5; }
-    .hdr { border-bottom: 2px solid black; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
-    .hdr h1 { margin: 0; font-size: 16px; }
-    .meta { background: whitesmoke; padding: 10px; border-radius: 6px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-    th, td { border: 1px solid silver; padding: 6px 8px; text-align: left; font-size: 11px; }
-    th { background: whitesmoke; text-transform: uppercase; font-size: 10px; }
-    .sig { margin-top: 28px; text-align: right; font-size: 11px; }
+    @page { size: A4; margin: 14mm; }
+    body { font-family: Arial, sans-serif; color: #000; font-size: 11px; line-height: 1.4; margin: 0; }
+    .sheet { border: 1.5px solid #000; background: #fff; }
+    .top { display: grid; grid-template-columns: 2fr 1fr; border-bottom: 1px solid #000; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-right: 1px solid #000; }
+    .rx-badge { width: 44px; height: 44px; border-radius: 9999px; background: #7a162e; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex-shrink: 0; }
+    .brand h1 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .brand p { margin: 2px 0 0; font-size: 10px; color: #374151; }
+    .doc-box { display: flex; flex-direction: column; }
+    .doc-title { background: #e5e7eb; border-bottom: 1px solid #000; padding: 5px 8px; text-align: center; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .doc-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+    .doc-row { display: flex; justify-content: space-between; gap: 8px; }
+    .info { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #000; }
+    .info-col { padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+    .info-col:first-child { border-right: 1px solid #000; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #d1d5db; border-right: 1px solid #000; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th:last-child, td:last-child { border-right: none; }
+    th { background: #f3f4f6; border-bottom: 1px solid #000; text-transform: uppercase; font-size: 10px; }
+    .footer { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid #000; font-size: 10px; }
+    .footer-left { padding: 8px 10px; border-right: 1px solid #000; }
+    .footer-right { padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
+    .sig-line { border-top: 1px solid #000; margin-top: 26px; padding-top: 3px; }
+    .bottom-bar { display: flex; justify-content: space-between; padding: 5px 10px; border-top: 1px solid #000; font-size: 10px; }
   </style>
 </head>
 <body>
-  <div class="hdr">
-    <div>
-      <h1>${esc(hospitalName || 'Hospital')} — Pharmacy Prescription</h1>
-      <div>Rx #: <strong>${esc(rx.prescriptionNumber || rx.id?.slice(0, 8))}</strong> · Status: ${esc(rx.status || 'ACTIVE')}</div>
+  <div class="sheet">
+    <div class="top">
+      <div class="brand">
+        <div class="rx-badge">Rx</div>
+        <div>
+          <h1>${esc(hospitalName || 'Hospital Pharmacy')}</h1>
+          <p>Main Branch Dispensary</p>
+        </div>
+      </div>
+      <div class="doc-box">
+        <div class="doc-title">Pharmacy Prescription</div>
+        <div class="doc-meta">
+          <div class="doc-row"><span>Rx No.</span><strong>${esc(rx.prescriptionNumber || rx.id?.slice(0, 8))}</strong></div>
+          <div class="doc-row"><span>Status</span><strong>${esc(rx.status || 'ACTIVE')}</strong></div>
+          <div class="doc-row"><span>Date</span><strong>${esc(formatDateIN(rx.createdAt || new Date()))}</strong></div>
+        </div>
+      </div>
     </div>
-    <div style="text-align:right">
-      <div><strong>Prescriber:</strong> ${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</div>
-      <div><strong>Date:</strong> ${esc(formatDateIN(rx.createdAt || new Date()))}</div>
+    <div class="info">
+      <div class="info-col">
+        <div><span style="color:#4b5563">Patient:</span> <strong>${esc(pat.firstName)} ${esc(pat.lastName)}</strong></div>
+        <div><span style="color:#4b5563">MRN:</span> <strong>${esc(pat.mrn || '—')}</strong></div>
+      </div>
+      <div class="info-col">
+        <div><span style="color:#4b5563">Doctor:</span> <strong>${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</strong></div>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th style="text-align:right">Qty</th><th>Instructions</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7">No medication items</td></tr>'}</tbody>
+    </table>
+    <div class="footer">
+      <div class="footer-left">
+        <strong>Note:</strong> This is the ordered prescription copy. Dispensed quantities, batch/expiry, and billing totals appear on the <strong>Bill of Supply</strong> generated at dispense.
+      </div>
+      <div class="footer-right">
+        <strong>For Hospital Pharmacy</strong>
+        <div class="sig-line">Authorized Prescriber / Pharmacist</div>
+      </div>
+    </div>
+    <div class="bottom-bar">
+      <span>Printed ${esc(formatDateIN(new Date()))}</span>
+      <strong>Thank you! Get well soon.</strong>
     </div>
   </div>
-  <div class="meta">
-    <div><strong>Patient:</strong> ${esc(pat.firstName)} ${esc(pat.lastName)}</div>
-    <div><strong>MRN:</strong> ${esc(pat.mrn || '—')}</div>
-  </div>
-  <table>
-    <thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th style="text-align:right">Qty</th><th>Instructions</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="7">No medication items</td></tr>'}</tbody>
-  </table>
-  <div class="sig"><div>__________________________</div><div><strong>Authorized Prescriber / Pharmacist</strong></div></div>
   <script>window.onload = function () { window.print(); };</script>
 </body>
 </html>`;
@@ -677,7 +718,7 @@ export default function PrescriptionQueuePage() {
                         }}
                       >
                         <Printer className="w-3.5 h-3.5 mr-1" />
-                        {printingRxId === rx.id ? 'Printing...' : 'Print'}
+                        {printingRxId === rx.id ? 'Printing...' : 'Print Rx'}
                       </Button>
                       {canDispense ? (
                         <Button

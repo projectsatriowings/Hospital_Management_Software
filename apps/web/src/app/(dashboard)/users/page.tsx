@@ -16,7 +16,7 @@ import {
   Eye,
   EyeOff,
 } from 'lucide-react';
-import { Button, ErrorState, Badge, ToastContainer, ToastMessage } from '@enterprise-hms/ui';
+import { Button, ErrorState, Badge, ToastContainer, ToastMessage, Dialog } from '@enterprise-hms/ui';
 import { userApi, rolesApi, permissionsApi, branchesApi, authApi, departmentsApi } from '@/lib/api';
 import { doctorTypeLabel } from '@/lib/doctorAccess';
 import ClinicRolePicker from '@/components/ClinicRolePicker';
@@ -412,14 +412,25 @@ export default function UsersPage() {
     }
   };
 
-  const handleResetMfa = async (user: any) => {
-    if (!window.confirm(`Turn off two-step login for ${user.email}? Do this only if they lost their phone. Their next login will need just the password.`)) return;
+  const [mfaResetTarget, setMfaResetTarget] = useState<any>(null);
+  const [resettingMfa, setResettingMfa] = useState(false);
+
+  const handleResetMfa = (user: any) => {
+    setMfaResetTarget(user);
+  };
+
+  const confirmResetMfa = async () => {
+    if (!mfaResetTarget || resettingMfa) return;
     setActionError(null);
     try {
-      await userApi.resetUserMfa(user.id);
-      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, mfaEnabled: false } : u)));
+      setResettingMfa(true);
+      await userApi.resetUserMfa(mfaResetTarget.id);
+      setUsers((prev) => prev.map((u) => (u.id === mfaResetTarget.id ? { ...u, mfaEnabled: false } : u)));
+      setMfaResetTarget(null);
     } catch (err: any) {
       setActionError(err?.message || 'Failed to reset two-step login');
+    } finally {
+      setResettingMfa(false);
     }
   };
 
@@ -1775,6 +1786,43 @@ export default function UsersPage() {
           </div>
         </div>
       )}
+
+      {/* Turn Off Two-Step Login Confirmation Modal */}
+      <Dialog
+        isOpen={Boolean(mfaResetTarget)}
+        onClose={() => !resettingMfa && setMfaResetTarget(null)}
+        title="Turn Off Two-Step Login"
+        maxWidth="md"
+      >
+        {mfaResetTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-text-muted">
+              Turn off two-step login for <span className="font-semibold text-text">{mfaResetTarget.email}</span>? Do
+              this only if they lost their phone. Their next login will need just the password.
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMfaResetTarget(null)}
+                disabled={resettingMfa}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={confirmResetMfa}
+                disabled={resettingMfa}
+              >
+                {resettingMfa ? 'Turning off...' : 'Turn Off Two-Step Login'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

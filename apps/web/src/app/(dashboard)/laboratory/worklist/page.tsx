@@ -1042,14 +1042,32 @@ export default function LaboratoryWorklist() {
                 <Button
                   variant="outline"
                   type="button"
-                  disabled={viewingReportItem.sample?.status !== 'VERIFIED'}
-                  onClick={() => {
-                    const opened = openLabReportPrintWindow(viewingReportItem, hospitalName);
-                    if (!opened) {
+                  disabled={viewingReportItem.sample?.status !== 'VERIFIED' || downloadingReportId === viewingReportItem.sample?.id}
+                  onClick={async () => {
+                    const sampleId = viewingReportItem.sample?.id;
+                    if (!sampleId) {
+                      const opened = openLabReportPrintWindow(viewingReportItem, hospitalName);
+                      if (!opened) {
+                        setFeedback({
+                          type: 'error',
+                          text: 'Popup blocked. Please allow popups to open the print preview.',
+                        });
+                      }
+                      return;
+                    }
+                    try {
+                      setDownloadingReportId(sampleId);
+                      await laboratoryApi.printReportPdf(
+                        sampleId,
+                        `Lab Report - ${viewingReportItem.sample.sampleId || sampleId}`
+                      );
+                    } catch (err: any) {
                       setFeedback({
                         type: 'error',
-                        text: 'Popup blocked. Please allow popups to open the print preview.',
+                        text: err?.message || 'Failed to open lab report for printing.',
                       });
+                    } finally {
+                      setDownloadingReportId(null);
                     }
                   }}
                 >

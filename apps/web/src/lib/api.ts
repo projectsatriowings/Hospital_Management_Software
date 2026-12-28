@@ -521,6 +521,79 @@ export const patientsApi = {
     return json;
   },
 
+  printDocument: async (fileUrl: string, title: string = 'Print Document') => {
+    const preOpened = window.open('', '_blank', 'width=900,height=950');
+    if (!preOpened) {
+      throw new Error('Popup blocked. Please allow popups to open the print preview.');
+    }
+    preOpened.document.open();
+    preOpened.document.write(
+      `<!doctype html><html><head><title>${title}</title></head><body style="font-family:Arial,sans-serif;padding:32px;text-align:center"><h3>Preparing report for print…</h3><p>Please wait a moment.</p></body></html>`
+    );
+    preOpened.document.close();
+
+    const fullUrl = fileUrl.startsWith('http')
+      ? fileUrl
+      : API_BASE + (fileUrl.startsWith('/api/v1') ? fileUrl.replace(/^\/api\/v1/, '') : fileUrl.startsWith('/') ? fileUrl : '/' + fileUrl);
+
+    const doFetch = async () => {
+      const token = getStoredToken();
+      const tenantId = getStoredTenantId();
+      const branchId = getStoredBranchId();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 30_000);
+      try {
+        return await fetch(fullUrl, {
+          method: 'GET',
+          credentials: 'include',
+          signal: controller.signal,
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(tenantId ? { 'X-Tenant-Id': tenantId } : {}),
+            ...(branchId ? { 'X-Branch-Id': branchId } : {}),
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      let res = await doFetch();
+      if (res.status === 401 && (await refreshSession())) {
+        res = await doFetch();
+      }
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || `Failed to load report (HTTP ${res.status})`);
+      }
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson?.error?.message || 'Unexpected JSON response instead of document');
+      }
+      const blob = await res.blob();
+      if (blob.size === 0) {
+        throw new Error('Report file is empty (0 bytes).');
+      }
+      const objectUrl = window.URL.createObjectURL(blob);
+      if (blob.type.startsWith('image/')) {
+        preOpened.document.open();
+        preOpened.document.write(
+          `<!doctype html><html><head><title>${title}</title><style>@page{margin:10mm}body{margin:0;display:flex;justify-content:center;align-items:flex-start}img{max-width:100%;height:auto}</style></head><body><img src="${objectUrl}" onload="window.print()" /></body></html>`
+        );
+        preOpened.document.close();
+      } else {
+        preOpened.location.href = objectUrl;
+      }
+      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 120_000);
+    } catch (err) {
+      if (!preOpened.closed) preOpened.close();
+      throw err;
+    }
+  },
+
   downloadDocument: async (fileUrl: string, filename: string, isView: boolean = false) => {
     // If it's a legacy external URL, open directly
     if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
@@ -1728,6 +1801,12 @@ export const laboratoryApi = {
       `/laboratory/samples/${sampleId}/report-pdf`,
       filename || `LabReport-${sampleId}.pdf`,
       true
+    );
+  },
+  printReportPdf: async (sampleId: string, title?: string) => {
+    return patientsApi.printDocument(
+      `/laboratory/samples/${sampleId}/report-pdf`,
+      title || `Lab Report - ${sampleId}`
     );
   },
   rejectSample: async (sampleId: string, reason: string) => {

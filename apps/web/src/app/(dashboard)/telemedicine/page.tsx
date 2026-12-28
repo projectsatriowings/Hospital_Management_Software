@@ -9,6 +9,7 @@ import {
   DateInput,
   ErrorState,
   EmptyState,
+  Dialog,
 } from '@enterprise-hms/ui';
 import {
   Video,
@@ -148,6 +149,8 @@ export default function TelemedicinePage() {
       if (activeSession?.id === session.id) setActiveSession(null);
     });
 
+  const [manualCopyUrl, setManualCopyUrl] = useState<string | null>(null);
+
   const copyPatientLink = async (session: any) => {
     const url = `${window.location.origin}${session.joinPath}`;
     try {
@@ -155,7 +158,7 @@ export default function TelemedicinePage() {
       setCopiedId(session.id);
       setTimeout(() => setCopiedId(null), 2000);
     } catch {
-      window.prompt('Copy the patient join link:', url);
+      setManualCopyUrl(url);
     }
   };
 
@@ -504,6 +507,32 @@ export default function TelemedicinePage() {
       </div>
         </>
       )}
+
+      <Dialog
+        isOpen={Boolean(manualCopyUrl)}
+        onClose={() => setManualCopyUrl(null)}
+        title="Copy Patient Join Link"
+        description="Clipboard access was unavailable. Copy the link below manually."
+        maxWidth="md"
+      >
+        {manualCopyUrl && (
+          <div className="space-y-4">
+            <input
+              type="text"
+              readOnly
+              value={manualCopyUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="w-full px-3 py-2 border border-border rounded-lg text-xs bg-surface-subtle text-text"
+              autoFocus
+            />
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" onClick={() => setManualCopyUrl(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }
