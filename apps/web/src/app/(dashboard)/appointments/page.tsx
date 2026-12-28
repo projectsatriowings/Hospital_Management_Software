@@ -839,7 +839,14 @@ function AppointmentsContent() {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
-          <Badge variant={statusVariant(row.original.status)}>{row.original.status}</Badge>
+          <div className="flex items-center gap-1.5">
+            <Badge variant={statusVariant(row.original.status)}>{row.original.status}</Badge>
+            {row.original.queues?.[0]?.queueNumber && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand/10 text-brand border border-brand/20">
+                {row.original.queues[0].queueNumber}
+              </span>
+            )}
+          </div>
         ),
       },
       {
