@@ -189,7 +189,9 @@ export default function LaboratoryWorklist() {
   const [priority, setPriority] = useState('');
   
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem || ackTargetItem);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(isCollectOpen || isResultOpen || viewingReportItem || ackTargetItem);
+  }, [isCollectOpen, isResultOpen, viewingReportItem, ackTargetItem]);
 
   const loadWorklist = useCallback(async (silent = false, forceStats = false) => {
     // A forced refresh (new results) still runs, and takes over the pending load.
@@ -732,6 +734,7 @@ export default function LaboratoryWorklist() {
                   const sample = item.sample;
                   const isStat = item.order?.priority === 'STAT';
                   const status = sample ? sample.status : 'ORDERED';
+                  const pendingCriticals = (item.criticalResults || []).filter((c: any) => c.status === 'PENDING');
                   
                   return (
                     <tr key={item.id} className="hover:bg-surface-subtle/60 transition-colors">
@@ -789,42 +792,39 @@ export default function LaboratoryWorklist() {
                             {status === 'REJECTED' ? 'Re-collect Sample' : 'Collect Sample'}
                           </Button>
                         )}
-                        {sample && status !== 'VERIFIED' && status !== 'REJECTED' && (() => {
-                          const pendingCriticals = (item.criticalResults || []).filter((c: any) => c.status === 'PENDING');
-                          return (
-                            <>
-                              {pendingCriticals.length > 0 && (can('laboratory.results.enter') || can('laboratory.validate')) && (
-                                <Button
-                                  size="sm"
-                                  variant="destructive"
-                                  onClick={() => {
-                                    setAckMethod('PHONE');
-                                    setAckNotes('Notified treating clinician and documented panic value');
-                                    setAckTargetItem(item);
-                                  }}
-                                >
-                                  Ack Critical
-                                </Button>
-                              )}
-                              {can('laboratory.results.enter') && (
-                                <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
-                                  Upload Report
-                                </Button>
-                              )}
-                              {sample.results?.length > 0 && can('laboratory.validate') && (
-                                <Button
-                                  size="sm"
-                                  isLoading={validatingId === sample.id}
-                                  disabled={validatingId !== null || pendingCriticals.length > 0}
-                                  title={pendingCriticals.length > 0 ? 'Acknowledge critical panic alert before validating' : undefined}
-                                  onClick={() => handleValidate(sample.id)}
-                                >
-                                  {validatingId === sample.id ? 'Validating...' : 'Validate'}
-                                </Button>
-                              )}
-                            </>
-                          );
-                        })()}
+                        {sample && status !== 'VERIFIED' && status !== 'REJECTED' && (
+                          <>
+                            {pendingCriticals.length > 0 && (can('laboratory.results.enter') || can('laboratory.validate')) && (
+                              <Button
+                                size="sm"
+                                variant="destructive"
+                                onClick={() => {
+                                  setAckMethod('PHONE');
+                                  setAckNotes('Notified treating clinician and documented panic value');
+                                  setAckTargetItem(item);
+                                }}
+                              >
+                                Ack Critical
+                              </Button>
+                            )}
+                            {can('laboratory.results.enter') && (
+                              <Button size="sm" variant="secondary" onClick={() => handleOpenResult(item)}>
+                                Upload Report
+                              </Button>
+                            )}
+                            {sample.results?.length > 0 && can('laboratory.validate') && (
+                              <Button
+                                size="sm"
+                                isLoading={validatingId === sample.id}
+                                disabled={validatingId !== null || pendingCriticals.length > 0}
+                                title={pendingCriticals.length > 0 ? 'Acknowledge critical panic alert before validating' : undefined}
+                                onClick={() => handleValidate(sample.id)}
+                              >
+                                {validatingId === sample.id ? 'Validating...' : 'Validate'}
+                              </Button>
+                            )}
+                          </>
+                        )}
                         {sample && (status === 'VERIFIED' || status === 'CRITICAL' || status === 'TESTED') && (
                           <button
                             type="button"

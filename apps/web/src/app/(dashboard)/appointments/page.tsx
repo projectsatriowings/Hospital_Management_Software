@@ -1286,25 +1286,31 @@ function AppointmentsContent() {
                   </Button>
                 </>
               )}
-              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (() => {
-                const apptDateIst = apt.appointmentDate
-                  ? new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-                  : '';
-                const isFuture = Boolean(apptDateIst && apptDateIst > todayStr);
-                return (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="whitespace-nowrap shrink-0"
-                    isLoading={checkingInId === apt.id}
-                    disabled={checkingInId !== null || isFuture}
-                    title={isFuture ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}` : undefined}
-                    onClick={() => handleCheckIn(apt)}
-                  >
-                    Check In
-                  </Button>
-                );
-              })()}
+              {canCheckIn && ['SCHEDULED', 'CONFIRMED', 'RESCHEDULED'].includes(apt.status) && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0"
+                  isLoading={checkingInId === apt.id}
+                  disabled={
+                    checkingInId !== null ||
+                    Boolean(
+                      apt.appointmentDate &&
+                        new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) >
+                          todayStr
+                    )
+                  }
+                  title={
+                    apt.appointmentDate &&
+                    new Date(apt.appointmentDate).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) > todayStr
+                      ? `Check-in allowed on ${formatDateIN(apt.appointmentDate)}`
+                      : undefined
+                  }
+                  onClick={() => handleCheckIn(apt)}
+                >
+                  Check In
+                </Button>
+              )}
                     </div>
                   </div>
                 ))}
@@ -1775,7 +1781,7 @@ function AppointmentsContent() {
         />
       )}
       {availabilityModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-text">Doctor Availability Check</h3>

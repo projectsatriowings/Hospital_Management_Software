@@ -637,14 +637,14 @@ export default function LoginPage() {
         </div>
       </div>
       {subscriptionExpiredMsg && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-text/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface border border-critical-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
             <h3 className="text-base font-bold text-critical-text">Subscription Expired</h3>
             <p className="text-xs text-text-muted">{subscriptionExpiredMsg}</p>
             <button
               type="button"
               onClick={() => setSubscriptionExpiredMsg(null)}
-              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand-hover"
+              className="w-full px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-brand-foreground hover:bg-brand-hover"
             >
               OK
             </button>

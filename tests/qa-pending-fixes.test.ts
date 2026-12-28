@@ -255,7 +255,7 @@ describe('Pending QA Fixes Verification (7.3 -> Production)', () => {
   it('15. Analytics uses valid Doctor/LeaveRequest queries, ICU fires NEWS2 alarms without raw IDs, SOAP audited, video guards, lab badge reconciles', () => {
     const analyticsSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/analyticsService.ts'), 'utf8');
     expect(analyticsSvc).not.toContain('doctorLeave');
-    expect(analyticsSvc).toContain('branch: { hospital: { tenantId } }');
+    expect(analyticsSvc).toContain('employee: { tenantId }');
 
     const icuRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/icu.ts'), 'utf8');
     expect(icuRoute).toContain('NEWS2 ${news2Category} RISK');

@@ -63,29 +63,29 @@ function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
   <title>Pharmacy Prescription - ${esc(rx.prescriptionNumber || rx.id)}</title>
   <style>
     @page { size: A4; margin: 14mm; }
-    body { font-family: Arial, sans-serif; color: #000; font-size: 11px; line-height: 1.4; margin: 0; }
-    .sheet { border: 1.5px solid #000; background: #fff; }
-    .top { display: grid; grid-template-columns: 2fr 1fr; border-bottom: 1px solid #000; }
-    .brand { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-right: 1px solid #000; }
-    .rx-badge { width: 44px; height: 44px; border-radius: 9999px; background: #7a162e; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex-shrink: 0; }
+    body { font-family: Arial, sans-serif; color: black; font-size: 11px; line-height: 1.4; margin: 0; }
+    .sheet { border: 1.5px solid black; background: white; }
+    .top { display: grid; grid-template-columns: 2fr 1fr; border-bottom: 1px solid black; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-right: 1px solid black; }
+    .rx-badge { width: 44px; height: 44px; border-radius: 9999px; background: maroon; color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex-shrink: 0; }
     .brand h1 { margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.4px; }
-    .brand p { margin: 2px 0 0; font-size: 10px; color: #374151; }
+    .brand p { margin: 2px 0 0; font-size: 10px; color: darkslategray; }
     .doc-box { display: flex; flex-direction: column; }
-    .doc-title { background: #e5e7eb; border-bottom: 1px solid #000; padding: 5px 8px; text-align: center; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .doc-title { background: gainsboro; border-bottom: 1px solid black; padding: 5px 8px; text-align: center; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
     .doc-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
     .doc-row { display: flex; justify-content: space-between; gap: 8px; }
-    .info { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #000; }
+    .info { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid black; }
     .info-col { padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
-    .info-col:first-child { border-right: 1px solid #000; }
+    .info-col:first-child { border-right: 1px solid black; }
     table { width: 100%; border-collapse: collapse; }
-    th, td { border-bottom: 1px solid #d1d5db; border-right: 1px solid #000; padding: 6px 8px; text-align: left; font-size: 11px; }
+    th, td { border-bottom: 1px solid silver; border-right: 1px solid black; padding: 6px 8px; text-align: left; font-size: 11px; }
     th:last-child, td:last-child { border-right: none; }
-    th { background: #f3f4f6; border-bottom: 1px solid #000; text-transform: uppercase; font-size: 10px; }
-    .footer { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid #000; font-size: 10px; }
-    .footer-left { padding: 8px 10px; border-right: 1px solid #000; }
+    th { background: whitesmoke; border-bottom: 1px solid black; text-transform: uppercase; font-size: 10px; }
+    .footer { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid black; font-size: 10px; }
+    .footer-left { padding: 8px 10px; border-right: 1px solid black; }
     .footer-right { padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
-    .sig-line { border-top: 1px solid #000; margin-top: 26px; padding-top: 3px; }
-    .bottom-bar { display: flex; justify-content: space-between; padding: 5px 10px; border-top: 1px solid #000; font-size: 10px; }
+    .sig-line { border-top: 1px solid black; margin-top: 26px; padding-top: 3px; }
+    .bottom-bar { display: flex; justify-content: space-between; padding: 5px 10px; border-top: 1px solid black; font-size: 10px; }
   </style>
 </head>
 <body>
@@ -109,11 +109,11 @@ function buildPrescriptionPrintHtml(rx: any, hospitalName: string): string {
     </div>
     <div class="info">
       <div class="info-col">
-        <div><span style="color:#4b5563">Patient:</span> <strong>${esc(pat.firstName)} ${esc(pat.lastName)}</strong></div>
-        <div><span style="color:#4b5563">MRN:</span> <strong>${esc(pat.mrn || '—')}</strong></div>
+        <div><span style="color:dimgray">Patient:</span> <strong>${esc(pat.firstName)} ${esc(pat.lastName)}</strong></div>
+        <div><span style="color:dimgray">MRN:</span> <strong>${esc(pat.mrn || '—')}</strong></div>
       </div>
       <div class="info-col">
-        <div><span style="color:#4b5563">Doctor:</span> <strong>${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</strong></div>
+        <div><span style="color:dimgray">Doctor:</span> <strong>${esc(rx.prescriber || (rx.doctor?.user ? `Dr. ${rx.doctor.user.firstName} ${rx.doctor.user.lastName}` : 'Physician'))}</strong></div>
       </div>
     </div>
     <table>
@@ -274,7 +274,9 @@ export default function PrescriptionQueuePage() {
   }, []);
 
   const modalOpenRef = React.useRef(false);
-  modalOpenRef.current = isDispenseOpen;
+  useEffect(() => {
+    modalOpenRef.current = isDispenseOpen;
+  }, [isDispenseOpen]);
 
   useEffect(() => {
     void fetchQueue();
@@ -902,7 +904,7 @@ export default function PrescriptionQueuePage() {
                                 onClick={() => setDismissedItemIds((prev) => [...prev, item.id])}
                                 className="inline-flex items-center justify-center w-5 h-5 rounded-full text-text-muted hover:text-critical hover:bg-critical-bg transition-colors"
                               >
-                                ✕
+                                x
                               </button>
                             </span>
                           ) : null}
@@ -1110,7 +1112,7 @@ export default function PrescriptionQueuePage() {
                         }}
                       />
                       {openExtraItemIdx === idx && (
-                        <div className="absolute z-50 left-0 right-0 bottom-full mb-1 max-h-48 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                        <div className="absolute z-50 left-0 right-0 bottom-full mb-1 max-h-48 overflow-y-auto bg-surface border border-border rounded-lg shadow-lg py-1">
                           {products
                             .filter((p: any) =>
                               p.name.toLowerCase().includes(String((ex as any).searchText || '').trim().toLowerCase())
@@ -1227,30 +1229,30 @@ export default function PrescriptionQueuePage() {
                   }
                 }
               `}</style>
-              <div id="bill-of-supply-print" className="border-[1.5px] border-black bg-white text-black font-sans">
+              <div id="bill-of-supply-print" className="border-[1.5px] border-border bg-surface text-text font-sans">
                 {/* Top Header */}
-                <div className="grid grid-cols-12 border-b border-black">
-                  <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-black">
-                    <div className="w-12 h-12 rounded-full bg-[#7a162e] text-white flex items-center justify-center font-bold text-lg shrink-0">
+                <div className="grid grid-cols-12 border-b border-border">
+                  <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-border">
+                    <div className="w-12 h-12 rounded-full bg-[maroon] text-brand-foreground flex items-center justify-center font-bold text-lg shrink-0">
                       Rx
                     </div>
                     <div className="leading-tight">
                       <h2 className="text-base font-bold uppercase tracking-wide">Hospital Pharmacy</h2>
-                      <p className="text-[11px] text-gray-700">Main Branch Dispensary</p>
-                      <p className="text-[11px] text-gray-700">D.L. No: - &nbsp;&nbsp; GSTIN: -</p>
+                      <p className="text-[11px] text-text-muted">Main Branch Dispensary</p>
+                      <p className="text-[11px] text-text-muted">D.L. No: - &nbsp;&nbsp; GSTIN: -</p>
                     </div>
                   </div>
                   <div className="col-span-4 flex flex-col">
-                    <div className="bg-gray-200 border-b border-black py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
+                    <div className="bg-surface-subtle border-b border-border py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
                       Bill of Supply
                     </div>
                     <div className="p-2 flex-1 flex flex-col justify-center space-y-1 text-[11px]">
                       <div className="flex justify-between">
-                        <span className="text-gray-600">Bill No.</span>
+                        <span className="text-text-muted">Bill No.</span>
                         <span className="font-bold">{billPreview.billNo}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-gray-600">Date</span>
+                        <span className="text-text-muted">Date</span>
                         <span className="font-semibold">{billPreview.date}</span>
                       </div>
                     </div>
@@ -1258,24 +1260,24 @@ export default function PrescriptionQueuePage() {
                 </div>
 
                 {/* Patient & Doctor Info */}
-                <div className="grid grid-cols-12 border-b border-black text-[11px]">
-                  <div className="col-span-6 p-2 border-r border-black space-y-0.5">
+                <div className="grid grid-cols-12 border-b border-border text-[11px]">
+                  <div className="col-span-6 p-2 border-r border-border space-y-0.5">
                     <div className="flex gap-3">
-                      <span className="text-gray-600 w-12">Patient</span>
+                      <span className="text-text-muted w-12">Patient</span>
                       <span className="font-bold">{billPreview.patientName}</span>
                     </div>
                     <div className="flex gap-3">
-                      <span className="text-gray-600 w-12">Mobile</span>
+                      <span className="text-text-muted w-12">Mobile</span>
                       <span className="font-bold">{billPreview.mobile}</span>
                     </div>
                   </div>
                   <div className="col-span-6 p-2 space-y-0.5">
                     <div className="flex gap-3">
-                      <span className="text-gray-600 w-12">Doctor</span>
+                      <span className="text-text-muted w-12">Doctor</span>
                       <span className="font-bold">{billPreview.doctorName}</span>
                     </div>
                     <div className="flex gap-3">
-                      <span className="text-gray-600 w-12">Rx No.</span>
+                      <span className="text-text-muted w-12">Rx No.</span>
                       <span className="font-bold">{billPreview.rxNo}</span>
                     </div>
                   </div>
@@ -1285,45 +1287,45 @@ export default function PrescriptionQueuePage() {
                 <div className="min-h-[220px] flex flex-col">
                   <table className="w-full border-collapse text-[11px] flex-1">
                     <thead>
-                      <tr className="bg-gray-200 border-b border-black">
-                        <th className="border-r border-black py-1 px-1.5 text-center w-8">#</th>
-                        <th className="border-r border-black py-1 px-2 text-left">MEDICINE</th>
-                        <th className="border-r border-black py-1 px-1.5 text-center w-14">PACK</th>
-                        <th className="border-r border-black py-1 px-1.5 text-left w-20">BATCH</th>
-                        <th className="border-r border-black py-1 px-1.5 text-center w-14">EXP</th>
-                        <th className="border-r border-black py-1 px-1.5 text-center w-14">QTY</th>
-                        <th className="border-r border-black py-1 px-1.5 text-right w-16">MRP</th>
-                        <th className="border-r border-black py-1 px-1.5 text-right w-16">RATE</th>
-                        <th className="border-r border-black py-1 px-1.5 text-center w-12">DISC</th>
+                      <tr className="bg-surface-subtle border-b border-border">
+                        <th className="border-r border-border py-1 px-1.5 text-center w-8">#</th>
+                        <th className="border-r border-border py-1 px-2 text-left">MEDICINE</th>
+                        <th className="border-r border-border py-1 px-1.5 text-center w-14">PACK</th>
+                        <th className="border-r border-border py-1 px-1.5 text-left w-20">BATCH</th>
+                        <th className="border-r border-border py-1 px-1.5 text-center w-14">EXP</th>
+                        <th className="border-r border-border py-1 px-1.5 text-center w-14">QTY</th>
+                        <th className="border-r border-border py-1 px-1.5 text-right w-16">MRP</th>
+                        <th className="border-r border-border py-1 px-1.5 text-right w-16">RATE</th>
+                        <th className="border-r border-border py-1 px-1.5 text-center w-12">DISC</th>
                         <th className="py-1 px-2 text-right w-20">AMOUNT</th>
                       </tr>
                     </thead>
                     <tbody>
                       {billPreview.rows.map((r: any, i: number) => (
-                        <tr key={i} className="border-b border-dashed border-gray-300 align-top">
-                          <td className="border-r border-black py-1.5 px-1.5 text-center">{i + 1}</td>
-                          <td className="border-r border-black py-1.5 px-2 font-bold uppercase">{r.name}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.pack}</td>
-                          <td className="border-r border-black py-1.5 px-1.5">{r.batch}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.exp}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-center">{r.qty}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-right">{r.mrp.toFixed(2)}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-right">{r.rate.toFixed(2)}</td>
-                          <td className="border-r border-black py-1.5 px-1.5 text-center">-</td>
+                        <tr key={i} className="border-b border-dashed border-border align-top">
+                          <td className="border-r border-border py-1.5 px-1.5 text-center">{i + 1}</td>
+                          <td className="border-r border-border py-1.5 px-2 font-bold uppercase">{r.name}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-center">{r.pack}</td>
+                          <td className="border-r border-border py-1.5 px-1.5">{r.batch}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-center">{r.exp}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-center">{r.qty}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-right">{r.mrp.toFixed(2)}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-right">{r.rate.toFixed(2)}</td>
+                          <td className="border-r border-border py-1.5 px-1.5 text-center">-</td>
                           <td className="py-1.5 px-2 text-right font-bold">{r.amount.toFixed(2)}</td>
                         </tr>
                       ))}
                       {/* Filler row to extend vertical column lines */}
                       <tr className="h-28">
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
-                        <td className="border-r border-black" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
+                        <td className="border-r border-border" />
                         <td />
                       </tr>
                     </tbody>
@@ -1331,11 +1333,11 @@ export default function PrescriptionQueuePage() {
                 </div>
 
                 {/* Summary & Totals */}
-                <div className="grid grid-cols-12 border-t border-black text-[11px]">
-                  <div className="col-span-8 p-2 border-r border-black flex flex-col justify-between space-y-2">
+                <div className="grid grid-cols-12 border-t border-border text-[11px]">
+                  <div className="col-span-8 p-2 border-r border-border flex flex-col justify-between space-y-2">
                     <div>
                       <p className="font-bold">Items: {billPreview.rows.length}</p>
-                      <p className="text-gray-600 mt-1">Amount in words:</p>
+                      <p className="text-text-muted mt-1">Amount in words:</p>
                       <p className="font-bold">{toWords(billPreview.subTotal)}</p>
                     </div>
                     {totalMrpSavings > 0 && (
@@ -1343,11 +1345,11 @@ export default function PrescriptionQueuePage() {
                     )}
                   </div>
                   <div className="col-span-4 flex flex-col">
-                    <div className="flex justify-between px-2 py-1 border-b border-black">
+                    <div className="flex justify-between px-2 py-1 border-b border-border">
                       <span>Sub Total</span>
                       <span>{billPreview.subTotal.toFixed(2)}</span>
                     </div>
-                    <div className="flex justify-between px-2 py-1.5 bg-gray-200 border-b border-black font-bold text-xs">
+                    <div className="flex justify-between px-2 py-1.5 bg-surface-subtle border-b border-border font-bold text-xs">
                       <span>NET PAYABLE</span>
                       <span>Rs. {billPreview.subTotal.toFixed(2)}</span>
                     </div>
@@ -1370,22 +1372,22 @@ export default function PrescriptionQueuePage() {
                 </div>
 
                 {/* Terms & Signature */}
-                <div className="grid grid-cols-12 border-t border-black text-[10px]">
-                  <div className="col-span-8 p-2 border-r border-black">
+                <div className="grid grid-cols-12 border-t border-border text-[10px]">
+                  <div className="col-span-8 p-2 border-r border-border">
                     <p className="font-bold mb-0.5">Terms &amp; Conditions - E&amp;OE</p>
                     <p>1. Medicines once sold will not be taken back or exchanged. Thank you!</p>
                     <p>2. Please check the medicines and expiry dates before leaving the counter.</p>
                   </div>
                   <div className="col-span-4 p-2 flex flex-col justify-between items-center text-center">
                     <p className="font-bold">For Hospital Pharmacy</p>
-                    <div className="w-full border-t border-black mt-6 pt-0.5">
+                    <div className="w-full border-t border-border mt-6 pt-0.5">
                       Registered Pharmacist
                     </div>
                   </div>
                 </div>
 
                 {/* Footer */}
-                <div className="flex justify-between items-center px-2 py-1 border-t border-black text-[10px]">
+                <div className="flex justify-between items-center px-2 py-1 border-t border-border text-[10px]">
                   <span>Printed {billPreview.date}</span>
                   <span className="font-bold">Thank you! Get well soon.</span>
                 </div>

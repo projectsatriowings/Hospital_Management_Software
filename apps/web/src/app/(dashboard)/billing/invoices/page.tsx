@@ -110,7 +110,7 @@ function openInvoicePrintWindow(
   <div class="hdr">
     <div>
       <h1>${esc(hospitalName || 'Hospital')}</h1>
-      ${hospitalAddress ? `<div style="font-size:10px;color:#475569">${esc(hospitalAddress)}</div>` : ''}
+      ${hospitalAddress ? `<div style="font-size:10px;color:slategray">${esc(hospitalAddress)}</div>` : ''}
       <div>${esc(docHeading)}</div>
       <div><strong>GSTIN:</strong> ${esc(hasRegisteredGstin ? effectiveGstin : 'Not Configured')} · <strong>Place of Supply:</strong> Intrastate</div>
     </div>
@@ -307,7 +307,9 @@ export default function InvoicesList() {
   };
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(isPayOpen || isAdvOpen || isCnOpen || isDiscOpen || isAcctOpen || isDetailOpen);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(isPayOpen || isAdvOpen || isCnOpen || isDiscOpen || isAcctOpen || isDetailOpen);
+  }, [isPayOpen, isAdvOpen, isCnOpen, isDiscOpen, isAcctOpen, isDetailOpen]);
 
   const loadBills = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -754,7 +756,7 @@ export default function InvoicesList() {
                         }
                         try {
                           printWin.document.open();
-                          printWin.document.write('<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:#334155">Preparing invoice print preview...</body></html>');
+                          printWin.document.write('<!doctype html><html><body style="font-family:sans-serif;padding:24px;color:darkslategray">Preparing invoice print preview...</body></html>');
                           printWin.document.close();
                         } catch {
                           // ignore cross-origin/popup write quirks

@@ -210,7 +210,7 @@ export default function MyLeavesPage() {
               <span className="text-xs font-medium text-text">Weekly Shift Timings</span>
               {!isEditing && lastUpdated && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-success-bg text-success-text border border-success-border">
-                  ✓ Saved • Last updated: {new Date(lastUpdated).toLocaleString()}
+                  Saved • Last updated: {new Date(lastUpdated).toLocaleString()}
                 </span>
               )}
             </div>

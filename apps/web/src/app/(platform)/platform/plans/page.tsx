@@ -192,8 +192,8 @@ export default function PlatformPlansPage() {
         <div
           className={`p-3 rounded-lg border text-sm ${
             notice.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-800'
+              ? 'bg-stable-bg border-stable-border text-stable-text'
+              : 'bg-critical-bg border-critical-border text-critical-text'
           }`}
         >
           {notice.text}
@@ -361,8 +361,8 @@ export default function PlatformPlansPage() {
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
                               checked
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-gray-100 text-gray-600'
+                                ? 'bg-stable-bg text-stable-text'
+                                : 'bg-surface-subtle text-text-muted'
                             }`}
                           >
                             {isCore ? 'Mandatory' : includedInStd ? 'From Standard' : checked ? 'Included' : 'Not Included'}

@@ -286,7 +286,7 @@ export default function DoctorSchedulePage() {
               />
               {!isEditing && lastUpdated && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-success-bg text-success-text border border-success-border">
-                  ✓ Saved • Last updated: {formatDateTimeIN(lastUpdated)}
+                  Saved • Last updated: {formatDateTimeIN(lastUpdated)}
                 </span>
               )}
             </div>
@@ -713,7 +713,7 @@ export default function DoctorSchedulePage() {
         </div>
       )}
       {editModalLeave && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
             <h3 className="text-sm font-bold text-text">
               {editModalLeave.status === 'APPROVED' ? 'Request Leave Amendment' : 'Edit Pending Leave'}
@@ -785,7 +785,7 @@ export default function DoctorSchedulePage() {
       )}
 
       {cancelModalLeave && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
             <h3 className="text-sm font-bold text-text">
               {cancelModalLeave.status === 'APPROVED' ? 'Request Leave Cancellation' : 'Cancel Pending Leave'}
@@ -831,7 +831,7 @@ export default function DoctorSchedulePage() {
       )}
 
       {historyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/50 p-4">
           <div className="w-full max-w-lg rounded-xl border border-border bg-surface p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-text">Leave Audit History</h3>

@@ -26,6 +26,7 @@ type ScopeBuilder = (tenantId: string) => Record<string, any>;
  */
 export const PARENT_OWNERSHIP_PATH: Record<string, ScopeBuilder> = {
   Session: (t) => ({ user: { tenantId: t } }),
+  UserMfa: (t) => ({ user: { tenantId: t } }),
   UserRole: (t) => ({ AND: [{ user: { tenantId: t } }, { role: { tenantId: t } }] }),
   RolePermission: (t) => ({ role: { tenantId: t } }),
   SalaryStructure: (t) => ({ employeeId: { in: [] } }), // resolved dynamically in getScopeWhere
@@ -249,6 +250,9 @@ export const MODEL_FK_POLICIES: Record<string, Record<string, string>> = {
   PatientFeedback: { patientId: 'Patient', encounterId: 'Encounter' },
   SecurityEvent: { userId: 'User' },
   TelemedicineSession: { tenantId: 'Tenant', appointmentId: 'Appointment', encounterId: 'Encounter', patientId: 'Patient', doctorId: 'Doctor' },
+  UserMfa: { userId: 'User' },
+  AssessmentHandover: { assessmentId: 'PatientVitalsAssessment' },
+  AssessmentAuditLog: { assessmentId: 'PatientVitalsAssessment' },
   IncidentNotification: { incidentId: 'SecurityIncident' },
   ScheduledReportRun: { scheduledReportId: 'ScheduledReport' },
 };
@@ -258,7 +262,8 @@ export const MODEL_RELATION_TARGETS: Record<string, Record<string, string>> = {
   Hospital: { tenant: 'Tenant', branches: 'Branch', settings: 'HospitalSetting', tariffs: 'Tariff', bills: 'Bill', enterprise: 'Enterprise' },
   Branch: { hospital: 'Hospital', departments: 'Department', staff: 'Staff', doctors: 'Doctor', Appointment: 'Appointment', Queue: 'Queue', Encounter: 'Encounter', wards: 'Ward', bills: 'Bill', operatingTheatres: 'OperatingTheatre', purchaseRequests: 'PurchaseRequest', housekeepingTasks: 'HousekeepingTask', schedules: 'DoctorSchedule' },
   Department: { branch: 'Branch', staff: 'Staff', doctors: 'Doctor', Appointment: 'Appointment', Queue: 'Queue', Encounter: 'Encounter', admissions: 'Admission', wards: 'Ward', purchaseRequests: 'PurchaseRequest', Employee: 'Employee', referrals: 'EncounterReferral' },
-  User: { tenant: 'Tenant', roles: 'UserRole', staffRecord: 'Staff', doctorRecord: 'Doctor', sessions: 'Session', PatientAllergy: 'PatientAllergy', PatientAlert: 'PatientAlert', EncounterNote: 'EncounterNote', VitalRecord: 'VitalRecord', bedAllocations: 'BedAllocation', bedReleases: 'BedAllocation', bedReservations: 'BedReservation', careTeamMembers: 'CareTeamMember', nurseAssignments: 'NurseAssignment', nursingAssessments: 'NursingAssessment', nursingNotes: 'NursingNote', intakeOutputRecords: 'IntakeOutputRecord', carePlans: 'CarePlan', medicationAdministrations: 'MedicationAdministration', transfersRequested: 'Transfer', transfersApproved: 'Transfer', dischargePlans: 'DischargePlan', dischargeSummaries: 'DischargeSummary', samplesCollected: 'LabSample', resultsEntered: 'LabResult', resultsVerified: 'LabResult', criticalAcks: 'CriticalResultAcknowledgment', studiesPerformed: 'RadiologyStudy', radiologyReports: 'RadiologyReport', radiologyVerifs: 'RadiologyReport', radiologyImagesUploaded: 'RadiologyImage', dispensingsDone: 'PharmacyDispensing', ledgerEntries: 'InventoryLedger', goodsReceived: 'GoodsReceipt', billsCreated: 'Bill', paymentsReceived: 'Payment', refundsProcessed: 'Refund', claimSettlements: 'ClaimSettlement', triageAssessments: 'TriageAssessment', emergencyResuscitations: 'EmergencyResuscitationEvent', surgicalTeams: 'SurgicalTeam', icuFlowsheets: 'ICUFlowsheet', prRequested: 'PurchaseRequest', poCreated: 'PurchaseOrder', bloodCollections: 'BloodDonation', bloodIssues: 'BloodIssue', sterilizationCycles: 'SterilizationCycle', housekeepingTasks: 'HousekeepingTask', ambulanceTripsDriven: 'AmbulanceTrip', employeeProfile: 'Employee', approvedLeaves: 'LeaveRequest', createdJournals: 'Journal', assignedMaintenance: 'MaintenanceTask', securityEvents: 'SecurityEvent', uploadedPatientDocs: 'PatientDocument', deletedPatientDocs: 'PatientDocument' },
+  User: { tenant: 'Tenant', roles: 'UserRole', staffRecord: 'Staff', doctorRecord: 'Doctor', sessions: 'Session', mfa: 'UserMfa', PatientAllergy: 'PatientAllergy', PatientAlert: 'PatientAlert', EncounterNote: 'EncounterNote', VitalRecord: 'VitalRecord', bedAllocations: 'BedAllocation', bedReleases: 'BedAllocation', bedReservations: 'BedReservation', careTeamMembers: 'CareTeamMember', nurseAssignments: 'NurseAssignment', nursingAssessments: 'NursingAssessment', nursingNotes: 'NursingNote', intakeOutputRecords: 'IntakeOutputRecord', carePlans: 'CarePlan', medicationAdministrations: 'MedicationAdministration', transfersRequested: 'Transfer', transfersApproved: 'Transfer', dischargePlans: 'DischargePlan', dischargeSummaries: 'DischargeSummary', samplesCollected: 'LabSample', resultsEntered: 'LabResult', resultsVerified: 'LabResult', criticalAcks: 'CriticalResultAcknowledgment', studiesPerformed: 'RadiologyStudy', radiologyReports: 'RadiologyReport', radiologyVerifs: 'RadiologyReport', radiologyImagesUploaded: 'RadiologyImage', dispensingsDone: 'PharmacyDispensing', ledgerEntries: 'InventoryLedger', goodsReceived: 'GoodsReceipt', billsCreated: 'Bill', paymentsReceived: 'Payment', refundsProcessed: 'Refund', claimSettlements: 'ClaimSettlement', triageAssessments: 'TriageAssessment', emergencyResuscitations: 'EmergencyResuscitationEvent', surgicalTeams: 'SurgicalTeam', icuFlowsheets: 'ICUFlowsheet', prRequested: 'PurchaseRequest', poCreated: 'PurchaseOrder', bloodCollections: 'BloodDonation', bloodIssues: 'BloodIssue', sterilizationCycles: 'SterilizationCycle', housekeepingTasks: 'HousekeepingTask', ambulanceTripsDriven: 'AmbulanceTrip', employeeProfile: 'Employee', approvedLeaves: 'LeaveRequest', createdJournals: 'Journal', assignedMaintenance: 'MaintenanceTask', securityEvents: 'SecurityEvent', uploadedPatientDocs: 'PatientDocument', deletedPatientDocs: 'PatientDocument' },
+  UserMfa: { user: 'User' },
   Session: { user: 'User' },
   Role: { tenant: 'Tenant', permissions: 'RolePermission', users: 'UserRole' },
   Permission: { roles: 'RolePermission' },
@@ -408,6 +413,10 @@ export const MODEL_RELATION_TARGETS: Record<string, Record<string, string>> = {
   SavedReport: {},
   ScheduledReport: { runs: 'ScheduledReportRun' },
   ScheduledReportRun: { scheduledReport: 'ScheduledReport' },
+  VitalsConfigField: {},
+  PatientVitalsAssessment: { handovers: 'AssessmentHandover', auditLogs: 'AssessmentAuditLog' },
+  AssessmentHandover: { assessment: 'PatientVitalsAssessment' },
+  AssessmentAuditLog: { assessment: 'PatientVitalsAssessment' },
 };
 
 const RELATION_FIELD_TO_MODEL: Record<string, string> = {

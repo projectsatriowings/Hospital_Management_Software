@@ -1966,7 +1966,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <Bell className="w-4 h-4" aria-hidden="true" />
                 {bellTotalCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-white text-[10px] font-bold flex items-center justify-center leading-none">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-critical text-brand-foreground text-[10px] font-bold flex items-center justify-center leading-none">
                     {bellTotalCount}
                   </span>
                 )}
@@ -2056,7 +2056,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                                       })
                                       .catch(() => {});
                                   }}
-                                  className="shrink-0 px-2 py-1 rounded bg-critical text-white text-[10px] font-semibold hover:opacity-90 cursor-pointer"
+                                  className="shrink-0 px-2 py-1 rounded bg-critical text-brand-foreground text-[10px] font-semibold hover:opacity-90 cursor-pointer"
                                 >
                                   Ack
                                 </button>
@@ -2392,13 +2392,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         placeholder={canReadPatients ? 'Search pages or patient MRN, name, mobile...' : 'Jump to a page or quick action...'}
       />
       {qrModalOpen && currentUser?.tenantCode && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-text/40 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-surface border border-border rounded-xl max-w-sm w-full p-6 space-y-4 text-center shadow-xl">
             <h3 className="text-base font-bold text-text">Patient Portal QR Code</h3>
             <p className="text-xs text-text-muted font-mono break-all">
               {typeof window !== 'undefined' ? `${window.location.origin}/hospital=${currentUser.tenantCode}` : `/hospital=${currentUser.tenantCode}`}
             </p>
-            <div className="flex justify-center p-3 bg-white rounded-lg border border-border">
+            <div className="flex justify-center p-3 bg-surface rounded-lg border border-border">
               <img
                 src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(
                   typeof window !== 'undefined'
@@ -2420,7 +2420,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-brand text-white hover:bg-brand-hover"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-brand text-brand-foreground hover:bg-brand-hover"
               >
                 Print QR
               </button>

@@ -633,7 +633,7 @@ export default function AdmissionsPage() {
         </div>
       )}
       {transferringAdm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/50 p-4">
           <div className="bg-surface border border-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
             <h2 className="text-base font-bold text-text">Transfer Patient Bed</h2>
             <p className="text-xs text-text-muted">
@@ -787,7 +787,7 @@ export default function AdmissionsPage() {
               <button
                 type="submit"
                 disabled={cancellingAdm || cancelAdmReason.trim().length < 3}
-                className="px-4 py-2 bg-critical hover:opacity-90 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+                className="px-4 py-2 bg-critical hover:opacity-90 text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
               >
                 {cancellingAdm ? 'Cancelling...' : 'Confirm Cancellation'}
               </button>

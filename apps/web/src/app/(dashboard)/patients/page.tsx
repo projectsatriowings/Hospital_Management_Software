@@ -313,7 +313,7 @@ export default function PatientsDirectoryPage() {
     }
 
     return errs;
-  }, [formData, dobMode, isMinor]);
+  }, [formData, dobMode]);
 
   const isFormValid = useMemo(
     () =>

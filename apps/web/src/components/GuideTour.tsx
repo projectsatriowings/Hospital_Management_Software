@@ -408,8 +408,8 @@ export function GuideTour(props: GuideTourProps) {
             transform: restAt(ring.left, ring.top),
             transition: `transform ${GLIDE}, width ${GLIDE}, height ${GLIDE}, box-shadow 200ms ease-out`,
             boxShadow: hole
-              ? '0 0 0 3px var(--surface), 0 0 0 6px var(--brand), 0 0 0 9999px rgb(9 28 26 / 0.58)'
-              : '0 0 0 0 var(--surface), 0 0 0 0 var(--brand), 0 0 0 9999px rgb(9 28 26 / 0.58)',
+              ? '0 0 0 3px var(--surface), 0 0 0 6px var(--brand), 0 0 0 9999px color-mix(in srgb, var(--color-text) 58%, transparent)'
+              : '0 0 0 0 var(--surface), 0 0 0 0 var(--brand), 0 0 0 9999px color-mix(in srgb, var(--color-text) 58%, transparent)',
           }}
         />
 

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import { parseIstToUtcDate, formatIstTimeRange } from '../apps/api/src/utils/otTime';
 
-describe('Phase 2 Workflows — Nurse Vitals/NEWS2, OT IST, Insurance Guard', () => {
+describe('Stage 2 Workflows — Nurse Vitals/NEWS2, OT IST, Insurance Guard', () => {
   it('normalizes legacy CVPU consciousness value to CONFUSION for Nurse vitals', () => {
     const schema = z.object({
       consciousness: z

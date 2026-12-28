@@ -13,13 +13,13 @@ interface VitalsWorkflowPanelProps {
 }
 
 const STATUS_BADGE: Record<string, string> = {
-  UNASSIGNED: 'bg-amber-100 text-amber-800 border-amber-200',
-  NURSE_ASSIGNED: 'bg-blue-100 text-blue-800 border-blue-200',
-  VITALS_PENDING: 'bg-yellow-100 text-yellow-800 border-yellow-200',
-  VITALS_IN_PROGRESS: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-  HANDOVER_PENDING: 'bg-orange-100 text-orange-800 border-orange-200',
-  VITALS_COMPLETED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-  DOCTOR_REVIEWED: 'bg-teal-100 text-teal-800 border-teal-200',
+  UNASSIGNED: 'bg-warning-bg text-warning-text border-warning-border',
+  NURSE_ASSIGNED: 'bg-info-bg text-info-text border-info-border',
+  VITALS_PENDING: 'bg-warning-bg text-warning-text border-warning-border',
+  VITALS_IN_PROGRESS: 'bg-info-bg text-info-text border-info-border',
+  HANDOVER_PENDING: 'bg-warning-bg text-warning-text border-warning-border',
+  VITALS_COMPLETED: 'bg-stable-bg text-stable-text border-stable-border',
+  DOCTOR_REVIEWED: 'bg-stable-bg text-stable-text border-stable-border',
 };
 
 export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }: VitalsWorkflowPanelProps) {
@@ -404,38 +404,38 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
   if (mode === 'ADMIN') {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
+      <div className="rounded-xl border border-border bg-surface p-5 shadow-sm space-y-5">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-semibold text-slate-900">Dynamic Custom Vitals Configuration</h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="text-base font-semibold text-text">Dynamic Custom Vitals Configuration</h3>
+            <p className="text-xs text-text-muted">
               Active fields appear automatically in Nurse Digital Entry and Receptionist Paper Entry. Reference ranges are informational only.
             </p>
           </div>
         </div>
 
-        {error && <div className="rounded-md bg-red-50 p-3 text-xs text-red-700">{error}</div>}
-        {successMsg && <div className="rounded-md bg-emerald-50 p-3 text-xs text-emerald-700">{successMsg}</div>}
+        {error && <div className="rounded-md bg-critical-bg p-3 text-xs text-critical-text">{error}</div>}
+        {successMsg && <div className="rounded-md bg-stable-bg p-3 text-xs text-stable-text">{successMsg}</div>}
 
-        <form onSubmit={handleCreateField} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-lg border border-slate-200">
+        <form onSubmit={handleCreateField} className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-surface-subtle p-4 rounded-lg border border-border">
           <input
             required
             placeholder="Key (e.g. blood_sugar)"
             value={newField.key}
             onChange={(e) => setNewField({ ...newField, key: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           <input
             required
             placeholder="Label (e.g. Blood Sugar)"
             value={newField.label}
             onChange={(e) => setNewField({ ...newField, label: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           <select
             value={newField.fieldType}
             onChange={(e) => setNewField({ ...newField, fieldType: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           >
             <option value="NUMBER">Number</option>
             <option value="TEXT">Text</option>
@@ -447,38 +447,38 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
             placeholder="Unit (e.g. mg/dL)"
             value={newField.unit}
             onChange={(e) => setNewField({ ...newField, unit: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           <input
             placeholder="Min value"
             type="number"
             value={newField.minValue}
             onChange={(e) => setNewField({ ...newField, minValue: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           <input
             placeholder="Max value"
             type="number"
             value={newField.maxValue}
             onChange={(e) => setNewField({ ...newField, maxValue: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           <input
             placeholder="Reference range (e.g. 70-110)"
             value={newField.referenceRange}
             onChange={(e) => setNewField({ ...newField, referenceRange: e.target.value })}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            className="rounded-md border border-border px-3 py-1.5 text-sm"
           />
           {newField.fieldType === 'DROPDOWN' && (
             <input
               placeholder="Options (comma-separated)"
               value={newField.optionsText}
               onChange={(e) => setNewField({ ...newField, optionsText: e.target.value })}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+              className="rounded-md border border-border px-3 py-1.5 text-sm"
             />
           )}
           <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-xs text-slate-700">
+            <label className="flex items-center gap-1.5 text-xs text-text-muted">
               <input
                 type="checkbox"
                 checked={newField.isRequired}
@@ -488,7 +488,7 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
             </label>
             <button
               type="submit"
-              className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground hover:bg-brand-hover"
             >
               Add Vital Field
             </button>
@@ -497,7 +497,7 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-600">
+            <thead className="bg-surface-subtle text-text-muted">
               <tr>
                 <th className="p-2.5">Label</th>
                 <th className="p-2.5">Key</th>
@@ -507,22 +507,22 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                 <th className="p-2.5">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-border">
               {customFields.map((f) => (
                 <tr key={f.id}>
-                  <td className="p-2.5 font-medium text-slate-900">{f.label}</td>
-                  <td className="p-2.5 text-slate-500">{f.key}</td>
+                  <td className="p-2.5 font-medium text-text">{f.label}</td>
+                  <td className="p-2.5 text-text-muted">{f.key}</td>
                   <td className="p-2.5">{f.fieldType}</td>
                   <td className="p-2.5">{[f.unit, f.referenceRange].filter(Boolean).join(' · ') || '—'}</td>
                   <td className="p-2.5">
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] ${f.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] ${f.isActive ? 'bg-stable-bg text-stable-text' : 'bg-surface-subtle text-text-muted'}`}>
                       {f.isActive ? 'Active' : 'Disabled'}
                     </span>
                   </td>
                   <td className="p-2.5">
                     <button
                       onClick={() => handleToggleField(f)}
-                      className="text-blue-600 hover:underline"
+                      className="text-brand hover:underline"
                     >
                       {f.isActive ? 'Disable' : 'Enable'}
                     </button>
@@ -531,7 +531,7 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               ))}
               {customFields.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="p-4 text-center text-slate-400">
+                  <td colSpan={6} className="p-4 text-center text-text-muted">
                     No custom vital fields configured yet.
                   </td>
                 </tr>
@@ -544,15 +544,15 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
+    <div className="rounded-xl border border-border bg-surface p-4 shadow-sm space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold text-slate-900">
+          <h3 className="text-base font-semibold text-text">
             {mode === 'RECEPTIONIST' && 'Patient Assessment Tracking'}
             {mode === 'NURSE' && 'Nurse Vitals & Handover Queue'}
             {mode === 'DOCTOR' && 'Patient Vitals & Nurse Assessments'}
           </h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-text-muted">
             {mode === 'RECEPTIONIST' && 'Track nurse assignments, paper/digital vitals, and handover status.'}
             {mode === 'NURSE' && 'Record digital vitals, save drafts, submit assessments, or hand over to another nurse.'}
             {mode === 'DOCTOR' && 'Review nurse-collected vitals, custom fields, and handover history.'}
@@ -564,12 +564,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
             value={monthFilter}
             onChange={(e) => setMonthFilter(e.target.value)}
             title="Filter by month"
-            className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+            className="rounded-md border border-border px-2.5 py-1.5 text-xs"
           />
           {monthFilter && (
             <button
               onClick={() => setMonthFilter('')}
-              className="rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+              className="rounded-md border border-border px-2 py-1.5 text-xs text-text-muted hover:bg-surface-subtle"
             >
               All Months
             </button>
@@ -579,23 +579,23 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
             placeholder="Search patient, ID, or token..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs w-56"
+            className="rounded-md border border-border px-3 py-1.5 text-xs w-56"
           />
           <button
             onClick={loadData}
-            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-text-muted hover:bg-surface-subtle"
           >
             Refresh
           </button>
         </div>
       </div>
 
-      {error && <div className="rounded-md bg-red-50 p-2.5 text-xs text-red-700">{error}</div>}
-      {successMsg && <div className="rounded-md bg-emerald-50 p-2.5 text-xs text-emerald-700">{successMsg}</div>}
+      {error && <div className="rounded-md bg-critical-bg p-2.5 text-xs text-critical-text">{error}</div>}
+      {successMsg && <div className="rounded-md bg-stable-bg p-2.5 text-xs text-stable-text">{successMsg}</div>}
 
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 text-slate-600">
+          <thead className="bg-surface-subtle text-text-muted">
             <tr>
               <th className="p-2.5">Patient / ID</th>
               <th className="p-2.5">Token / Dept</th>
@@ -607,15 +607,15 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               <th className="p-2.5 text-right">Action</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-border">
             {loading && (
               <tr>
-                <td colSpan={8} className="p-4 text-center text-slate-400">Loading assessments...</td>
+                <td colSpan={8} className="p-4 text-center text-text-muted">Loading assessments...</td>
               </tr>
             )}
             {!loading && assessments.length === 0 && (
               <tr>
-                <td colSpan={8} className="p-4 text-center text-slate-400">No assessments found.</td>
+                <td colSpan={8} className="p-4 text-center text-text-muted">No assessments found.</td>
               </tr>
             )}
             {!loading &&
@@ -626,33 +626,33 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                   return dt ? new Date(dt).toISOString().slice(0, 7) === monthFilter : false;
                 })
                 .map((item) => (
-                <tr key={item.id} className={item.isEmergency ? 'bg-red-50/40' : ''}>
+                <tr key={item.id} className={item.isEmergency ? 'bg-critical-bg' : ''}>
                   <td className="p-2.5">
-                    <div className="font-medium text-slate-900">
+                    <div className="font-medium text-text">
                       {item.patient ? `${item.patient.firstName} ${item.patient.lastName}` : item.patientId}
                       {item.isEmergency && (
-                        <span className="ml-1.5 rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span className="ml-1.5 rounded bg-critical px-1.5 py-0.5 text-[10px] font-semibold text-brand-foreground">
                           ER {item.emergencyPriority}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500">{item.patient?.mrn || item.patient?.uhid || '—'}</div>
+                    <div className="text-[11px] text-text-muted">{item.patient?.mrn || item.patient?.uhid || '—'}</div>
                   </td>
                   <td className="p-2.5">
-                    <div className="font-medium text-slate-800">{item.tokenNumber || '—'}</div>
-                    <div className="text-[11px] text-slate-500">{item.department?.name || '—'}</div>
+                    <div className="font-medium text-text">{item.tokenNumber || '—'}</div>
+                    <div className="text-[11px] text-text-muted">{item.department?.name || '—'}</div>
                   </td>
-                  <td className="p-2.5 text-slate-700">{item.assignedDoctor?.name || '—'}</td>
-                  <td className="p-2.5 text-slate-700">
-                    {item.assignedNurse?.name || <span className="text-amber-600">Unassigned</span>}
+                  <td className="p-2.5 text-text-muted">{item.assignedDoctor?.name || '—'}</td>
+                  <td className="p-2.5 text-text-muted">
+                    {item.assignedNurse?.name || <span className="text-warning-text">Unassigned</span>}
                   </td>
                   <td className="p-2.5">{item.entryMethod || '—'}</td>
                   <td className="p-2.5">
-                    <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE[item.status] || 'bg-slate-100 text-slate-700'}`}>
+                    <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_BADGE[item.status] || 'bg-surface-subtle text-text-muted'}`}>
                       {item.status}
                     </span>
                   </td>
-                  <td className="p-2.5 text-[11px] text-slate-600">
+                  <td className="p-2.5 text-[11px] text-text-muted">
                     {item.bpSystolic ? `BP ${item.bpSystolic}/${item.bpDiastolic} · ` : ''}
                     {item.pulseRate ? `PR ${item.pulseRate} · ` : ''}
                     {item.temperature ? `T ${item.temperature}°${item.temperatureUnit || 'C'} · ` : ''}
@@ -667,13 +667,13 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                             setAssignTarget(item);
                             setSelectedNurseId(item.assignedNurseId || '');
                           }}
-                          className="rounded bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+                          className="rounded bg-info-bg px-2 py-1 text-[11px] font-medium text-info-text hover:bg-info-bg"
                         >
                           {item.assignedNurseId ? 'Reassign' : 'Assign Nurse'}
                         </button>
                         <button
                           onClick={() => openVitalsModal(item, 'PAPER')}
-                          className="rounded bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                          className="rounded bg-stable-bg px-2 py-1 text-[11px] font-medium text-stable-text hover:bg-stable-bg"
                         >
                           Paper Vitals
                         </button>
@@ -684,21 +684,21 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                         {item.status === 'HANDOVER_PENDING' && (
                           <button
                             onClick={() => handleAcceptHandover(item.id)}
-                            className="rounded bg-orange-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-orange-700"
+                            className="rounded bg-warning px-2 py-1 text-[11px] font-medium text-brand-foreground hover:bg-warning"
                           >
                             Accept Handover
                           </button>
                         )}
                         <button
                           onClick={() => openVitalsModal(item, 'DIGITAL')}
-                          className="rounded bg-blue-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-700"
+                          className="rounded bg-brand px-2 py-1 text-[11px] font-medium text-brand-foreground hover:bg-brand-hover"
                         >
                           Record Vitals
                         </button>
                         {item.status !== 'VITALS_COMPLETED' && item.status !== 'DOCTOR_REVIEWED' && (
                           <button
                             onClick={() => setHandoverTarget(item)}
-                            className="rounded bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-200"
+                            className="rounded bg-surface-subtle px-2 py-1 text-[11px] font-medium text-text-muted hover:bg-surface-subtle"
                           >
                             Handover
                           </button>
@@ -708,14 +708,14 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     {mode === 'DOCTOR' && item.status === 'VITALS_COMPLETED' && (
                       <button
                         onClick={() => handleDoctorReview(item.id)}
-                        className="rounded bg-teal-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-teal-700"
+                        className="rounded bg-brand px-2 py-1 text-[11px] font-medium text-brand-foreground hover:bg-brand-hover"
                       >
                         Mark Reviewed
                       </button>
                     )}
                     <button
                       onClick={() => setAuditTarget(item)}
-                      className="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                      className="rounded border border-border px-2 py-1 text-[11px] text-text-muted hover:bg-surface-subtle"
                     >
                       History
                     </button>
@@ -728,18 +728,18 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
       {/* Assign / Reassign Nurse Modal */}
       {assignTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4">
-            <h4 className="text-sm font-semibold text-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/40 p-4">
+          <form onSubmit={handleAssignSubmit} className="w-full max-w-md rounded-xl bg-surface p-5 shadow-xl space-y-4">
+            <h4 className="text-sm font-semibold text-text">
               {assignTarget.assignedNurseId ? 'Reassign Nurse' : 'Assign Nurse'}
             </h4>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Eligible Nurses</label>
+              <label className="block text-xs font-medium text-text-muted mb-1">Eligible Nurses</label>
               <select
                 required
                 value={selectedNurseId}
                 onChange={(e) => setSelectedNurseId(e.target.value)}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-border px-3 py-2 text-sm"
               >
                 <option value="">Select a nurse...</option>
                 {nurses.map((n) => (
@@ -750,19 +750,19 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Reason (optional for initial, recommended for reassign)</label>
+              <label className="block text-xs font-medium text-text-muted mb-1">Reason (optional for initial, recommended for reassign)</label>
               <input
                 value={assignReason}
                 onChange={(e) => setAssignReason(e.target.value)}
                 placeholder="Reason..."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-border px-3 py-2 text-sm"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setAssignTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
                 Cancel
               </button>
-              <button type="submit" className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white">
+              <button type="submit" className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground">
                 Save Assignment
               </button>
             </div>
@@ -772,23 +772,23 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
       {/* Paper / Digital Vitals Entry Modal */}
       {vitalsTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-xl bg-white p-5 shadow-xl space-y-4 my-8">
-            <h4 className="text-sm font-semibold text-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/40 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-xl bg-surface p-5 shadow-xl space-y-4 my-8">
+            <h4 className="text-sm font-semibold text-text">
               {vitalsMode === 'PAPER' ? 'Paper-Based Vitals Entry' : 'Digital Nurse Vitals Entry'} —{' '}
               {vitalsTarget.patient ? `${vitalsTarget.patient.firstName} ${vitalsTarget.patient.lastName}` : ''}
             </h4>
 
             {error && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <div className="rounded-lg border border-critical-border bg-critical-bg px-3 py-2 text-xs text-critical-text">
                 {error}
               </div>
             )}
 
               {vitalsMode === 'PAPER' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-amber-50 p-3 rounded-lg border border-amber-200">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-warning-bg p-3 rounded-lg border border-warning-border">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Collected By (Actual Nurse Name) *</label>
+                  <label className="block text-xs font-medium text-text-muted mb-1">Collected By (Actual Nurse Name) *</label>
                   <input
                     required
                     value={vitalsForm.collectedByName}
@@ -797,14 +797,14 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                       setVitalsFieldErrors((prev) => ({ ...prev, collectedByName: '' }));
                     }}
                     placeholder="e.g. Nurse Priya"
-                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-white ${vitalsFieldErrors.collectedByName ? 'border-red-500' : 'border-slate-300'}`}
+                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-surface ${vitalsFieldErrors.collectedByName ? 'border-critical-border' : 'border-border'}`}
                   />
                   {vitalsFieldErrors.collectedByName && (
-                    <p className="text-[11px] text-red-600 mt-0.5">{vitalsFieldErrors.collectedByName}</p>
+                    <p className="text-[11px] text-critical-text mt-0.5">{vitalsFieldErrors.collectedByName}</p>
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Collection Date & Time</label>
+                  <label className="block text-xs font-medium text-text-muted mb-1">Collection Date & Time</label>
                   <input
                     type="datetime-local"
                     value={vitalsForm.collectionAt}
@@ -812,10 +812,10 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                       setVitalsForm({ ...vitalsForm, collectionAt: e.target.value });
                       setVitalsFieldErrors((prev) => ({ ...prev, collectionAt: '' }));
                     }}
-                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-white ${vitalsFieldErrors.collectionAt ? 'border-red-500' : 'border-slate-300'}`}
+                    className={`w-full rounded-md border px-3 py-1.5 text-sm bg-surface ${vitalsFieldErrors.collectionAt ? 'border-critical-border' : 'border-border'}`}
                   />
                   {vitalsFieldErrors.collectionAt && (
-                    <p className="text-[11px] text-red-600 mt-0.5">{vitalsFieldErrors.collectionAt}</p>
+                    <p className="text-[11px] text-critical-text mt-0.5">{vitalsFieldErrors.collectionAt}</p>
                   )}
                 </div>
               </div>
@@ -823,7 +823,7 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div>
-                <label className="block text-[11px] text-slate-600">BP Systolic (mmHg) [30–350]</label>
+                <label className="block text-[11px] text-text-muted">BP Systolic (mmHg) [30–350]</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -834,12 +834,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, bpSystolic: '' }));
                   }}
                   placeholder="e.g. 120"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpSystolic ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpSystolic ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.bpSystolic && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.bpSystolic}</p>}
+                {vitalsFieldErrors.bpSystolic && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.bpSystolic}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">BP Diastolic (mmHg) [20–250]</label>
+                <label className="block text-[11px] text-text-muted">BP Diastolic (mmHg) [20–250]</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -850,12 +850,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, bpDiastolic: '' }));
                   }}
                   placeholder="e.g. 80"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpDiastolic ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.bpDiastolic ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.bpDiastolic && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.bpDiastolic}</p>}
+                {vitalsFieldErrors.bpDiastolic && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.bpDiastolic}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Pulse Rate (bpm) [20–300]</label>
+                <label className="block text-[11px] text-text-muted">Pulse Rate (bpm) [20–300]</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -866,12 +866,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, pulseRate: '' }));
                   }}
                   placeholder="e.g. 76"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.pulseRate ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.pulseRate ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.pulseRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.pulseRate}</p>}
+                {vitalsFieldErrors.pulseRate && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.pulseRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Heart Rate (bpm) [20–300]</label>
+                <label className="block text-[11px] text-text-muted">Heart Rate (bpm) [20–300]</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -882,12 +882,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, heartRate: '' }));
                   }}
                   placeholder="e.g. 76"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heartRate ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heartRate ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.heartRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.heartRate}</p>}
+                {vitalsFieldErrors.heartRate && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.heartRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">
+                <label className="block text-[11px] text-text-muted">
                   Temperature (°{vitalsForm.temperatureUnit}) [{vitalsForm.temperatureUnit === 'F' ? '77–115' : '25–45'}]
                 </label>
                 <div className="flex gap-1">
@@ -901,7 +901,7 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                       setVitalsFieldErrors((prev) => ({ ...prev, temperature: '' }));
                     }}
                     placeholder={vitalsForm.temperatureUnit === 'F' ? '98.6' : '37.0'}
-                    className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.temperature ? 'border-red-500' : ''}`}
+                    className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.temperature ? 'border-critical-border' : ''}`}
                   />
                   <select
                     value={vitalsForm.temperatureUnit}
@@ -915,10 +915,10 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     <option value="F">°F</option>
                   </select>
                 </div>
-                {vitalsFieldErrors.temperature && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.temperature}</p>}
+                {vitalsFieldErrors.temperature && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.temperature}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">SpO2 (%) [30–100]</label>
+                <label className="block text-[11px] text-text-muted">SpO2 (%) [30–100]</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -929,12 +929,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, spo2: '' }));
                   }}
                   placeholder="e.g. 98"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.spo2 ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.spo2 ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.spo2 && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.spo2}</p>}
+                {vitalsFieldErrors.spo2 && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.spo2}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Respiratory Rate [4–80]</label>
+                <label className="block text-[11px] text-text-muted">Respiratory Rate [4–80]</label>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -945,12 +945,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsFieldErrors((prev) => ({ ...prev, respiratoryRate: '' }));
                   }}
                   placeholder="e.g. 16"
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.respiratoryRate ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.respiratoryRate ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.respiratoryRate && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.respiratoryRate}</p>}
+                {vitalsFieldErrors.respiratoryRate && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.respiratoryRate}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Height (cm) [20–300]</label>
+                <label className="block text-[11px] text-text-muted">Height (cm) [20–300]</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -961,12 +961,12 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsForm({ ...vitalsForm, heightCm: v });
                     setVitalsFieldErrors((prev) => ({ ...prev, heightCm: '' }));
                   }}
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heightCm ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.heightCm ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.heightCm && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.heightCm}</p>}
+                {vitalsFieldErrors.heightCm && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.heightCm}</p>}
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Weight (kg) [0.5–500]</label>
+                <label className="block text-[11px] text-text-muted">Weight (kg) [0.5–500]</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -977,19 +977,19 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                     setVitalsForm({ ...vitalsForm, weightKg: v });
                     setVitalsFieldErrors((prev) => ({ ...prev, weightKg: '' }));
                   }}
-                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.weightKg ? 'border-red-500' : ''}`}
+                  className={`w-full rounded border px-2.5 py-1.5 text-sm ${vitalsFieldErrors.weightKg ? 'border-critical-border' : ''}`}
                 />
-                {vitalsFieldErrors.weightKg && <p className="text-[10px] text-red-600 mt-0.5">{vitalsFieldErrors.weightKg}</p>}
+                {vitalsFieldErrors.weightKg && <p className="text-[10px] text-critical-text mt-0.5">{vitalsFieldErrors.weightKg}</p>}
               </div>
             </div>
 
             {customFields.length > 0 && (
               <div className="border-t pt-3">
-                <div className="text-xs font-semibold text-slate-700 mb-2">Custom Vitals</div>
+                <div className="text-xs font-semibold text-text-muted mb-2">Custom Vitals</div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {customFields.map((cf) => (
                     <div key={cf.id}>
-                      <label className="block text-[11px] text-slate-600">
+                      <label className="block text-[11px] text-text-muted">
                         {cf.label} {cf.unit ? `(${cf.unit})` : ''} {cf.isRequired ? '*' : ''}
                       </label>
                       {cf.fieldType === 'DROPDOWN' ? (
@@ -1040,11 +1040,11 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-slate-600">Chief Complaints / Symptoms</label>
+                <label className="block text-[11px] text-text-muted">Chief Complaints / Symptoms</label>
                 <textarea rows={2} value={vitalsForm.chiefComplaints} onChange={(e) => setVitalsForm({ ...vitalsForm, chiefComplaints: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Nurse Notes</label>
+                <label className="block text-[11px] text-text-muted">Nurse Notes</label>
                 <textarea rows={2} value={vitalsForm.nurseNotes} onChange={(e) => setVitalsForm({ ...vitalsForm, nurseNotes: e.target.value })} className="w-full rounded border px-2.5 py-1.5 text-sm" />
               </div>
             </div>
@@ -1053,10 +1053,10 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               <button type="button" onClick={() => setVitalsTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
                 Cancel
               </button>
-              <button type="button" onClick={() => handleVitalsSubmit(false)} className="rounded-md border border-blue-600 px-3 py-1.5 text-xs font-medium text-blue-600">
+              <button type="button" onClick={() => handleVitalsSubmit(false)} className="rounded-md border border-brand px-3 py-1.5 text-xs font-medium text-brand">
                 Save Draft
               </button>
-              <button type="button" onClick={() => handleVitalsSubmit(true)} className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white">
+              <button type="button" onClick={() => handleVitalsSubmit(true)} className="rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-brand-foreground">
                 Submit Assessment
               </button>
             </div>
@@ -1066,16 +1066,16 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
       {/* Handover Modal */}
       {handoverTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleHandoverSubmit} className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-4">
-            <h4 className="text-sm font-semibold text-slate-900">Initiate Nurse-to-Nurse Handover</h4>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/40 p-4">
+          <form onSubmit={handleHandoverSubmit} className="w-full max-w-md rounded-xl bg-surface p-5 shadow-xl space-y-4">
+            <h4 className="text-sm font-semibold text-text">Initiate Nurse-to-Nurse Handover</h4>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Handover To Nurse</label>
+              <label className="block text-xs font-medium text-text-muted mb-1">Handover To Nurse</label>
               <select
                 required
                 value={handoverNurseId}
                 onChange={(e) => setHandoverNurseId(e.target.value)}
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-border px-3 py-2 text-sm"
               >
                 <option value="">Select eligible nurse...</option>
                 {nurses.map((n) => (
@@ -1086,21 +1086,21 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Handover Reason *</label>
+              <label className="block text-xs font-medium text-text-muted mb-1">Handover Reason *</label>
               <textarea
                 required
                 rows={2}
                 value={handoverReason}
                 onChange={(e) => setHandoverReason(e.target.value)}
                 placeholder="Shift change, emergency, etc."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-border px-3 py-2 text-sm"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setHandoverTarget(null)} className="rounded-md border px-3 py-1.5 text-xs">
                 Cancel
               </button>
-              <button type="submit" className="rounded-md bg-orange-600 px-3 py-1.5 text-xs font-medium text-white">
+              <button type="submit" className="rounded-md bg-warning px-3 py-1.5 text-xs font-medium text-brand-foreground">
                 Send Handover
               </button>
             </div>
@@ -1110,21 +1110,21 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
 
       {/* Audit History Modal */}
       {auditTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl space-y-3 max-h-[80vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text/40 p-4">
+          <div className="w-full max-w-lg rounded-xl bg-surface p-5 shadow-xl space-y-3 max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h4 className="text-sm font-semibold text-slate-900">Assessment Audit & Handover History</h4>
-              <button onClick={() => setAuditTarget(null)} className="text-xs text-slate-500 hover:text-slate-800">Close</button>
+              <h4 className="text-sm font-semibold text-text">Assessment Audit & Handover History</h4>
+              <button onClick={() => setAuditTarget(null)} className="text-xs text-text-muted hover:text-text">Close</button>
             </div>
-            <div className="text-xs text-slate-600 space-y-1 bg-slate-50 p-3 rounded">
+            <div className="text-xs text-text-muted space-y-1 bg-surface-subtle p-3 rounded">
               <div><strong>Method:</strong> {auditTarget.entryMethod || '—'} · <strong>Status:</strong> {auditTarget.status}</div>
               <div><strong>Collected By:</strong> {auditTarget.collectedByName || '—'} {auditTarget.collectionAt ? `(${new Date(auditTarget.collectionAt).toLocaleString()})` : ''}</div>
               <div><strong>Entered By:</strong> {auditTarget.enteredByName || '—'} {auditTarget.entryAt ? `(${new Date(auditTarget.entryAt).toLocaleString()})` : ''}</div>
               <div><strong>Submitted By:</strong> {auditTarget.submittedByName || '—'}</div>
             </div>
-            <div className="rounded border border-slate-200 p-3 text-xs space-y-2 bg-white">
-              <div className="font-semibold text-slate-800">Recorded Vitals & Notes</div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-slate-700">
+            <div className="rounded border border-border p-3 text-xs space-y-2 bg-surface">
+              <div className="font-semibold text-text">Recorded Vitals & Notes</div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-text-muted">
                 <div><strong>BP:</strong> {auditTarget.bpSystolic ?? '—'}/{auditTarget.bpDiastolic ?? '—'} mmHg</div>
                 <div><strong>Pulse:</strong> {auditTarget.pulseRate ?? '—'} bpm</div>
                 <div><strong>Heart Rate:</strong> {auditTarget.heartRate ?? '—'} bpm</div>
@@ -1135,26 +1135,26 @@ export function VitalsWorkflowPanel({ mode, branchId, departmentId, patientId }:
                 <div><strong>Weight:</strong> {auditTarget.weightKg ?? '—'} kg</div>
               </div>
               {auditTarget.customVitalsJson && Object.keys(auditTarget.customVitalsJson).length > 0 && (
-                <div className="pt-1 border-t border-slate-100">
+                <div className="pt-1 border-t border-border">
                   <strong>Custom Vitals:</strong>{' '}
                   {Object.entries(auditTarget.customVitalsJson).map(([k, v]) => `${k}: ${String(v)}`).join(' · ')}
                 </div>
               )}
               {auditTarget.chiefComplaints && (
-                <div className="pt-1 border-t border-slate-100"><strong>Symptoms / Complaints:</strong> {auditTarget.chiefComplaints}</div>
+                <div className="pt-1 border-t border-border"><strong>Symptoms / Complaints:</strong> {auditTarget.chiefComplaints}</div>
               )}
               {auditTarget.nurseNotes && (
-                <div className="pt-1 border-t border-slate-100"><strong>Nurse Notes:</strong> {auditTarget.nurseNotes}</div>
+                <div className="pt-1 border-t border-border"><strong>Nurse Notes:</strong> {auditTarget.nurseNotes}</div>
               )}
             </div>
             <div className="space-y-2">
               {(auditTarget.auditLogs || []).map((log: any) => (
-                <div key={log.id} className="rounded border border-slate-200 p-2.5 text-xs">
-                  <div className="flex justify-between font-medium text-slate-800">
+                <div key={log.id} className="rounded border border-border p-2.5 text-xs">
+                  <div className="flex justify-between font-medium text-text">
                     <span>{log.action} ({log.actorRole || 'Staff'})</span>
-                    <span className="text-slate-400">{new Date(log.createdAt).toLocaleString()}</span>
+                    <span className="text-text-muted">{new Date(log.createdAt).toLocaleString()}</span>
                   </div>
-                  {log.reason && <div className="text-slate-600 mt-1">{log.reason}</div>}
+                  {log.reason && <div className="text-text-muted mt-1">{log.reason}</div>}
                 </div>
               ))}
             </div>

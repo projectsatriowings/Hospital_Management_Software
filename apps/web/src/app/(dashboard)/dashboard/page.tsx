@@ -910,7 +910,7 @@ function HospitalOverviewDashboard({
                     .filter((c) => c.status === 'DEFERRED' || c.status === 'COMING_SOON')
                     .map((c) => (
                       <Badge key={c.id} variant="warning" size="sm" title={c.statusReason || ''}>
-                        {c.name} · {c.status === 'DEFERRED' ? 'Deferred' : 'Coming Soon'}
+                        {c.name} · {c.status === 'DEFERRED' ? 'Deferred' : 'Planned'}
                       </Badge>
                     ))}
                 </div>

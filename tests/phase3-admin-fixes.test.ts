@@ -10,7 +10,7 @@ import {
 } from '@enterprise-hms/modules';
 import { getExecutiveOverview, getFinancialAnalytics } from '../apps/api/src/services/analyticsService';
 
-describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
+describe('Stage 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
   it('1. restrictPersonName strips digits to match backend PERSON_NAME_REGEX', () => {
     expect(restrictPersonName('Dr. Ravi123 Kumar!')).toBe('Dr. Ravi Kumar');
     expect(restrictPersonName("O'Connor-Smith Jr.")).toBe("O'Connor-Smith Jr.");
@@ -20,7 +20,8 @@ describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
     const resolver = new ModuleResolver();
     expect(FOUNDATION_MODULE.id).toBe('foundation');
     expect(Object.keys(MODULE_CATALOG).length).toBe(25);
-    expect(resolver.getAllModules().length).toBe(26);
+    const enabledCompanions = COMPANION_MODULES.filter((c) => c.status === 'ENABLED').length;
+    expect(resolver.getAllModules().length).toBe(26 + enabledCompanions);
     expect(Object.keys(COMPANION_MODULES).length).toBe(3);
     expect(getCanonicalCatalog().length).toBe(29);
   });
@@ -79,6 +80,8 @@ describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
       refund: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
       payment: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
       claim: { aggregate: vi.fn().mockResolvedValue({ _sum: { claimedAmount: 0, approvedAmount: 0 } }), findMany: vi.fn().mockResolvedValue([]) },
+      claimSettlement: { findMany: vi.fn().mockResolvedValue([]) },
+      user: { count: vi.fn().mockResolvedValue(0) },
       housekeepingTask: { count: vi.fn().mockResolvedValue(0) },
       inventoryBatch: { findMany: vi.fn().mockResolvedValue([]) },
       product: { findMany: vi.fn().mockResolvedValue([]) },
@@ -107,7 +110,7 @@ describe('Phase 3 Admin, Platform, Settings, Counts & Import Fixes', () => {
         }),
       })
     );
-    expect(billAggregate).toHaveBeenCalledWith(
+    expect(billFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           encounter: { departmentId: 'dept-gen' },

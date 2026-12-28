@@ -88,7 +88,9 @@ export default function PaymentsList() {
   const [submittingRefund, setSubmittingRefund] = useState(false);
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(refundTarget);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(refundTarget);
+  }, [refundTarget]);
 
   const loadPayments = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);

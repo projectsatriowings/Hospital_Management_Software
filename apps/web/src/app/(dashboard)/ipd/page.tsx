@@ -418,7 +418,7 @@ export default function IpdDashboard() {
                             <button
                               type="button"
                               onClick={() => void openAssignBedModal(adm)}
-                              className="inline-flex items-center text-xs font-semibold text-white bg-info hover:opacity-90 px-3 py-1.5 rounded-lg transition-colors"
+                              className="inline-flex items-center text-xs font-semibold text-brand-foreground bg-info hover:opacity-90 px-3 py-1.5 rounded-lg transition-colors"
                             >
                               Assign Bed
                             </button>
@@ -549,7 +549,7 @@ export default function IpdDashboard() {
 
       {/* Assign Bed Modal */}
       {assigningAdm && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-text/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-surface rounded-xl max-w-md w-full p-6 shadow-xl border border-border">
             <div className="flex justify-between items-center mb-4 pb-3 border-b border-border">
               <div>
@@ -563,7 +563,7 @@ export default function IpdDashboard() {
                 onClick={() => setAssigningAdm(null)}
                 className="text-text-muted hover:text-text"
               >
-                ✕
+                x
               </button>
             </div>
             {assignError && (

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticateToken, requireModule, requirePermission, requireAnyPermission } from '../middleware/auth';
@@ -2036,7 +2037,7 @@ router.post('/encounters/:id/investigations', requirePermission('opd.orders.crea
               : nameUpper.includes('ECG')
                 ? 'ECG'
                 : 'XRAY';
-        const studyNumber = `RAD-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const studyNumber = `RAD-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomInt(1000, 10000)}`;
         await tx.radiologyStudy.create({
           data: {
             tenantId,

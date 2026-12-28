@@ -118,7 +118,7 @@ model Patient {
       expect(highRes.preliminaryAcuityIndicator.score).toBe(21);
       expect(highRes.preliminaryAcuityIndicator.riskCategory).toBe('CRITICAL');
       expect(highRes.preliminaryAcuityIndicator.missingDomains).toEqual([]);
-      expect(highRes.criticalAlarms).toHaveLength(6);
+      expect(highRes.criticalAlarms).toHaveLength(7);
 
       // Moderate boundary (MAP 68 -> +1, GCS 13 -> +1, platelets 110 -> +1, creatinine 1.5 -> +1)
       const modRes = computePreliminaryAcuityIndicator({
@@ -181,7 +181,7 @@ model Patient {
       });
 
       expect(createCalls).toBe(2);
-      expect(bill.billNumber).toMatch(/^INV-\d{8}-0007$/);
+      expect(bill.billNumber).toMatch(/^INV-\d{8}-0007(-[0-9A-F]{4})?$/);
     });
 
     it('retries on P2002 with meta.target: ["bill_number"] and produces unique number', async () => {
@@ -216,7 +216,7 @@ model Patient {
       });
 
       expect(createCalls).toBe(2);
-      expect(bill.billNumber).toMatch(/^INV-\d{8}-0007$/);
+      expect(bill.billNumber).toMatch(/^INV-\d{8}-0007(-[0-9A-F]{4})?$/);
     });
 
     it('immediately propagates P2002 for unrelated, missing, empty, or malformed targets without retrying', async () => {

@@ -51,7 +51,9 @@ export default function BillingDashboard() {
   });
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = isCreateOpen;
+  useEffect(() => {
+    modalOpenRef.current = isCreateOpen;
+  }, [isCreateOpen]);
 
   const loadData = useCallback(async (silent = false) => {
     if (!silent) {

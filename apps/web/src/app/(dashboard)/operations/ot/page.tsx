@@ -226,15 +226,25 @@ export default function OTDashboard() {
   });
 
   const otModalOpenRef = useRef(false);
-  otModalOpenRef.current = Boolean(
-    showTheatreModal ||
-      showScheduleModal ||
-      showRequestModal ||
-      checklistSchedule ||
-      noteSchedule ||
-      anaesthesiaSchedule ||
-      implantSchedule
-  );
+  useEffect(() => {
+    otModalOpenRef.current = Boolean(
+      showTheatreModal ||
+        showScheduleModal ||
+        showRequestModal ||
+        checklistSchedule ||
+        noteSchedule ||
+        anaesthesiaSchedule ||
+        implantSchedule
+    );
+  }, [
+    showTheatreModal,
+    showScheduleModal,
+    showRequestModal,
+    checklistSchedule,
+    noteSchedule,
+    anaesthesiaSchedule,
+    implantSchedule,
+  ]);
 
   const loadData = useCallback(async (silent = false) => {
     try {
@@ -768,7 +778,7 @@ export default function OTDashboard() {
                                 type="button"
                                 onClick={() => void openTeamModal(s)}
                                 title="Assign surgical team member (Surgeon / Anaesthetist / Nurse)"
-                                className="px-2.5 py-1 bg-info text-white hover:opacity-90 rounded text-[11px] font-bold"
+                                className="px-2.5 py-1 bg-info text-brand-foreground hover:opacity-90 rounded text-[11px] font-bold"
                               >
                                 Assign Team
                               </button>
@@ -840,7 +850,7 @@ export default function OTDashboard() {
                               }}
                               className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold"
                             >
-                              {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note ✓' : 'Op Note'}
+                              {Array.isArray(s.notes) && s.notes.length > 0 ? 'Op Note (Saved)' : 'Op Note'}
                             </button>
                           )}
                           {(canUpdateSchedule || canWriteOpNote) && (
@@ -863,7 +873,7 @@ export default function OTDashboard() {
                               }}
                               className="px-2.5 py-1 bg-surface-subtle text-text hover:bg-surface-subtle rounded text-[11px] font-semibold border border-border"
                             >
-                              {s.anaesthesiaRecord ? 'Anaesthesia ✓' : 'Anaesthesia'}
+                              {s.anaesthesiaRecord ? 'Anaesthesia (Saved)' : 'Anaesthesia'}
                             </button>
                           )}
                           {canLogImplant && (
@@ -1885,7 +1895,7 @@ export default function OTDashboard() {
 
       {/* Assign Surgical Team Modal */}
       {teamSchedule && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-text/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-surface rounded-xl max-w-md w-full p-6 shadow-xl border border-border">
             <div className="flex justify-between items-center mb-4 pb-3 border-b border-border">
               <div>
@@ -1895,7 +1905,7 @@ export default function OTDashboard() {
                 </p>
               </div>
               <button type="button" onClick={() => setTeamSchedule(null)} className="text-text-muted hover:text-text">
-                ✕
+                x
               </button>
             </div>
             {teamError && (

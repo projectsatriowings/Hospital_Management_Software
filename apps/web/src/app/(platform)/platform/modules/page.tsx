@@ -30,9 +30,11 @@ export default function PlatformModulesPage() {
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const selectedTenantIdRef = useRef('');
-  selectedTenantIdRef.current = selectedTenantId;
   const modulesCountRef = useRef(0);
-  modulesCountRef.current = modules.length;
+  useEffect(() => {
+    selectedTenantIdRef.current = selectedTenantId;
+    modulesCountRef.current = modules.length;
+  }, [selectedTenantId, modules.length]);
 
   useEffect(() => {
     const trimmed = customerSearch.trim();
@@ -378,7 +380,7 @@ export default function PlatformModulesPage() {
               m.status === 'DEFERRED'
                 ? 'Deferred'
                 : m.status === 'COMING_SOON'
-                ? 'Coming Soon'
+                ? 'Planned'
                 : m.id === 'foundation'
                 ? 'Core (Always On)'
                 : checked

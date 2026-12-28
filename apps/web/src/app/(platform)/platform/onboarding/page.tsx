@@ -1341,7 +1341,7 @@ export default function OnboardingWizardPage() {
                           <span>{m.name}</span>
                           {isDeferred && (
                             <Badge variant="warning" size="sm">
-                              {m.status === 'DEFERRED' ? 'Deferred' : 'Coming Soon'}
+                              {m.status === 'DEFERRED' ? 'Deferred' : 'Planned'}
                             </Badge>
                           )}
                           {isAuto && <Badge variant="neutral" size="sm">Needed</Badge>}

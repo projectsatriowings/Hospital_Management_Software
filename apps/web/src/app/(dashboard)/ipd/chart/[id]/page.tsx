@@ -298,15 +298,25 @@ export default function IpdChartPage() {
   });
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(
-    administerOrder ||
-      showAssessmentModal ||
-      showIoModal ||
-      showRoundModal ||
-      showMedModal ||
-      showCarePlanModal ||
-      confirmDischargeOpen
-  );
+  useEffect(() => {
+    modalOpenRef.current = Boolean(
+      administerOrder ||
+        showAssessmentModal ||
+        showIoModal ||
+        showRoundModal ||
+        showMedModal ||
+        showCarePlanModal ||
+        confirmDischargeOpen
+    );
+  }, [
+    administerOrder,
+    showAssessmentModal,
+    showIoModal,
+    showRoundModal,
+    showMedModal,
+    showCarePlanModal,
+    confirmDischargeOpen,
+  ]);
 
   const loadAllData = useCallback(async (silent = false) => {
     try {
@@ -2530,7 +2540,7 @@ export default function IpdChartPage() {
               <button
                 type="submit"
                 disabled={stoppingOrder || !stopOrderReason.trim()}
-                className="px-4 py-2 bg-critical hover:opacity-90 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+                className="px-4 py-2 bg-critical hover:opacity-90 text-brand-foreground rounded-lg text-xs font-semibold disabled:opacity-50"
               >
                 {stoppingOrder ? 'Stopping...' : 'Confirm Stop Medicine'}
               </button>

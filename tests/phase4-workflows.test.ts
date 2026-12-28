@@ -4,7 +4,7 @@ import { workerQueue } from '../apps/api/src/services/worker';
 import { getDpdpWebhookStatus } from '../apps/api/src/services/notificationDeliveryService';
 import { prisma } from '@enterprise-hms/database';
 
-describe('Phase 4 Workflows — Notifications, Queue Health, DPDP Webhook', () => {
+describe('Stage 4 Workflows — Notifications, Queue Health, DPDP Webhook', () => {
   beforeEach(() => {
     notificationService.clearSimulatorOutbox();
   });

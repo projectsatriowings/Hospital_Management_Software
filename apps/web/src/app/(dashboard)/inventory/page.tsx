@@ -724,7 +724,7 @@ export default function InventoryDashboard() {
                 }}
               />
               {isUnitDropdownOpen && (
-                <div className="absolute z-50 left-0 right-0 mt-1 max-h-44 overflow-y-auto bg-white border border-border rounded-lg shadow-lg py-1">
+                <div className="absolute z-50 left-0 right-0 mt-1 max-h-44 overflow-y-auto bg-surface border border-border rounded-lg shadow-lg py-1">
                   {['Tablet', 'Capsule', 'Injection', 'Syrup', 'Drops', 'Ointment', 'Cream', 'Gel', 'Inhaler', 'Powder', 'Sachet', 'Vial', 'Ampoule', 'Bottle', 'Strip', 'Box', 'Piece']
                     .filter((u) => u.toLowerCase().includes(productForm.unitName.trim().toLowerCase()))
                     .map((u) => (

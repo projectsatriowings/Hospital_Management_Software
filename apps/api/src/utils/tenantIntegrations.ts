@@ -356,7 +356,7 @@ export async function listTenantIntegrations(
       priority: 4,
       deferredWhenUnconfigured: true,
       activeNotes: 'Stripe international card checkout configured.',
-      missingNotes: 'Stripe keys not configured (Deferred / Coming soon).',
+      missingNotes: 'Stripe keys not configured (Deferred).',
       endpointOf: (c) => (c.publishableKey ? `Key ${c.publishableKey.slice(0, 12)}...` : null),
     }),
     buildItem('payu', {
@@ -365,7 +365,7 @@ export async function listTenantIntegrations(
       priority: 5,
       deferredWhenUnconfigured: true,
       activeNotes: 'PayU checkout and UPI payment gateway configured.',
-      missingNotes: 'PayU merchant key/salt not configured (Deferred / Coming soon).',
+      missingNotes: 'PayU merchant key/salt not configured (Deferred).',
       endpointOf: (c) => (c.merchantKey ? `Merchant ${c.merchantKey.slice(0, 8)}...` : null),
     }),
     buildItem('abdm', {
@@ -374,7 +374,7 @@ export async function listTenantIntegrations(
       priority: 6,
       deferredWhenUnconfigured: true,
       activeNotes: 'ABHA verification and health record exchange configured.',
-      missingNotes: 'ABDM sandbox/production credentials not configured (Coming soon).',
+      missingNotes: 'ABDM sandbox/production credentials not configured (Deferred).',
       endpointOf: (c) => (c.environment ? `ABDM ${c.environment}` : 'ABDM'),
     }),
     buildItem('pacs', {
@@ -392,7 +392,7 @@ export async function listTenantIntegrations(
       priority: 8,
       deferredWhenUnconfigured: true,
       activeNotes: 'Lab analyser / LIS bridge endpoint configured.',
-      missingNotes: 'Lab analyser gateway not configured (Deferred / Coming soon).',
+      missingNotes: 'Lab analyser gateway not configured (Deferred).',
       endpointOf: (c) => c.endpointUrl || null,
     }),
     {
@@ -520,7 +520,7 @@ export async function testTenantIntegration(
     status = id === 'abdm' ? 'DEFERRED' : 'NOT_CONFIGURED';
     message =
       id === 'abdm'
-        ? 'ABDM credentials are not configured yet (Deferred / Coming soon).'
+        ? 'ABDM credentials are not configured yet (Deferred).'
         : `Missing required credentials for ${item.name}.`;
   } else {
     // Load decrypted config for live test

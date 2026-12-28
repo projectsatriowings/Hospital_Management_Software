@@ -210,7 +210,7 @@ function TwoStepLoginCard() {
           <img
             src={setup.qrImage}
             alt="QR code for your authenticator app"
-            className="bg-white rounded-lg border border-border p-2 w-48 h-48"
+            className="bg-surface rounded-lg border border-border p-2 w-48 h-48"
           />
           <p className="text-xs text-text-muted">
             Cannot scan? Type this key into the app:

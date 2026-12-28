@@ -45,7 +45,7 @@ function Chip({
       type="button"
       aria-pressed={on}
       className={`min-h-9 px-3 rounded-lg border text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50 disabled:cursor-not-allowed ${
-        on ? 'bg-brand text-white border-brand' : 'bg-surface text-text border-border hover:bg-surface-subtle'
+        on ? 'bg-brand text-brand-foreground border-brand' : 'bg-surface text-text border-border hover:bg-surface-subtle'
       } ${className}`}
       {...props}
     />

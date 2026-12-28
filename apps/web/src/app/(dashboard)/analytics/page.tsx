@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import {
   Button,
   Badge,
@@ -663,7 +664,7 @@ export default function AnalyticsDashboardPage() {
               </div>
             )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <a href="/patients" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
+            <Link href="/patients" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>Registered Patients</span>
                 <Users className="w-4 h-4 text-primary" />
@@ -672,8 +673,8 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 New in period: {hosp.newPatientRegistrations ?? 0} ({hosp.newRegistrationsDeltaPercent ?? 0}% vs prior)
               </div>
-            </a>
-            <a href="/ipd" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
+            </Link>
+            <Link href="/ipd" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>IPD Census & Bed Occupancy</span>
                 <Bed className="w-4 h-4 text-primary" />
@@ -684,8 +685,8 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 {hosp.occupiedBeds ?? 0} / {hosp.totalBeds ?? 0} beds occupied | ALOS {opOv.averageLengthOfStayDays ?? 0}d
               </div>
-            </a>
-            <a href="/billing/invoices" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
+            </Link>
+            <Link href="/billing/invoices" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>Billed vs Collected ({fromDate || toDate ? 'Period' : 'All Time'})</span>
                 <IndianRupee className="w-4 h-4 text-primary" />
@@ -696,8 +697,8 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 Billed: ₹{Number(finOv.totalBilledRevenue ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | Net: ₹{Number(finOv.netCollections ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-            </a>
-            <a href="/inventory" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
+            </Link>
+            <Link href="/inventory" className="block bg-card border border-border rounded-xl p-4 hover:border-brand/50 transition-colors">
               <div className="flex items-center justify-between text-muted-foreground text-xs font-medium">
                 <span>Inventory Valuation</span>
                 <Package className="w-4 h-4 text-primary" />
@@ -708,21 +709,21 @@ export default function AnalyticsDashboardPage() {
               <div className="text-xs text-muted-foreground mt-1">
                 Low Stock: {invOv.lowStockItems ?? 0} | Expiring: {invOv.expiringBatches ?? 0}
               </div>
-            </a>
+            </Link>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-card border border-border rounded-xl p-5 space-y-3">
               <h2 className="text-base font-semibold text-foreground">Operational & Workforce Snapshot</h2>
               <div className="grid grid-cols-2 gap-3 text-sm">
-                <a href="/appointments" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
+                <Link href="/appointments" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
                   <div className="text-xs text-muted-foreground">Appointments</div>
                   <div className="font-semibold text-foreground">{hosp.appointmentsCount ?? 0}</div>
-                </a>
-                <a href="/opd" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
+                </Link>
+                <Link href="/opd" className="block p-3 bg-muted/40 rounded-lg hover:bg-muted/60 transition-colors">
                   <div className="text-xs text-muted-foreground">Completed Consultations</div>
                   <div className="font-semibold text-foreground">{hosp.completedConsultations ?? 0}</div>
-                </a>
+                </Link>
                 <div className="p-3 bg-muted/40 rounded-lg">
                   <div className="text-xs text-muted-foreground">Avg Queue Wait</div>
                   <div className="font-semibold text-foreground">

@@ -234,7 +234,9 @@ export default function PharmacyDashboard() {
   }, [permsReady, canInventoryView, canReadSettings]);
 
   const modalOpenRef = React.useRef(false);
-  modalOpenRef.current = Boolean(isPosOpen || returnTarget);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(isPosOpen || returnTarget);
+  }, [isPosOpen, returnTarget]);
 
   useEffect(() => {
     void loadData();
@@ -549,64 +551,64 @@ export default function PharmacyDashboard() {
       <Dialog isOpen={Boolean(viewBillTarget)} onClose={() => setViewBillTarget(null)} title="Bill of Supply" maxWidth="3xl">
         {viewBillTarget && (
           <div className="space-y-4 text-xs">
-            <div className="border-[1.5px] border-black bg-white text-black font-sans">
-              <div className="grid grid-cols-12 border-b border-black">
-                <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-black">
-                  <div className="w-12 h-12 rounded-full bg-[#7a162e] text-white flex items-center justify-center font-bold text-lg shrink-0">
+            <div className="border-[1.5px] border-border bg-surface text-text font-sans">
+              <div className="grid grid-cols-12 border-b border-border">
+                <div className="col-span-8 flex items-center gap-3 p-2.5 border-r border-border">
+                  <div className="w-12 h-12 rounded-full bg-[maroon] text-brand-foreground flex items-center justify-center font-bold text-lg shrink-0">
                     Rx
                   </div>
                   <div className="leading-tight">
                     <h2 className="text-base font-bold uppercase tracking-wide">{hospitalName || 'Hospital Pharmacy'}</h2>
-                    <p className="text-[11px] text-gray-700">Main Branch Dispensary</p>
-                    <p className="text-[11px] text-gray-700">GSTIN: {hospitalGstin || '-'}</p>
+                    <p className="text-[11px] text-text-muted">Main Branch Dispensary</p>
+                    <p className="text-[11px] text-text-muted">GSTIN: {hospitalGstin || '-'}</p>
                   </div>
                 </div>
                 <div className="col-span-4 flex flex-col">
-                  <div className="bg-gray-200 border-b border-black py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
+                  <div className="bg-surface-subtle border-b border-border py-1 px-2 text-center font-bold text-[11px] tracking-wide uppercase">
                     Bill of Supply
                   </div>
                   <div className="p-2 flex-1 flex flex-col justify-center space-y-1 text-[11px]">
                     <div className="flex justify-between">
-                      <span className="text-gray-600">Bill No.</span>
+                      <span className="text-text-muted">Bill No.</span>
                       <span className="font-bold">SCH-{String(viewBillTarget.id || '').slice(0, 6).toUpperCase()}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-gray-600">Date</span>
+                      <span className="text-text-muted">Date</span>
                       <span className="font-semibold">{formatDateTimeIN(viewBillTarget.createdAt)}</span>
                     </div>
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-12 border-b border-black text-[11px]">
-                <div className="col-span-6 p-2 border-r border-black space-y-0.5">
+              <div className="grid grid-cols-12 border-b border-border text-[11px]">
+                <div className="col-span-6 p-2 border-r border-border space-y-0.5">
                   <div className="flex gap-3">
-                    <span className="text-gray-600 w-12">Patient</span>
+                    <span className="text-text-muted w-12">Patient</span>
                     <span className="font-bold">{viewBillTarget.patient?.firstName} {viewBillTarget.patient?.lastName}</span>
                   </div>
                   <div className="flex gap-3">
-                    <span className="text-gray-600 w-12">MRN</span>
+                    <span className="text-text-muted w-12">MRN</span>
                     <span className="font-bold">{viewBillTarget.patient?.mrn || '-'}</span>
                   </div>
                 </div>
                 <div className="col-span-6 p-2 space-y-0.5">
                   <div className="flex gap-3">
-                    <span className="text-gray-600 w-14">Status</span>
+                    <span className="text-text-muted w-14">Status</span>
                     <span className="font-bold">{viewBillTarget.status}</span>
                   </div>
                   <div className="flex gap-3">
-                    <span className="text-gray-600 w-14">Billed By</span>
+                    <span className="text-text-muted w-14">Billed By</span>
                     <span className="font-bold">{viewBillTarget.dispensedBy ? `${viewBillTarget.dispensedBy.firstName} ${viewBillTarget.dispensedBy.lastName}` : 'Pharmacist'}</span>
                   </div>
                 </div>
               </div>
               <table className="w-full border-collapse text-[11px]">
                 <thead>
-                  <tr className="bg-gray-200 border-b border-black">
-                    <th className="border-r border-black py-1 px-1.5 text-center w-8">#</th>
-                    <th className="border-r border-black py-1 px-2 text-left">MEDICINE</th>
-                    <th className="border-r border-black py-1 px-1.5 text-left w-24">BATCH</th>
-                    <th className="border-r border-black py-1 px-1.5 text-center w-14">QTY</th>
-                    <th className="border-r border-black py-1 px-1.5 text-right w-20">RATE</th>
+                  <tr className="bg-surface-subtle border-b border-border">
+                    <th className="border-r border-border py-1 px-1.5 text-center w-8">#</th>
+                    <th className="border-r border-border py-1 px-2 text-left">MEDICINE</th>
+                    <th className="border-r border-border py-1 px-1.5 text-left w-24">BATCH</th>
+                    <th className="border-r border-border py-1 px-1.5 text-center w-14">QTY</th>
+                    <th className="border-r border-border py-1 px-1.5 text-right w-20">RATE</th>
                     <th className="py-1 px-2 text-right w-24">AMOUNT</th>
                   </tr>
                 </thead>
@@ -616,19 +618,19 @@ export default function PharmacyDashboard() {
                     const rate = Number(it.unitPrice || it.sellingPrice || (qty > 0 ? (it.totalPrice || 0) / qty : 0));
                     const amt = Number(it.totalPrice || rate * qty);
                     return (
-                      <tr key={i} className="border-b border-dashed border-gray-300">
-                        <td className="border-r border-black py-1.5 px-1.5 text-center">{i + 1}</td>
-                        <td className="border-r border-black py-1.5 px-2 font-bold uppercase">{it.product?.name || it.medicationName || 'Medicine'}</td>
-                        <td className="border-r border-black py-1.5 px-1.5">{it.batch?.batchNumber || '-'}</td>
-                        <td className="border-r border-black py-1.5 px-1.5 text-center">{qty}</td>
-                        <td className="border-r border-black py-1.5 px-1.5 text-right">{rate.toFixed(2)}</td>
+                      <tr key={i} className="border-b border-dashed border-border">
+                        <td className="border-r border-border py-1.5 px-1.5 text-center">{i + 1}</td>
+                        <td className="border-r border-border py-1.5 px-2 font-bold uppercase">{it.product?.name || it.medicationName || 'Medicine'}</td>
+                        <td className="border-r border-border py-1.5 px-1.5">{it.batch?.batchNumber || '-'}</td>
+                        <td className="border-r border-border py-1.5 px-1.5 text-center">{qty}</td>
+                        <td className="border-r border-border py-1.5 px-1.5 text-right">{rate.toFixed(2)}</td>
                         <td className="py-1.5 px-2 text-right font-bold">{amt.toFixed(2)}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
-              <div className="flex justify-between items-center px-3 py-2 bg-gray-200 border-t border-black font-bold text-xs">
+              <div className="flex justify-between items-center px-3 py-2 bg-surface-subtle border-t border-border font-bold text-xs">
                 <span>Items: {(viewBillTarget.items || []).length}</span>
                 <span>NET PAYABLE: Rs. {Number(viewBillTarget.totalAmount || 0).toFixed(2)}</span>
               </div>

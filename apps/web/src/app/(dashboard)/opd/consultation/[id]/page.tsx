@@ -705,7 +705,7 @@ export default function ConsultationWorkspacePage({
       win.document.write(`<!doctype html><html><head><title>OPD Prescription & Summary</title>
         <style>body{font-family:Arial,sans-serif;padding:24px;color:black;font-size:12px}h1{margin:0;font-size:18px}h2{margin:14px 0 6px;font-size:13px;border-bottom:1px solid lightgray;padding-bottom:3px}.header{border-bottom:2px solid black;padding-bottom:10px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:flex-end}.meta{font-size:12px;color:dimgray;background:whitesmoke;border:1px solid lightgray;padding:8px 10px;border-radius:4px;margin-bottom:12px;line-height:1.6}table{width:100%;border-collapse:collapse;margin-top:6px}th,td{border:1px solid silver;padding:6px 8px;font-size:11px;text-align:left}th{background:whitesmoke}.allergy{color:darkred;font-weight:bold;margin-top:4px}ul{margin:4px 0 8px 18px;padding:0}.sig{margin-top:28px;text-align:right;font-size:12px}</style>
         </head><body>
-        ${isDraftPrint ? '<div style="background:#fef3c7;color:#92400e;border:1px solid #f59e0b;padding:6px 10px;border-radius:4px;font-weight:bold;text-align:center;margin-bottom:10px;">DRAFT — IN-PROGRESS CONSULTATION (NOT FINALIZED)</div>' : ''}
+        ${isDraftPrint ? '<div style="background:cornsilk;color:saddlebrown;border:1px solid orange;padding:6px 10px;border-radius:4px;font-weight:bold;text-align:center;margin-bottom:10px;">DRAFT — IN-PROGRESS CONSULTATION (NOT FINALIZED)</div>' : ''}
         <div class="header">
           <div>
             <h1>${esc(clinicTitle || 'OPD Consultation & Prescription')}</h1>
@@ -1501,14 +1501,14 @@ export default function ConsultationWorkspacePage({
                 aria-controls={`panel-${t.id}`}
                 onClick={() => setTab(t.id)}
                 className={`flex-1 min-h-10 px-3 rounded-lg text-sm font-semibold whitespace-nowrap flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                  selected ? 'bg-brand text-white' : 'text-text-muted hover:bg-surface-subtle hover:text-text'
+                  selected ? 'bg-brand text-brand-foreground' : 'text-text-muted hover:bg-surface-subtle hover:text-text'
                 } ${t.id === 'notes' ? 'lg:hidden' : ''}`}
               >
                 {t.label}
                 {t.count > 0 && (
                   <span
                     className={`min-w-5 px-1.5 rounded-full text-xs tabular-nums ${
-                      selected ? 'bg-white/20' : 'bg-surface-subtle text-text'
+                      selected ? 'bg-surface/20' : 'bg-surface-subtle text-text'
                     }`}
                   >
                     {t.count}

@@ -12,7 +12,7 @@ import {
   formatStatusLabel,
 } from '../apps/web/src/lib/dateFormat';
 
-describe('Phase 1 Financial Integrity (Integer Paise Arithmetic)', () => {
+describe('Stage 1 Financial Integrity (Integer Paise Arithmetic)', () => {
   it('avoids IEEE-754 floating-point drift on classic decimal edge cases', () => {
     expect(fromPaise(toPaise(0.1) + toPaise(0.2))).toBe(0.3);
     expect(fromPaise(toPaise(10.1) + toPaise(20.2))).toBe(30.3);

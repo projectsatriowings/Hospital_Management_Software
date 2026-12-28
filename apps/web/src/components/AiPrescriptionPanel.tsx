@@ -762,7 +762,7 @@ export default function AiPrescriptionPanel({
           </p>
           {sttAlerts.map((a, i) => (
             <p key={`stt-${i}`} className="text-xs">
-              {a.severity === 'high' ? '🔴 ' : '🟠 '}{a.message}
+              {a.severity === 'high' ? '[HIGH] ' : '[WARN] '}{a.message}
             </p>
           ))}
           {allergyConflicts.map((c, i) => (

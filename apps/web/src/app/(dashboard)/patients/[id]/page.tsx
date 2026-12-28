@@ -530,7 +530,7 @@ export default function PatientDetailPage({
     } finally {
       setLoading(false);
     }
-  }, [patientId, access.loaded, ipdEnabled]);
+  }, [patientId, ipdEnabled]);
 
   useEffect(() => {
     if (access.loaded) loadPatientData();

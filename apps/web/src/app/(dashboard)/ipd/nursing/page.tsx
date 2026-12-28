@@ -92,7 +92,9 @@ export default function NursingStationPage() {
   }, []);
 
   const modalOpenRef = useRef(false);
-  modalOpenRef.current = Boolean(handoverModalOpen || vitalsModalOpen);
+  useEffect(() => {
+    modalOpenRef.current = Boolean(handoverModalOpen || vitalsModalOpen);
+  }, [handoverModalOpen, vitalsModalOpen]);
 
   const loadData = useCallback(async (silent = false) => {
     try {

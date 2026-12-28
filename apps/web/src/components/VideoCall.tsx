@@ -279,11 +279,11 @@ export default function VideoCall({ role, otherName, sync, onClosed, onLeave }: 
       <div
         ref={boxRef}
         data-call-state={state}
-        className="relative w-full h-[60vh] min-h-[320px] max-h-[640px] rounded-xl border border-border bg-black overflow-hidden"
+        className="relative w-full h-[60vh] min-h-[320px] max-h-[640px] rounded-xl border border-border bg-text overflow-hidden"
       >
         <video ref={remoteRef} autoPlay playsInline className="w-full h-full object-contain" aria-label={`Video of ${otherName}`} />
         {statusText && (
-          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-white bg-black/60">
+          <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-brand-foreground bg-text/60">
             <p className="text-sm font-medium max-w-md">{statusText}</p>
             {struggling && !stopped && (
               <p className="text-xs max-w-md opacity-90">
@@ -303,7 +303,7 @@ export default function VideoCall({ role, otherName, sync, onClosed, onLeave }: 
           playsInline
           muted
           aria-label="Your video"
-          className={`absolute top-3 right-3 w-24 sm:w-36 rounded-lg border border-white/40 bg-black -scale-x-100 ${
+          className={`absolute top-3 right-3 w-24 sm:w-36 rounded-lg border border-surface/40 bg-text -scale-x-100 ${
             stopped || !hasCamera || !cameraOn ? 'hidden' : ''
           }`}
         />
