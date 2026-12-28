@@ -320,11 +320,34 @@ class AppContentErrorBoundary extends React.Component<
   }
 }
 
-// Helper to determine exact current route match only
+// Helper to determine current active sidebar route (exact match, detail-route mapping, then longest prefix)
 export function getActiveRoute(pathname: string, allItems: NavItemDef[]): string | null {
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
   const exact = allItems.find((item) => item.route === cleanPath);
-  return exact ? exact.route : null;
+  if (exact) return exact.route;
+
+  // Detail / sub-flow routes whose URL prefix differs from their parent sidebar item
+  const detailParentCandidates: Array<{ prefix: string; routes: string[] }> = [
+    { prefix: '/ipd/chart/', routes: ['/ipd/nursing', '/ipd/admissions', '/ipd'] },
+    { prefix: '/consultations/', routes: ['/opd', '/appointments'] },
+    { prefix: '/opd/encounters/', routes: ['/opd', '/appointments'] },
+    { prefix: '/er/', routes: ['/operations/emergency'] },
+  ];
+  for (const mapping of detailParentCandidates) {
+    if (cleanPath.startsWith(mapping.prefix)) {
+      for (const candidate of mapping.routes) {
+        if (allItems.some((item) => item.route === candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+
+  // Longest-prefix match for nested sub-pages (e.g. /patients/123 -> /patients, /pharmacy/prescriptions -> /pharmacy)
+  const prefixMatches = allItems
+    .filter((item) => item.route !== '/' && cleanPath.startsWith(item.route + '/'))
+    .sort((a, b) => b.route.length - a.route.length);
+  return prefixMatches.length > 0 ? prefixMatches[0].route : null;
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
