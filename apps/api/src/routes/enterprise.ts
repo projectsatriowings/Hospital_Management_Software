@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import multer from 'multer';
 import { z } from 'zod';
 import { authenticateToken, requirePermission, requireAnyPermission, clearEntitlementsCache } from '../middleware/auth';
+import { entitlementService } from '../services/entitlementService';
 import { requirePlatformTenant } from '../utils/platformTenant';
 import { STANDARD_ROLE_PERMISSIONS, expandRolePermissions } from '../utils/standardRoles';
 import { authService } from '../services/authService';
@@ -68,7 +69,11 @@ router.get('/modules', requirePermission('enterprise.modules.read'), async (req,
       where: { tenantId },
     });
 
-    const entitlementMap = new Map(entitlements.map((e: any) => [e.moduleId, e.enabled]));
+    const entitlementMap = new Map<string, boolean>(entitlements.map((e: any) => [e.moduleId, e.enabled]));
+    if (entitlementMap.size === 0) {
+      // No saved rows: show the same modules the app itself falls back to
+      for (const id of await entitlementService.getTenantModules(tenantId)) entitlementMap.set(id, true);
+    }
 
     const allModules = resolver.getAllModules().map((mod) => {
       // Foundation is always enabled
