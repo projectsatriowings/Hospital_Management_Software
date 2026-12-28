@@ -71,6 +71,23 @@ function resolveTenantActiveModules(rawModuleIds: string[]): string[] {
   });
 }
 
+type TenantWithEntitlements = { id: string; entitlements?: Array<{ moduleId: string; enabled: boolean }> };
+
+/**
+ * The modules each customer can really use. A customer whose module rows are missing gets the same
+ * list the hospital app falls back to, so this screen never shows "1 module" for a working hospital.
+ */
+async function loadEnabledModules(tenants: TenantWithEntitlements[]): Promise<Map<string, string[]>> {
+  const withoutRows = tenants.filter((t) => !t.entitlements?.length).map((t) => t.id);
+  const fallback = await entitlementService.getModulesWithoutRows(withoutRows);
+  return new Map(
+    tenants.map((t) => [
+      t.id,
+      fallback.get(t.id) ?? (t.entitlements || []).filter((e) => e.enabled).map((e) => e.moduleId),
+    ])
+  );
+}
+
 router.use(authenticateToken);
 router.use(requirePlatformTenant);
 
@@ -278,7 +295,7 @@ router.get('/overview', async (req, res, next) => {
           isActive: true,
           createdAt: true,
           hospitals: { take: 1, select: { name: true, city: true } },
-          entitlements: { where: { enabled: true }, select: { moduleId: true } },
+          entitlements: { select: { moduleId: true, enabled: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -355,9 +372,10 @@ router.get('/overview', async (req, res, next) => {
       })
       .sort((a, b) => b.enabledCount - a.enabledCount);
 
+    const recentModules = await loadEnabledModules(recentTenants);
     const recentlyOnboarded = recentTenants.map((t: any) => {
       const lic = evaluateTenantLicense(licenseMap.get(t.id));
-      const activeModules = resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId));
+      const activeModules = resolveTenantActiveModules(recentModules.get(t.id) || []);
       return {
         tenantId: t.id,
         name: t.name,
@@ -603,7 +621,7 @@ router.get('/customers', async (req, res, next) => {
               createdAt: true,
               updatedAt: true,
               hospitals: { take: 1, select: { id: true, name: true, city: true } },
-              entitlements: { where: { enabled: true }, select: { moduleId: true } },
+              entitlements: { select: { moduleId: true, enabled: true } },
             },
             orderBy: { createdAt: 'desc' },
             take: limit,
@@ -617,7 +635,7 @@ router.get('/customers', async (req, res, next) => {
                   branches: { select: { id: true, name: true, code: true, isActive: true } },
                 },
               },
-              entitlements: { where: { enabled: true }, select: { moduleId: true } },
+              entitlements: { select: { moduleId: true, enabled: true } },
               roles: {
                 where: { name: 'Hospital Admin' },
                 include: {
@@ -637,6 +655,7 @@ router.get('/customers', async (req, res, next) => {
           }),
     ]);
 
+    const modulesByTenant = await loadEnabledModules(tenants as TenantWithEntitlements[]);
     let mapped = tenants.map((t: any) => {
       const hospital = t.hospitals?.[0] || null;
       const adminUser = t.roles?.[0]?.users?.[0]?.user || null;
@@ -667,7 +686,7 @@ router.get('/customers', async (req, res, next) => {
         verificationStatus: hospital?.verificationStatus || 'PENDING',
         branchCount: hospital?.branches?.length || 0,
         branches: hospital?.branches || [],
-        enabledModules: resolveTenantActiveModules((t.entitlements || []).map((e: any) => e.moduleId)),
+        enabledModules: resolveTenantActiveModules(modulesByTenant.get(t.id) || []),
         adminUser,
         userCount: t._count?.users ?? 0,
         license: lic,
@@ -713,7 +732,7 @@ router.get('/customers/:tenantId', async (req, res, next) => {
             },
           },
         },
-        entitlements: { where: { enabled: true }, select: { moduleId: true } },
+        entitlements: { select: { moduleId: true, enabled: true } },
         users: {
           select: {
             id: true,
@@ -738,7 +757,8 @@ router.get('/customers/:tenantId', async (req, res, next) => {
 
     const licenseSetting = tenant.systemSettings.find((s: any) => s.key === 'license_signed_json');
     const lic = evaluateTenantLicense(licenseSetting?.value);
-    const [bedCount, recentAudit] = await Promise.all([
+    const [enabledModules, bedCount, recentAudit] = await Promise.all([
+      loadEnabledModules([tenant]).then((m) => m.get(tenant.id) || []),
       prisma.bed.count({ where: { ward: { tenantId } } }),
       prisma.auditLog.findMany({
         where: {
@@ -770,7 +790,7 @@ router.get('/customers/:tenantId', async (req, res, next) => {
         createdAt: tenant.createdAt,
         updatedAt: tenant.updatedAt,
         hospitals: tenant.hospitals,
-        enabledModules: tenant.entitlements.map((e: any) => e.moduleId),
+        enabledModules,
         users: tenant.users.map((u: any) => ({
           id: u.id,
           email: u.email,
@@ -1803,7 +1823,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
 
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
-      include: { entitlements: { where: { enabled: true }, select: { moduleId: true } } },
+      include: { entitlements: { select: { moduleId: true, enabled: true } } },
     });
     if (!tenant || tenant.code === PLATFORM_TENANT_CODE) {
       throw AppError.notFound('Customer tenant not found');
@@ -1812,6 +1832,8 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
     if (!input.revoke && !input.expiresAt) {
       throw AppError.badRequest('License expiry date is required');
     }
+
+    const licensedModules = (await loadEnabledModules([tenant])).get(tenant.id) || [];
 
     const expDate = input.expiresAt ? new Date(input.expiresAt) : new Date();
     if (Number.isNaN(expDate.getTime())) {
@@ -1865,7 +1887,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
         payload = {
           clientId: tenant.code,
           clientName: tenant.name,
-          modules: tenant.entitlements.map((e) => e.moduleId),
+          modules: licensedModules,
           limits: {
             maxUsers: input.maxUsers,
             maxBeds: input.maxBeds,
@@ -1883,7 +1905,7 @@ router.put('/customers/:tenantId/license', async (req, res, next) => {
       payload = {
         clientId: tenant.code,
         clientName: tenant.name,
-        modules: tenant.entitlements.map((e) => e.moduleId),
+        modules: licensedModules,
         limits: {
           maxUsers: input.maxUsers,
           maxBeds: input.maxBeds,
@@ -1969,18 +1991,19 @@ router.get('/licenses', async (req, res, next) => {
       where,
       include: {
         systemSettings: { where: { key: 'license_signed_json' }, select: { value: true } },
-        entitlements: { where: { enabled: true }, select: { moduleId: true } },
+        entitlements: { select: { moduleId: true, enabled: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    const modulesByTenant = await loadEnabledModules(tenants);
     const allRows = tenants.map((t: any) => ({
       tenantId: t.id,
       tenantCode: t.code,
       organizationName: t.name,
       organizationType: t.organizationType || 'HOSPITAL',
       accountStatus: t.status || (t.isActive ? 'ACTIVE' : 'INACTIVE'),
-      enabledModulesCount: t.entitlements.length,
+      enabledModulesCount: (modulesByTenant.get(t.id) || []).length,
       ...evaluateTenantLicense(t.systemSettings?.[0]?.value),
     }));
 

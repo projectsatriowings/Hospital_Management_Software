@@ -3,6 +3,7 @@ import request from 'supertest';
 import { app } from '../apps/api/src/index';
 import { prisma } from '../packages/database/src/index';
 import { authService } from '../apps/api/src/services/authService';
+import { entitlementService } from '../apps/api/src/services/entitlementService';
 import { PLATFORM_TENANT_CODE } from '../apps/api/src/utils/platformTenant';
 
 describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
@@ -60,7 +61,9 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
   });
 
   afterAll(async () => {
-    // Cleanup created test tenants & users best-effort
+    // Its login sessions keep this user from being deleted, so switch it off first: an active super
+    // admin with a password written in this file must never stay in the database.
+    await prisma.user.updateMany({ where: { email: platformAdminEmail }, data: { isActive: false } });
     try {
       await prisma.user.deleteMany({ where: { email: platformAdminEmail } });
     } catch {}
@@ -372,5 +375,46 @@ describe('Atriowings Platform Super Admin & Multi-Tenant Isolation', () => {
     // View-only: no dispensing or consulting
     expect(perms).not.toContain('pharmacy.dispense');
     expect(perms).not.toContain('telemedicine.consult');
+  });
+
+  it('13. Lost module rows: every platform screen shows the licensed modules, and saving Operation Theatre works', async () => {
+    const bought = ['foundation', 'inventory', 'patients', 'pharmacy'];
+    const asPlatform = (r: request.Test) => r.set('Authorization', `Bearer ${platformToken}`);
+
+    await prisma.tenantEntitlement.deleteMany({ where: { tenantId: hospitalATenantId } });
+    entitlementService.invalidateCache(hospitalATenantId);
+
+    const list = await asPlatform(request(app).get(`/api/v1/platform-admin/customers?compact=true&search=${hospACode}`));
+    expect(list.status).toBe(200);
+    expect([...list.body.data[0].enabledModules].sort()).toEqual(bought);
+    const detail = await asPlatform(request(app).get(`/api/v1/platform-admin/customers/${hospitalATenantId}`));
+    expect([...detail.body.data.enabledModules].sort()).toEqual(bought);
+    const licenses = await asPlatform(request(app).get(`/api/v1/platform-admin/licenses?search=${hospACode}`));
+    expect(licenses.body.data[0].enabledModulesCount).toBe(bought.length);
+
+    // Renewing the license while the rows are missing must not empty its module list
+    const renewed = await asPlatform(
+      request(app).put(`/api/v1/platform-admin/customers/${hospitalATenantId}/license`)
+    ).send({ expiresAt: new Date(Date.now() + 200 * 86400000).toISOString().slice(0, 10) });
+    expect(renewed.status).toBe(200);
+    expect([...renewed.body.data.modules].sort()).toEqual(bought);
+
+    const saved = await asPlatform(
+      request(app).put(`/api/v1/platform-admin/customers/${hospitalATenantId}/modules`)
+    ).send({ modules: [...bought, 'ot'] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.enabledModules).toContain('ot');
+
+    const login = await request(app)
+      .post('/api/v1/auth/login')
+      .set('X-HMS-Client-Type', 'machine')
+      .send({ email: hospAEmail, password: testPassword });
+    expect(login.body.data.enabledModules).toContain('ot');
+    const theatre = await request(app)
+      .post('/api/v1/ot/theatres')
+      .set('Authorization', `Bearer ${login.body.data.accessToken}`)
+      .send({ name: 'Test OT 1', code: 'TOT-01' });
+    expect(theatre.status).toBe(201);
+    expect(theatre.body.data).toMatchObject({ code: 'TOT-01', status: 'AVAILABLE' });
   });
 });
