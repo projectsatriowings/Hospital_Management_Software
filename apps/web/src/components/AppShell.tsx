@@ -708,6 +708,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // A hospital admin does not ask for leave here: no menu item, and the page's own link is closed too
+  const isHospitalAdmin = (currentUser?.roles || []).some(
+    (r: any) => String(typeof r === 'string' ? r : r?.name || '').toUpperCase() === 'HOSPITAL ADMIN'
+  );
+
   // 3. Filter Nav Sections by Enabled Modules & Permissions (wait until sessionReady to avoid CORE-only flicker)
   const visibleNavSections = useMemo(() => {
     if (!sessionReady) return [];
@@ -759,8 +764,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       };
     });
     const visibleIds = sections.flatMap((section) => section.items.map((item) => item.id));
-    // A doctor's leave is already on "My Schedule & Leave", and a hospital admin does not ask for leave here
-    const isHospitalAdmin = userRoles.includes('HOSPITAL ADMIN');
+    // A doctor's leave is already on "My Schedule & Leave"
     const hideMyLeaves = isHospitalAdmin || (isDoctorOnly && visibleIds.includes('doctor-schedule'));
     return sections
       .map((section) => ({
@@ -782,6 +786,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const blockReasonFor = useCallback((path: string): 'platform' | 'module' | 'permission' | null => {
     if (!sessionReady) return null;
     if (path === '/dashboard' || path === '/') return null;
+    if (isHospitalAdmin && path === '/my-leaves') return 'permission';
 
     const allRules: RouteAccessRule[] = [
       ...NAV_SECTIONS.flatMap((s) =>
@@ -821,7 +826,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       return 'permission';
     }
     return null;
-  }, [sessionReady, pathname, isPlatformTenant, enabledModules, userPermissions, currentUser, doctorAccess]);
+  }, [sessionReady, pathname, isPlatformTenant, enabledModules, userPermissions, currentUser, doctorAccess, isHospitalAdmin]);
   const routeBlockReason = blockReasonFor(pathname);
 
   const guideContext = useMemo(() => {
