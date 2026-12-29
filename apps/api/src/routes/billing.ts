@@ -151,7 +151,8 @@ router.post('/payments/webhook', async (req, res) => {
     }
 
     res.json({ success: true });
-  } catch {
+  } catch (err) {
+    console.error('[Billing Webhook] Error:', err);
     res.status(500).json({ success: false });
   }
 });
