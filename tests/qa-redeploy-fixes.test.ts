@@ -260,6 +260,7 @@ describe('QA Redeploy Regression Fixes (P0-1 to P0-5)', () => {
         technique: 'PA Chest Radiograph',
         findings: 'Clear lung fields bilaterally. Normal cardiomediastinal silhouette.',
         impression: 'Normal chest radiograph.',
+        noImageAttestation: true,
       });
 
     expect(repRes.status).toBe(200);

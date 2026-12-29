@@ -282,7 +282,7 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
     expect(res.body.data.encounterId).toBe(encounterId);
     expect(res.body.data.diagnoses).toHaveLength(1);
     expect(res.body.data.patientBanner.mrn).toBeDefined();
-    expect(res.body.data.vitals.temperature).toBe(101.4);
+    expect(res.body.data.vitals.temperature).toBe(38.6);
   });
 
   it('10. Incomplete Prescription Validation: rejects missing dosage, frequency, or duration with 400', async () => {

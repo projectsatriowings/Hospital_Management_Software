@@ -328,7 +328,7 @@ describe('Clinical Excellence & Patient Care Integration', () => {
     const closeRes = await request(app)
       .post(`/api/v1/opd/encounters/${opdEncounterId}/close`)
       .set('Authorization', `Bearer ${tokenA}`)
-      .send({});
+      .send({ overrideReason: 'QA encounter closure test' });
     expect(closeRes.status).toBe(200);
 
     const amendRes = await request(app)

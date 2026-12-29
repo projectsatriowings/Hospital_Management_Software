@@ -215,6 +215,18 @@ export async function tryAutoPostJournal(
             { accountId: creditAccount.id, debit: 0, credit: amount, description: input.description },
           ];
 
+  const resolvedUserId =
+    input.userId ||
+    (
+      await tx.user.findFirst({
+        where: { tenantId: input.tenantId, isActive: true },
+        select: { id: true },
+      })
+    )?.id;
+  if (!resolvedUserId) {
+    return { posted: false, reason: 'MISSING_USER' };
+  }
+
   const journal = await tx.journal.create({
     data: {
       tenantId: input.tenantId,
@@ -223,7 +235,7 @@ export async function tryAutoPostJournal(
       description: input.description,
       reference,
       status: 'POSTED',
-      createdById: input.userId || null,
+      createdById: resolvedUserId,
       lines: {
         create: linesData,
       },

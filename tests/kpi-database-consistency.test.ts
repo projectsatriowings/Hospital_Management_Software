@@ -77,7 +77,7 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
     ]);
 
     const res = await request(app)
-      .get('/api/v1/analytics/kpis')
+      .get('/api/v1/analytics/kpis?branchId=all')
       .set('Authorization', `Bearer ${authToken}`);
 
     expect(res.status).toBe(200);
@@ -122,7 +122,7 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
     ]);
 
     const res = await request(app)
-      .get('/api/v1/analytics/dashboard')
+      .get('/api/v1/analytics/dashboard?branchId=all')
       .set('Authorization', `Bearer ${authToken}`);
 
     expect(res.status).toBe(200);

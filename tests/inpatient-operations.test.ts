@@ -960,14 +960,14 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       dietEncounterId = enc.id;
       await prisma.admission.create({
         data: {
-          tenant: { connect: { id: tenantId } },
-          hospital: { connect: { id: hospitalId } },
-          branch: { connect: { id: branchId } },
-          department: { connect: { id: departmentId } },
-          patient: { connect: { id: patientId } },
-          encounter: { connect: { id: dietEncounterId } },
-          admittingDoctor: { connect: { id: doctorId } },
-          attendingDoctor: { connect: { id: doctorId } },
+          tenantId,
+          hospitalId,
+          branchId,
+          departmentId,
+          patientId,
+          encounterId: dietEncounterId,
+          admittingDocId: doctorId,
+          attendingDocId: doctorId,
           admissionNumber: `ADM-DIET-${Date.now()}`,
           admissionType: 'PLANNED',
           admissionSource: 'OPD',

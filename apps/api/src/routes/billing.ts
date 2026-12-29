@@ -138,6 +138,7 @@ router.post('/payments/webhook', async (req, res) => {
             }
             await tryAutoPostJournal(tx, {
               tenantId: pending.tenantId,
+              userId: pending.receivedById,
               eventType: 'PAYMENT_RECEIVED',
               sourceModule: 'BILLING',
               sourceRefId: pending.id,

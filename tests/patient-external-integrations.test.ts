@@ -32,7 +32,7 @@ describe('Patient & External Integrations Suite', () => {
     tenantCode = tenant.code;
 
     await prisma.tenantEntitlement.createMany({
-      data: ['patients', 'opd', 'laboratory', 'billing', 'scheduling'].map((moduleId) => ({
+      data: ['patients', 'opd', 'laboratory', 'billing', 'scheduling', 'patient_portal'].map((moduleId) => ({
         tenantId,
         moduleId,
         enabled: true,

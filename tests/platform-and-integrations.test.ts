@@ -483,11 +483,23 @@ describe('Workstream I: Analytics, Enterprise Admin & Platform Services', () => 
       expect(valRes.body.data.invalidRows).toBe(1);
       expect(valRes.body.data.errors.length).toBeGreaterThanOrEqual(1);
 
-      // 2. Commit valid rows
-      const commitRes = await request(app)
+      // 2. Commit with invalid rows must be rejected by guard
+      const blockedCommitRes = await request(app)
         .post('/api/v1/platform/import/commit')
         .set('Authorization', `Bearer ${authToken}`)
         .send({ domain: 'patients', csvContent: testCsv, hospitalId });
+      expect(blockedCommitRes.status).toBe(400);
+
+      // 3. Commit clean valid rows
+      const validCsv =
+        'mrn,firstName,lastName,gender,dateOfBirth,mobile,email,bloodGroup\n' +
+        'MRN-IMPORT-1,David,Miller,MALE,1984-06-12,+15551239999,david.m@test.com,O_POSITIVE\n' +
+        'MRN-IMPORT-2,Sarah,Connor,FEMALE,1990-11-20,+15551238888,sarah.c@test.com,A_POSITIVE';
+
+      const commitRes = await request(app)
+        .post('/api/v1/platform/import/commit')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ domain: 'patients', csvContent: validCsv, hospitalId });
 
       expect(commitRes.status).toBe(200);
       expect(commitRes.body.data.importedCount).toBe(2);
