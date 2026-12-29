@@ -876,7 +876,7 @@ router.post('/admissions', requirePermission('ipd.admissions.create'), async (re
         if (created.encounterId && created.attendingDocId) {
           const defaultDiet = await tx.dietType.findFirst({
             where: { tenantId, isActive: true },
-            orderBy: { createdAt: 'asc' },
+            orderBy: { name: 'asc' },
             select: { id: true },
           }).catch(() => null);
           if (defaultDiet) {

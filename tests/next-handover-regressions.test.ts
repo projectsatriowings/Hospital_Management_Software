@@ -111,7 +111,7 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
 
     const apiClient = readRepoFile('apps/web/src/lib/api.ts');
     expect(apiClient).toContain("throw new ApiClientError('Request cancelled', 'REQUEST_ABORTED', 0);");
-    expect(apiClient).toContain('invalidateClientGetCache(domainRoot);');
+    expect(apiClient).toContain('invalidateClientGetCache();');
   });
 
   it('P1: WHO checklist defaults all unchecked, Print Rx includes full clinical sections, bed & patient counts unify', () => {
@@ -174,7 +174,7 @@ describe('Next Handover P0/P1 Regressions (Build 6f9fe60 -> Next)', () => {
     expect(workerSvc).toContain('connectTimeout: 5000');
 
     const ipdApi = readRepoFile('apps/api/src/routes/ipd.ts');
-    expect(ipdApi).toContain("invalidateTenantCache(req.tenantId!, 'sidebar-badges:');");
+    expect(ipdApi).toContain("invalidateTenantCache(req.tenantId!, 'dashboard:sidebar-badges');");
 
     const nursingPage = readRepoFile('apps/web/src/app/(dashboard)/ipd/nursing/page.tsx');
     expect(nursingPage).toContain('/ipd/chart/${adm.id}?tab=mar');

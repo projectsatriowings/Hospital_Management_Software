@@ -157,7 +157,7 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
       .post(`/api/v1/opd/encounters/${encounterId}/vitals`)
       .set('Authorization', `Bearer ${token}`)
       .send({
-        temperature: 101.4,
+        temperature: 38.6,
         pulse: 88,
         bpSystolic: 130,
         bpDiastolic: 85,
@@ -168,7 +168,7 @@ describe('Workstream D: OPD Consultation, SOAP, Vitals, Drug-Allergy Safety & Ch
       });
 
     expect(res.status).toBe(201);
-    expect(res.body.data.temperature).toBe(101.4);
+    expect(res.body.data.temperature).toBe(38.6);
     expect(res.body.data.bmi).toBeCloseTo(24.6, 1);
   });
 

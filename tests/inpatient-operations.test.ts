@@ -960,14 +960,14 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       dietEncounterId = enc.id;
       await prisma.admission.create({
         data: {
-          tenantId,
-          hospitalId,
-          branchId,
-          departmentId,
-          patientId,
-          encounterId: dietEncounterId,
-          admittingDoctorId: doctorId,
-          attendingDoctorId: doctorId,
+          tenant: { connect: { id: tenantId } },
+          hospital: { connect: { id: hospitalId } },
+          branch: { connect: { id: branchId } },
+          department: { connect: { id: departmentId } },
+          patient: { connect: { id: patientId } },
+          encounter: { connect: { id: dietEncounterId } },
+          admittingDoctor: { connect: { id: doctorId } },
+          attendingDoctor: { connect: { id: doctorId } },
           admissionNumber: `ADM-DIET-${Date.now()}`,
           admissionType: 'PLANNED',
           admissionSource: 'OPD',
@@ -1380,6 +1380,10 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       await prisma.dischargeSummary.update({
         where: { admissionId: dcAdmissionId },
         data: { status: 'COMPLETED', approvedById: doctorUserId, approvedAt: new Date(), isLocked: true },
+      });
+      await prisma.bill.updateMany({
+        where: { tenantId, patientId },
+        data: { status: 'PAID', outstandingAmount: 0 },
       });
 
       const clearRes = await request(app)
