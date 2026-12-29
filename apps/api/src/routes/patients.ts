@@ -192,6 +192,14 @@ const CreatePatientSchema = PatientBaseFieldsSchema.extend({
     });
   }
 
+  if (val.dpdpConsent?.treatment === false) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['dpdpConsent', 'treatment'],
+      message: 'Treatment consent cannot be explicitly declined during registration',
+    });
+  }
+
   // Emergency contact is optional; validate format only if partially/fully provided
   const ecName = val.emergencyContact?.name || sanitizeText(val.emergencyContactName || '');
   const ecPhone = val.emergencyContact?.phone || normalizeIndianMobile(val.emergencyContactPhone || '');

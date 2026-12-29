@@ -404,6 +404,12 @@ describe('Financial Management Integration Suite', () => {
       });
     const billId = billRes.body.data.id;
 
+    const finRes = await request(app)
+      .post(`/api/v1/billing/bills/${billId}/finalize`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({});
+    expect(finRes.status).toBe(200);
+
     const claimRes = await request(app)
       .post('/api/v1/insurance/claims')
       .set('Authorization', `Bearer ${tokenA}`)

@@ -33,7 +33,7 @@ describe('EMR Manual Test Plan: Role-Based Record Access, Clinical Submodules & 
     tenantId = tenant.id;
 
     // Enable all relevant modules
-    for (const mod of ['foundation', 'patients', 'scheduling', 'opd', 'ipd', 'laboratory', 'radiology', 'pharmacy', 'ot', 'privacy']) {
+    for (const mod of ['foundation', 'patients', 'patient_portal', 'scheduling', 'opd', 'ipd', 'laboratory', 'radiology', 'pharmacy', 'ot', 'privacy']) {
       await prisma.tenantEntitlement.upsert({
         where: { tenantId_moduleId: { tenantId, moduleId: mod } },
         update: { enabled: true },

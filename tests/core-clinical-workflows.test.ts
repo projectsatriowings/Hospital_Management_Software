@@ -280,6 +280,12 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
       .set('Authorization', `Bearer ${tenantBToken}`);
     expect([403, 404]).toContain(crossFu.status);
 
+    // Satisfy clinical minimum before closing encounter
+    await request(app)
+      .post(`/api/v1/opd/encounters/${encId}/vitals`)
+      .set('Authorization', `Bearer ${adminAToken}`)
+      .send({ bpSystolic: 120, bpDiastolic: 80, pulseRate: 76, temperature: 36.8, spo2: 98, respRate: 16 });
+
     // Close encounter
     const closeRes = await request(app)
       .post(`/api/v1/opd/encounters/${encId}/close`)
@@ -400,6 +406,18 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     expect(transferRes.status).toBe(200);
     const updatedAdm = await prisma.admission.findUnique({ where: { id: admissionId } });
     expect(updatedAdm?.departmentId).toBe(deptA2Id);
+
+    // Ensure approved discharge summary exists so discharge clearance succeeds
+    await prisma.dischargeSummary.create({
+      data: {
+        admissionId,
+        finalDiagnosis: 'Resolved acute condition',
+        hospitalCourse: 'Stable inpatient course',
+        dischargeCondition: 'STABLE',
+        followUpPlan: 'OPD review in 7 days',
+        status: 'APPROVED',
+      },
+    });
 
     // Discharge admission, then block post-discharge transfer & bed allocation
     const disRes = await request(app)

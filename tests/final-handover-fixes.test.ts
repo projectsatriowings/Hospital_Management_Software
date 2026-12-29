@@ -440,6 +440,20 @@ describe('Final Handover P0 & P1 Regression Fixes', () => {
       },
     });
 
+    // Satisfy clinical minimum before closing encounter
+    await prisma.vitalRecord.create({
+      data: {
+        encounterId: enc.id,
+        recordedById: docUser.id,
+        bpSystolic: 120,
+        bpDiastolic: 80,
+        pulseRate: 76,
+        temperature: 36.8,
+        spo2: 98,
+        respRate: 16,
+      },
+    });
+
     const close1 = await request(app)
       .post(`/api/v1/opd/encounters/${enc.id}/close`)
       .set('Authorization', `Bearer ${adminToken}`);

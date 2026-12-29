@@ -754,11 +754,19 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           create: { userId: verifierUser.id, roleId: verifierRole.id },
         });
       }
-      const { accessToken: verifierToken } = authService.generateTokens(verifierUser.id, tenantId, verifierUser.email);
+      const accessToken = authService.generateAccessToken({
+        userId: verifierUser.id,
+        tenantId,
+        hospitalId,
+        branchId,
+        email: verifierUser.email,
+        roles: ['Hospital Admin'],
+        permissions: ['radiology.report.verify'],
+      });
 
       const res = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/verify`)
-        .set('Authorization', `Bearer ${verifierToken}`);
+        .set('Authorization', `Bearer ${accessToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -811,6 +819,7 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
       const journeyPatientId = regRes.body.data.id;
 
       // 2. Book Appointment
+      const todayDate = new Date().toISOString().slice(0, 10);
       const apptRes = await request(app)
         .post('/api/v1/scheduling/appointments')
         .set('Authorization', `Bearer ${token}`)
@@ -819,9 +828,9 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           doctorId,
           branchId,
           departmentId,
-          scheduledDate: new Date().toISOString(),
-          startTime: '10:00',
-          endTime: '10:30',
+          appointmentDate: todayDate,
+          startTime: `${todayDate}T10:00:00Z`,
+          endTime: `${todayDate}T10:30:00Z`,
           type: 'CONSULTATION',
         });
       expect(apptRes.status).toBe(201);

@@ -178,6 +178,6 @@ describe('Workstream B: Entitlements, RBAC & Route-Level Tenancy', () => {
 
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
-    expect(res.body.error.message).toContain('patients.create');
+    expect(res.body.error.message).toMatch(/permission to create in patients|patients\.create/i);
   });
 });
