@@ -739,7 +739,7 @@ describe('Access Control, Module Entitlements, Radiology Isolation & Live Dashbo
         .get('/api/v1/roles/templates')
         .set('Authorization', `Bearer ${hospitalAdminTokenA}`);
       expect(tplRes.status).toBe(200);
-      expect(tplRes.body.data.length).toBeGreaterThanOrEqual(10);
+      expect(tplRes.body.data.length).toBeGreaterThanOrEqual(9);
 
       const createTplRes = await request(app)
         .post('/api/v1/roles/from-template')

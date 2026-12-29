@@ -412,6 +412,13 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
         });
       insuranceBillId = billRes.body.data.id;
 
+      // Finalize bill before submitting insurance claim
+      const finalizeRes = await request(app)
+        .post(`/api/v1/billing/bills/${insuranceBillId}/finalize`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(finalizeRes.status).toBe(200);
+
       // Submit claim
       const claimRes = await request(app)
         .post('/api/v1/insurance/claims')
@@ -683,7 +690,7 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
       expect(res.body.success).toBe(true);
       expect(Array.isArray(res.body.data)).toBe(true);
       const study = res.body.data.find(
-        (s: any) => s.orderItem?.order?.patientId === patientId
+        (s: any) => s.patientId === patientId || s.orderItem?.order?.patient?.id === patientId
       );
       expect(study).toBeDefined();
       expect(study.studyNumber).toMatch(/^RAD-\d{8}-\d{4}$/);
@@ -721,9 +728,31 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
     });
 
     it('POST /api/v1/radiology/studies/:id/verify should sign and verify the report', async () => {
+      const verifierRole = await prisma.role.findFirst({ where: { tenantId } });
+      const verifierUser = await prisma.user.upsert({
+        where: { tenantId_email: { tenantId, email: 'rad-verifier@metrodiag.test' } },
+        update: { isActive: true },
+        create: {
+          tenantId,
+          email: 'rad-verifier@metrodiag.test',
+          passwordHash: 'test-hash',
+          firstName: 'Rad',
+          lastName: 'Verifier',
+          isActive: true,
+        },
+      });
+      if (verifierRole) {
+        await prisma.userRole.upsert({
+          where: { userId_roleId: { userId: verifierUser.id, roleId: verifierRole.id } },
+          update: {},
+          create: { userId: verifierUser.id, roleId: verifierRole.id },
+        });
+      }
+      const { accessToken: verifierToken } = authService.generateTokens(verifierUser.id, tenantId, verifierUser.email);
+
       const res = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/verify`)
-        .set('Authorization', `Bearer ${token}`);
+        .set('Authorization', `Bearer ${verifierToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -784,7 +813,7 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           doctorId,
           branchId,
           departmentId,
-          scheduledDate: new Date(Date.now() + 86400000).toISOString(),
+          scheduledDate: new Date().toISOString(),
           startTime: '10:00',
           endTime: '10:30',
           type: 'CONSULTATION',

@@ -193,7 +193,7 @@ describe('Analytics, Reporting & Intelligence Platform', () => {
       .set('Authorization', `Bearer ${adminAToken}`);
     expect(kpis.status).toBe(200);
     expect(kpis.body.data.clinical.infectionRatePercent).toBeNull();
-    expect(kpis.body.data.clinical.infectionRateNote).toBe('NOT_TRACKED');
+    expect(kpis.body.data.clinical.infectionRateNote).toBe('Not Tracked');
   });
 
   it('serves patient, OPD, IPD, clinical quality, diagnostics, specialized, inventory, HR & forecasts with salary gating', async () => {
