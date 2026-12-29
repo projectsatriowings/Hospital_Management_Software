@@ -58,6 +58,16 @@ async function postOtCharge(
   }
 ): Promise<{ charge: any; billingWarning: string | null }> {
   const { schedule } = opts;
+  const resolvedEncounterId = await resolveBillingEncounter(tx, req.tenantId!, schedule.request);
+  const resolvedEnc = resolvedEncounterId
+    ? await tx.encounter.findUnique({ where: { id: resolvedEncounterId }, select: { status: true } })
+    : null;
+  if (resolvedEnc?.status === 'COMPLETED') {
+    return {
+      charge: null,
+      billingWarning: 'Patient is already discharged; charge was not added to the closed inpatient bill.',
+    };
+  }
   if (opts.price === null) {
     await tx.auditLog.create({
       data: {

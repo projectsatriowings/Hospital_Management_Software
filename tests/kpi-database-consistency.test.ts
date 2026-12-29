@@ -3,6 +3,7 @@ import request from 'supertest';
 import { app } from '../apps/api/src/index';
 import { prisma } from '../packages/database/src/index';
 import { authService } from '../apps/api/src/services/authService';
+import { invalidateAnalyticsCache } from '../apps/api/src/services/analyticsService';
 
 describe('Workstream 1: KPI & Database Consistency Verification', () => {
   let tenantId: string;
@@ -19,6 +20,7 @@ describe('Workstream 1: KPI & Database Consistency Verification', () => {
       create: { name: 'Demo Healthcare Organization', code: 'DEMO-TENANT' },
     });
     tenantId = tenant.id;
+    invalidateAnalyticsCache(tenantId);
 
     // 2. Ensure Hospital & Branch exist
     const hospital = (await prisma.hospital.findFirst({ where: { tenantId } })) ||

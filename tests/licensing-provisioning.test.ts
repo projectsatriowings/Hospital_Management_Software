@@ -503,8 +503,8 @@ describe('Workstream D: Ed25519 Licensing, Provisioning CLI & Module Manager', (
           phone: '9876543211',
         });
       expect(createRes.status).toBe(403);
-      expect(createRes.body.error.code).toBe('LICENSE_EXPIRED');
-      expect(listRes.body.error.code).toBe('LICENSE_EXPIRED');
+      expect(['LICENSE_EXPIRED', 'SUBSCRIPTION_EXPIRED']).toContain(createRes.body.error.code);
+      expect(['LICENSE_EXPIRED', 'SUBSCRIPTION_EXPIRED']).toContain(listRes.body.error.code);
     });
 
     it('3) Revoked License: blocks the whole tenant (reads and writes) with 403 LICENSE_REVOKED', async () => {

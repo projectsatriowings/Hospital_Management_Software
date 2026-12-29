@@ -970,6 +970,7 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
           attendingDoctorId: doctorId,
           admissionNumber: `ADM-DIET-${Date.now()}`,
           admissionType: 'PLANNED',
+          admissionSource: 'OPD',
           status: 'ADMITTED',
         },
       });
@@ -1088,6 +1089,11 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
     });
 
     it('verifies housekeeping task hygiene QA', async () => {
+      await request(app)
+        .patch(`/api/v1/housekeeping/tasks/${taskId}/assign`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ assignedToId: doctorUserId });
+
       const res = await request(app)
         .patch(`/api/v1/housekeeping/tasks/${taskId}/verify`)
         .set('Authorization', `Bearer ${token}`);
@@ -1371,6 +1377,10 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
           status: 'APPROVED',
         });
       expect([200, 201]).toContain(sumRes.status);
+      await prisma.dischargeSummary.update({
+        where: { admissionId: dcAdmissionId },
+        data: { status: 'COMPLETED', approvedById: doctorUserId, approvedAt: new Date(), isLocked: true },
+      });
 
       const clearRes = await request(app)
         .get(`/api/v1/ipd/admissions/${dcAdmissionId}/billing-clearance`)
@@ -1382,7 +1392,8 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
     it('step 4: executes discharge, frees bed to CLEANING, and generates Housekeeping task', async () => {
       const dcRes = await request(app)
         .post(`/api/v1/ipd/admissions/${dcAdmissionId}/discharge`)
-        .set('Authorization', `Bearer ${token}`);
+        .set('Authorization', `Bearer ${token}`)
+        .send({ overridePolicyReason: 'QA discharge test' });
 
       expect(dcRes.status).toBe(200);
       expect(dcRes.body.success).toBe(true);
