@@ -444,7 +444,7 @@ describe('Final Handover P0 & P1 Regression Fixes', () => {
     await prisma.vitalRecord.create({
       data: {
         encounterId: enc.id,
-        recordedById: docUser.id,
+        recordedById: userId,
         bpSystolic: 120,
         bpDiastolic: 80,
         pulseRate: 76,

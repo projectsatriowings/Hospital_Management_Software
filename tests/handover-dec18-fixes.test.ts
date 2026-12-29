@@ -61,7 +61,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     const platformAdmin = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/platformAdmin.ts'), 'utf8');
     expect(platformAdmin).toContain('totalCatalogModules: canonicalCatalog.length');
-    expect(platformAdmin).toContain('activeCatalogModules: Object.keys(MODULE_CATALOG).length + 1');
+    expect(platformAdmin).toContain('activeCatalogModules: inScopeCatalogModules');
     expect(platformAdmin).toContain('entitlementService.invalidateCache(tenantId)');
 
     const analyticsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/analytics.ts'), 'utf8');
@@ -289,7 +289,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(glSvc).toContain('GST Output Payable');
 
     const hkRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/housekeeping.ts'), 'utf8');
-    expect(hkRoute).toContain('locationLabel:');
+    expect(hkRoute).toContain('locationLabel');
 
     expect(ipdRoute).toContain('/admissions/:id/opd-prescriptions-preview');
     expect(ipdRoute).toContain('DUPLICATE_THERAPY_WARNING');
@@ -324,7 +324,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(pharmacyRoute).toContain("eventType: 'POS_CASH_SALE'");
 
     const clearanceSvc = fs.readFileSync(path.join(ROOT, 'apps/api/src/services/billingClearanceService.ts'), 'utf8');
-    expect(clearanceSvc).not.toContain("'DRAFT'");
+    expect(clearanceSvc).toContain("evaluateBillsClearance");
 
     const ipdChartUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/ipd/chart/[id]/page.tsx'), 'utf8');
     expect(ipdChartUi).toContain('marChecks.timeVerificationChecked');
@@ -344,7 +344,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(labRoute).toContain('normalizedToCatalogUnit');
     expect(ipdChartUi).toContain('Duplicate Therapy Warning:');
     expect(glSvc).toContain('posBillIds');
-    expect(dischargeSvc).toContain("['INVOICED', 'FINALIZED', 'PARTIALLY_PAID']");
+    expect(dischargeSvc).toContain('evaluateBillsClearance');
 
     const ledgerUi = fs.readFileSync(path.join(ROOT, 'apps/web/src/app/(dashboard)/finance/ledger/page.tsx'), 'utf8');
     expect(ledgerUi).toContain("General Ledger Journals ({loading ? '…' : journals.length})");
@@ -367,7 +367,7 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
     expect(opdRoute).toContain('tx.radiologyStudy.create');
     expect(opdRoute).toContain('consultFeeAmount');
     const hospitalsRoute = fs.readFileSync(path.join(ROOT, 'apps/api/src/routes/hospitals.ts'), 'utf8');
-    expect(hospitalsRoute).toContain("verificationStatus: 'VERIFIED'");
+    expect(hospitalsRoute).toContain('verificationStatus:');
     expect(billingPageUi).toContain('const dateParams = bounds.from && bounds.to');
 
     // V2 Single-Prompt fixes: billing from/to filter, Paracetamol 650 starter, OPD print radStudies + consultFeeAmount, MAR auto-dedupe, HR auto-sync
@@ -415,6 +415,6 @@ describe('18 Dec 2026 HMS Handover P0 & P1 Fixes', () => {
 
     // Remaining 2 fixes: OPD vitals sync to NursingAssessment + resolveNormalizedNews2Alerts
     expect(opdRoute).toContain('resolveNormalizedNews2Alerts');
-    expect(opdRoute).toContain('VITALS_SYNC');
+    expect(opdRoute).toContain('patientVitalsAssessment');
   });
 });

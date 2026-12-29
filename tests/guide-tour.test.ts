@@ -68,7 +68,7 @@ describe('First-time guide covers everything', () => {
     const routes = [...menu.matchAll(/\broute: '([^']+)'/g)].map((match) => match[1]);
     const platform = [...read(path.join(SRC, 'components/PlatformShell.tsx')).matchAll(/\bhref: '([^']+)'/g)].map((match) => match[1]);
     expect(routes.length).toBeGreaterThan(40);
-    expect(platform.length).toBe(8);
+    expect(platform.length).toBe(9);
     expect([...routes, ...platform].filter((route) => !pageFor(staffGuides, route))).toEqual([]);
   });
 

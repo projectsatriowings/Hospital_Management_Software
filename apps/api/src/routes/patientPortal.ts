@@ -189,6 +189,9 @@ router.get('/public/hospital-info', async (req, res, next) => {
       entitlementService.invalidateCache(tenant.id);
     }
     const patientPortalEnabled = await entitlementService.isModuleEnabled(tenant.id, 'patient_portal');
+    if (!patientPortalEnabled) {
+      throw AppError.notFound('Patient Self-Service Portal is disabled for this hospital', 'MODULE_NOT_ENABLED');
+    }
 
     const hospital = await prisma.hospital.findFirst({
       where: { tenantId: tenant.id, isActive: true },

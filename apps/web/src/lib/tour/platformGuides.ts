@@ -198,6 +198,16 @@ export const PLATFORM_GUIDES: TourPage[] = [
       },
     ],
   },
+  {
+    route: '/platform/plans',
+    label: 'Pricing & Plans',
+    steps: [
+      {
+        title: 'Manage subscription plans',
+        body: 'Configure standard tiers, included modules, and pricing for hospitals and clinics.',
+      },
+    ],
+  },
 ];
 
 export const PLATFORM_END: TourPage = {

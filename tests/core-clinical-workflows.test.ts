@@ -410,7 +410,7 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     // Ensure approved discharge summary exists so discharge clearance succeeds
     await prisma.dischargeSummary.create({
       data: {
-        admissionId,
+        admission: { connect: { id: admissionId } },
         finalDiagnosis: 'Resolved acute condition',
         hospitalCourse: 'Stable inpatient course',
         dischargeCondition: 'STABLE',

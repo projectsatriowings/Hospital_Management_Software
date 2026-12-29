@@ -675,7 +675,7 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       await request(app)
         .patch(`/api/v1/ot/schedules/${scheduleId}/status`)
         .set('Authorization', `Bearer ${token}`)
-        .send({ status: 'IN_PROGRESS' });
+        .send({ status: 'IN_PROGRESS', allowEarlyStart: true, allowUnassignedTeam: true });
 
       let th = await prisma.operatingTheatre.findUnique({ where: { id: otId } });
       expect(th?.status).toBe('IN_USE');
@@ -958,6 +958,20 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
         },
       });
       dietEncounterId = enc.id;
+      await prisma.admission.create({
+        data: {
+          tenantId,
+          hospitalId,
+          branchId,
+          departmentId,
+          patientId,
+          encounterId: dietEncounterId,
+          admittingDoctorId: doctorId,
+          attendingDoctorId: doctorId,
+          admissionNumber: `ADM-DIET-${Date.now()}`,
+          status: 'ADMITTED',
+        },
+      });
     });
 
     it('fetches and auto-seeds diet types (Diabetic, Renal, Low Sodium, NPO, Regular)', async () => {
@@ -969,7 +983,7 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
       expect(res.body.success).toBe(true);
       expect(res.body.data.length).toBeGreaterThanOrEqual(5);
 
-      const diabetic = res.body.data.find((d: any) => d.code === 'DIABETIC');
+      const diabetic = res.body.data.find((d: any) => String(d.code || '').startsWith('DIABETIC'));
       expect(diabetic).toBeDefined();
       dietTypeId = diabetic.id;
     });

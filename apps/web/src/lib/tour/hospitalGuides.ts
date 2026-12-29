@@ -1500,6 +1500,16 @@ export const HOSPITAL_GUIDES: TourPage[] = [
       },
     ],
   },
+  {
+    route: '/my-leaves',
+    label: 'My Leaves',
+    steps: [
+      {
+        title: 'Apply and track your leaves',
+        body: 'Submit leave requests, check your leave balance, and review approval status here.',
+      },
+    ],
+  },
 ];
 
 /** Last tip, after every page has been shown. */
