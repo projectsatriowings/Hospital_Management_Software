@@ -107,6 +107,7 @@ describe('Wave 3 — Financial, Inventory & GL Integrity', () => {
     await prisma.user.deleteMany({ where: { tenantId } });
     await prisma.branch.deleteMany({ where: { hospitalId } });
     await prisma.hospital.deleteMany({ where: { tenantId } });
+    await prisma.systemSetting.deleteMany({ where: { tenantId } });
     await prisma.tenantEntitlement.deleteMany({ where: { tenantId } });
     await prisma.tenant.deleteMany({ where: { id: tenantId } });
   });
@@ -191,7 +192,14 @@ describe('Wave 3 — Financial, Inventory & GL Integrity', () => {
         patientId,
         items: [{ description: 'Procedure Package', quantity: 1, unitPrice: 5000 }],
       });
+    expect(billRes.status).toBe(201);
     const billId = billRes.body.data.id;
+
+    const finBillRes = await request(app)
+      .post(`/api/v1/billing/bills/${billId}/finalize`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({});
+    expect(finBillRes.status).toBe(200);
 
     const provRes = await request(app)
       .post('/api/v1/insurance/providers')

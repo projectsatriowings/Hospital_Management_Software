@@ -150,6 +150,7 @@ describe('Radiology Worklist: Doctor Order -> Radiographer Perform, Report, Sign
         technique: 'PA view',
         findings: 'Clear lung fields, normal heart size.',
         impression: 'Normal chest radiograph.',
+        noImageAttestation: true,
       });
     expect(reportRes.status).toBe(200);
     expect(reportRes.body.data.status).toBe('REPORTED');

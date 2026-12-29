@@ -234,10 +234,11 @@ describe('Role Matrix Verification (6 Demo Logins -> Test -> Cleanup)', () => {
     }
   });
 
-  it('2) Register patient: Receptionist = Yes; all others = No', async () => {
+  it('2) Register patient: Hospital Admin & Receptionist = Yes; clinical/pharmacy/billing = No', async () => {
+    expect(hasPerm('Hospital Admin', 'patients.create')).toBe(true);
     expect(hasPerm('Receptionist', 'patients.create')).toBe(true);
 
-    for (const r of ['Hospital Admin', 'Doctor', 'Nurse', 'Pharmacist', 'Billing Clerk'] as RoleName[]) {
+    for (const r of ['Doctor', 'Nurse', 'Pharmacist', 'Billing Clerk'] as RoleName[]) {
       expect(hasPerm(r, 'patients.create')).toBe(false);
       const res = await request(app)
         .post('/api/v1/patients')

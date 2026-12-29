@@ -1812,7 +1812,10 @@ router.post('/admissions/:id/medication-orders', requirePermission('ipd.medicati
 
       return tx.medicationOrder.findFirst({
         where: { id: medOrder.id },
-        include: { administrations: true, doctor: { include: { user: true } } },
+        include: {
+          administrations: { orderBy: { scheduledTime: 'asc' } },
+          doctor: { include: { user: true } },
+        },
       });
     }, TX_OPTIONS);
 

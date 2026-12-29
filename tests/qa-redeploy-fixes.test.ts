@@ -27,7 +27,7 @@ describe('QA Redeploy Regression Fixes (P0-1 to P0-5)', () => {
     });
     tenantId = tenant.id;
 
-    for (const mod of ['foundation', 'patients', 'scheduling', 'opd', 'ipd', 'radiology', 'laboratory']) {
+    for (const mod of ['foundation', 'patients', 'scheduling', 'opd', 'ipd', 'radiology', 'laboratory', 'patient_portal']) {
       await prisma.tenantEntitlement.create({ data: { tenantId, moduleId: mod, enabled: true } });
     }
 
