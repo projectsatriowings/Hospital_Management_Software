@@ -170,10 +170,11 @@ describe('P0 Lab Criticals / Counts & P1 Fixes', () => {
     expect(labHub).toContain("can('laboratory.validate')");
 
     const analyticsRoute = readRepoFile('apps/api/src/routes/analytics.ts');
-    expect(analyticsRoute).toContain("'CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH'");
+    expect(analyticsRoute).toContain('prisma.criticalResult');
 
     const labRoute = readRepoFile('apps/api/src/routes/laboratory.ts');
     expect(labRoute).toContain("'/stats'");
+    expect(labRoute).toContain("'CRITICAL', 'CRITICAL_LOW', 'CRITICAL_HIGH'");
   });
 
   it('cleans OT diagnosis table, fixes TV branch label, adds module filter clear, and caches PACS probe', () => {

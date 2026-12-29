@@ -1382,7 +1382,7 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
         data: { status: 'COMPLETED', approvedById: doctorUserId, approvedAt: new Date(), isLocked: true },
       });
       await prisma.bill.updateMany({
-        where: { tenantId, patientId },
+        where: { tenantId, patientId: dcPatientId },
         data: { status: 'PAID', outstandingAmount: 0 },
       });
 

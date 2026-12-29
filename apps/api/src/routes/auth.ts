@@ -201,6 +201,7 @@ async function assertMfaCode(req: Request, user: { id: string; email: string; te
   if (!(await verifyMfaCode(user.id, code))) {
     await authService.logSecurityEvent(user.tenantId, 'auth.mfa.failed', user.id, req.ip, req.headers['user-agent'] as string);
     authService.recordFailedLogin(lockKey);
+    authService.checkAccountLockout(lockKey);
     throw AppError.badRequest(
       'That code is wrong or was already used. Wait for the next code in your app and try again.',
       'MFA_CODE_INVALID'

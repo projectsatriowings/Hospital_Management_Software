@@ -9,6 +9,7 @@ import { resolveConfiguredProvider } from '../apps/api/src/services/notification
 import { messageWebhookUrl } from '../apps/api/src/utils/messageTargets';
 import { stripSecretFields } from '../apps/api/src/utils/secretFields';
 import { processJobPayload } from '../apps/worker/src/index';
+import { resetInMemoryRateLimits } from '../apps/api/src/middleware/rateLimit';
 
 const TENANT = 'TEST-LOGIN-SAFETY';
 const stamp = Date.now();
@@ -84,6 +85,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  resetInMemoryRateLimits();
 });
 
 afterAll(async () => {
