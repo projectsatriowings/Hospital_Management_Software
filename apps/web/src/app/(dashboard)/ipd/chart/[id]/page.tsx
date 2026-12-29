@@ -1713,7 +1713,7 @@ export default function IpdChartPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-text mb-1">Condition on Discharge</label>
                     <Select
@@ -1781,31 +1781,31 @@ export default function IpdChartPage() {
 
                 {/* Checklist */}
                 <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
-                    <span className="text-text font-medium">Discharge Summary:</span>
-                    <span className={dischargeSummary ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
+                  <div className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
+                    <span className="text-text font-medium shrink-0">Discharge Summary:</span>
+                    <span className={`text-right ${dischargeSummary ? 'text-stable-text font-bold' : 'text-warning font-semibold'}`}>
                       {dischargeSummary ? 'Completed' : 'Draft / Pending'}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
-                    <span className="text-text font-medium">Pending MAR Doses:</span>
+                  <div className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
+                    <span className="text-text font-medium shrink-0">Pending MAR Doses:</span>
                     {(billingClearance?.pendingMarCount || 0) === 0 ? (
-                      <span className="text-stable-text font-bold">All Clear</span>
+                      <span className="text-stable-text font-bold text-right">All Clear</span>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setActiveTab('mar')}
-                        className="text-critical-text font-bold underline cursor-pointer"
+                        className="text-critical-text font-bold underline cursor-pointer text-right"
                       >
                         {billingClearance.pendingMarCount} Pending Dose(s) — Open MAR
                       </button>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
-                    <span className="text-text font-medium">Billing Clearance:</span>
-                    <span className={billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}>
+                  <div className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
+                    <span className="text-text font-medium shrink-0">Billing Clearance:</span>
+                    <span className={`text-right break-words ${billingClearance?.cleared ? 'text-stable-text font-bold' : 'text-warning font-semibold'}`}>
                       {billingClearance?.cleared
                         ? 'Clearance Granted'
                         : billingClearance?.outstandingAmount > 0
@@ -1821,9 +1821,9 @@ export default function IpdChartPage() {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between p-2 rounded bg-surface-subtle border border-border">
-                    <span className="text-text font-medium">Terminal Bed Clean:</span>
-                    <span className="text-info font-medium">Auto-triggers on discharge</span>
+                  <div className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
+                    <span className="text-text font-medium shrink-0">Terminal Bed Clean:</span>
+                    <span className="text-info font-medium text-right">Auto-triggers on discharge</span>
                   </div>
                 </div>
 
@@ -2393,7 +2393,7 @@ export default function IpdChartPage() {
                         onSelectMedicine={(med) => handleSelectCatalogMedicine(idx, med)}
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-medium text-text mb-1">Dose</label>
                         <input

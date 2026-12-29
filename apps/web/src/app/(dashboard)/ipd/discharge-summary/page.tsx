@@ -559,43 +559,51 @@ export default function DischargeSummaryPage() {
         <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-text-muted">
-              <thead className="bg-surface-subtle border-b border-border uppercase font-semibold">
+              <thead className="bg-surface-subtle border-b border-border uppercase text-[11px] font-semibold tracking-wide text-text-muted">
                 <tr>
-                  <th className="px-4 py-3">Patient ID / UHID</th>
-                  <th className="px-4 py-3">Patient Name</th>
-                  <th className="px-4 py-3">IP Admission No</th>
-                  <th className="px-4 py-3">Age / Gender</th>
-                  <th className="px-4 py-3">Ward / Bed</th>
-                  <th className="px-4 py-3">Admission Date</th>
-                  <th className="px-4 py-3">Discharge Date</th>
-                  <th className="px-4 py-3">Treating Doctor</th>
-                  <th className="px-4 py-3">Discharge Type</th>
-                  <th className="px-4 py-3">Summary Status</th>
+                  <th className="px-4 py-3">Patient</th>
+                  <th className="px-4 py-3">Admission &amp; Ward</th>
+                  <th className="px-4 py-3">Admission / Discharge</th>
+                  <th className="px-4 py-3">Doctor &amp; Type</th>
+                  <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {items.map((row) => (
-                  <tr key={row.admissionId} className="hover:bg-surface-subtle/60">
-                    <td className="px-4 py-3 font-mono text-text">{row.patient?.mrn}</td>
-                    <td className="px-4 py-3 font-medium text-text">
-                      {row.patient?.firstName} {row.patient?.lastName}
+                  <tr key={row.admissionId} className="hover:bg-surface-subtle/60 align-middle">
+                    <td className="px-4 py-3.5">
+                      <div className="font-semibold text-text">
+                        {row.patient?.firstName} {row.patient?.lastName}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-text-muted">
+                        <span className="font-mono">{row.patient?.mrn}</span>
+                        <span>•</span>
+                        <span>{calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}</span>
+                      </div>
                     </td>
-                    <td className="px-4 py-3 font-mono">{row.admissionNumber}</td>
-                    <td className="px-4 py-3">
-                      {calcAge(row.patient?.dateOfBirth)} / {row.patient?.gender || '—'}
+                    <td className="px-4 py-3.5">
+                      <div className="font-mono font-medium text-text">{row.admissionNumber}</div>
+                      <div className="mt-0.5 text-[11px] text-text-muted">{row.wardBed || '—'}</div>
                     </td>
-                    <td className="px-4 py-3">{row.wardBed}</td>
-                    <td className="px-4 py-3">{formatDateIN(row.admissionDate)}</td>
-                    <td className="px-4 py-3">
-                      {row.dischargeDate ? formatDateIN(row.dischargeDate) : '—'}
+                    <td className="px-4 py-3.5 whitespace-nowrap">
+                      <div className="text-text">
+                        <span className="text-text-muted">Adm: </span>
+                        {formatDateIN(row.admissionDate)}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-text-muted">
+                        <span>Dis: </span>
+                        {row.dischargeDate ? formatDateIN(row.dischargeDate) : '—'}
+                      </div>
                     </td>
-                    <td className="px-4 py-3">
-                      Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
+                    <td className="px-4 py-3.5">
+                      <div className="font-medium text-text">
+                        Dr. {row.attendingDoctor?.user?.firstName} {row.attendingDoctor?.user?.lastName}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-text-muted">{row.dischargeType}</div>
                     </td>
-                    <td className="px-4 py-3">{row.dischargeType}</td>
-                    <td className="px-4 py-3">{statusBadge(row.summaryStatus)}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3.5 whitespace-nowrap">{statusBadge(row.summaryStatus)}</td>
+                    <td className="px-4 py-3.5 text-right">
                       <div className="flex justify-end gap-1.5 flex-wrap">
                         {!row.summary ? (
                           canSaveDraft ? (
@@ -999,14 +1007,14 @@ export default function DischargeSummaryPage() {
                   IP Admission: {previewRow.admissionNumber} | Type: {previewRow.dischargeType}
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-[11px] bg-surface-subtle p-3 rounded">
-                <div><strong>Patient:</strong> {previewRow.patient?.firstName} {previewRow.patient?.lastName}</div>
-                <div><strong>UHID/MRN:</strong> {previewRow.patient?.mrn}</div>
-                <div><strong>Age/Gender:</strong> {calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</div>
-                <div><strong>Ward/Bed:</strong> {previewRow.wardBed}</div>
-                <div><strong>Admitted:</strong> {formatDateTimeIN(previewRow.admissionDate)}</div>
-                <div><strong>{previewRow.admissionStatus === 'DISCHARGED' ? 'Discharged' : 'Planned Discharge'}:</strong> {(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</div>
-                <div><strong>Consultant:</strong> Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-[11px] bg-surface-subtle p-3.5 rounded-lg border border-border">
+                <div className="flex justify-between gap-2"><span className="text-text-muted">Patient:</span><span className="font-semibold text-text text-right">{previewRow.patient?.firstName} {previewRow.patient?.lastName}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-text-muted">UHID / MRN:</span><span className="font-mono font-semibold text-text text-right">{previewRow.patient?.mrn}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-text-muted">Age / Gender:</span><span className="text-text text-right">{calcAge(previewRow.patient?.dateOfBirth)} / {previewRow.patient?.gender}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-text-muted">Ward / Bed:</span><span className="text-text text-right">{previewRow.wardBed}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-text-muted">Admitted:</span><span className="text-text text-right">{formatDateTimeIN(previewRow.admissionDate)}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-text-muted">{previewRow.admissionStatus === 'DISCHARGED' ? 'Discharged:' : 'Planned Discharge:'}</span><span className="text-text text-right">{(previewRow.summary.dischargeDate || previewRow.dischargeDate) ? formatDateTimeIN(previewRow.summary.dischargeDate || previewRow.dischargeDate) : '—'}</span></div>
+                <div className="flex justify-between gap-2 sm:col-span-2 pt-1 border-t border-border/60"><span className="text-text-muted">Attending Consultant:</span><span className="font-semibold text-text text-right">Dr. {previewRow.attendingDoctor?.user?.firstName} {previewRow.attendingDoctor?.user?.lastName}</span></div>
               </div>
               {previewRow.summary.chiefComplaints && (
                 <div><strong>Chief Complaints:</strong><p className="mt-0.5 whitespace-pre-line">{previewRow.summary.chiefComplaints}</p></div>
@@ -1067,14 +1075,29 @@ export default function DischargeSummaryPage() {
                 </div>
               )}
               {previewRow.billingSummary && (
-                <div className="bg-surface-subtle p-3 rounded border border-border text-[11px]">
-                  <strong>Final Bill &amp; Dues Summary:</strong>
-                  <p className="mt-0.5">
-                    {previewRow.billingSummary.billNumbers?.length > 0
-                      ? `Invoices: ${previewRow.billingSummary.billNumbers.join(', ')} | `
-                      : ''}
-                    Total Billed: ₹{(previewRow.billingSummary.totalBilled || 0).toFixed(2)} | Paid: ₹{(previewRow.billingSummary.totalPaid || 0).toFixed(2)} | Outstanding Due: ₹{(previewRow.billingSummary.outstandingDue || 0).toFixed(2)}
-                  </p>
+                <div className="bg-surface-subtle p-3.5 rounded-lg border border-border text-[11px] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-text">Final Bill &amp; Dues Summary</strong>
+                    {previewRow.billingSummary.billNumbers?.length > 0 && (
+                      <span className="font-mono text-text-muted">
+                        Invoices: {previewRow.billingSummary.billNumbers.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 pt-1 border-t border-border/60">
+                    <div>
+                      <span className="block text-text-muted">Total Billed</span>
+                      <span className="font-semibold text-text">₹{(previewRow.billingSummary.totalBilled || 0).toFixed(2)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-text-muted">Paid</span>
+                      <span className="font-semibold text-stable-text">₹{(previewRow.billingSummary.totalPaid || 0).toFixed(2)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-text-muted">Outstanding Due</span>
+                      <span className="font-semibold text-text">₹{(previewRow.billingSummary.outstandingDue || 0).toFixed(2)}</span>
+                    </div>
+                  </div>
                 </div>
               )}
               <div className="pt-4 border-t flex justify-between text-[11px]">
