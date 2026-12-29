@@ -657,6 +657,9 @@ router.post('/schedules', requirePermission('ot.schedules.create'), async (req, 
       // Resolve or create SurgeryRequest when scheduling directly with patient + procedure
       let targetRequestId = data.requestId;
       if (targetRequestId) {
+        if (typeof tx.$executeRaw === 'function') {
+          await lockForTransaction(tx, `${tenantId}:ot-request:${targetRequestId}`);
+        }
         const request = await tx.surgeryRequest.findFirst({
           where: { id: targetRequestId, tenantId },
           select: { schedules: { where: { status: { not: 'CANCELLED' } }, select: { id: true }, take: 1 } },

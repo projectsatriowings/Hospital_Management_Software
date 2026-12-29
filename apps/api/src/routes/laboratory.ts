@@ -18,6 +18,7 @@ import { notificationService } from '../services/notifications';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
 import { roundMoney } from '../utils/money';
+import { lockForTransaction } from '../services/admissionService';
 import {
   findOrderIdempotencyReplay,
   recordOrderIdempotencyKey,
@@ -825,6 +826,9 @@ router.post('/orders', requirePermission('laboratory.orders.create'), async (req
       (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
 
     const { order, charge, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        await lockForTransaction(tx, `${tenantId}:order-idemp:${idempotencyKey}`);
+      }
       const replayOrderId = await findOrderIdempotencyReplay(tx, {
         tenantId,
         action: 'LAB_ORDER_IDEMPOTENCY',

@@ -969,6 +969,7 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
           admittingDoctorId: doctorId,
           attendingDoctorId: doctorId,
           admissionNumber: `ADM-DIET-${Date.now()}`,
+          admissionType: 'PLANNED',
           status: 'ADMITTED',
         },
       });
@@ -1366,6 +1367,8 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
           finalDiagnosis: 'Uncomplicated recovery',
           hospitalCourse: 'Uneventful post-operative observation, ambulatory and eating well.',
           dischargeCondition: 'RECOVERED',
+          followUpPlan: 'OPD review in 7 days',
+          status: 'APPROVED',
         });
       expect([200, 201]).toContain(sumRes.status);
 
@@ -1526,11 +1529,25 @@ describe('Workstream G: Inpatient (IPD), ICU, OT, Blood Bank, CSSD, Dietary, Hou
     expect(bedRes.status).toBe(201);
     const gwBedId = bedRes.body.data.id;
 
+    const freshPtRes = await request(app)
+      .post('/api/v1/patients')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        hospitalId,
+        firstName: 'BedVis',
+        lastName: 'Patient',
+        age: 34,
+        gender: 'MALE',
+        mobile: `98764${Date.now().toString().slice(-5)}`,
+        confirmDuplicate: true,
+      });
+    expect(freshPtRes.status).toBe(201);
+
     const admitRes = await request(app)
       .post('/api/v1/ipd/admissions')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        patientId,
+        patientId: freshPtRes.body.data.id,
         bedId: gwBedId,
         admissionType: 'PLANNED',
         admissionSource: 'OPD',

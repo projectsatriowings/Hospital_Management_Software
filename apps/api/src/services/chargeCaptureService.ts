@@ -253,6 +253,12 @@ export class ChargeCaptureService {
     const safeTax = Math.max(0, roundMoney(input.taxAmount || 0));
     const totalAmount = Math.max(0, roundMoney(baseAmount - safeDiscount + safeTax));
 
+    // Serialize concurrent charges targeting the same patient/encounter open bill
+    if (typeof client.$executeRaw === 'function') {
+      const billLockKey = `${input.tenantId}:bill-charge:${input.encounterId || input.patientId}`;
+      await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${billLockKey}))`.catch(() => {});
+    }
+
     // Advisory xact lock when sourceReferenceId is supplied to prevent concurrent duplicate line creation
     if (input.sourceReferenceId && typeof client.$executeRaw === 'function') {
       const lockKey = `${input.tenantId}:${input.sourceModule}:${input.sourceReferenceId}`;

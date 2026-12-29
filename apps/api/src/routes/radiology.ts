@@ -13,6 +13,7 @@ import { roundMoney } from '../utils/money';
 import { notificationService } from '../services/notifications';
 import { invalidateAnalyticsCache } from '../services/analyticsService';
 import { invalidateTenantCache } from '../utils/tenantCache';
+import { lockForTransaction } from '../services/admissionService';
 import {
   findOrderIdempotencyReplay,
   recordOrderIdempotencyKey,
@@ -340,6 +341,9 @@ router.post('/orders', requirePermission('radiology.orders.create'), async (req,
       (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : undefined);
 
     const { order, studies, charge, idempotentReplay } = await req.prismaTenant.$transaction(async (tx: any) => {
+      if (idempotencyKey && typeof tx.$executeRaw === 'function') {
+        await lockForTransaction(tx, `${tenantId}:order-idemp:${idempotencyKey}`);
+      }
       const replayOrderId = await findOrderIdempotencyReplay(tx, {
         tenantId,
         action: 'RADIOLOGY_ORDER_IDEMPOTENCY',

@@ -411,6 +411,7 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     await prisma.dischargeSummary.create({
       data: {
         admission: { connect: { id: admissionId } },
+        completedBy: { connect: { id: userAId } },
         finalDiagnosis: 'Resolved acute condition',
         hospitalCourse: 'Stable inpatient course',
         dischargeCondition: 'STABLE',

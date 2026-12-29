@@ -447,10 +447,10 @@ describe('Final Handover P0 & P1 Regression Fixes', () => {
         recordedById: userId,
         bpSystolic: 120,
         bpDiastolic: 80,
-        pulseRate: 76,
+        pulse: 76,
         temperature: 36.8,
         spo2: 98,
-        respRate: 16,
+        respiratoryRate: 16,
       },
     });
 
