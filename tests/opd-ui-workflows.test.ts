@@ -206,9 +206,13 @@ describe('Agent 3: OPD Scheduling, Queue & Consultation Workflows', () => {
   });
 
   it('creates appointment, lists with filters, checks in, and blocks duplicate check-in', async () => {
-    const start = new Date(Date.now() + 60 * 60 * 1000);
+    let start = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const startIstHour = new Date(start.getTime() + 5.5 * 60 * 60 * 1000).getUTCHours();
+    if (startIstHour === 13) {
+      start = new Date(start.getTime() + 60 * 60 * 1000);
+    }
     const end = new Date(start.getTime() + 15 * 60 * 1000);
-    const apptDate = start.toISOString().slice(0, 10);
+    const apptDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(start);
     const createRes = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${tokenA}`)

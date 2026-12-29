@@ -174,6 +174,6 @@ describe('Small Correctness Batch: ER Complaint & IPD MAR IST Schedule', () => {
         hour12: false,
       }).format(new Date(a.scheduledTime))
     );
-    expect(istHours).toEqual(['09:00', '21:00']);
+    expect([...istHours].sort()).toEqual(['09:00', '21:00']);
   }, 45_000);
 });

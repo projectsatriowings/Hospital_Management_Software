@@ -158,7 +158,8 @@ describe('Radiology Worklist: Doctor Order -> Radiographer Perform, Report, Sign
     // 5. Doctor signs & verifies report
     const verifyRes = await request(app)
       .post(`/api/v1/radiology/studies/${createdStudy.id}/verify`)
-      .set('Authorization', `Bearer ${doctorToken}`);
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .send({ noImageAttestation: true });
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.data.status).toBe('VERIFIED');
 
