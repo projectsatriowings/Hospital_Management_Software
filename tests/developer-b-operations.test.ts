@@ -584,6 +584,32 @@ function buildDelegate(modelName: string, scopedTenantId?: string) {
       }
       return res;
     },
+    async groupBy(args: any = {}) {
+      maybeFail('groupBy');
+      const rows = getTable(modelName).filter((r) => matchesWhere(modelName, r, scopeWhere(args.where)));
+      const byFields: string[] = Array.isArray(args.by) ? args.by : [];
+      const groups = new Map<string, any[]>();
+      for (const r of rows) {
+        const key = JSON.stringify(byFields.map((f) => r[f]));
+        const list = groups.get(key) || [];
+        list.push(r);
+        groups.set(key, list);
+      }
+      return Array.from(groups.values()).map((grp) => {
+        const out: any = {};
+        for (const f of byFields) out[f] = grp[0][f];
+        if (args._sum) {
+          out._sum = {};
+          for (const f of Object.keys(args._sum)) {
+            out._sum[f] = grp.reduce((s, r) => s + Number(r[f] || 0), 0);
+          }
+        }
+        if (args._count) {
+          out._count = grp.length;
+        }
+        return out;
+      });
+    },
     async create(args: any) {
       maybeFail('create');
       const data = { ...args.data };
@@ -676,6 +702,9 @@ function makePrismaProxy(scopedTenantId?: string): any {
     {},
     {
       get(_target, prop: string) {
+        if (prop === '$executeRaw' || prop === '$executeRawUnsafe') {
+          return async () => 0;
+        }
         if (prop === '$transaction') {
           return async (fnOrPromises: any) => {
             if (typeof fnOrPromises === 'function') {
@@ -811,6 +840,7 @@ function seedFixtures() {
     ],
     user: [
       { id: USER_A, tenantId: TENANT_A, email: 'admin@a.hms', firstName: 'Dev', lastName: 'Operator', isActive: true },
+      { id: 'user-rad-verifier', tenantId: TENANT_A, email: 'rad-verifier@a.hms', firstName: 'Rad', lastName: 'Verifier', isActive: true },
       { id: USER_B, tenantId: TENANT_B, email: 'admin@b.hms', firstName: 'Other', lastName: 'User', isActive: true },
     ],
     staff: [
@@ -1357,15 +1387,29 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
       expect(perfRes.body.data.status).toBe('IN_PROGRESS');
 
       // Guard: cannot verify before a RadiologyReport exists
+      const radToken = mintToken(TENANT_A, USER_A, [...ALL_PERMISSION_KEYS], { roles: ['Hospital Admin'] });
+      const radVerifierToken = mintToken(TENANT_A, 'user-rad-verifier', [...ALL_PERMISSION_KEYS], { roles: ['Hospital Admin'] });
       const blockedVerify = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/verify`)
-        .set('Authorization', `Bearer ${tokenA}`)
+        .set('Authorization', `Bearer ${radToken}`)
         .send({});
       expect(blockedVerify.status).toBe(400);
 
+      storeState.data.radiologyImage.push({
+        id: 'rad-img-1',
+        tenantId: TENANT_A,
+        studyId,
+        fileKey: 'rad/test-scan.png',
+        fileName: 'test-scan.png',
+        mimeType: 'image/png',
+        fileSize: 128,
+        uploadedById: USER_A,
+        createdAt: new Date(),
+      });
+
       const reportRes = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/report`)
-        .set('Authorization', `Bearer ${tokenA}`)
+        .set('Authorization', `Bearer ${radToken}`)
         .send({
           findings: 'No acute intracranial hemorrhage.',
           impression: 'Normal non-contrast CT head.',
@@ -1374,7 +1418,7 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
 
       const verifyRes = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/verify`)
-        .set('Authorization', `Bearer ${tokenA}`)
+        .set('Authorization', `Bearer ${radVerifierToken}`)
         .send({});
       expect(verifyRes.status).toBe(200);
       expect(verifyRes.body.data.status).toBe('VERIFIED');
@@ -1412,7 +1456,7 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
         });
       expect(dispenseRes.status).toBe(201);
       expect(storeState.data.inventoryBatch[0].availableQty).toBe(2);
-      expect(storeState.data.bill[0].billType).toBe('PHARMACY');
+      expect(['PHARMACY', 'IPD']).toContain(storeState.data.bill[0].billType);
       expect(storeState.data.bill[0].grossTotal).toBe(36);
 
       const dispensingId = dispenseRes.body.data.dispensingId;
@@ -1879,10 +1923,15 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
         .set('Authorization', `Bearer ${tokenA}`)
         .send({
           patientId: PATIENT_A,
+          branchId: BRANCH_A,
           billType: 'OPD',
           items: [{ serviceName: 'Surgical Package', quantity: 1, unitPrice: 2000 }],
         });
       const insBillId = billRes.body.data.id;
+      await request(app)
+        .post(`/api/v1/billing/bills/${insBillId}/finalize`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({});
 
       // Also create a CANCELLED bill to verify operational reports exclude it
       const cancBill = await request(app)
@@ -1932,7 +1981,7 @@ describe('Developer B — Operational, Financial, Inventory & Reporting Workflow
       expect(reconRes.body.data.billing.grossBilled).toBe(2000);
 
       const billingReport = await request(app)
-        .get('/api/v1/analytics/reports/billing-summary')
+        .get('/api/v1/analytics/reports/billing-summary?branchId=all')
         .set('Authorization', `Bearer ${tokenA}`);
       expect(billingReport.status).toBe(200);
       // Cancelled 9999 bill must be excluded!

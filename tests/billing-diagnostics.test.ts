@@ -711,6 +711,12 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
     });
 
     it('POST /api/v1/radiology/studies/:id/report should submit radiologist diagnostic report', async () => {
+      const imgRes = await request(app)
+        .post(`/api/v1/radiology/studies/${studyId}/images`)
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', Buffer.from('fake-png-content'), { filename: 'xray.png', contentType: 'image/png' });
+      expect(imgRes.status).toBe(201);
+
       const res = await request(app)
         .post(`/api/v1/radiology/studies/${studyId}/report`)
         .set('Authorization', `Bearer ${token}`)
@@ -730,7 +736,7 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
     it('POST /api/v1/radiology/studies/:id/verify should sign and verify the report', async () => {
       const verifierRole = await prisma.role.findFirst({ where: { tenantId } });
       const verifierUser = await prisma.user.upsert({
-        where: { tenantId_email: { tenantId, email: 'rad-verifier@metrodiag.test' } },
+        where: { email: 'rad-verifier@metrodiag.test' },
         update: { isActive: true },
         create: {
           tenantId,
@@ -1112,6 +1118,13 @@ describe('Workstream F: Billing, Insurance, Laboratory & Radiology with Section 
           ],
         });
       const cathBillId = billRes.body.data.id;
+
+      // Finalize bill before submitting insurance claim
+      const finalizeCathRes = await request(app)
+        .post(`/api/v1/billing/bills/${cathBillId}/finalize`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      expect(finalizeCathRes.status).toBe(200);
 
       // 4. Claim Creation & Submission
       const claimRes = await request(app)

@@ -196,6 +196,7 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     });
 
     const futureDate = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const apptDate = new Date().toISOString().slice(0, 10);
     const apptRes = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${adminAToken}`)
@@ -204,9 +205,9 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
         doctorId: doctorAId,
         branchId: branchA1Id,
         departmentId: deptA1Id,
-        appointmentDate: futureDate,
-        startTime: `${futureDate}T11:00:00Z`,
-        endTime: `${futureDate}T11:15:00Z`,
+        appointmentDate: apptDate,
+        startTime: `${apptDate}T11:00:00Z`,
+        endTime: `${apptDate}T11:15:00Z`,
         type: 'NEW',
       });
     expect(apptRes.status).toBe(201);
@@ -404,7 +405,7 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     const disRes = await request(app)
       .post(`/api/v1/ipd/admissions/${admissionId}/discharge`)
       .set('Authorization', `Bearer ${adminAToken}`)
-      .send({ requireBillingClearance: false });
+      .send({ requireBillingClearance: false, overridePolicyReason: 'Clinical discharge test override' });
     expect(disRes.status).toBe(200);
 
     const postDischargeTransfer = await request(app)
@@ -445,7 +446,7 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
     expect(search.body.data.some((p: any) => p.id === patientId)).toBe(true);
 
     // 3. Book appointment
-    const futureDate = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+    const apptDate = new Date().toISOString().slice(0, 10);
     const appt = await request(app)
       .post('/api/v1/scheduling/appointments')
       .set('Authorization', `Bearer ${adminAToken}`)
@@ -454,9 +455,9 @@ describe('Developer A — Core Hospital & Clinical Workflows Hardening', () => {
         doctorId: doctorAId,
         branchId: branchA1Id,
         departmentId: deptA1Id,
-        appointmentDate: futureDate,
-        startTime: `${futureDate}T10:00:00Z`,
-        endTime: `${futureDate}T10:15:00Z`,
+        appointmentDate: apptDate,
+        startTime: `${apptDate}T10:00:00Z`,
+        endTime: `${apptDate}T10:15:00Z`,
         type: 'NEW',
       });
     expect(appt.status).toBe(201);
